@@ -23,6 +23,7 @@ mod peer;
 mod pod_security;
 mod profile_drift;
 mod profile_export;
+mod profile_vulns;
 mod pss_frameworks;
 pub mod rbac_analysis;
 mod rbac_inventory;

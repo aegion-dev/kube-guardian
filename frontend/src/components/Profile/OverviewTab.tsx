@@ -18,6 +18,15 @@ const TAB_OF: Record<DimensionName, ProfileTab> = {
   rbac: 'rbac',
 };
 
+/** One line on the running images' vulnerabilities; never "none" for unscanned. */
+function vulnSummary(img: WorkloadProfile['dimensions']['images']): string {
+  const v = img.vulnerabilities;
+  if (!v) return img.reasons[0]?.code === 'vulnerabilities_unread' ? 'Vulnerabilities could not be read.' : 'Vulnerability data not configured.';
+  if (!v.counts) return 'No running image has been scanned for vulnerabilities.';
+  const partial = v.status === 'complete' ? '' : ' Not every running image has a current scan.';
+  return `Vulnerabilities: ${v.counts.p0} P0, ${v.counts.p1} P1.${partial}`;
+}
+
 const FINDING_RANK: Record<Finding['severity'], number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
 /** The Overview shows at most this many findings (the broker ranks them). */
@@ -219,7 +228,7 @@ function ImageSummary({ profile, onOpenTab }: { profile: WorkloadProfile; onOpen
           </>
         )}
         <p className="text-tertiary">
-          {img.vulnerabilities === null ? 'Vulnerability data not configured.' : 'Vulnerability data available on the Image & packages tab.'}{' '}
+          {vulnSummary(img)}{' '}
           Signatures are on the Image &amp; packages tab.
         </p>
       </div>

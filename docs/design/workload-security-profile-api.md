@@ -202,8 +202,8 @@ From `GET /workloads?limit=2` -> 200 (capture `list-page1-limit2.json`, `body`):
 known dimension ok, but not all known: `unknown`), `profile-warn-payments-refunds-init-fails-restricted`,
 `profile-warn-payments-ledger-mixed-crashloop-stale`,
 `profile-risk-observability-node-exporter-hostpid-wouldDeny`,
-`profile-unknown-observability-otel-collector-fresh` (nothing known). No workload can be posture `ok` in
-v1.3 until vulnerability data exists (section 2.2).
+`profile-unknown-observability-otel-collector-fresh` (nothing known). None is posture `ok`: the
+captures are from brokers with no vulnerability source (section 2.2).
 
 
 From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profile-warn-payments-refunds-init-fails-restricted.json`, `body`):
@@ -430,11 +430,13 @@ From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profi
     (only ever an upper bound in v1) -> **never `ok`**: `unknown` unless a finding makes it warn/risk.
   - **syscalls**: `capture.complete: false` -> at least `warn`.
   - **network**: `unknown` unless an audit policy covers the workload's pods in the last 24 h.
-  - **images**: `unknown` while there is no vulnerability data for the running digests (always, until
-    the P1-3 vulnerability source lands); then derived from findings. Inventory facts (digests, mixed
+  - **images** (v1.13): `unknown` when no running digest has a vulnerability report. With at least one,
+    derived from findings: a P0 vulnerability is a `critical` finding (`risk`), a P1 a `medium` one
+    (`warn`); P2 and Background are counted and never findings. `ok` also needs
+    `vulnerabilities.status: complete` (section 2.6), else `unknown`. Inventory facts (digests, mixed
     rollouts, crash loops, pull failures) stay in the dimension's details, its reason and its findings.
     Exception (v1.8): a current digest whose signature does not verify (`supplyChain.counts.invalid > 0`)
-    makes it `risk`. No signature result makes it `ok`. Once vulnerability data exists, `ok` from the
+    makes it `risk`. No signature result makes it `ok`. With vulnerability data, `ok` from the
     findings also needs `supplyChain.verdict: verified` (every current digest verified with a named
     signer); otherwise the status stays `unknown`. All of this applies only when signature discovery
     is configured: with `supplyChain.status: not_configured` signatures neither make images `risk` nor
@@ -932,12 +934,34 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
 }
 ```
 
-- `status`: `unknown` in v1.3 whenever there is an inventory, because there is no vulnerability data
-  (reason `vulnerabilities_not_configured`, message "N running digest(s) across M container(s);
-  vulnerability data not configured"; `coverage.level: "partial"`). No inventory -> `unknown`, reason
+- The capture is from a broker with no vulnerability source: `unknown`, reason
+  `vulnerabilities_not_configured`, `coverage.level: "partial"`. No inventory -> `unknown`, reason
   `no_inventory`.
 - `stale: true`: not in the current spec (see 2.3); listed, never a finding.
-- `vulnerabilities`: always `null` = **not configured**.
+- `vulnerabilities` (v1.13): the running (container, digest) pairs' vulnerabilities by risk tier. The tier
+  is that of `GET /images/{digest}/vulnerabilities`, evaluated for **this workload** (its own package use
+  and exposure), where the image route takes the worst workload. `null` = nothing to say; the first reason
+  is `vulnerabilities_not_configured` (no source ever reported to this broker), `vulnerabilities_unread`
+  (the query passed `PROFILE_VULNERABILITY_READ_TIMEOUT_MS`, default 5 s; the profile is still served) or
+  `no_running_images`. Shape:
+  - `status`: `complete` (every image `scanned`), `partial` or `not_scanned`; reasons `vulnerabilities`,
+    `vulnerabilities_partial`, `vulnerabilities_not_scanned`. Only `complete` gives `coverage.level: "full"`.
+  - `counts`: `{p0, p1, p2, background, p0Fixable, p1Fixable}`, distinct vulnerability ids at their worst
+    tier over the workload; `null` when no image is scanned.
+  - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state` is the best of the
+    image's reports: `scanned`; `stale` (over 30 days old); `platform_unknown` (the
+    image is, or may be, a multi-platform index and the report was not made from a complete node catalog matching the platform of every
+    node with a tracked or live pod of the workload); `partial_sbom` (matched from a node catalog
+    that is not `full`, or not known to be for the platform of every node running the image); `unverified_sbom` (a matcher's report whose `sbomTrust` is not `scanned` or
+    `verified`: a publisher can leave a package out of its own SBOM); `tag_match` (matched only by
+    repository and tag, so it may describe another build); `not_scanned` (`counts: null`, unknown and not
+    zero). Only `scanned` supports `ok`; findings count from any report. A truncated container list
+    (`truncated: true`) is never `complete`. `top`: the worst P0/P1, at most 5,
+    `{id, tier, severity, packages (at most 3), kev, epss, fixable}`.
+  - Findings: `images.vulnerabilitiesP0/<container>` (critical) and `images.vulnerabilitiesP1/<container>`
+    (medium). Their `tier` is the vulnerability tier, not the one implied by `severity`. A container on two
+    digests has `@sha256:<12 hex>` appended.
+  - Not in the snapshot or its hash: a scan never makes a profile version.
 - `supplyChain` (v1.8): the signature discovery results (`GET /images/{digest}/attestation`) of the
   **current** (container, digest) pairs, the same pairs the drift checks read (section 2.8): each
   container's running digests. A completed init container or a stale one is not current. `null` only when
@@ -2006,6 +2030,12 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-28 (**v1.13**, vulnerabilities in the profile):
+  - `dimensions.images.vulnerabilities` is filled from the vulnerability sources (section 2.6), with findings
+    `images.vulnerabilitiesP0/…` and `images.vulnerabilitiesP1/…`. `images` can now be `risk`, `warn` or `ok`
+    on that evidence. **An install that already scans images will see workloads move from `unknown` to
+    `risk` or `warn` on upgrade.** One that does not is unchanged.
+  - `GET /workloads` items gain `dimensions.images.vulnerabilities` (the counts, or `null`).
 - 2026-12-27 (**v1.12**, the last PSS check; needs a controller that reports it):
   - `hostProbesLifecycle` is evaluated from the new `securityContext.probeHosts`, so all 18 checks can be.
   - `podSecurity` can now be `ok`: `restricted` and `baseline` are `confirmed` when nothing is hidden

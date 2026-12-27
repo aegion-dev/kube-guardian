@@ -660,6 +660,8 @@ pub struct Sources {
     /// (SIGNATURE_DISCOVERY_ENABLED=false, set by the chart). `false`, the
     /// default, means configured: the broker assumes it is on unless told.
     pub signature_discovery_off: bool,
+    /// Vulnerability reports and tier counts of the current digests.
+    pub vulnerabilities: crate::profile_vulns::VulnRead,
     /// ImageTrustPolicy results for the workload (contract v1.9), read from
     /// the evaluator by the async profile handler; `None` where it is not
     /// read (snapshots, exports), shown as `null`.
@@ -733,7 +735,7 @@ fn read_network(
 
 /// `SET LOCAL statement_timeout`, never above the session's own: true
 /// when it applied, false when the session's tighter timeout stays.
-fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
+pub(crate) fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
     #[derive(QueryableByName)]
     struct Applied {
         #[diesel(sql_type = Text)]
@@ -755,7 +757,7 @@ fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
     .map(|rows| !rows.is_empty())
 }
 
-fn is_statement_timeout(e: &diesel::result::Error) -> bool {
+pub(crate) fn is_statement_timeout(e: &diesel::result::Error) -> bool {
     matches!(e, diesel::result::Error::DatabaseError(_, info)
         if info.message().contains("statement timeout"))
 }
@@ -882,6 +884,14 @@ pub fn load_sources_bounded(
             .collect()
     };
 
+    let vulnerabilities = crate::profile_vulns::load(
+        conn,
+        DEFAULT_CLUSTER_ID,
+        key,
+        &crate::runtime_capabilities::current_pairs(&containers),
+        crate::profile_vulns::read_timeout_ms(),
+    )?;
+
     let mut sources = Sources {
         containers,
         containers_truncated: truncated,
@@ -904,6 +914,7 @@ pub fn load_sources_bounded(
         runtime,
         signatures,
         signature_discovery_off: !signature_discovery_configured(),
+        vulnerabilities,
         image_trust: None,
     };
     if let Some(sa) = workload_service_account(&sources, Utc::now()) {
@@ -945,6 +956,10 @@ pub fn profile_charge_kib() -> u32 {
         512,
     ))
     .saturating_add(cost_kib(WORKLOAD_CONTAINERS_MAX, SIGNATURE_ROW_COST_BYTES))
+    .saturating_add(cost_kib(
+        WORKLOAD_CONTAINERS_MAX + 1,
+        crate::profile_vulns::ROW_COST_BYTES,
+    ))
 }
 
 // ---------------------------------------------------------------------
@@ -957,7 +972,7 @@ pub struct Reason {
     pub message: String,
 }
 
-fn reason(code: &'static str, message: impl Into<String>) -> Reason {
+pub(crate) fn reason(code: &'static str, message: impl Into<String>) -> Reason {
     Reason {
         code,
         message: message.into(),
@@ -1451,8 +1466,10 @@ pub struct ImagesDim {
     pub running_window_seconds: i64,
     pub containers: Vec<ImageContainerView>,
     pub truncated: bool,
-    /// Always null in v1: no vulnerability source is configured.
-    pub vulnerabilities: Option<Value>,
+    /// Tier counts of the current digests (contract v1.13, section 2.6).
+    /// `null` = not configured, not read, or nothing running; the first
+    /// reason says which.
+    pub vulnerabilities: Option<crate::profile_vulns::VulnView>,
     /// Signature discovery results for the current digests (contract
     /// v1.8, section 2.6); `null` when the workload has no current digest.
     pub supply_chain: Option<SupplyChainView>,
@@ -1832,6 +1849,13 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             }
         })
         .collect();
+    let vulns = crate::profile_vulns::assess(
+        &s.vulnerabilities,
+        &crate::runtime_capabilities::current_pairs(&s.containers),
+        s.containers_truncated,
+        now,
+        &mut findings,
+    );
     let env = if containers.is_empty() {
         Envelope {
             status: "unknown",
@@ -1847,31 +1871,22 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             )],
         }
     } else {
-        // Contract v1.3: the images dimension is about what the running
-        // digests contain. With no vulnerability data for them its status
-        // is unknown, whatever the inventory says; the inventory facts
-        // (digests, mixed rollouts, crash loops) stay as details, reasons
-        // and findings. Once vulnerability data exists the status is
-        // derived from findings.
-        let current: Vec<&ImageContainerView> = containers.iter().filter(|c| !c.stale).collect();
-        let running: BTreeSet<&str> = current
-            .iter()
-            .flat_map(|c| c.running.iter().map(|d| d.digest.as_str()))
-            .collect();
-        let vulnerability_data = false;
+        // Contract v1.13: the status is about what the running digests
+        // contain. P0/P1 findings on any scanned digest count; `ok` also
+        // needs a current, trustworthy report about every one of them. With no report at
+        // all it is unknown, and the inventory facts (mixed rollouts, crash
+        // loops) stay findings that do not set it.
+        //
         // Contract v1.8: a signature that does not verify is known-bad
         // evidence about the running content, so it makes the dimension
         // `risk` even without vulnerability data. Nothing about signatures
         // can make it `ok`: unsigned, key-signed, unknown and not-checked
         // leave it as it was, and a verified signature is not a pass.
-        let mut reasons = vec![reason(
-            "vulnerabilities_not_configured",
-            format!(
-                "{} running digest(s) across {} container(s); vulnerability data not configured",
-                running.len(),
-                current.len()
-            ),
-        )];
+        let status = match images_status(vulns.any, &findings, supply_chain.as_ref()) {
+            "ok" if !vulns.complete => "unknown",
+            st => st,
+        };
+        let mut reasons = vec![vulns.reason];
         if let Some(sc) = &supply_chain {
             reasons.push(reason(
                 if sc.configured() {
@@ -1883,14 +1898,20 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             ));
         }
         Envelope {
-            status: images_status(vulnerability_data, &findings, supply_chain.as_ref()),
+            status,
             coverage: Coverage {
-                level: "partial",
+                level: if vulns.complete { "full" } else { "partial" },
                 fraction: None,
                 observed_since: since.map(utc),
                 note: format!(
-                    "inventory only (running window {} s); no vulnerability data",
-                    s.running_window_seconds
+                    "inventory (running window {} s); {}",
+                    s.running_window_seconds,
+                    match &vulns.view {
+                        _ if vulns.complete => "every running digest has a vulnerability report",
+                        Some(v) if vulns.any && v.status == "partial" =>
+                            "some running digests have no usable vulnerability report",
+                        _ => "no vulnerability data",
+                    }
                 ),
             },
             reasons,
@@ -1902,7 +1923,7 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             running_window_seconds: s.running_window_seconds,
             containers,
             truncated: s.containers_truncated,
-            vulnerabilities: None,
+            vulnerabilities: vulns.view,
             supply_chain,
         },
         findings,
@@ -3575,6 +3596,7 @@ fn list_summary(p: &Profile) -> Value {
                 "runningDigests": if d.images.containers.is_empty() { Value::Null } else { json!(running.len()) },
                 "mixedDigests": if d.images.containers.is_empty() { Value::Null } else { json!(d.images.containers.iter().any(|c| c.mixed_digests)) },
                 "signature": d.images.supply_chain.as_ref().map(|sc| &sc.verdict),
+                "vulnerabilities": d.images.vulnerabilities.as_ref().and_then(|v| v.counts.as_ref()),
             },
             "compute": { "status": d.compute.env.status },
             "rbac": {

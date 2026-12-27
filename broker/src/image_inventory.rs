@@ -1443,6 +1443,8 @@ pub struct WorkloadContainers {
     pub truncated: bool,
 }
 
+/// Running rows first, so when a workload has more rows than the limit it is
+/// history that is cut, not a digest running now.
 const WORKLOAD_CONTAINERS_SQL: &str = concat!(
     "SELECT wc.cluster_id, wc.container_name, wc.container_kind, wc.image_digest, wc.image_ref, \
     wc.security_context, wc.pod_security, wc.last_pod_name, wc.first_seen, wc.last_seen, \
@@ -1452,7 +1454,7 @@ const WORKLOAD_CONTAINERS_SQL: &str = concat!(
     " AS running \
 FROM workload_containers wc \
 WHERE wc.pod_namespace = $1 AND wc.workload_kind = $2 AND wc.workload_name = $3 \
-ORDER BY wc.cluster_id, wc.container_name, wc.last_seen DESC, wc.image_digest \
+ORDER BY running DESC, wc.last_seen DESC, wc.container_name, wc.image_digest \
 LIMIT $5"
 );
 
@@ -1513,6 +1515,14 @@ pub fn workload_containers(
         .load(conn)?;
     let truncated = rows.len() as i64 > WORKLOAD_CONTAINERS_MAX;
     rows.truncate(WORKLOAD_CONTAINERS_MAX as usize);
+    // Cut first, then order for grouping: the row past the limit has to be
+    // the least current one.
+    rows.sort_by(|a, b| {
+        (&a.cluster_id, &a.container_name)
+            .cmp(&(&b.cluster_id, &b.container_name))
+            .then_with(|| b.last_seen.cmp(&a.last_seen))
+            .then_with(|| a.image_digest.cmp(&b.image_digest))
+    });
     Ok(WorkloadContainers {
         namespace: ns.to_string(),
         kind: kind.to_string(),

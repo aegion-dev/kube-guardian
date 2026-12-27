@@ -594,3 +594,14 @@ test("trimProfile: supplyChain.imageTrust (v1.9) is kept, capped, and unavailabl
   const many = trimProfile({ ...fixture("profile_image_trust_would_deny.json") as any }) as any;
   assert.ok(many.dimensions.images.supplyChain.imageTrust.results.length <= 10);
 });
+
+test("trimProfile: image vulnerabilities keep status and counts and cap the image list", () => {
+  const images = Array.from({ length: 60 }, (_, i) => ({ container: `c${i}`, state: "not_scanned", counts: null }));
+  const counts = { p0: 1, p1: 2, p2: 3, background: 4, p0Fixable: 1, p1Fixable: 0 };
+  const got = trimProfile({ dimensions: { images: { status: "risk", vulnerabilities: { status: "partial", counts, images } } } }) as any;
+  const v = got.dimensions.images.vulnerabilities;
+  assert.equal(v.status, "partial");
+  assert.deepEqual(v.counts, counts);
+  assert.ok(v.images.length < images.length);
+  assert.equal(v.images[0].counts, null, "not scanned stays null, never zero");
+});
