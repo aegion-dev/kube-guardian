@@ -14,19 +14,22 @@ import (
 
 // scanReport is one image scan: the `-o json` output of `images scan`.
 type scanReport struct {
-	Image          string        `json:"image"`
-	Digest         string        `json:"digest,omitempty"`
-	ManifestDigest string        `json:"manifestDigest,omitempty"`
-	Platform       string        `json:"platform,omitempty"`
-	Distro         string        `json:"distro,omitempty"`
-	DistroEOL      bool          `json:"distroEndOfLife"`
-	DistroUnknown  bool          `json:"distroUnknown"`
-	Scanner        string        `json:"scanner"`
-	ScannerVersion string        `json:"scannerVersion"`
-	DatabaseBuilt  string        `json:"databaseBuilt,omitempty"`
-	Ignored        int           `json:"ignored"`
-	NotFixed       int           `json:"notFixedLeftOut"`
-	Findings       []scanFinding `json:"findings"`
+	Image          string `json:"image"`
+	Digest         string `json:"digest,omitempty"`
+	ManifestDigest string `json:"manifestDigest,omitempty"`
+	Platform       string `json:"platform,omitempty"`
+	Distro         string `json:"distro,omitempty"`
+	DistroEOL      bool   `json:"distroEndOfLife"`
+	DistroUnknown  bool   `json:"distroUnknown"`
+	// A report given with --input: whether Grype had data for the release
+	// of the distribution is only in its log.
+	ReleaseUnverified bool          `json:"releaseUnverified"`
+	Scanner           string        `json:"scanner"`
+	ScannerVersion    string        `json:"scannerVersion"`
+	DatabaseBuilt     string        `json:"databaseBuilt,omitempty"`
+	Ignored           int           `json:"ignored"`
+	NotFixed          int           `json:"notFixedLeftOut"`
+	Findings          []scanFinding `json:"findings"`
 }
 
 type scanFinding struct {
@@ -160,7 +163,10 @@ func parseGrype(raw []byte) (*scanReport, error) {
 		}
 	}
 
-	rep.DistroUnknown = indexOf(grypeDistros, strings.ToLower(d.Distro.Name)) < 0
+	// A release that is not a number (alpine "stream") is another
+	// distribution's under this one's name.
+	rep.DistroUnknown = indexOf(grypeDistros, strings.ToLower(d.Distro.Name)) < 0 ||
+		(d.Distro.Version != "" && (d.Distro.Version[0] < '0' || d.Distro.Version[0] > '9'))
 
 	// One finding per vulnerability and package, whatever the number of
 	// files that revealed it.
@@ -319,6 +325,9 @@ func (r *scanReport) notes() []string {
 	}
 	if r.DistroUnknown {
 		out = append(out, r.distroUnknownNote())
+	}
+	if r.ReleaseUnverified {
+		out = append(out, "read from a report, which does not say whether Grype had vulnerability data for "+cell(r.Distro)+"; let this command run Grype to check it")
 	}
 	if r.Ignored > 0 {
 		out = append(out, fmt.Sprintf("%d match(es) hidden by Grype's ignore rules", r.Ignored))
@@ -539,6 +548,10 @@ func writeJUnit(w io.Writer, r *scanReport, gate *scanGate) error {
 	}
 	if r.DistroEOL || r.DistroUnknown {
 		s.Cases = append(s.Cases, junitCase{Class: r.Image, Name: "operating system packages can be checked",
+			Skipped: &junitMsg{Message: r.notes()[0]}})
+		s.Skipped++
+	} else if r.ReleaseUnverified {
+		s.Cases = append(s.Cases, junitCase{Class: r.Image, Name: "vulnerability data for the release",
 			Skipped: &junitMsg{Message: r.notes()[0]}})
 		s.Skipped++
 	}

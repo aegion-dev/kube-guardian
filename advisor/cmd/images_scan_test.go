@@ -85,6 +85,10 @@ func TestScanExitCodes(t *testing.T) {
 		"no distribution":               {noDistro, scanOptions{failOn: "low"}, 3},
 		"no distribution, eol accepted": {noDistro, scanOptions{failOn: "low", allowEOL: true}, 3},
 		"unsupported distribution":      {func(d map[string]any) { noDistro(d); d["distro"] = map[string]any{"name": "gentoo", "version": "2"} }, scanOptions{failOn: "low"}, 3},
+		"another distribution's release": {func(d map[string]any) {
+			noDistro(d)
+			d["distro"] = map[string]any{"name": "alpine", "version": "stream"}
+		}, scanOptions{failOn: "low"}, 3},
 		"no distribution accepted":      {noDistro, scanOptions{failOn: "low", allowNoOS: true}, 0},
 		"tiers need a running workload": {nil, scanOptions{failOn: "p0"}, 2},
 		"bad output":                    {nil, scanOptions{output: "yaml"}, 2},
@@ -151,6 +155,7 @@ func TestScanOnlyFixedSaysWhatItLeftOut(t *testing.T) {
 	code, _, msg := scan(t, report, scanOptions{failOn: "critical", onlyFixed: true})
 	assert.Equal(t, 0, code)
 	assert.Contains(t, msg, "1 finding(s) without a fix left out")
+	assert.Contains(t, msg, "does not say whether Grype had vulnerability data for alpine 3.15.0")
 }
 
 func TestScanSARIF(t *testing.T) {
@@ -212,10 +217,10 @@ func TestScanJUnit(t *testing.T) {
 		supported(d)
 		match(d, 0)["description"] = "a <b> & \x01 ]]>"
 	}, "high")
-	assert.Equal(t, [3]int{5, 2, 3}, [3]int{s.Tests, s.Failures, s.Suite.Skipped})
+	assert.Equal(t, [3]int{6, 2, 4}, [3]int{s.Tests, s.Failures, s.Suite.Skipped}, "the release was not checked")
 	assert.Equal(t, 5, read(supported, "").Failures, "every finding fails without a gate")
 	s = read(func(d map[string]any) { supported(d); d["matches"] = []any{} }, "high")
-	assert.Equal(t, [2]int{1, 0}, [2]int{s.Tests, s.Failures})
+	assert.Equal(t, [2]int{2, 0}, [2]int{s.Tests, s.Failures})
 	s = read(func(d map[string]any) { d["matches"] = []any{} }, "high")
 	assert.Equal(t, 1, s.Suite.Skipped, "end of life shows")
 }
@@ -242,6 +247,7 @@ func TestScanRunsGrypeAwayFromTheRepository(t *testing.T) {
 	var rep scanReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &rep))
 	assert.Len(t, rep.Findings, 5)
+	assert.False(t, rep.ReleaseUnverified)
 	got, err := os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Equal(t, "-o json -c "+filepath.Join(repo, "my.yaml")+" --platform=linux/arm64 -- example/app:1\n", string(got),

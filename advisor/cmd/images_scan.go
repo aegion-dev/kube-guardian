@@ -61,7 +61,11 @@ Exit codes:
 Examples:
   kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
   kubectl kguardian images scan ghcr.io/example/app:1.2.3 --sarif kguardian.sarif --junit kguardian.xml
-  grype ghcr.io/example/app:1.2.3 -o json | kubectl kguardian images scan --input - --fail-on kev`,
+  grype ghcr.io/example/app:1.2.3 -o json | kubectl kguardian images scan --input - --fail-on kev
+
+Prefer letting this command run Grype. Grype says only in its log that it has
+no data for a distribution's release, so with --input that cannot be checked;
+a note says so.`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		return asGateResult(cobra.MaximumNArgs(1)(cmd, args))
 	},
@@ -153,6 +157,7 @@ func imagesScan(ctx context.Context, args []string, o scanOptions, in io.Reader,
 		return err
 	}
 	rep.DistroUnknown = rep.DistroUnknown || noData
+	rep.ReleaseUnverified = o.input != "" && !rep.DistroUnknown
 	if o.onlyFixed {
 		rep.keepFixed()
 	}

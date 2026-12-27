@@ -483,6 +483,9 @@ kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
 - **A `.grype.yaml` in the repository is not used.** A pull request could
   otherwise add an ignore rule and pass its own scan. Name the file with
   `--grype-config` to use it. The command says how many findings ignore rules hid.
+- **`--input` checks less.** Whether Grype had data for the distribution's
+  release is only in its log, not in its report. The output notes this; let
+  this command run Grype to have it checked.
 - **End of life is what Grype reports.** It does not mark every old
   distribution, for example Debian 8.
 
