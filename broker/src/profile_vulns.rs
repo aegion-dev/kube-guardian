@@ -23,7 +23,9 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
-use diesel::sql_types::{Array, BigInt, Bool, Double, Jsonb, Nullable, SmallInt, Text, Timestamp};
+use diesel::sql_types::{
+    Array, BigInt, Bool, Double, Integer, Jsonb, Nullable, SmallInt, Text, Timestamp,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,8 +79,11 @@ pub struct ScanRow {
     pub sbom_sources: Vec<String>,
     #[diesel(sql_type = Nullable<Text>)]
     pub sbom_trust: Option<String>,
-    /// The node catalog SBOM of the report's digest is complete and is the
-    /// one its claim describes (the rule of `kg_node_sbom_guard`).
+    /// The node catalog SBOM of the report's digest is complete, is the one
+    /// its claim describes, and was made for the platform of every node this
+    /// workload ran the image on (one digest can be a multi-platform index).
+    /// The rule of `kg_node_sbom_guard`; no known node, or a node whose
+    /// platform is not known, is a mismatch.
     #[diesel(sql_type = Bool)]
     pub node_full: bool,
 }
@@ -169,7 +174,15 @@ SELECT DISTINCT ON (c.image_digest, c.source) c.image_digest, c.source, \
     EXISTS (SELECT 1 FROM node_catalog_claims n JOIN vuln_sources sb \
         ON sb.digest = n.inventory_digest AND sb.source = 'node' AND sb.kind = 'sbom' \
         WHERE n.inventory_digest = c.digest AND n.completeness = 'full' \
-          AND n.content_hash IS NOT DISTINCT FROM sb.content_hash) AS node_full \
+          AND n.content_hash IS NOT DISTINCT FROM sb.content_hash \
+          AND (SELECT bool_and(p.platform IS NOT DISTINCT FROM n.platform \
+                    AND n.platform IS NOT NULL) \
+               FROM runtime_coverage rc \
+               LEFT JOIN node_catalog_platforms p ON p.node = rc.node_name \
+               WHERE rc.cluster_id = $2 AND rc.pod_namespace = $3 AND rc.workload_kind = $4 \
+                 AND rc.workload_name = $5 AND rc.image_digest = c.image_digest \
+                 AND rc.last_heartbeat >= timezone('UTC', now()) - make_interval(hours => $6)) \
+        ) AS node_full \
 FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.source \
     AND vs.kind = 'vulnerabilities' \
 ORDER BY c.image_digest, c.source, c.join_rank, vs.scanned_at DESC";
@@ -252,8 +265,14 @@ pub fn load(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let t = TierSettings::from_env();
         let scans: Vec<ScanRow> = sql_query(SCANS_SQL)
             .bind::<Array<Text>, _>(&digests)
+            .bind::<Text, _>(cluster)
+            .bind::<Text, _>(&key.namespace)
+            .bind::<Text, _>(&key.kind)
+            .bind::<Text, _>(&key.name)
+            .bind::<Integer, _>(t.min_window_hours as i32)
             .load(conn)?;
         if scans.is_empty() {
             #[derive(QueryableByName)]
@@ -275,7 +294,6 @@ pub fn load(
                 VulnRead::NotConfigured
             });
         }
-        let t = TierSettings::from_env();
         let col = |f: fn(&ScanRow) -> &str| scans.iter().map(f).collect::<Vec<&str>>();
         let counts: Vec<CountRow> = sql_query(COUNTS_SQL)
             .bind::<Array<Text>, _>(pairs.iter().map(|p| p.0.as_str()).collect::<Vec<_>>())
@@ -593,7 +611,7 @@ pub fn assess(
         ),
         (
             "partial_sbom",
-            "matched from an incomplete package list".into(),
+            "matched from a package list that may be incomplete".into(),
         ),
         (
             "unverified_sbom",

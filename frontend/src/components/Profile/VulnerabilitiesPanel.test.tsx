@@ -61,7 +61,7 @@ describe('VulnerabilitiesPanel', () => {
   it.each([
     ['stale', /more than 30 days old/],
     ['tag_match', /another build/],
-    ['partial_sbom', /incomplete package list/],
+    ['partial_sbom', /may be incomplete for this image/],
     ['unverified_sbom', /nobody verified/],
     ['something_new', /Not a current scan/],
   ])('says why a %s report cannot vouch for the image', (state, text) => {

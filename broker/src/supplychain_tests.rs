@@ -5328,16 +5328,56 @@ fn live_database_profile_tiers_are_per_workload() {
     exec(
         &mut conn,
         &format!(
-            "INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
-               VALUES ('{img}', 'node', 'sbom', 'manifest', timezone('UTC', NOW()), 'h'); \
-             INSERT INTO node_catalog_claims (inventory_digest, state, completeness, content_hash) \
-               VALUES ('{img}', 'done', 'full', 'h')"
+            "TRUNCATE node_catalog_platforms; \
+             DELETE FROM runtime_coverage WHERE pod_namespace = '{NS}'; \
+             INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
+               VALUES ('{img}', 'node', 'sbom', 'index', timezone('UTC', NOW()), 'h'); \
+             INSERT INTO node_catalog_claims (inventory_digest, state, completeness, content_hash, \
+               platform) VALUES ('{img}', 'done', 'full', 'h', 'linux/amd64')"
         ),
     );
-    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
-    s.signature_discovery_off = true;
-    assert_eq!(st(&s), "ok");
-    exec(&mut conn, "TRUNCATE node_catalog_claims");
+    // ...and once every node running it is known to be of its platform.
+    let runs_on = |conn: &mut PgConnection, node: &str| {
+        exec(
+            conn,
+            &format!(
+                "INSERT INTO runtime_coverage (container_id, pod_namespace, workload_kind, \
+                    workload_name, container_name, image_digest, pod_name, node_name, mode, \
+                    exec_probe, lib_probe, start_mode, tracking_since, covered_since, \
+                    last_heartbeat, heartbeat_secs) \
+                 SELECT 'sc-pv-{node}', '{NS}', 'Deployment', 'public', 'app', '{img}', \
+                    'public-{node}', '{node}', 'exec', true, false, 'start', t, t, t, 60 \
+                 FROM (SELECT timezone('UTC', NOW()) AS t) x"
+            ),
+        )
+    };
+    let status = |conn: &mut PgConnection| {
+        let mut s = load_sources_bounded(conn, &key("public"), 0).unwrap();
+        s.signature_discovery_off = true;
+        st(&s)
+    };
+    assert_eq!(status(&mut conn), "unknown", "no node known to run it");
+    runs_on(&mut conn, "n1");
+    assert_eq!(status(&mut conn), "unknown", "platform of n1 not known");
+    exec(
+        &mut conn,
+        "INSERT INTO node_catalog_platforms (node, platform) \
+         VALUES ('n1', 'linux/amd64'), ('n2', 'linux/arm64')",
+    );
+    assert_eq!(status(&mut conn), "ok");
+    runs_on(&mut conn, "n2");
+    assert_eq!(
+        status(&mut conn),
+        "unknown",
+        "the index also runs as arm64, which nobody cataloged"
+    );
+    exec(
+        &mut conn,
+        &format!(
+            "TRUNCATE node_catalog_claims, node_catalog_platforms; \
+             DELETE FROM runtime_coverage WHERE pod_namespace = '{NS}'"
+        ),
+    );
 
     // More rows than are read: history is cut, never the running digest,
     // and the answer is not complete.
