@@ -2665,6 +2665,22 @@ pub(crate) async fn run_supplychain_pass(pool: &DbPool, days: u32, grace_hours: 
     if !crate::leader::still_leader("supply-chain pass") {
         return;
     }
+    // 2b. Scans CI posted (ci_scans.rs), by age.
+    let p = pool.clone();
+    match tokio::task::spawn_blocking(move || -> Result<usize, RetentionError> {
+        let mut conn = p.get().map_err(RetentionError::Pool)?;
+        crate::ci_scans::prune(&mut conn).map_err(RetentionError::Diesel)
+    })
+    .await
+    {
+        Ok(Ok(0)) => {}
+        Ok(Ok(n)) => info!(scans = n, "CI scan retention removed old scans"),
+        Ok(Err(e)) => warn!(error = %e, "CI scan retention failed"),
+        Err(e) => warn!(error = %e, "CI scan retention task panicked"),
+    }
+    if !crate::leader::still_leader("supply-chain pass") {
+        return;
+    }
     // 3. Payloads of images nothing runs.
     if days == 0 {
         return;

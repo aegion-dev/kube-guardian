@@ -33,6 +33,7 @@ valid token without the required scope gets `403`.
 | `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET`, plus `POST /seccomp/profiles/.../export` |
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
+| `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `admin` | operators (optional) | everything |
 
 `supplychain` is kept separate from `ingest` so that a compromised pod
@@ -64,7 +65,7 @@ tokens, so they stay stable across upgrades.
 kubectl -n kguardian create secret generic kguardian-broker-auth \
   --from-literal=read="$(openssl rand -hex 32)" \
   --from-literal=ingest="$(openssl rand -hex 32)"
-# add --from-literal=supplychain=..., rbac=... and/or admin=... when you need them
+# add --from-literal=supplychain=..., rbac=..., ci=... and/or admin=... when you need them
 ```
 
 ```yaml

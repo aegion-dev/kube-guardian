@@ -1177,6 +1177,22 @@ assert_render_fails "rbac-shared-auth" "requires broker.auth.mode=scoped" "${RBA
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 render "rbac-evaluator-off" "${RBAC_ON[@]}" --set evaluator.enabled=false && assert_absent "rbac-evaluator-off" "_RBAC"
 
+# 12h. CI scans: off by default; on, only the broker holds the ci token.
+render "ci-scans-default-off" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth && \
+  assert_absent "ci-scans-default-off" "BROKER_TOKEN_CI"
+render "ci-scans-on" --set broker.ciScans.enabled=true --set broker.auth.enabled=true \
+  --set broker.auth.existingSecret=kg-auth --set broker.ciScans.retentionDays=0 && {
+  br="$(workload Deployment kguardian-broker)"
+  grep -A4 'name: BROKER_TOKEN_CI$' <<<"$br" | grep -q 'key: ci$' || \
+    { echo "FAIL [ci-scans-on]: broker must read the ci token"; fail=1; }
+  grep -A1 'name: CI_SCANS_RETENTION_DAYS' <<<"$br" | grep -q 'value: "0"' || \
+    { echo "FAIL [ci-scans-on]: retentionDays 0 must reach the broker"; fail=1; }
+  [ "$(grep -c 'key: ci$' <<<"$OUT")" = 1 ] || { echo "FAIL [ci-scans-on]: only the broker may hold the ci token"; fail=1; }
+}
+assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set broker.ciScans.enabled=true
+assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
+
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
 IT_ON=("${SC_ON[@]}" --set supplychain.brokerIngest.enabled=true --set supplychain.signatureDiscovery.enabled=true)
 render "image-trust-on" "${IT_ON[@]}" && {

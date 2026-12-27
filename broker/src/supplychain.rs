@@ -784,7 +784,7 @@ pub fn severity_from_rank(rank: i16) -> &'static str {
 /// PARAGRAPH SEPARATORs (YAML 1.1 line breaks that serde_json passes
 /// through raw), cap at `max` bytes on a char boundary; empty becomes
 /// `None`.
-fn clean(s: Option<&str>, max: usize) -> Option<String> {
+pub(crate) fn clean(s: Option<&str>, max: usize) -> Option<String> {
     let s: String = s?
         .trim()
         .chars()
@@ -803,7 +803,7 @@ fn clean(s: Option<&str>, max: usize) -> Option<String> {
     Some(s[..end].to_string())
 }
 
-fn clean_list(v: &[String], max_items: usize, max_len: usize) -> Vec<String> {
+pub(crate) fn clean_list(v: &[String], max_items: usize, max_len: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // A set, not `out.contains`: the node catalog keeps thousands of paths
     // per component, where a linear scan per item is quadratic.

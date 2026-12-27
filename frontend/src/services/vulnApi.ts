@@ -1,6 +1,7 @@
 import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
+import type { CiScanDetail, CiScanPage } from '../types/ciScans';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
 
@@ -216,6 +217,16 @@ export class VulnApi {
   /** `GET /attestations/running`: running workload containers with their image's verdict (null = not checked). */
   listRunningSignatures(q: { namespace?: string; limit?: number; after?: string } = {}): Promise<RunningSignaturePage> {
     return this.json<RunningSignaturePage>('/attestations/running', q, NO_SIGNATURES);
+  }
+
+  /** `GET /ci/scans`: image scans pipelines recorded, newest first. */
+  listCiScans(q: { before?: number; limit?: number } = {}): Promise<CiScanPage> {
+    return this.json<CiScanPage>('/ci/scans', q, 'This Broker does not record CI scans. Upgrade the Broker.');
+  }
+
+  /** `GET /ci/scans/{id}`: one scan with its findings, worst first. */
+  getCiScan(id: number, signal?: AbortSignal): Promise<CiScanDetail> {
+    return this.json<CiScanDetail>(`/ci/scans/${id}`, {}, false, signal);
   }
 
   /** `GET /attestations/policy`: an audit-mode admission policy (YAML) from the signers verified on running images. */

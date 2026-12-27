@@ -5,6 +5,7 @@ mod attestation;
 mod audit;
 pub mod auth;
 mod background_index;
+pub mod ci_scans;
 mod compute;
 mod compute_api;
 mod compute_types;

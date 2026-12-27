@@ -182,7 +182,8 @@ scoped: BROKER_TOKEN_<SCOPE> per key. read and ingest are required keys
 silently leave a scope open). supplychain is required only when a
 supply-chain component is enabled; admin is always optional; catalog renders
 only with nodeCatalog.enabled, and is optional; so does rbac with
-evaluator.rbacInventory.enabled.
+evaluator.rbacInventory.enabled. ci renders only with broker.ciScans.enabled,
+and is then required.
 shared: BROKER_AUTH_TOKEN from broker.auth.secretKey.
 Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 */}}
@@ -228,6 +229,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.rbacInventoryEnabled" . }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
+{{- if (.Values.broker.ciScans | default dict).enabled }}
+- name: BROKER_TOKEN_CI
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.ci | default "ci" }}
+{{- end }}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -253,6 +261,18 @@ unauthenticated broker would let any pod post a clean one over it.
 {{- end -}}
 {{- if eq (include "kguardian.brokerAuthMode" .) "shared" -}}
 {{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.mode=scoped: in shared mode every component holds the same token, so any of them could post RBAC reports. Add an rbac key to the auth Secret and use scoped mode." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: scans come from outside the cluster with a token of their own, which
+only scoped auth has.
+*/}}
+{{- define "kguardian.ciScansAuthGuard" -}}
+{{- if (.Values.broker.ciScans | default dict).enabled -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.ciScans.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: CI posts scans with a token that can do nothing else. Add a ci key to the auth Secret." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
