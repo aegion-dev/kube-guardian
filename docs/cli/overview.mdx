@@ -110,6 +110,7 @@ kubectl kguardian images list -n production
 
 # Fail a pipeline on high or critical findings
 kubectl kguardian images vulns sha256:... --fail-on high
+kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
 
 # Where does a CVE run, and is it exposed
 kubectl kguardian vulns exposure CVE-2024-3094

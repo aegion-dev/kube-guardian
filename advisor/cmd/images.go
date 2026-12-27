@@ -26,6 +26,7 @@ workloads run it now.
   list               one page of the inventory (filter by namespace or repository)
   get                one digest and the workload containers that run or ran it
   vulns, sbom        what scanners reported for one digest
+  scan               scan any image with Grype, for CI; needs no cluster
   signers            who signed one digest (signature discovery)
   trust              which ImageTrustPolicies would deny which workloads
   admission-policy   an admission policy generated from verified signers
