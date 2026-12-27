@@ -32,8 +32,6 @@ use std::collections::BTreeMap;
 pub const SETTLED_HOURS: i64 = 24;
 /// A late tool is reported while it ran within this many days.
 pub const LATE_DAYS: i64 = 7;
-/// Programs read per current (container, digest).
-const PROGRAMS_PER_PAIR: i64 = 100;
 /// Programs listed per detection; `programsTotal` counts them all.
 const PROGRAMS_LISTED: usize = 20;
 /// Worst-case bytes of one row: a PATH_MAX path plus the rest.
@@ -117,13 +115,21 @@ const DUAL_USE: &[&str] = &[
     "yum",
 ];
 
-/// A watched program one container ran on a digest it runs now.
+/// A watched program one container ran on a digest it runs now, over every
+/// path it ran from.
 #[derive(Debug, Clone, QueryableByName)]
 pub struct Program {
     #[diesel(sql_type = Text)]
     pub container: String,
+    /// The lowercase file name, without a memfd's `memfd:` prefix. Worked
+    /// out in SQL only, so what is read and what is classified agree.
+    #[diesel(sql_type = Text)]
+    pub name: String,
+    /// One of the paths.
     #[diesel(sql_type = Text)]
     pub path: String,
+    #[diesel(sql_type = BigInt)]
+    pub paths: i64,
     /// When anything was first seen running in that container and digest.
     #[diesel(sql_type = Timestamp)]
     pub since: NaiveDateTime,
@@ -134,9 +140,10 @@ pub struct Program {
 }
 
 /// Both reads are ranges of the runtime_executables primary key, like the
-/// drift check's.
+/// drift check's. One row per watched name, so nothing a container runs can
+/// push another program out of the result.
 const PROGRAMS_SQL: &str = "\
-SELECT p.container_name AS container, r.path, b.since, r.first_seen, r.last_seen \
+SELECT p.container_name AS container, r.name, r.path, r.paths, b.since, r.first_seen, r.last_seen \
 FROM unnest($5::text[], $6::text[]) AS p(container_name, image_digest) \
 CROSS JOIN LATERAL ( \
     SELECT min(e.first_seen) AS since FROM runtime_executables e \
@@ -145,15 +152,18 @@ CROSS JOIN LATERAL ( \
       AND e.image_digest = p.image_digest AND e.kind = 'exec' \
 ) b \
 CROSS JOIN LATERAL ( \
-    SELECT e.path, e.first_seen, e.last_seen FROM runtime_executables e \
+    SELECT n.name, min(e.path) AS path, count(*) AS paths, min(e.first_seen) AS first_seen, \
+        max(e.last_seen) AS last_seen \
+    FROM runtime_executables e \
+    CROSS JOIN LATERAL ( \
+        SELECT lower(regexp_replace(e.path, '^(.*/)?(memfd:)?', '')) AS name \
+    ) n \
     WHERE e.cluster_id = $1 AND e.pod_namespace = $2 AND e.workload_kind = $3 \
       AND e.workload_name = $4 AND e.container_name = p.container_name \
-      AND e.image_digest = p.image_digest AND e.kind = 'exec' \
-      AND lower(substring(e.path from '[^/]*$')) = ANY($7) \
-    ORDER BY lower(substring(e.path from '[^/]*$')) = ANY($9) DESC, e.first_seen DESC, e.path \
-    LIMIT $8 \
+      AND e.image_digest = p.image_digest AND e.kind = 'exec' AND n.name = ANY($7) \
+    GROUP BY n.name \
 ) r \
-ORDER BY p.container_name, r.path";
+ORDER BY p.container_name, r.name";
 
 /// The watched programs of the given current (container, digest) pairs.
 pub fn load(
@@ -168,8 +178,6 @@ pub fn load(
     if pairs.is_empty() {
         return Ok(Vec::new());
     }
-    let hostile = [MALWARE, ATTACK_TOOLS].concat();
-    let watched = [&hostile[..], DUAL_USE].concat();
     sql_query(PROGRAMS_SQL)
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .bind::<Text, _>(&key.namespace)
@@ -177,16 +185,15 @@ pub fn load(
         .bind::<Text, _>(&key.name)
         .bind::<Array<Text>, _>(pairs.iter().map(|p| p.0.as_str()).collect::<Vec<_>>())
         .bind::<Array<Text>, _>(pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>())
-        .bind::<Array<Text>, _>(watched)
-        .bind::<BigInt, _>(PROGRAMS_PER_PAIR)
-        .bind::<Array<Text>, _>(hostile)
+        .bind::<Array<Text>, _>([MALWARE, ATTACK_TOOLS, DUAL_USE].concat())
         .load(conn)
 }
 
 /// Read-budget charge of [`load`].
 pub fn charge_kib() -> u32 {
     crate::read_budget::cost_kib(
-        PROGRAMS_PER_PAIR * crate::profile_drift::UNSHIPPED_PAIRS_MAX as i64,
+        ((MALWARE.len() + ATTACK_TOOLS.len() + DUAL_USE.len())
+            * crate::profile_drift::UNSHIPPED_PAIRS_MAX) as i64,
         ROW_COST_BYTES,
     )
 }
@@ -194,7 +201,10 @@ pub fn charge_kib() -> u32 {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgramView {
+    pub name: String,
+    /// One of the `paths` places it ran from.
     pub path: String,
+    pub paths: i64,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
 }
@@ -224,8 +234,7 @@ pub struct DetectionsView {
 }
 
 fn classify(p: &Program, now: DateTime<Utc>) -> Option<(&'static str, &'static str)> {
-    let name = p.path.rsplit('/').next().unwrap_or("").to_lowercase();
-    let is = |list: &[&str]| list.contains(&name.as_str());
+    let is = |list: &[&str]| list.contains(&p.name.as_str());
     if is(MALWARE) {
         Some(("malware", "critical"))
     } else if is(ATTACK_TOOLS) {
@@ -246,25 +255,26 @@ pub fn detect(
     not_evaluated: Vec<NotEvaluated>,
     now: DateTime<Utc>,
 ) -> (DetectionsView, Vec<Finding>) {
-    // One path can run under two digests at once: list it once.
-    type Group<'a> = BTreeMap<&'a str, (NaiveDateTime, NaiveDateTime)>;
+    // One program can run under two digests at once: list it once.
+    type Group<'a> = BTreeMap<&'a str, Program>;
     let mut groups: BTreeMap<(&str, &str, &str), Group> = BTreeMap::new();
     for p in programs {
         if let Some((kind, severity)) = classify(p, now) {
             groups
                 .entry((&p.container, kind, severity))
                 .or_default()
-                .entry(&p.path)
-                .and_modify(|(first, last)| {
-                    *first = (*first).min(p.first_seen);
-                    *last = (*last).max(p.last_seen);
+                .entry(&p.name)
+                .and_modify(|seen| {
+                    seen.first_seen = seen.first_seen.min(p.first_seen);
+                    seen.last_seen = seen.last_seen.max(p.last_seen);
+                    seen.paths = seen.paths.max(p.paths);
                 })
-                .or_insert((p.first_seen, p.last_seen));
+                .or_insert_with(|| p.clone());
         }
     }
     let mut items = Vec::new();
     let mut findings = Vec::new();
-    for ((container, kind, severity), paths) in groups {
+    for ((container, kind, severity), group) in groups {
         // Back to the static strings: the map borrowed them for its key.
         let (kind, severity, what, why) = match (kind, severity) {
             ("malware", _) => (
@@ -286,15 +296,17 @@ pub fn detect(
                 "It first ran at least a day after this image started, often from an interactive shell. Check who ran it.",
             ),
         };
-        let mut list: Vec<ProgramView> = paths
-            .iter()
-            .map(|(path, (first, last))| ProgramView {
-                path: path.to_string(),
-                first_seen: utc(*first),
-                last_seen: utc(*last),
+        let mut list: Vec<ProgramView> = group
+            .into_values()
+            .map(|p| ProgramView {
+                first_seen: utc(p.first_seen),
+                last_seen: utc(p.last_seen),
+                name: p.name,
+                path: p.path,
+                paths: p.paths,
             })
             .collect();
-        list.sort_by(|a, b| b.first_seen.cmp(&a.first_seen).then(a.path.cmp(&b.path)));
+        list.sort_by(|a, b| b.first_seen.cmp(&a.first_seen).then(a.name.cmp(&b.name)));
         let total = list.len();
         list.truncate(PROGRAMS_LISTED);
         let named: Vec<&str> = list.iter().take(3).map(|p| p.path.as_str()).collect();

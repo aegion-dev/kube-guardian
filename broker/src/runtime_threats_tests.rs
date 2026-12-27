@@ -11,7 +11,9 @@ fn ran(container: &str, path: &str, first: i64, last: i64) -> Program {
     let ago = |h| now().naive_utc() - Duration::hours(h);
     Program {
         container: container.into(),
+        name: path.rsplit('/').next().unwrap().to_lowercase(),
         path: path.into(),
+        paths: 1,
         since: ago(100),
         first_seen: ago(first),
         last_seen: ago(last),
@@ -56,21 +58,26 @@ fn a_dual_use_tool_fires_only_when_it_is_late_and_recent() {
 
 #[test]
 fn programs_are_merged_listed_newest_first_and_counted() {
-    let mut p: Vec<Program> = (0..30)
-        .map(|i| ran("app", &format!("/tmp/{i:02}/nmap"), 60 - i, 1))
+    let mut p: Vec<Program> = ATTACK_TOOLS
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ran("app", &format!("/tmp/{n}"), 60 - i as i64, 1))
         .collect();
-    p.push(ran("app", "/tmp/29/nmap", 90, 0));
+    // The same program on a second digest: the oldest one now.
+    p.push(ran("app", &format!("/tmp/{}", ATTACK_TOOLS[23]), 90, 0));
     let (v, f) = detect(&p, vec![], now());
     assert!(v.evaluated);
     assert_eq!(
         (v.items[0].programs.len(), v.items[0].programs_total),
-        (20, 30)
+        (20, ATTACK_TOOLS.len())
     );
-    // The second digest's earlier sighting makes 29 the oldest.
-    assert_eq!(v.items[0].programs[0].path, "/tmp/28/nmap");
+    assert_eq!(v.items[0].programs[0].name, ATTACK_TOOLS[22]);
     assert_eq!(
         f[0].title,
-        "Container app ran an attack tool: /tmp/28/nmap, /tmp/27/nmap, /tmp/26/nmap and 27 more"
+        format!(
+            "Container app ran an attack tool: /tmp/{}, /tmp/{}, /tmp/{} and 21 more",
+            ATTACK_TOOLS[22], ATTACK_TOOLS[21], ATTACK_TOOLS[20]
+        )
     );
 }
 
@@ -110,6 +117,8 @@ fn live_database_reads_only_current_digests_and_watched_programs() {
         ("now", "exec", "/usr/bin/nc", 2),
         ("now", "exec", "/usr/bin/xmrig", 3),
         ("now", "exec", "/usr/bin/ls", 1),
+        ("now", "exec", "/memfd:Kinsing", 1),
+        ("now", "exec", "john", 1),
         ("now", "lib", "/usr/lib/nmap", 1),
         ("old", "exec", "/usr/bin/nmap", 99),
     ] {
@@ -121,20 +130,44 @@ fn live_database_reads_only_current_digests_and_watched_programs() {
         ))
         .unwrap();
     }
+    // A flood of other watched programs hides nothing.
+    c.batch_execute(&format!(
+        "INSERT INTO runtime_executables (pod_namespace, workload_kind, workload_name, \
+            container_name, image_digest, kind, path, source, origin, first_seen, last_seen) \
+         SELECT '{NS}', 'Deployment', 'web', 'app', 'now', 'exec', '/tmp/' || i || '/hydra', 'ebpf', \
+            'image', timezone('UTC', now()), timezone('UTC', now()) FROM generate_series(1, 3000) i"
+    ))
+    .unwrap();
     let key = Key {
         namespace: NS.into(),
         kind: "Deployment".into(),
         name: "web".into(),
     };
     let got = load(&mut c, &key, &[("app".into(), "now".into())]).unwrap();
-    let paths: Vec<_> = got.iter().map(|p| p.path.as_str()).collect();
-    assert_eq!(paths, ["/usr/bin/nc", "/usr/bin/xmrig"]);
+    let names: Vec<_> = got.iter().map(|p| (p.name.as_str(), p.paths)).collect();
+    assert_eq!(
+        names,
+        [
+            ("hydra", 3000),
+            ("john", 1),
+            ("kinsing", 1),
+            ("nc", 1),
+            ("xmrig", 1)
+        ]
+    );
     let ids: Vec<_> = detect(&got, vec![], Utc::now())
         .1
         .into_iter()
         .map(|f| f.id)
         .collect();
-    assert_eq!(ids, ["runtime.lateTool/app", "runtime.malware/app"]);
+    assert_eq!(
+        ids,
+        [
+            "runtime.attackTool/app",
+            "runtime.lateTool/app",
+            "runtime.malware/app"
+        ]
+    );
     assert!(load(&mut c, &key, &[]).unwrap().is_empty());
     c.batch_execute(&clean).unwrap();
 }

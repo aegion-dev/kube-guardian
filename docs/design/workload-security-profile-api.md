@@ -1372,7 +1372,7 @@ Programs the current containers ran that point at an intrusion, from the runtime
   "notEvaluated": [{ "type": "runtime", "container": "sidecar", "reason": "no_runtime_data" }],
   "items": [{
     "type": "attackTool", "findingId": "runtime.attackTool/app", "severity": "high", "container": "app",
-    "programs": [{ "path": "/usr/bin/nmap", "firstSeen": "2026-12-28T09:14:12Z", "lastSeen": "2026-12-28T09:14:12Z" }],
+    "programs": [{ "name": "nmap", "path": "/usr/bin/nmap", "paths": 1, "firstSeen": "2026-12-28T09:14:12Z", "lastSeen": "2026-12-28T09:14:12Z" }],
     "programsTotal": 1
   }]
 }
@@ -1380,9 +1380,10 @@ Programs the current containers ran that point at an intrusion, from the runtime
 
 - `evaluated: false`: the capture has gaps (reasons as in `drift.notEvaluated` for `unshippedExecutable`), so
   empty `items` does not mean nothing ran.
-- Matched on the file name, ignoring case. A renamed program is missed here; if the image did not ship it,
+- Matched on the file name, ignoring case and a memfd's `memfd:` prefix. A renamed program is missed here; if the image did not ship it,
   `drift.unshippedExecutable` reports it. busybox applets run as `busybox`. Scripts run as their interpreter.
-- `programs` is newest first, at most 20; `programsTotal` counts them all.
+- `programs` has one entry per name, newest first, at most 20; `programsTotal` counts them all. `path` is one
+  of the `paths` places it ran from.
 - Not in the snapshot: a detection does not create a version.
 
 ## 3. Versions
