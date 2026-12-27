@@ -1,0 +1,92 @@
+---
+title: "Send Alerts to Slack or a Webhook"
+description: "Get a message when a workload gets a new serious finding or drifts from its baseline"
+icon: "bell"
+---
+
+The Broker can post to Slack, or to any webhook that accepts JSON, when a workload's security profile gets worse. Alerts are off by default.
+
+## Turn it on
+
+<Steps>
+  <Step title="Store the webhook URL in a Secret">
+    A Slack [incoming webhook](https://api.slack.com/messaging/webhooks) URL is a credential: anyone who has it can post to the channel. The chart only reads it from a Secret.
+
+    ```bash
+    kubectl -n kguardian create secret generic kguardian-alerts \
+      --from-literal=url='https://hooks.slack.com/services/...'
+    ```
+  </Step>
+  <Step title="Enable alerts">
+    ```yaml
+    broker:
+      alerts:
+        enabled: true
+        existingSecret: kguardian-alerts
+        uiUrl: https://kguardian.example.com # optional, adds links
+    ```
+  </Step>
+</Steps>
+
+For the first hour the Broker records what your workloads already have and sends nothing. The same happens if alerts were off for more than a day.
+
+<Note>
+The Broker needs outbound access to the receiver. If you restrict egress from its namespace, allow it.
+</Note>
+
+## What sends an alert
+
+| Change | Alerts |
+|---|---|
+| A workload gets a P0 or P1 finding it did not have | Yes |
+| A finding gets more severe | Yes |
+| A finding covers something new, such as another P0 vulnerability or another file that was not in the image | Yes, at most once an hour per finding |
+| A container runs a file that was not in its image | Yes, unless `minTier: P0` |
+| An image tag now points at a different image | Yes, unless `minTier: P0` |
+| A security context got weaker | Yes, unless `minTier: P0` |
+| A finding goes away and comes back within a day | No |
+| Another P1 vulnerability in a container that already had some | No |
+| Anything on a bare pod, or a Job no CronJob owns | No |
+
+Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. This is not intrusion detection.
+
+Some programs unpack files with random names and run them, which reads as a new file each time. To stop recording what such a pod runs, annotate it with `kguardian.dev/runtime-inventory: "off"`.
+
+If images are scanned for the first time after the first hour, for example because you turned on the node catalog, their P0 and P1 vulnerabilities are new findings and alert.
+
+## Webhook format
+
+Set `format: webhook` to receive JSON. If the Secret has a `token` key, it is sent as `Authorization: Bearer <token>`.
+
+```json
+{
+  "schemaVersion": 1,
+  "source": "kguardian",
+  "sentAt": "2026-12-28T09:15:00Z",
+  "remaining": 0,
+  "alerts": [
+    {
+      "clusterId": "primary",
+      "namespace": "shop",
+      "kind": "Deployment",
+      "name": "web",
+      "id": "images.vulnerabilitiesP0/app",
+      "dimension": "images",
+      "severity": "critical",
+      "tier": "P0",
+      "title": "…",
+      "detail": "…",
+      "detectedAt": "2026-12-28T09:14:12Z",
+      "url": "https://kguardian.example.com/#/workload?ns=shop&kind=Deployment&name=web"
+    }
+  ]
+}
+```
+
+A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. A Slack message names the first 20 and counts the rest.
+
+## When delivery fails
+
+Any answer other than 2xx, redirects included, counts as a failure. The Broker retries with growing pauses of up to 15 minutes and drops an alert it could not deliver for a day. After a crash the last message can arrive twice.
+
+The Broker logs `alert delivery failed` with the reason, never the URL, and exposes two counters on `/metrics`: `kguardian_alert_findings_sent_total` and `kguardian_alert_delivery_failures_total`.

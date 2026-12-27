@@ -385,6 +385,8 @@ async fn main() -> Result<(), std::io::Error> {
     // GET /workloads read model and writes a profile version only when a
     // workload's content hash changes (workload_profile.rs).
     spawn_workload_profile_snapshotter(pool.clone());
+    // Slack/webhook messages for new findings; off unless configured (alerts.rs).
+    api::spawn_alerts(pool.clone());
 
     // Daily anonymous version check-in + shared state for GET /version.
     // Disabled entirely (no task, no requests) with TELEMETRY_ENABLED=false.
@@ -797,6 +799,8 @@ pub async fn metrics(
     body.push_str(&drift.get_ref().render());
     // Atomic loads (leader.rs).
     body.push_str(&api::leader::render_metrics());
+    // Atomic loads (alerts.rs).
+    body.push_str(&api::render_alert_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
 

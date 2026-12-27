@@ -3911,7 +3911,11 @@ pub fn snapshot_one(
         return Err(format!("network dimension not read; profile not snapshotted: {why}").into());
     }
     let p = build(key, &sources, Utc::now());
-    store_snapshot(conn, key, &p, cap).map(Some)
+    let outcome = store_snapshot(conn, key, &p, cap)?;
+    if !matches!(outcome, SnapshotOutcome::LostRace(_)) {
+        crate::alerts::record(conn, key, &p);
+    }
+    Ok(Some(outcome))
 }
 
 /// What one tick did.

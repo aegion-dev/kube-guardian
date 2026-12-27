@@ -1,5 +1,6 @@
 mod add;
 pub mod admission;
+mod alerts;
 mod attestation;
 mod audit;
 pub mod auth;
@@ -46,6 +47,7 @@ pub use add::{
     add_svc_details, mark_pod_dead,
 };
 pub use admission::get_attestation_policy;
+pub use alerts::{render_metrics as render_alert_metrics, spawn as spawn_alerts};
 pub use attestation::{
     attestation_resource, get_attestations, get_running_attestations,
     render_metrics as attestation_metrics, spawn_retention as spawn_attestation_retention,

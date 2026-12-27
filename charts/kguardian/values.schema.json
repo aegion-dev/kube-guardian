@@ -6,6 +6,19 @@
     "broker": {
       "type": "object",
       "properties": {
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "existingSecret": { "type": "string" },
+            "urlKey": { "type": "string", "minLength": 1 },
+            "tokenKey": { "type": "string", "minLength": 1 },
+            "format": { "enum": ["slack", "webhook"] },
+            "minTier": { "enum": ["P0", "P1"] },
+            "uiUrl": { "type": "string", "pattern": "^(https?://.+)?$" }
+          }
+        },
         "auth": {
           "type": "object",
           "properties": {
