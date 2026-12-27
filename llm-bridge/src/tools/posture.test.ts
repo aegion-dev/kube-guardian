@@ -510,6 +510,24 @@ test("trimProfile keeps drift: evaluated, notEvaluated and capped items, and say
   assert.match(got.note, /NOT evaluated, so no drift item for it never means no drift/);
 });
 
+test("trimProfile and shrinkProfile keep every detection and its count", () => {
+  const programs = Array.from({ length: 12 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}/nmap` }));
+  const detections = {
+    evaluated: false,
+    notEvaluated: [{ type: "runtime", container: "side", reason: "no_runtime_data" }],
+    items: [{ type: "attackTool", findingId: "runtime.attackTool/app", severity: "high", container: "app", programs, programsTotal: 12 }],
+  };
+  const got = trimProfile({ detections }) as any;
+  assert.equal(got.detections.evaluated, false);
+  assert.deepEqual(got.detections.notEvaluated, detections.notEvaluated);
+  assert.equal(got.detections.items[0].programs.length, 5);
+  assert.equal(got.detections.items[0].programsOmitted, 7);
+  const small = shrinkProfile({ detections: got.detections, findings: [] }, 700) as any;
+  assert.deepEqual(small.detections.items, [
+    { type: "attackTool", findingId: "runtime.attackTool/app", severity: "high", container: "app", programsTotal: 12 },
+  ]);
+});
+
 test("shrinkProfile cuts drift file lists but keeps filesTotal, truncated and origins", () => {
   const files = Array.from({ length: 5 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}` }));
   const out = shrinkProfile(

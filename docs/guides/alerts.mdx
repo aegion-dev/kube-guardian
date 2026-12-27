@@ -41,6 +41,8 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 | A workload gets a P0 or P1 finding it did not have | Yes |
 | A finding gets more severe | Yes |
 | A finding covers something new, such as another P0 vulnerability or another file that was not in the image | Yes, at most once an hour per finding |
+| A container runs known malware or a miner | Yes |
+| A container runs an attack tool, such as `nmap` | Yes, unless `minTier: P0` |
 | A container runs a file that was not in its image | Yes, unless `minTier: P0` |
 | An image tag now points at a different image | Yes, unless `minTier: P0` |
 | A security context got weaker | Yes, unless `minTier: P0` |
@@ -48,7 +50,7 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 | Another P1 vulnerability in a container that already had some | No |
 | Anything on a bare pod, or a Job no CronJob owns | No |
 
-Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. This is not intrusion detection.
+Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. The malware, attack tool and file checks need `controller.runtimeInventory.mode`. They match programs by name after they ran: treat them as a tripwire, not as protection.
 
 Some programs unpack files with random names and run them, which reads as a new file each time. To stop recording what such a pod runs, annotate it with `kguardian.dev/runtime-inventory: "off"`.
 

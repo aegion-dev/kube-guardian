@@ -13,8 +13,8 @@ export type PostureStatus = 'ok' | 'warn' | 'risk' | 'unknown';
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type FindingTier = 'P0' | 'P1' | 'P2';
 export type DimensionName = 'network' | 'syscalls' | 'podSecurity' | 'images' | 'compute' | 'rbac';
-/** A finding's dimension: a core one, or `drift` (contract section 2.8), which never sets posture. */
-export type FindingDimension = DimensionName | 'drift';
+/** A finding's dimension: a core one, or `drift` (contract section 2.8) or `runtime` (2.10), which never set posture. */
+export type FindingDimension = DimensionName | 'drift' | 'runtime';
 export type PssLevel = 'privileged' | 'baseline' | 'restricted';
 export type LevelConfidence = 'confirmed' | 'upper_bound';
 

@@ -1354,6 +1354,37 @@ From a live broker build (`live_evidence_drives_the_profile_and_its_patch`, `bod
 - Not seen: capabilities checked by kernel paths that do not go through `cap_capable`/`security_capable`,
   and capabilities a container would need only in a situation that did not occur in the window.
 
+### 2.10 `detections` (v1.14; not a dimension, never sets posture)
+
+Programs the current containers ran that point at an intrusion, from the runtime inventory
+(`controller.runtimeInventory`). Each is a finding with `dimension: "runtime"` and id
+`runtime.<type>/<container>`, and an entry in `detections.items`:
+
+| `type` | when | severity |
+|---|---|---|
+| `malware` | a known miner or malware binary ran | critical (P0) |
+| `attackTool` | a scanner, brute-forcer, tunnel or container escape kit ran | high (P1) |
+| `lateTool` | a tool administrators and intruders both use (`nc`, `kubectl`, `tcpdump`, a package manager, ...) first ran at least 24 h after anything was first seen running in that container and digest, and ran within the last 7 days | medium (P2) |
+
+```json
+{
+  "evaluated": false,
+  "notEvaluated": [{ "type": "runtime", "container": "sidecar", "reason": "no_runtime_data" }],
+  "items": [{
+    "type": "attackTool", "findingId": "runtime.attackTool/app", "severity": "high", "container": "app",
+    "programs": [{ "path": "/usr/bin/nmap", "firstSeen": "2026-12-28T09:14:12Z", "lastSeen": "2026-12-28T09:14:12Z" }],
+    "programsTotal": 1
+  }]
+}
+```
+
+- `evaluated: false`: the capture has gaps (reasons as in `drift.notEvaluated` for `unshippedExecutable`), so
+  empty `items` does not mean nothing ran.
+- Matched on the file name, ignoring case. A renamed program is missed here; if the image did not ship it,
+  `drift.unshippedExecutable` reports it. busybox applets run as `busybox`. Scripts run as their interpreter.
+- `programs` is newest first, at most 20; `programsTotal` counts them all.
+- Not in the snapshot: a detection does not create a version.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -2030,6 +2061,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-28 (**v1.14**, runtime detections; additive):
+  - New `detections` in the profile (section 2.10), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
 - 2026-12-28 (**v1.13**, vulnerabilities in the profile):
   - `dimensions.images.vulnerabilities` is filled from the vulnerability sources (section 2.6), with findings
     `images.vulnerabilitiesP0/…` and `images.vulnerabilitiesP1/…`. `images` can now be `risk`, `warn` or `ok`

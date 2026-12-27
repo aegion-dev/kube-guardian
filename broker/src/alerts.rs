@@ -222,6 +222,11 @@ fn covers<'a>(f: &'a Finding, p: &Profile) -> Found<'a> {
         if (found.facts.len() as i64) < found.weight {
             found.facts.clear();
         }
+    } else if let Some(d) = p.detections.items.iter().find(|d| d.finding_id == f.id) {
+        found.facts = d.programs.iter().map(|p| p.path.clone()).collect();
+        if d.programs_total > d.programs.len() {
+            found.weight = d.programs_total as i64;
+        }
     } else if f.id == "syscalls.denials" {
         found.facts = p
             .dimensions
