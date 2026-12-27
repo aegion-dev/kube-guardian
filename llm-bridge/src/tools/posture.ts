@@ -177,7 +177,7 @@ const ENVELOPE = ["status", "coverage", "reasons"] as const;
 
 function trimPodSecurity(d: unknown): unknown {
   if (!isRecord(d)) return d;
-  const out = pick(d, [...ENVELOPE, "pssVersion", "level", "levelConfidence", "unevaluatedChecks", "pod", "recommendation"]);
+  const out = pick(d, [...ENVELOPE, "pssVersion", "level", "levelConfidence", "unevaluatedChecks", "unreportedContainers", "pod", "recommendation"]);
   capInto(out, d, "staleContainers", PROFILE_CAPS.containers);
   capInto(out, d, "containers", PROFILE_CAPS.containers, (c) => {
     if (!isRecord(c)) return c;

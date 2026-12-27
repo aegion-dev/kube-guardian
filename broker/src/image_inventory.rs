@@ -176,6 +176,9 @@ const MAX_VOLUME_TYPES: usize = 32;
 const MAX_SYSCTLS: usize = 16;
 /// Host ports kept per container (the check only needs one to fail).
 const MAX_HOST_PORTS: usize = 64;
+/// Probe hosts kept per container: three probes and two lifecycle handlers,
+/// each with an httpGet and a tcpSocket host.
+const MAX_PROBE_HOSTS: usize = 10;
 
 // ---------------------------------------------------------------------
 // Ingest types
@@ -220,6 +223,10 @@ pub struct ContainerSecurity {
     /// `windowsOptions.hostProcess`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_process: Option<bool>,
+    /// Non-empty `host` values of probe and lifecycle handlers. `Some`
+    /// (possibly empty) when reported; `None` from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_hosts: Option<Vec<String>>,
 }
 
 /// A container or pod `seLinuxOptions`, reduced to the fields the PSS
@@ -287,6 +294,10 @@ pub struct PodSecurity {
     pub app_armor_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_process: Option<bool>,
+    /// Containers in the pod spec, all kinds. More than the inventory holds
+    /// means some were never seen (still pulling, or past the cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_count: Option<u32>,
 }
 
 /// One entry of the posted `containers` list (controller
@@ -561,6 +572,17 @@ fn bound_capabilities(v: Option<Vec<String>>) -> Option<Vec<String>> {
     )
 }
 
+/// Clamp and cap probe hosts. Any entry fails the check, so one that clamps to
+/// nothing is kept as `?` rather than dropped (fail closed).
+fn bound_probe_hosts(v: Option<Vec<String>>) -> Option<Vec<String>> {
+    v.map(|v| {
+        v.into_iter()
+            .take(MAX_PROBE_HOSTS)
+            .map(|h| clamped(Some(h), MAX_SHORT_LEN).unwrap_or_else(|| "?".into()))
+            .collect()
+    })
+}
+
 fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
     // Every wire-controlled list and string is hard-bounded here (the trust
     // boundary), fail closed, so a row's jsonb stays within
@@ -573,6 +595,7 @@ fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
         se_linux_options: sc.se_linux_options.map(sanitise_selinux),
         app_armor_profile: clamped(sc.app_armor_profile, MAX_SHORT_LEN),
         proc_mount: clamped(sc.proc_mount, MAX_SHORT_LEN),
+        probe_hosts: bound_probe_hosts(sc.probe_hosts),
         ..sc
     }
 }
@@ -1685,6 +1708,16 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_probe_host_is_kept() {
+        assert_eq!(bound_probe_hosts(None), None);
+        assert_eq!(bound_probe_hosts(Some(vec![])), Some(vec![]));
+        assert_eq!(
+            bound_probe_hosts(Some(vec![" ".into(), "10.0.0.1".into()])),
+            Some(vec!["?".to_string(), "10.0.0.1".into()])
+        );
+    }
+
+    #[test]
     fn a_maximal_sanitised_row_fits_the_read_budget_cost() {
         // A deliberately oversized securityContext / pod security: every string
         // is longer than MAX_SHORT_LEN and every list longer than its cap, so
@@ -1724,6 +1757,7 @@ mod tests {
             app_armor_profile: Some(long.clone()),
             proc_mount: Some(long.clone()),
             host_process: Some(true),
+            probe_hosts: Some(many(MAX_PROBE_HOSTS * 2)),
         };
         let ps = PodSecurity {
             service_account_name: Some(long.clone()),
@@ -1744,6 +1778,7 @@ mod tests {
             se_linux_options: Some(sel()),
             app_armor_profile: Some(long.clone()),
             host_process: Some(true),
+            container_count: Some(u32::MAX),
         };
         let sc_len = serde_json::to_vec(&sanitise_container_security(sc))
             .unwrap()

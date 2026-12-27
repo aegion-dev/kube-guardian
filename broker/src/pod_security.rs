@@ -17,14 +17,13 @@
 //!
 //! # What cannot be evaluated
 //!
-//! The controller ingests securityContext subsets, host namespaces and
-//! service-account automount only. Volumes, container ports, probes,
-//! AppArmor, SELinux, procMount, sysctls and Windows options are not
-//! ingested, so nine of the eighteen checks are reported as unevaluated
-//! ([`UNEVALUATED`]) and never as passing. A level is therefore an
-//! upper bound unless a baseline check fails (then it is `privileged`,
-//! which is the floor and certain). hostPath in particular is NOT
-//! available and is never inferred.
+//! Every check has its fields in the inventory, but an older controller
+//! does not report all of them, and a container that is still pulling its
+//! image is not in the inventory at all. Such checks are listed as
+//! unevaluated and such containers counted as unreported, never as passing.
+//! A level is `confirmed` only when neither applies, or when a baseline
+//! check fails (`privileged` is the floor and certain); otherwise it is an
+//! upper bound.
 //!
 //! Linux is assumed (the controller runs on Linux/containerd). The
 //! user-namespace relaxation of runAsNonRoot/runAsUser is behind an
@@ -57,15 +56,6 @@ pub const ALL_CHECKS: [(&str, Level); 18] = [
     ("seccompRestricted", Level::Restricted),
     ("capabilitiesRestricted", Level::Restricted),
 ];
-
-/// Checks whose fields the inventory does not carry. Everything else left
-/// this list once the controller began reporting the extended PSS fields
-/// (volumes, container ports, sysctls, SELinux/AppArmor/procMount/Windows
-/// options); those are reported unevaluated per workload only when a given
-/// workload did not report them (an older controller). `hostProbesLifecycle`
-/// is an upstream v1.34+ control (probe/lifecycle handler `host` must be
-/// empty) whose fields are not yet ingested.
-pub const UNEVALUATED: [&str; 1] = ["hostProbesLifecycle"];
 
 /// Volume source types the PSS Restricted "Volume Types" control allows.
 /// Anything else (hostPath, nfs, gcePersistentDisk, …) fails it.
@@ -208,6 +198,8 @@ pub struct SecurityContextView {
     pub app_armor_profile: Option<String>,
     pub proc_mount: Option<String>,
     pub host_process: Option<bool>,
+    /// `null` when an older controller did not report it.
+    pub probe_hosts: Option<Vec<String>>,
 }
 
 impl From<&ContainerSecurity> for SecurityContextView {
@@ -227,6 +219,7 @@ impl From<&ContainerSecurity> for SecurityContextView {
             app_armor_profile: c.app_armor_profile.clone(),
             proc_mount: c.proc_mount.clone(),
             host_process: c.host_process,
+            probe_hosts: c.probe_hosts.clone(),
         }
     }
 }
@@ -371,10 +364,13 @@ pub struct Analysis {
     pub pss_version: &'static str,
     /// `None` when there are no containers to evaluate.
     pub level: Option<Level>,
-    /// `confirmed` (only possible for `privileged`) or `upper_bound`;
+    /// `confirmed` or `upper_bound` (see the module docs);
     /// `None` alongside `level: None`.
     pub level_confidence: Option<&'static str>,
     pub unevaluated_checks: Vec<&'static str>,
+    /// Containers in the pod spec that the inventory has not seen, so are not
+    /// evaluated. `None` when the controller did not report the total.
+    pub unreported_containers: Option<usize>,
     /// The framework view over the evaluated controls; `None` alongside
     /// `level: None` (no containers to evaluate).
     pub frameworks: Option<FrameworkView>,
@@ -824,6 +820,24 @@ pub fn check_container(
             p("windowsOptions.hostProcess"),
             json(&c.host_process),
             "windowsOptions.hostProcess must be unset or false",
+        ));
+    }
+    // Baseline: Host Probes / Lifecycle Hooks (upstream v1.34+).
+    if let Some(hosts) = c.probe_hosts.as_ref().filter(|h| !h.is_empty()) {
+        let list = match kind {
+            "init" => "initContainers",
+            "ephemeral" => "ephemeralContainers",
+            _ => "containers",
+        };
+        out.push(fail(
+            "hostProbesLifecycle",
+            Level::Baseline,
+            format!("spec.{list}[{name}] probe and lifecycle handler host"),
+            json(hosts),
+            &format!(
+                "probe and lifecycle handlers must not set host; in use: {}",
+                hosts.join(", ")
+            ),
         ));
     }
     out
@@ -1376,14 +1390,10 @@ pub fn analyse(
                 .unwrap_or(Level::Restricted),
         )
     };
-    let level_confidence = level.map(|l| {
-        if l == Level::Privileged {
-            "confirmed"
-        } else {
-            "upper_bound"
-        }
-    });
-    let mut unevaluated: Vec<&'static str> = UNEVALUATED.to_vec();
+    let mut unevaluated: Vec<&'static str> = Vec::new();
+    if containers.iter().any(|c| c.security.probe_hosts.is_none()) {
+        unevaluated.push("hostProbesLifecycle");
+    }
     // The extended PSS checks are evaluated only when the controller reported
     // the extended fields. `volume_types` is populated together with all of
     // them, so its absence (an older controller) means none were reported:
@@ -1415,6 +1425,16 @@ pub fn analyse(
             unevaluated.push("seccompRestricted");
         }
     }
+    let unreported = pod
+        .container_count
+        .map(|n| (n as usize).saturating_sub(containers.len()));
+    let level_confidence = level.map(|l| {
+        if l == Level::Privileged || (unevaluated.is_empty() && unreported == Some(0)) {
+            "confirmed"
+        } else {
+            "upper_bound"
+        }
+    });
     // Framework view over the evaluated controls: collect the failing control
     // ids across the pod and every container, and classify the rest against
     // the unevaluated set. `None` when there is nothing to evaluate.
@@ -1449,6 +1469,7 @@ pub fn analyse(
         level,
         level_confidence,
         unevaluated_checks: unevaluated,
+        unreported_containers: unreported,
         frameworks,
         pod: PodView {
             known: pod_known,
@@ -1566,9 +1587,8 @@ mod tests {
         assert_eq!(pod_sec.status, "failing");
 
         // A restricted workload with the extended fields reported: the escape
-        // and escalation techniques are satisfied; hostProbesLifecycle is not
-        // ingested, so Container Administration Command (T1609) stays
-        // unevaluated rather than falsely satisfied.
+        // and escalation techniques are satisfied, but the probe hosts were
+        // not reported, so the section holding that check is not.
         let pod = PodSecurity {
             volume_types: Some(vec![]),
             security_context: Some(PodSecurityFields {
@@ -1593,7 +1613,12 @@ mod tests {
         };
         assert_eq!(group("T1611"), "satisfied");
         assert_eq!(group("T1068"), "satisfied");
-        assert_eq!(group("T1609"), "unevaluated");
+        assert!(cfw
+            .nsa_cisa
+            .groups
+            .iter()
+            .filter(|g| g.controls.contains(&"hostProbesLifecycle"))
+            .all(|g| g.status == "unevaluated"));
 
         // No containers to evaluate -> no framework view.
         assert!(analyse("Deployment", Some(&pod), &[]).frameworks.is_none());
@@ -1653,13 +1678,63 @@ mod tests {
                 .count(),
             12
         );
-        for u in UNEVALUATED {
-            assert!(ALL_CHECKS.iter().any(|(c, _)| *c == u), "{u}");
-        }
-        // Only hostProbesLifecycle (an upstream v1.34+ control) remains
-        // statically unevaluated; every other check is evaluated once the
-        // controller reports the extended PSS fields.
-        assert_eq!(UNEVALUATED, ["hostProbesLifecycle"]);
+    }
+
+    #[test]
+    fn probe_hosts_fail_baseline_and_are_unevaluated_when_not_reported() {
+        let sc = |hosts: Option<Vec<String>>| ContainerSecurity {
+            probe_hosts: hosts,
+            ..restricted_sc()
+        };
+        let run = |hosts| {
+            analyse(
+                "Deployment",
+                Some(&PodSecurity::default()),
+                &[input("app", "init", sc(hosts))],
+            )
+        };
+        let bad = run(Some(vec!["10.0.0.1".into()]));
+        assert_eq!(bad.level, Some(Level::Privileged));
+        let f = &bad.containers[0].failing[0];
+        assert_eq!(f.check, "hostProbesLifecycle");
+        assert!(
+            f.field.starts_with("spec.initContainers[app]"),
+            "{}",
+            f.field
+        );
+        let ok = run(Some(vec![]));
+        assert!(ok.containers[0].failing.is_empty());
+        assert!(!ok.unevaluated_checks.contains(&"hostProbesLifecycle"));
+        let old = run(None);
+        assert!(old.containers[0].failing.is_empty());
+        assert!(old.unevaluated_checks.contains(&"hostProbesLifecycle"));
+    }
+
+    /// Restricted is confirmed only when every check was evaluated on every
+    /// container of the pod.
+    #[test]
+    fn restricted_is_confirmed_only_when_nothing_is_hidden() {
+        let run = |count: Option<u32>, volumes: Option<Vec<String>>, hosts: Option<Vec<String>>| {
+            let pod = PodSecurity {
+                volume_types: volumes,
+                container_count: count,
+                ..Default::default()
+            };
+            let sc = ContainerSecurity {
+                probe_hosts: hosts,
+                ..restricted_sc()
+            };
+            let a = analyse("Deployment", Some(&pod), &[input("app", "regular", sc)]);
+            assert_eq!(a.level, Some(Level::Restricted));
+            (a.level_confidence.unwrap(), a.unreported_containers)
+        };
+        let some = || Some(vec![]);
+        assert_eq!(run(Some(1), some(), some()), ("confirmed", Some(0)));
+        // A second container is still pulling, or past the report cap.
+        assert_eq!(run(Some(2), some(), some()), ("upper_bound", Some(1)));
+        assert_eq!(run(None, some(), some()), ("upper_bound", None));
+        assert_eq!(run(Some(1), None, some()), ("upper_bound", Some(0)));
+        assert_eq!(run(Some(1), some(), None), ("upper_bound", Some(0)));
     }
 
     fn vt(types: &[&str]) -> Option<Vec<String>> {

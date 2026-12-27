@@ -659,13 +659,18 @@ fn failing_of(kind: &str, ps: &Value) -> Posture {
     // Keyed by (container, check): a workload-wide gap uses "" (matches any
     // container), while runAsNonRoot / seccompRestricted are undecidable only
     // for the specific containers whose own field is unset under an unknown
-    // pod block — so one container's gap must not mask another's regression.
+    // pod block, and hostProbesLifecycle only for those that did not report it — so one container's gap must not mask another's regression.
     let mut unevaluated: UnevaluatedSet = a
         .unevaluated_checks
         .iter()
-        .filter(|c| **c != "runAsNonRoot" && **c != "seccompRestricted")
+        .filter(|c| !["runAsNonRoot", "seccompRestricted", "hostProbesLifecycle"].contains(c))
         .map(|c| (String::new(), c.to_string()))
         .collect();
+    for inp in &inputs {
+        if inp.security.probe_hosts.is_none() {
+            unevaluated.insert((inp.name.clone(), "hostProbesLifecycle".to_string()));
+        }
+    }
     if !a.pod.known {
         for inp in &inputs {
             if inp.security.run_as_non_root.is_none() {
@@ -1369,6 +1374,29 @@ mod live_tests {
             !uneval.contains(&(String::new(), "runAsNonRoot".to_string())),
             "{uneval:?}"
         );
+    }
+
+    /// The first report of a probe host is not a regression against a version
+    /// that never carried the field, but is against one that said "none".
+    #[test]
+    fn a_probe_host_is_a_regression_only_when_the_baseline_reported_the_field() {
+        let failing = |hosts: serde_json::Value| {
+            super::failing_of(
+                "Deployment",
+                &json!({
+                    "pod": {"known": true, "volumeTypes": []},
+                    "containers": {"app": {"kind": "regular",
+                        "securityContext": {"probeHosts": hosts}}},
+                }),
+            )
+            .unwrap()
+        };
+        let is_gap =
+            |set: &super::UnevaluatedSet| super::is_unevaluated(set, "app", "hostProbesLifecycle");
+        let (_, live, _) = failing(json!(["10.0.0.1"]));
+        assert!(live.contains_key(&("app".to_string(), "hostProbesLifecycle".to_string())));
+        assert!(is_gap(&failing(json!(null)).2));
+        assert!(!is_gap(&failing(json!([])).2));
     }
 
     /// Baseline selection compares the re-analysed failing set, not the raw

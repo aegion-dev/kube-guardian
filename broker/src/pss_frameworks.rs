@@ -16,11 +16,9 @@
 //! The control→technique associations are the conventional ones and are kept
 //! deliberately conservative: weakening a container/host boundary maps to
 //! *Escape to Host* (T1611); permitting root or privilege escalation maps to
-//! *Exploitation for Privilege Escalation* (T1068); a probe/lifecycle handler
-//! that can run a command on the host maps to *Container Administration
-//! Command* (T1609). A control with no single defensible technique (host
-//! ports, which are an exposure/network concern rather than a described
-//! ATT&CK technique) carries an NSA/CISA section only — never an invented
+//! *Exploitation for Privilege Escalation* (T1068); a control with no
+//! single defensible technique (host ports and probe hosts, which are
+//! network concerns rather than a described ATT&CK technique) carries an NSA/CISA section only — never an invented
 //! technique id.
 
 /// A MITRE ATT&CK technique as `(id, name)`.
@@ -39,7 +37,6 @@ const NSA_NET: &str = "Network separation and hardening";
 // MITRE ATT&CK for Containers techniques (verified against the matrix).
 const ESCAPE_TO_HOST: Technique = ("T1611", "Escape to Host");
 const PRIV_ESCALATION: Technique = ("T1068", "Exploitation for Privilege Escalation");
-const CONTAINER_ADMIN_CMD: Technique = ("T1609", "Container Administration Command");
 
 /// The frameworks one PSS control maps to.
 pub struct ControlFrameworks {
@@ -80,10 +77,11 @@ pub fn frameworks_for(check: &str) -> ControlFrameworks {
             mitre_attack: &[],
             nsa_cisa: &[NSA_NET],
         },
-        // Probe/lifecycle handlers that may run a command on the host.
+        // A handler `host` makes the kubelet connect to an address of the pod
+        // author's choosing, from the node: a network concern, no technique.
         "hostProbesLifecycle" => ControlFrameworks {
-            mitre_attack: &[CONTAINER_ADMIN_CMD],
-            nsa_cisa: &[NSA_POD],
+            mitre_attack: &[],
+            nsa_cisa: &[NSA_POD, NSA_NET],
         },
         // Running as root or allowing escalation.
         "privilegeEscalation" | "runAsNonRoot" | "runAsUser" => ControlFrameworks {
@@ -123,7 +121,7 @@ mod tests {
         // The only technique ids this module may emit; each was taken from the
         // ATT&CK for Containers matrix. A new mapping to an id outside this set
         // must be verified against the matrix and added here deliberately.
-        let allowed = ["T1611", "T1068", "T1609"];
+        let allowed = ["T1611", "T1068"];
         for (check, _lvl) in ALL_CHECKS {
             for (id, _name) in frameworks_for(check).mitre_attack {
                 assert!(
