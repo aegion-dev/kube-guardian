@@ -61,6 +61,7 @@ describe('VulnerabilitiesPanel', () => {
   it.each([
     ['stale', /more than 30 days old/],
     ['tag_match', /another build/],
+    ['platform_unknown', /several platforms/],
     ['partial_sbom', /may be incomplete for this image/],
     ['unverified_sbom', /nobody verified/],
     ['something_new', /Not a current scan/],

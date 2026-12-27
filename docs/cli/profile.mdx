@@ -85,7 +85,9 @@ Readiness:
   and nothing worse than P2 was found. A package list can be trusted when a
   scanner read the image, or when the image's SBOM is signed and verified. An
   SBOM the publisher attached and nobody verified could leave a package out,
-  so its vulnerabilities count but it cannot make images `ok`. If
+  so its vulnerabilities count but it cannot make images `ok`. For an image
+  built for several platforms, the scan must also be known to cover the
+  platform your nodes run, which today needs the node catalog. If
   signature discovery is on, every image must also be verified. An image nobody
   scanned leaves it `unknown`. A running image whose signature does not verify
   makes it `risk`, with the finding `images.signatureInvalid/<container>`.

@@ -12,6 +12,8 @@ function caveatOf(state: string): string | null {
       return null;
     case 'stale':
       return 'The last scan is more than 30 days old, so newer vulnerabilities are missing.';
+    case 'platform_unknown':
+      return 'This image has several platforms, and the scan may not cover the one running here.';
     case 'partial_sbom':
       return 'Matched from a package list that may be incomplete for this image, so vulnerabilities may be missing.';
     case 'unverified_sbom':

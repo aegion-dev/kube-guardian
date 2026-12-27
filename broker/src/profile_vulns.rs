@@ -81,11 +81,17 @@ pub struct ScanRow {
     pub sbom_trust: Option<String>,
     /// The node catalog SBOM of the report's digest is complete, is the one
     /// its claim describes, and was made for the platform of every node this
-    /// workload ran the image on (one digest can be a multi-platform index).
-    /// The rule of `kg_node_sbom_guard`; no known node, or a node whose
-    /// platform is not known, is a mismatch.
+    /// workload ran the image on or has a live pod on, tracked or not (one
+    /// digest can be a multi-platform index). The rule of
+    /// `kg_node_sbom_guard`; no known node, or a node whose platform is not
+    /// known, is a mismatch.
     #[diesel(sql_type = Bool)]
     pub node_full: bool,
+    /// The image is known to have one platform, so any report about exactly
+    /// it covers what runs. A report on one manifest of an index, or on an
+    /// index, does not say which platform it read.
+    #[diesel(sql_type = Bool)]
+    pub single_platform: bool,
 }
 
 impl ScanRow {
@@ -104,6 +110,9 @@ impl ScanRow {
         if has(NODE_SOURCE) && !has(DIRECT_SCANNER) && !self.node_full {
             return "partial_sbom";
         }
+        if !self.node_full && !self.single_platform {
+            return "platform_unknown";
+        }
         if utc(self.scanned_at) < oldest {
             return "stale";
         }
@@ -112,9 +121,10 @@ impl ScanRow {
 }
 
 /// Order of [`ImageVulnView::state`], best first.
-const STATES: [&str; 6] = [
+const STATES: [&str; 7] = [
     "scanned",
     "stale",
+    "platform_unknown",
     "partial_sbom",
     "unverified_sbom",
     "tag_match",
@@ -177,12 +187,23 @@ SELECT DISTINCT ON (c.image_digest, c.source) c.image_digest, c.source, \
           AND n.content_hash IS NOT DISTINCT FROM sb.content_hash \
           AND (SELECT bool_and(p.platform IS NOT DISTINCT FROM n.platform \
                     AND n.platform IS NOT NULL) \
-               FROM runtime_coverage rc \
-               LEFT JOIN node_catalog_platforms p ON p.node = rc.node_name \
-               WHERE rc.cluster_id = $2 AND rc.pod_namespace = $3 AND rc.workload_kind = $4 \
-                 AND rc.workload_name = $5 AND rc.image_digest = c.image_digest \
-                 AND rc.last_heartbeat >= timezone('UTC', now()) - make_interval(hours => $6)) \
-        ) AS node_full \
+               FROM (SELECT rc.node_name AS node FROM runtime_coverage rc \
+                     WHERE rc.cluster_id = $2 AND rc.pod_namespace = $3 AND rc.workload_kind = $4 \
+                       AND rc.workload_name = $5 AND rc.image_digest = c.image_digest \
+                       AND rc.last_heartbeat \
+                           >= timezone('UTC', now()) - make_interval(hours => $6) \
+                     UNION \
+                     SELECT d.node_name FROM pod_details d \
+                     WHERE NOT d.is_dead AND d.pod_namespace = $3 \
+                       AND COALESCE(d.workload_kind, 'Pod') = $4 \
+                       AND COALESCE(d.workload_name, d.pod_name) = $5) r \
+               LEFT JOIN node_catalog_platforms p ON p.node = r.node) \
+        ) AS node_full, \
+    (c.digest = c.image_digest AND (vs.digest_kind = 'manifest' \
+        OR (vs.digest_kind = 'index' AND jsonb_typeof(vs.platform_manifests) = 'object' \
+            AND (SELECT count(*) FROM jsonb_object_keys( \
+                CASE WHEN jsonb_typeof(vs.platform_manifests) = 'object' \
+                     THEN vs.platform_manifests ELSE '{}' END)) = 1))) IS TRUE AS single_platform \
 FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.source \
     AND vs.kind = 'vulnerabilities' \
 ORDER BY c.image_digest, c.source, c.join_rank, vs.scanned_at DESC";
@@ -610,6 +631,10 @@ pub fn assess(
             format!("last scanned over {MAX_SCAN_AGE_DAYS} days ago"),
         ),
         (
+            "platform_unknown",
+            "scanned for a platform that may not be the one running".into(),
+        ),
+        (
             "partial_sbom",
             "matched from a package list that may be incomplete".into(),
         ),
@@ -668,6 +693,7 @@ mod tests {
             sbom_sources: vec!["registry".into()],
             sbom_trust: Some("verified".into()),
             node_full: false,
+            single_platform: true,
         }
     }
 
@@ -843,6 +869,21 @@ mod tests {
             assert_eq!(o.view.unwrap().images[0].state, want, "{label}");
             assert_eq!(o.complete, want == "scanned", "{label}");
             assert_eq!(f.len(), 1, "its findings still count: {label}");
+        }
+        // One platform of a multi-platform image: only a node catalog can
+        // say it is the one running.
+        for (node_full, want) in [(false, "platform_unknown"), (true, "scanned")] {
+            let r = ScanRow {
+                single_platform: false,
+                ..row("trivy-operator", &[], None, node_full)
+            };
+            let read = VulnRead::Read {
+                scans: vec![r],
+                counts: vec![],
+            };
+            let o = run(&read, &[("app", 'a')]).0;
+            assert_eq!(o.view.unwrap().images[0].state, want);
+            assert_eq!(o.complete, node_full);
         }
         // A scanner's own report beside a publisher's SBOM vouches.
         let read = VulnRead::Read {

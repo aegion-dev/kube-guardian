@@ -5298,7 +5298,10 @@ fn live_database_profile_tiers_are_per_workload() {
     assert_eq!(st(&s), "unknown", "one digest was never scanned");
     // Every running digest scanned and clean, from an SBOM that vouches, is
     // the one way to ok.
-    exec(&mut conn, "UPDATE vuln_sources SET sbom_trust = 'verified'");
+    exec(
+        &mut conn,
+        "UPDATE vuln_sources SET sbom_trust = 'verified', digest_kind = 'manifest'",
+    );
     exec(
         &mut conn,
         "DELETE FROM workload_containers WHERE container_name = 'sidecar'",
@@ -5371,6 +5374,54 @@ fn live_database_profile_tiers_are_per_workload() {
         "unknown",
         "the index also runs as arm64, which nobody cataloged"
     );
+    // A live pod the runtime tracker never reported counts as well.
+    exec(
+        &mut conn,
+        "DELETE FROM runtime_coverage WHERE container_id = 'sc-pv-n2'; \
+         UPDATE vuln_sources SET digest_kind = 'index' WHERE kind = 'vulnerabilities'",
+    );
+    assert_eq!(status(&mut conn), "ok");
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, \
+                is_dead, workload_kind, workload_name) VALUES ('sc-pv-untracked', '10.9.7.1', \
+                '{NS}', timezone('UTC', NOW()), 'n2', false, 'Deployment', 'public')"
+        ),
+    );
+    assert_eq!(status(&mut conn), "unknown", "untracked arm64 pod");
+    exec(
+        &mut conn,
+        "DELETE FROM pod_details WHERE pod_name = 'sc-pv-untracked'",
+    );
+    // A verified registry report: whose platform it read is only certain
+    // for an image that has one.
+    for (kind, manifests, want) in [
+        ("index", "{}", "unknown"),
+        ("unknown", "{}", "unknown"),
+        (
+            "index",
+            r#"{"linux/amd64":"x","linux/arm64":"y"}"#,
+            "unknown",
+        ),
+        ("index", r#"{"linux/amd64":"x"}"#, "ok"),
+        ("manifest", "{}", "ok"),
+    ] {
+        exec(
+            &mut conn,
+            &format!(
+                "UPDATE vuln_sources SET sbom_trust = 'verified', sbom_sources = ARRAY['registry'], \
+                    digest_kind = '{kind}', platform_manifests = '{manifests}' \
+                 WHERE kind = 'vulnerabilities'"
+            ),
+        );
+        // Only the node catalog's own claim could settle it otherwise.
+        exec(
+            &mut conn,
+            "UPDATE node_catalog_claims SET completeness = 'partial'",
+        );
+        assert_eq!(status(&mut conn), want, "{kind} {manifests}");
+    }
     exec(
         &mut conn,
         &format!(

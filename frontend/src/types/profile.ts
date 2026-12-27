@@ -349,7 +349,7 @@ export interface ImageVulnTop {
 export interface ImageVulnState {
   container: string;
   digest: string;
-  /** scanned | stale | partial_sbom | unverified_sbom | tag_match | not_scanned. Only `scanned` can support an ok. */
+  /** scanned | stale | platform_unknown | partial_sbom | unverified_sbom | tag_match | not_scanned. Only `scanned` can support an ok. */
   state: string;
   sources: string[];
   scannedAt: string | null;
