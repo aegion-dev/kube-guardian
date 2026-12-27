@@ -28,6 +28,7 @@ type scanOptions struct {
 	failOn    string
 	onlyFixed bool
 	allowEOL  bool
+	allowNoOS bool
 	sarif     string
 	junit     string
 	output    string
@@ -52,8 +53,10 @@ Exit codes:
   0  no finding at or above --fail-on (always, without --fail-on)
   1  at least one finding at or above it; UNKNOWN severity counts
   2  the scan could not run
-  3  nothing at or above it, but the image's distribution is end of life and
-     no longer gets vulnerability data; --allow-eol turns this into 0
+  3  nothing at or above it, but operating system packages could not be
+     judged: the distribution is end of life and no longer gets vulnerability
+     data (--allow-eol accepts it), or the image names no distribution
+     (--allow-unknown-distro accepts it, for images built from scratch)
 
 Examples:
   kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
@@ -78,6 +81,7 @@ func init() {
 	f.StringVar(&scanOpts.failOn, "fail-on", "", "Exit 1 on a finding at or above critical, high, medium or low, or on any known exploited one (kev)")
 	f.BoolVar(&scanOpts.onlyFixed, "only-fixed", false, "Leave out findings with no fixed version, from the reports and from --fail-on")
 	f.BoolVar(&scanOpts.allowEOL, "allow-eol", false, "Let an end-of-life distribution pass --fail-on")
+	f.BoolVar(&scanOpts.allowNoOS, "allow-unknown-distro", false, "Let an image that names no distribution pass --fail-on, for example one built from scratch")
 	f.StringVar(&scanOpts.sarif, "sarif", "", "Also write a SARIF report to this file (GitHub code scanning)")
 	f.StringVar(&scanOpts.junit, "junit", "", "Also write a JUnit report to this file")
 	f.StringVar(&scanOpts.input, "input", "", "Read a Grype JSON report from this file (- for stdin) instead of scanning")
@@ -138,7 +142,7 @@ func imagesScan(ctx context.Context, args []string, o scanOptions, in io.Reader,
 	case len(args) == 0:
 		return errors.New("give an image to scan, or --input with a Grype JSON report")
 	default:
-		raw, err = runGrype(ctx, args[0], o)
+		raw, err = runGrype(ctx, args[0], o, errw)
 	}
 	if err != nil {
 		return err
@@ -174,10 +178,10 @@ func imagesScan(ctx context.Context, args []string, o scanOptions, in io.Reader,
 	for _, n := range rep.notes() {
 		_, _ = fmt.Fprintln(errw, "note: "+n)
 	}
-	return gateScan(rep, gate, o.allowEOL, errw)
+	return gateScan(rep, gate, o, errw)
 }
 
-func gateScan(rep *scanReport, gate *scanGate, allowEOL bool, errw io.Writer) error {
+func gateScan(rep *scanReport, gate *scanGate, o scanOptions, errw io.Writer) error {
 	if gate == nil {
 		return nil
 	}
@@ -194,7 +198,11 @@ func gateScan(rep *scanReport, gate *scanGate, allowEOL bool, errw io.Writer) er
 		return &gateError{code: exitGateFindings, msg: fmt.Sprintf("gate: %s has %d finding(s) %s (e.g. %s %s in %s) (exit %d)",
 			cell(rep.Image), n, gate.label, first.Severity, cell(first.ID), cell(first.Package), exitGateFindings)}
 	}
-	if rep.DistroEOL && !allowEOL {
+	if rep.Distro == "" && !o.allowNoOS {
+		return &gateError{code: exitGateUnknown, msg: fmt.Sprintf("gate: nothing %s, but %s names no distribution, so its operating system packages were not checked; unknown is not a pass (exit %d, --allow-unknown-distro to accept)",
+			gate.label, cell(rep.Image), exitGateUnknown)}
+	}
+	if rep.DistroEOL && !o.allowEOL {
 		return &gateError{code: exitGateUnknown, msg: fmt.Sprintf("gate: nothing %s, but %s is end of life and no longer gets vulnerability data; unknown is not a pass (exit %d, --allow-eol to accept)",
 			gate.label, cell(rep.Distro), exitGateUnknown)}
 	}
@@ -206,7 +214,7 @@ func gateScan(rep *scanReport, gate *scanGate, allowEOL bool, errw io.Writer) er
 // .grype.yaml in its working directory, and in CI that is the code under
 // test, which could then ignore its own findings or name another
 // vulnerability database: it runs in an empty directory instead.
-func runGrype(ctx context.Context, image string, o scanOptions) ([]byte, error) {
+func runGrype(ctx context.Context, image string, o scanOptions, errw io.Writer) ([]byte, error) {
 	if strings.TrimSpace(image) == "" || strings.HasPrefix(image, "-") {
 		return nil, fmt.Errorf("invalid image %q", image)
 	}
@@ -244,6 +252,12 @@ func runGrype(ctx context.Context, image string, o scanOptions) ([]byte, error) 
 			why = "..." + why[len(why)-2000:]
 		}
 		return nil, fmt.Errorf("grype could not scan %s: %w: %s", image, err, cell(why))
+	}
+	// Its warnings can say that something was not checked.
+	for _, l := range strings.Split(stderr.String(), "\n") {
+		if strings.TrimSpace(l) != "" {
+			_, _ = fmt.Fprintln(errw, "grype: "+cell(clip(l, 500)))
+		}
 	}
 	return out.Bytes(), nil
 }

@@ -164,12 +164,15 @@ func parseGrype(raw []byte) (*scanReport, error) {
 				ID: v.ID, Severity: grypeSeverity(v.Severity), Package: a.Name, Version: a.Version, Type: a.Type,
 				PURL: a.PURL, URL: v.DataSource, Description: v.Description, FixedVersions: []string{},
 			}
-			for _, r := range append([]grypeVuln{v}, m.Related...) {
-				f.merge(r)
-			}
 			rep.Findings = append(rep.Findings, f)
 		}
+		// Every match counts, not only the first: records of one
+		// vulnerability can disagree.
 		f := &rep.Findings[i]
+		f.Severity = worseSeverity(f.Severity, grypeSeverity(v.Severity))
+		for _, r := range append([]grypeVuln{v}, m.Related...) {
+			f.merge(r)
+		}
 		f.FixedVersions = addUnique(f.FixedVersions, v.Fix.Versions...)
 		for _, l := range a.Locations {
 			f.Paths = addUnique(f.Paths, l.Path)
@@ -223,6 +226,16 @@ func (f *scanFinding) merge(v grypeVuln) {
 			return
 		}
 	}
+}
+
+// worseSeverity is the one that fails more gates: UNKNOWN fails them all,
+// so only CRITICAL, which does too, replaces it.
+func worseSeverity(a, b string) string {
+	order := []string{"CRITICAL", "UNKNOWN", "HIGH", "MEDIUM", "LOW", "NONE"}
+	if indexOf(order, b) < indexOf(order, a) {
+		return b
+	}
+	return a
 }
 
 func addUnique(xs []string, add ...string) []string {
@@ -284,6 +297,9 @@ func (r *scanReport) notes() []string {
 	var out []string
 	if r.DistroEOL {
 		out = append(out, cell(r.Distro)+" is end of life: newer vulnerabilities in its packages are not reported")
+	}
+	if r.Distro == "" {
+		out = append(out, "the image names no distribution: its operating system packages, if any, were not checked")
 	}
 	if r.Ignored > 0 {
 		out = append(out, fmt.Sprintf("%d match(es) hidden by Grype's ignore rules", r.Ignored))
@@ -502,8 +518,8 @@ func writeJUnit(w io.Writer, r *scanReport, gate *scanGate) error {
 		// Some CI systems fail a report without test cases.
 		s.Cases = []junitCase{{Class: r.Image, Name: "no vulnerabilities found"}}
 	}
-	if r.DistroEOL {
-		s.Cases = append(s.Cases, junitCase{Class: r.Image, Name: "distribution is supported",
+	if r.DistroEOL || r.Distro == "" {
+		s.Cases = append(s.Cases, junitCase{Class: r.Image, Name: "operating system packages can be checked",
 			Skipped: &junitMsg{Message: r.notes()[0]}})
 		s.Skipped++
 	}

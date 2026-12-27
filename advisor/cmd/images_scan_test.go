@@ -67,6 +67,7 @@ func TestScanExitCodes(t *testing.T) {
 	}
 	negligible := func(d map[string]any) { supported(d); d["matches"] = d["matches"].([]any)[4:] }
 	none := func(d map[string]any) { d["matches"] = []any{} }
+	noDistro := func(d map[string]any) { supported(d); none(d); d["distro"] = map[string]any{"name": "", "version": ""} }
 	for name, c := range map[string]struct {
 		edit func(map[string]any)
 		o    scanOptions
@@ -81,6 +82,9 @@ func TestScanExitCodes(t *testing.T) {
 		"end of life is not a pass":     {none, scanOptions{failOn: "low"}, 3},
 		"end of life accepted":          {none, scanOptions{failOn: "low", allowEOL: true}, 0},
 		"end of life, findings":         {nil, scanOptions{failOn: "high", allowEOL: true}, 1},
+		"no distribution":               {noDistro, scanOptions{failOn: "low"}, 3},
+		"no distribution, eol accepted": {noDistro, scanOptions{failOn: "low", allowEOL: true}, 3},
+		"no distribution accepted":      {noDistro, scanOptions{failOn: "low", allowNoOS: true}, 0},
 		"tiers need a running workload": {nil, scanOptions{failOn: "p0"}, 2},
 		"bad output":                    {nil, scanOptions{output: "yaml"}, 2},
 		"unwritable report":             {nil, scanOptions{sarif: "/nonexistent/x.sarif"}, 2},
@@ -262,4 +266,35 @@ func TestScanFailuresAreNotResults(t *testing.T) {
 			assert.Contains(t, ge.msg, "no such image")
 		}
 	}
+}
+
+func TestScanDuplicateMatchesKeepTheWorst(t *testing.T) {
+	for _, c := range [][3]string{
+		{"Low", "Critical", "CRITICAL"}, {"Critical", "Low", "CRITICAL"},
+		{"Unknown", "Low", "UNKNOWN"}, {"High", "Unknown", "UNKNOWN"}, {"Unknown", "Critical", "CRITICAL"},
+	} {
+		for _, exploited := range []int{0, 1} {
+			rep, err := parseGrype([]byte(grypeFixture(t, func(d map[string]any) {
+				var again map[string]any
+				raw, _ := json.Marshal(d["matches"].([]any)[0])
+				_ = json.Unmarshal(raw, &again)
+				d["matches"] = []any{d["matches"].([]any)[0], again}
+				match(d, 0)["severity"], match(d, 1)["severity"] = c[0], c[1]
+				match(d, exploited)["knownExploited"] = []any{map[string]any{}}
+			})))
+			require.NoError(t, err)
+			require.Len(t, rep.Findings, 1)
+			assert.Equal(t, c[2], rep.Findings[0].Severity, c)
+			assert.True(t, rep.Findings[0].KEV)
+		}
+	}
+}
+
+func TestScanShowsGrypeWarnings(t *testing.T) {
+	report, err := filepath.Abs("testdata/grype-python36.json")
+	require.NoError(t, err)
+	var errw bytes.Buffer
+	o := scanOptions{output: "table", grype: fakeGrype(t, "echo 'WARN not checked' >&2; cat "+report)}
+	require.NoError(t, imagesScan(context.Background(), []string{"a"}, o, nil, &bytes.Buffer{}, &errw))
+	assert.Contains(t, errw.String(), "grype: WARN not checked\n")
 }
