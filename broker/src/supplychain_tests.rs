@@ -5467,3 +5467,62 @@ fn live_database_profile_tiers_are_per_workload() {
         "{locked:?}"
     );
 }
+
+/// Jobs without a CronJob owner are one workload per run, so one image can
+/// have thousands (#2073). The in-use lookup of the CVE summary rebuild must
+/// run once per (container, package), not once per finding of each: at 2,800
+/// runs of an image with 538 findings that took minutes, past the statement
+/// timeout, and the summary stopped moving.
+#[test]
+#[ignore]
+fn live_database_cve_summary_looks_up_each_package_once_per_container() {
+    use crate::supplychain_read::refresh_cve_summary_only;
+    const RUNS: i64 = 60;
+    const PACKAGES: i64 = 3;
+    let mut conn = live_conn();
+    let img = d(311);
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO images (digest, repository, tags, digest_kind) \
+               VALUES ('{img}', 'ghcr.io/example/backup', ARRAY['1'], 'repo'); \
+             INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+                container_name, container_kind, image_ref, image_digest, state) \
+             SELECT '{NS}', 'Job', 'backup-' || i, 'app', 'regular', 'x:1', '{img}', \
+                CASE WHEN i = 1 THEN 'running' ELSE 'terminated' END \
+             FROM generate_series(1, {RUNS}) i; \
+             INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
+               VALUES ('{img}', 'grype', 'vulnerabilities', 'manifest', timezone('UTC', NOW()), 'h'); \
+             INSERT INTO supplychain_image_links (digest, source, image_digest, join_kind, join_rank) \
+               VALUES ('{img}', 'grype', '{img}', 'image_id', 1); \
+             INSERT INTO image_vulnerabilities (digest, source, vuln_id, pkg_name, \
+                installed_version, severity, severity_rank, scanned_at, class) \
+             SELECT '{img}', 'grype', 'CVE-2026-' || i, 'pkg' || i % {PACKAGES}, '1', 'HIGH', 4, \
+                timezone('UTC', NOW()), 'os-pkgs' FROM generate_series(1, 90) i; \
+             SET track_functions = 'all'; ANALYZE"
+        ),
+    );
+    conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+        refresh_cve_summary_only(conn)?;
+        assert_eq!(
+            count(
+                conn,
+                "SELECT COALESCE(sum(calls), 0)::bigint AS n FROM pg_stat_xact_user_functions \
+                 WHERE funcname = 'kg_pkg_in_use'",
+            ),
+            RUNS * PACKAGES
+        );
+        assert_eq!(
+            count(
+                conn,
+                &format!(
+                    "SELECT count(*) AS n FROM vuln_cve_summary WHERE workloads = {RUNS} \
+                     AND running_workloads = 1 AND images = 1"
+                ),
+            ),
+            180,
+            "90 CVEs, cluster-wide and for the namespace"
+        );
+        Ok(())
+    });
+}
