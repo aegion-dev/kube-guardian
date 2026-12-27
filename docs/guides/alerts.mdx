@@ -39,7 +39,8 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 | Change | Alerts |
 |---|---|
 | A workload gets a P0 or P1 finding it did not have | Yes |
-| A finding rises to P0, or a container has more P0 vulnerabilities than before | Yes |
+| A finding gets more severe | Yes |
+| A finding covers something new, such as another P0 vulnerability or another file that was not in the image | Yes, at most once an hour per finding |
 | A container runs a file that was not in its image | Yes, unless `minTier: P0` |
 | An image tag now points at a different image | Yes, unless `minTier: P0` |
 | A security context got weaker | Yes, unless `minTier: P0` |
@@ -48,6 +49,8 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 | Anything on a bare pod, or a Job no CronJob owns | No |
 
 Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. This is not intrusion detection.
+
+Some programs unpack files with random names and run them, which reads as a new file each time. To stop recording what such a pod runs, annotate it with `kguardian.dev/runtime-inventory: "off"`.
 
 If images are scanned for the first time after the first hour, for example because you turned on the node catalog, their P0 and P1 vulnerabilities are new findings and alert.
 

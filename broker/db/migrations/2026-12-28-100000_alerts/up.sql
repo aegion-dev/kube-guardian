@@ -22,9 +22,11 @@ CREATE TABLE IF NOT EXISTS alert_workloads (
     PRIMARY KEY (cluster_id, pod_namespace, workload_kind, workload_name)
 );
 
--- weight: how many problems the finding stands for (P0 vulnerabilities of a
--- container; 1 otherwise). A rise alerts again. pending: not delivered yet.
--- resolved_at: gone since then; kept for a day so a flapping finding is quiet.
+-- facts: hashes of the individual problems the finding covers (files, checks,
+-- vulnerabilities); weight: their number where the profile lists only some.
+-- Something new in either alerts again, at most hourly (alerted_at).
+-- pending: not delivered yet. resolved_at: gone since then; kept for a day so
+-- a flapping finding is quiet.
 CREATE TABLE IF NOT EXISTS alert_findings (
     cluster_id    VARCHAR   NOT NULL,
     pod_namespace VARCHAR   NOT NULL,
@@ -37,8 +39,10 @@ CREATE TABLE IF NOT EXISTS alert_findings (
     title         VARCHAR   NOT NULL,
     detail        VARCHAR   NOT NULL,
     weight        BIGINT    NOT NULL,
+    facts         TEXT[]    NOT NULL,
     pending       BOOLEAN   NOT NULL,
     queued_at     TIMESTAMP NOT NULL,
+    alerted_at    TIMESTAMP NULL,
     resolved_at   TIMESTAMP NULL,
     PRIMARY KEY (cluster_id, pod_namespace, workload_kind, workload_name, finding_id)
 );

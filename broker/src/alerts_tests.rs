@@ -87,9 +87,43 @@ fn slack_text_cannot_carry_links_or_mentions() {
         text,
         "*kguardian: 3 new security findings*\n\
          • *P0* <https://kg.example.com/#/workload?ns=shop&amp;kind=Deployment&amp;name=web|shop/web> \
-         (Deployment): &lt;!channel&gt; &amp; &lt;https://evil.example|ok&gt; second line\n\
+         (Deployment): &lt;!channel&gt; &amp; &lt;https:\u{200b}//evil.example|ok&gt; second line\n\
          …and 2 more"
     );
+}
+
+#[test]
+fn slack_text_is_inert_as_markdown_too() {
+    assert_eq!(
+        slack_escape("[ok](https://evil.example) @channel [a][b]"),
+        "[ok]\u{200b}(https:\u{200b}//evil.example) @\u{200b}channel [a]\u{200b}[b]"
+    );
+}
+
+#[test]
+fn growth_is_news_once_an_hour_and_a_worse_severity_at_once() {
+    let now = Utc::now().naive_utc();
+    let v = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let k = |alerted: Option<i64>, facts: &[&str]| Known {
+        finding_id: "x".into(),
+        weight: 2,
+        severity: "medium".into(),
+        facts: v(facts),
+        alerted_at: alerted.map(|m| now - ChronoDuration::minutes(m)),
+        resolved_at: None,
+    };
+    let ask = |k: &Known, sev: &str, w, f: &[&str]| news(Some(k), sev, w, &v(f), now);
+    assert_eq!(ask(&k(None, &["a", "b"]), "medium", 2, &["b"]), News::No);
+    assert_eq!(ask(&k(None, &["a"]), "medium", 2, &["a", "c"]), News::Yes);
+    assert_eq!(ask(&k(None, &["a"]), "medium", 3, &["a"]), News::Yes);
+    assert_eq!(ask(&k(Some(59), &["a"]), "medium", 2, &["c"]), News::Held);
+    assert_eq!(ask(&k(Some(61), &["a"]), "medium", 2, &["c"]), News::Yes);
+    assert_eq!(ask(&k(Some(1), &["a"]), "high", 2, &["a"]), News::Yes);
+    // Too many to list before, listed now: not growth.
+    assert_eq!(ask(&k(None, &[]), "medium", 1, &["a"]), News::No);
+    let many: Vec<String> = (0..600).map(|i| i.to_string()).collect();
+    let kept = remember(&v(&["old"]), many);
+    assert_eq!((kept.len(), kept[499].as_str()), (MAX_FACTS, "599"));
 }
 
 #[test]
@@ -195,6 +229,16 @@ fn latest(conn: &mut PgConnection, name: &str) {
     .unwrap();
 }
 
+fn found<'a>(f: &[(&'a Finding, i64)]) -> Vec<Found<'a>> {
+    f.iter()
+        .map(|(finding, weight)| Found {
+            finding,
+            weight: *weight,
+            facts: vec![],
+        })
+        .collect()
+}
+
 fn key(kind: &str, name: &str) -> Key {
     Key {
         namespace: NS.into(),
@@ -236,7 +280,7 @@ async fn live_database_alerts_once_per_new_finding() {
     let added = finding("rbac.added", "high");
     let vulns = finding("images.vulnerabilitiesP0/app", "critical");
     let put = |c: &mut PgConnection, k: &Key, f: &[(&Finding, i64)], p0: bool, t| {
-        record_with(c, k, f, p0, t).unwrap();
+        record_with(c, k, &found(f), p0, t).unwrap();
     };
 
     // Learning: recorded, not queued. A first visit after learning is still
@@ -290,21 +334,29 @@ async fn live_database_alerts_once_per_new_finding() {
         false,
         at(105),
     );
+    assert!(pending(c).is_empty());
+    put(
+        c,
+        &web,
+        &[(&old, 1), (&added, 1), (&vulns, 4)],
+        false,
+        at(156),
+    );
     assert_eq!(pending(c), ["images.vulnerabilitiesP0/app"]);
     // Fixed before it was sent: not sent.
-    put(c, &web, &[(&old, 1), (&added, 1)], false, at(106));
+    put(c, &web, &[(&old, 1), (&added, 1)], false, at(157));
     assert!(pending(c).is_empty());
 
     // Back within a day: quiet. Back after a day: news.
-    put(c, &web, &[(&old, 1)], false, at(110));
-    put(c, &web, &[(&old, 1), (&added, 1)], false, at(120));
+    put(c, &web, &[(&old, 1)], false, at(160));
+    put(c, &web, &[(&old, 1), (&added, 1)], false, at(170));
     assert!(pending(c).is_empty());
-    put(c, &web, &[(&old, 1)], false, at(130));
+    put(c, &web, &[(&old, 1)], false, at(180));
     take(c, 20, at(1000)).unwrap();
     take(c, 20, at(1500)).unwrap();
-    put(c, &web, &[(&old, 1), (&added, 1)], false, at(130 + 1441));
+    put(c, &web, &[(&old, 1), (&added, 1)], false, at(180 + 1441));
     assert_eq!(pending(c), ["rbac.added"]);
-    let b = take(c, 20, at(1572)).unwrap().unwrap();
+    let b = take(c, 20, at(1622)).unwrap().unwrap();
     mark_sent(c, Format::Slack, &b).unwrap();
 
     // Rising to P0 is news at either minimum; a P1 is not at P0, and
@@ -316,7 +368,7 @@ async fn live_database_alerts_once_per_new_finding() {
         &web,
         &[(&worse, 1), (&added, 1), (&p1, 1)],
         true,
-        at(1573),
+        at(1623),
     );
     assert_eq!(pending(c), ["rbac.old"]);
     put(
@@ -324,12 +376,36 @@ async fn live_database_alerts_once_per_new_finding() {
         &web,
         &[(&worse, 1), (&added, 1), (&p1, 1)],
         false,
-        at(1574),
+        at(1624),
     );
     assert_eq!(pending(c), ["rbac.old"]);
 
+    // A second unshipped file in a container that already had one, found
+    // while an older alert is on its way: that send does not clear it.
+    let drift = finding("drift.unshippedExecutable/app", "high");
+    let files = |f: &[&str]| {
+        vec![Found {
+            finding: &drift,
+            weight: 1,
+            facts: f.iter().map(|s| s.to_string()).collect(),
+        }]
+    };
+    latest(c, "drops");
+    let drops = key("Deployment", "drops");
+    record_with(c, &drops, &files(&["/tmp/a"]), false, at(1624)).unwrap();
+    let b = take(c, 20, at(1625)).unwrap().unwrap();
+    record_with(c, &drops, &files(&["/tmp/b"]), false, at(1690)).unwrap();
+    mark_sent(c, Format::Slack, &b).unwrap();
+    assert_eq!(pending(c), ["drift.unshippedExecutable/app"]);
+    let b = take(c, 20, at(1691)).unwrap().unwrap();
+    mark_sent(c, Format::Slack, &b).unwrap();
+    record_with(c, &drops, &files(&["/tmp/a", "/tmp/b"]), false, at(1800)).unwrap();
+    assert!(pending(c).is_empty());
+    put(c, &web, &[(&old, 1), (&vulns, 9)], false, at(1801));
+    assert_eq!(pending(c), ["images.vulnerabilitiesP0/app"]);
+
     // Undeliverable for a day: dropped. Workload gone: forgotten.
-    for t in [2500, 3014] {
+    for t in [2550, 3242] {
         take(c, 20, at(t)).unwrap();
     }
     assert!(pending(c).is_empty());
@@ -337,7 +413,7 @@ async fn live_database_alerts_once_per_new_finding() {
         "DELETE FROM workload_profile_latest WHERE pod_namespace = '{NS}' AND workload_name = 'web'"
     ))
     .unwrap();
-    take(c, 20, at(3015)).unwrap();
+    take(c, 20, at(3243)).unwrap();
     #[derive(QueryableByName)]
     struct N {
         #[diesel(sql_type = BigInt)]
@@ -349,7 +425,7 @@ async fn live_database_alerts_once_per_new_finding() {
     assert_eq!(n.n, 0);
 
     // Off for over a day: learns again instead of announcing the backlog.
-    put(c, &new, &[(&old, 1), (&added, 1)], false, at(3015 + 1500));
+    put(c, &new, &[(&old, 1), (&added, 1)], false, at(3243 + 1500));
     assert!(pending(c).is_empty());
 
     // End to end: a refused message stays queued and goes out next time.
@@ -360,7 +436,14 @@ async fn live_database_alerts_once_per_new_finding() {
          WHERE pod_namespace = '{NS}'"
     ))
     .unwrap();
-    record_with(c, &new, &[(&added, 1), (&vulns, 1)], false, Utc::now()).unwrap();
+    record_with(
+        c,
+        &new,
+        &found(&[(&added, 1), (&vulns, 1)]),
+        false,
+        Utc::now(),
+    )
+    .unwrap();
     let (url, h) = receiver(vec!["500 Oops", "200 OK"]);
     let conf = cfg(&[("ALERT_WEBHOOK_URL", &url), ("ALERT_FORMAT", "webhook")])
         .unwrap()
@@ -380,4 +463,58 @@ async fn live_database_alerts_once_per_new_finding() {
          DELETE FROM workload_profile_latest WHERE pod_namespace = '{NS}'"
     ))
     .unwrap();
+}
+
+/// What a real profile's findings cover, through the real detectors.
+#[test]
+fn facts_come_from_what_the_profile_lists() {
+    use crate::workload_profile::{build, Sources};
+    let mut p = build(&key("Deployment", "web"), &Sources::default(), Utc::now());
+    let drift = |id: &str, kind, detail| crate::profile_drift::DriftItem {
+        kind,
+        finding_id: id.into(),
+        severity: "high",
+        container: Some("app".into()),
+        detail,
+    };
+    p.drift.items = vec![
+        drift(
+            "drift.unshippedExecutable/app",
+            "unshippedExecutable",
+            json!({"files": [{"path": "/tmp/a", "origin": "memfd", "digest": "d"}],
+                   "filesTotal": 40, "truncated": true}),
+        ),
+        drift(
+            "drift.tagMoved/app",
+            "tagMoved",
+            json!({"digests": ["d1", "d2"]}),
+        ),
+        drift(
+            "drift.securityContextRegression/app",
+            "securityContextRegression",
+            json!({"newlyFailing": ["privileged"]}),
+        ),
+    ];
+    for (id, weight, facts) in [
+        (
+            "drift.unshippedExecutable/app",
+            40,
+            vec![r#"["memfd","/tmp/a"]"#],
+        ),
+        ("drift.tagMoved/app", 1, vec![r#""d1""#, r#""d2""#]),
+        (
+            "drift.securityContextRegression/app",
+            1,
+            vec![r#""privileged""#],
+        ),
+        ("compute.oomKilled/app", 1, vec![]),
+    ] {
+        let f = finding(id, "high");
+        let c = covers(&f, &p);
+        assert_eq!(
+            (c.weight, c.facts),
+            (weight, facts.iter().map(|s| s.to_string()).collect()),
+            "{id}"
+        );
+    }
 }

@@ -12,7 +12,11 @@
 //!
 //! - it was not there on the previous visit, nor in the last
 //!   [`RESOLVED_HOLD_HOURS`] (a finding that flaps is quiet), or
-//! - it rose to P0, or stands for more P0 vulnerabilities than before.
+//! - its severity rose, or
+//! - it covers something it did not before ([`covers`]): another file that
+//!   was not in the image, another failing check, another P0 vulnerability.
+//!   At most once an hour per finding, because some programs unpack randomly
+//!   named files; what is held back goes out when the hour is over.
 //!
 //! Never for a Job no CronJob owns or a bare pod: every run is a new
 //! workload of its own, so each would repeat the last one's alerts.
@@ -40,7 +44,7 @@ use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
-use diesel::sql_types::{BigInt, Bool, Nullable, Text, Timestamp};
+use diesel::sql_types::{Array, BigInt, Bool, Nullable, Text, Timestamp};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,6 +59,10 @@ const LEARNING_MINUTES: i64 = 60;
 /// Alerts off for longer than this start learning again.
 const RELEARN_AFTER_HOURS: i64 = 24;
 const RESOLVED_HOLD_HOURS: i64 = 24;
+/// Shortest time between two alerts for one finding growing.
+const GROWTH_EVERY_MINUTES: i64 = 60;
+/// Things remembered per finding, oldest forgotten first.
+const MAX_FACTS: usize = 500;
 /// An alert nobody accepted for this long is dropped, with a log line.
 const GIVE_UP_HOURS: i64 = 24;
 const PASS_INTERVAL: Duration = Duration::from_secs(60);
@@ -161,33 +169,149 @@ fn eligible(f: &Finding, p0_only: bool) -> bool {
     }
 }
 
-/// How many problems a finding stands for: a container's P0
-/// vulnerabilities, else 1. P1 vulnerabilities number in the hundreds and
-/// grow with every database update, so their count does not alert.
-fn weight(f: &Finding, p: &Profile) -> i64 {
-    if !f.id.starts_with("images.vulnerabilitiesP0/") {
-        return 1;
-    }
-    let Some(v) = &p.dimensions.images.vulnerabilities else {
-        return 1;
+/// A finding with what it covers: `facts` name the individual problems
+/// where the profile lists them, `weight` counts them where it lists only
+/// some.
+struct Found<'a> {
+    finding: &'a Finding,
+    weight: i64,
+    facts: Vec<String>,
+}
+
+/// P1 vulnerabilities have no facts: they number in the hundreds and grow
+/// with every database update.
+fn covers<'a>(f: &'a Finding, p: &Profile) -> Found<'a> {
+    let mut found = Found {
+        finding: f,
+        weight: 1,
+        facts: Vec::new(),
     };
-    v.images
-        .iter()
-        .filter(|i| Some(&i.container) == f.container.as_ref())
-        .filter_map(|i| i.counts.as_ref().map(|c| c.p0))
-        .sum::<i64>()
-        .max(1)
+    if let Some(i) = p.drift.items.iter().find(|i| i.finding_id == f.id) {
+        let list = |k: &str| i.detail[k].as_array().cloned().unwrap_or_default();
+        found.facts = match i.kind {
+            // Not the digest: a rollout of the same files is not news.
+            "unshippedExecutable" => list("files")
+                .iter()
+                .map(|v| json!([v["origin"], v["path"]]).to_string())
+                .collect(),
+            "tagMoved" => list("digests").iter().map(Value::to_string).collect(),
+            _ => list("newlyFailing").iter().map(Value::to_string).collect(),
+        };
+        if i.detail["truncated"] == true {
+            found.weight = i.detail["filesTotal"].as_i64().unwrap_or(1);
+        }
+    } else if f.id.starts_with("images.vulnerabilitiesP0/") {
+        let images = p.dimensions.images.vulnerabilities.iter();
+        for i in images
+            .flat_map(|v| &v.images)
+            .filter(|i| Some(&i.container) == f.container.as_ref())
+        {
+            found.facts.extend(
+                i.top
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["tier"] == "P0")
+                    .map(|v| v["id"].to_string()),
+            );
+            found.weight = found.weight.max(i.counts.as_ref().map_or(1, |c| c.p0));
+        }
+        found.facts.sort();
+        found.facts.dedup();
+        // Only the worst few are listed: which ones can change by itself.
+        if (found.facts.len() as i64) < found.weight {
+            found.facts.clear();
+        }
+    } else if f.id == "syscalls.denials" {
+        found.facts = p
+            .dimensions
+            .syscalls
+            .denials
+            .as_ref()
+            .map(|d| d.syscalls.clone())
+            .unwrap_or_default();
+    } else if matches!(f.dimension, "podSecurity" | "rbac") {
+        // Text derived from the spec alone: the capabilities, the verbs.
+        found.facts = vec![format!("{} {}", f.title, f.detail)];
+    }
+    found
+}
+
+fn rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 3,
+        "high" => 2,
+        "medium" => 1,
+        _ => 0,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum News {
+    Yes,
+    No,
+    /// It grew within an hour of its last alert: ask again later, against
+    /// what is stored now.
+    Held,
 }
 
 /// Whether a finding present now is news, given what is stored of it.
-fn is_news(prev: Option<&Known>, tier: Option<&str>, weight: i64, now: NaiveDateTime) -> bool {
+/// `facts` are the hashed [`Found::facts`].
+fn news(
+    prev: Option<&Known>,
+    severity: &str,
+    weight: i64,
+    facts: &[String],
+    now: NaiveDateTime,
+) -> News {
     let Some(k) = prev else {
-        return true;
+        return News::Yes;
     };
-    k.resolved_at
-        .is_some_and(|at| at < now - ChronoDuration::hours(RESOLVED_HOLD_HOURS))
-        || weight > k.weight
-        || (tier == Some("P0") && k.tier.as_deref() != Some("P0"))
+    let hold = now - ChronoDuration::hours(RESOLVED_HOLD_HOURS);
+    if k.resolved_at.is_some_and(|at| at < hold) || rank(severity) > rank(&k.severity) {
+        return News::Yes;
+    }
+    // Nothing stored to compare with: the finding listed too many before.
+    let grew =
+        weight > k.weight || (!k.facts.is_empty() && facts.iter().any(|f| !k.facts.contains(f)));
+    let quiet = now - ChronoDuration::minutes(GROWTH_EVERY_MINUTES);
+    match (grew, k.alerted_at) {
+        (false, _) => News::No,
+        (true, Some(at)) if at > quiet => News::Held,
+        (true, _) => News::Yes,
+    }
+}
+
+/// SHA-256 of each fact: a path can be 4 KiB, and whoever chooses it must
+/// not be able to make it match a known one.
+fn hashed(conn: &mut PgConnection, facts: &[String]) -> QueryResult<Vec<String>> {
+    if facts.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[derive(QueryableByName)]
+    struct H {
+        #[diesel(sql_type = Text)]
+        h: String,
+    }
+    Ok(
+        sql_query("SELECT encode(sha256(convert_to(f, 'UTF8')), 'hex') AS h FROM unnest($1) AS f")
+            .bind::<Array<Text>, _>(facts)
+            .load::<H>(conn)?
+            .into_iter()
+            .map(|r| r.h)
+            .collect(),
+    )
+}
+
+/// `known` plus what is new in `facts`, the last [`MAX_FACTS`].
+fn remember(known: &[String], facts: Vec<String>) -> Vec<String> {
+    let mut all = known.to_vec();
+    for f in facts {
+        if !all.contains(&f) {
+            all.push(f);
+        }
+    }
+    all.split_off(all.len().saturating_sub(MAX_FACTS))
 }
 
 #[derive(QueryableByName)]
@@ -196,8 +320,12 @@ struct Known {
     finding_id: String,
     #[diesel(sql_type = BigInt)]
     weight: i64,
-    #[diesel(sql_type = Nullable<Text>)]
-    tier: Option<String>,
+    #[diesel(sql_type = Text)]
+    severity: String,
+    #[diesel(sql_type = Array<Text>)]
+    facts: Vec<String>,
+    #[diesel(sql_type = Nullable<Timestamp>)]
+    alerted_at: Option<NaiveDateTime>,
     #[diesel(sql_type = Nullable<Timestamp>)]
     resolved_at: Option<NaiveDateTime>,
 }
@@ -260,7 +388,14 @@ pub fn record(conn: &mut PgConnection, key: &Key, p: &Profile) {
     let Some(cfg) = config() else {
         return;
     };
-    let found: Vec<(&Finding, i64)> = p.findings.iter().map(|f| (f, weight(f, p))).collect();
+    // Recorded whatever the minimum tier is, so lowering it later does not
+    // announce everything that was already there.
+    let found: Vec<Found> = p
+        .findings
+        .iter()
+        .filter(|f| eligible(f, false))
+        .map(|f| covers(f, p))
+        .collect();
     if let Err(e) = record_with(conn, key, &found, cfg.p0_only, Utc::now()) {
         warn!(namespace = %key.namespace, kind = %key.kind, name = %key.name, error = %e,
             "could not record findings for alerts");
@@ -270,7 +405,7 @@ pub fn record(conn: &mut PgConnection, key: &Key, p: &Profile) {
 fn record_with(
     conn: &mut PgConnection,
     key: &Key,
-    found: &[(&Finding, i64)],
+    found: &[Found],
     p0_only: bool,
     now: DateTime<Utc>,
 ) -> QueryResult<()> {
@@ -297,7 +432,7 @@ fn record_with(
         .optional()?
         .is_some_and(|w| w.silent);
         let known: HashMap<String, Known> = sql_query(
-            "SELECT finding_id, weight, tier, resolved_at FROM alert_findings WHERE cluster_id = $1 \
+            "SELECT finding_id, weight, severity, facts, alerted_at, resolved_at FROM alert_findings WHERE cluster_id = $1 \
              AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4",
         )
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
@@ -309,31 +444,43 @@ fn record_with(
         .map(|k| (k.finding_id.clone(), k))
         .collect();
         let mut present = Vec::new();
-        // Recorded whatever the minimum tier is, so lowering it later does not
-        // announce everything that was already there.
-        for (f, weight) in found.iter().filter(|(f, _)| eligible(f, false)) {
+        for found in found {
+            let f = found.finding;
             present.push(f.id.clone());
-            let news = !learning
-                && !silent
-                && eligible(f, p0_only)
-                && is_news(known.get(&f.id), f.tier, *weight, now);
+            let prev = known.get(&f.id);
+            let facts = hashed(conn, &found.facts)?;
+            let verdict = if learning || silent || !eligible(f, p0_only) {
+                News::No
+            } else {
+                news(prev, f.severity, found.weight, &facts, now)
+            };
+            let (weight, facts) = match (&verdict, prev) {
+                (News::Held, Some(k)) => (k.weight, k.facts.clone()),
+                (_, Some(k)) => (found.weight, remember(&k.facts, facts)),
+                (_, None) => (found.weight, remember(&[], facts)),
+            };
+            // News moves queued_at even while an older alert waits, so a
+            // message being sent right now does not clear it.
             sql_query(
                 "INSERT INTO alert_findings (cluster_id, pod_namespace, workload_kind, \
                     workload_name, finding_id, dimension, severity, tier, title, detail, weight, \
-                    pending, queued_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+                    facts, pending, queued_at, alerted_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
+                    CASE WHEN $13 THEN $14 END) \
                  ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name, finding_id) \
                  DO UPDATE SET severity = EXCLUDED.severity, tier = EXCLUDED.tier, \
                     title = EXCLUDED.title, detail = EXCLUDED.detail, weight = EXCLUDED.weight, \
+                    facts = EXCLUDED.facts, \
                     pending = alert_findings.pending OR EXCLUDED.pending, \
-                    queued_at = CASE WHEN EXCLUDED.pending AND NOT alert_findings.pending \
-                        THEN EXCLUDED.queued_at ELSE alert_findings.queued_at END, \
+                    queued_at = CASE WHEN EXCLUDED.pending THEN EXCLUDED.queued_at \
+                        ELSE alert_findings.queued_at END, \
+                    alerted_at = COALESCE(EXCLUDED.alerted_at, alert_findings.alerted_at), \
                     resolved_at = NULL \
                  WHERE EXCLUDED.pending OR alert_findings.resolved_at IS NOT NULL \
                     OR (alert_findings.severity, alert_findings.tier, alert_findings.title, \
-                        alert_findings.detail, alert_findings.weight) IS DISTINCT FROM \
-                       (EXCLUDED.severity, EXCLUDED.tier, EXCLUDED.title, EXCLUDED.detail, \
-                        EXCLUDED.weight)",
+                        alert_findings.detail, alert_findings.weight, alert_findings.facts) \
+                       IS DISTINCT FROM (EXCLUDED.severity, EXCLUDED.tier, EXCLUDED.title, \
+                        EXCLUDED.detail, EXCLUDED.weight, EXCLUDED.facts)",
             )
             .bind::<Text, _>(DEFAULT_CLUSTER_ID)
             .bind::<Text, _>(&key.namespace)
@@ -345,8 +492,9 @@ fn record_with(
             .bind::<Nullable<Text>, _>(f.tier)
             .bind::<Text, _>(cut(&f.title, MAX_TITLE))
             .bind::<Text, _>(cut(&f.detail, MAX_DETAIL))
-            .bind::<BigInt, _>(*weight)
-            .bind::<Bool, _>(news)
+            .bind::<BigInt, _>(weight)
+            .bind::<Array<Text>, _>(&facts)
+            .bind::<Bool, _>(verdict == News::Yes)
             .bind::<Timestamp, _>(now)
             .execute(conn)?;
         }
@@ -361,7 +509,7 @@ fn record_with(
         .bind::<Text, _>(&key.namespace)
         .bind::<Text, _>(&key.kind)
         .bind::<Text, _>(&key.name)
-        .bind::<diesel::sql_types::Array<Text>, _>(&present)
+        .bind::<Array<Text>, _>(&present)
         .bind::<Timestamp, _>(now - ChronoDuration::hours(RESOLVED_HOLD_HOURS))
         .execute(conn)?;
         sql_query(
@@ -373,7 +521,7 @@ fn record_with(
         .bind::<Text, _>(&key.namespace)
         .bind::<Text, _>(&key.kind)
         .bind::<Text, _>(&key.name)
-        .bind::<diesel::sql_types::Array<Text>, _>(&present)
+        .bind::<Array<Text>, _>(&present)
         .bind::<Timestamp, _>(now)
         .execute(conn)?;
         sql_query(
@@ -444,9 +592,20 @@ fn link(ui: &str, a: &Alert) -> String {
     )
 }
 
-/// Slack's escaping: with these three replaced no text can become a link, a
-/// mention or `<!channel>`. Findings carry names taken from images and pods.
+/// Make text inert for every receiver of the `slack` format. Findings carry
+/// names taken from images and pods. Slack reads `<...>` as links and
+/// mentions; Mattermost and Rocket.Chat read Markdown links and bare
+/// `@channel`, which a zero-width space breaks up.
 fn slack_escape(s: &str) -> String {
+    escape_markup(s)
+        .replace("](", "]\u{200b}(")
+        .replace("][", "]\u{200b}[")
+        .replace("]:", "]\u{200b}:")
+        .replace("://", ":\u{200b}//")
+        .replace('@', "@\u{200b}")
+}
+
+fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -461,7 +620,7 @@ fn slack_body(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
     for a in alerts {
         let who = slack_escape(&format!("{}/{}", a.ns, a.name));
         let who = match ui {
-            Some(ui) => format!("<{}|{who}>", slack_escape(&link(ui, a))),
+            Some(ui) => format!("<{}|{who}>", escape_markup(&link(ui, a))),
             None => who,
         };
         text.push_str(&format!(
@@ -474,7 +633,7 @@ fn slack_body(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
     if total > alerts.len() {
         text.push_str(&format!("\n…and {} more", total - alerts.len()));
     }
-    json!({ "text": text })
+    json!({ "text": text, "unfurl_links": false, "unfurl_media": false })
 }
 
 /// The `webhook` format. `schemaVersion` changes only when a field is
