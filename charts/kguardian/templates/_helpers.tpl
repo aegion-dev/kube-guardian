@@ -181,7 +181,8 @@ scoped: BROKER_TOKEN_<SCOPE> per key. read and ingest are required keys
 (the pod will not start without them, which is the point: a typo must not
 silently leave a scope open). supplychain is required only when a
 supply-chain component is enabled; admin is always optional; catalog renders
-only with nodeCatalog.enabled, and is optional.
+only with nodeCatalog.enabled, and is optional; so does rbac with
+evaluator.rbacInventory.enabled.
 shared: BROKER_AUTH_TOKEN from broker.auth.secretKey.
 Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 */}}
@@ -224,7 +225,41 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
+{{- if include "kguardian.rbacInventoryEnabled" . }}
+{{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
+{{- end }}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+RBAC inventory in the evaluator: "true" or "". Used by the evaluator
+Deployment, its ClusterRole, the broker's tokens and the broker
+NetworkPolicy, so they cannot disagree. Missing values (--reuse-values from
+an older release) read as off.
+*/}}
+{{- define "kguardian.rbacInventoryEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.rbacInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The rbac token as env var .name, for the Broker and the evaluator alike.
+optional: with the key missing both still start, the Broker refuses the
+posts and the evaluator logs it. In shared mode it is the shared token.
+*/}}
+{{- define "kguardian.rbacTokenEnv" -}}
+{{- $auth := .root.Values.broker.auth -}}
+{{- if $auth.enabled -}}
+- name: {{ .name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" .root }}
+      {{- if eq (include "kguardian.brokerAuthMode" .root) "shared" }}
+      key: {{ $auth.secretKey }}
+      {{- else }}
+      key: {{ ($auth.keys | default dict).rbac | default "rbac" }}
+      optional: true
+      {{- end }}
 {{- end -}}
 {{- end -}}
 

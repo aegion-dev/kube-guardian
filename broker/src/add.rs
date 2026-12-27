@@ -298,7 +298,7 @@ pub async fn add_pod_details(
 }
 
 /// RBAC over-permission inventory ingest (#1533, rbac dimension). The
-/// controller posts the roles bound to one ServiceAccount; the broker
+/// evaluator posts the roles bound to one ServiceAccount; the broker
 /// sanitises and upserts them for the rbac dimension to read. Like
 /// `/pod/spec`, an empty ServiceAccount reference is rejected before the
 /// write rather than stored as a blank-PK sentinel row.

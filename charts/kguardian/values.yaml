@@ -933,7 +933,8 @@ broker:
     # rows continuously, so only digests no running pod has reported for
     # `days` are pruned (a finished rollout's old image, a deleted
     # workload), followed by images nothing references any more. The
-    # tables are sized by what runs, not by time.
+    # tables are sized by what runs, not by time. The same settings prune
+    # the RBAC inventory (one row per ServiceAccount).
     retention:
       # -- Prune inventory rows no running pod has refreshed for this many
       # days. Set to 0 to disable pruning (rows of deleted workloads are
@@ -1155,13 +1156,16 @@ broker:
     # -- Secret keys per scope (mode=scoped). read and ingest must exist;
     # supplychain must exist when supplychain.enabled; admin is optional;
     # catalog is read only when nodeCatalog.enabled, and optional (without
-    # it the node catalog idles).
+    # it the node catalog idles); rbac is read only when
+    # evaluator.rbacInventory.enabled, and optional (without it the RBAC
+    # inventory is refused).
     keys:
       read: read
       ingest: ingest
       supplychain: supplychain
       admin: admin
       catalog: catalog
+      rbac: rbac
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
 
@@ -2253,6 +2257,18 @@ evaluator:
       interval: 30s
       scrapeTimeout: 10s
       labels: {}
+
+  rbacInventory:
+    # -- Report what each workload's ServiceAccount is allowed to do in its
+    # security profile (`dimensions.rbac`): cluster-admin, wildcard grants,
+    # Secret reads, privilege escalation and similar. The evaluator lists
+    # every Role, ClusterRole and binding in the cluster, so enabling this
+    # adds `list` on those four resources to its ClusterRole. Off by default;
+    # `dimensions.rbac` is then `unknown`. With broker.auth.enabled=true add
+    # an `rbac` key (broker.auth.keys.rbac) to the auth Secret first.
+    enabled: false
+    # -- How often RBAC is listed and reported (Go duration, floor 30s).
+    interval: 5m
 
   applicationSecurityProfiles:
     # -- Report each workload's security profile (#1533) as an

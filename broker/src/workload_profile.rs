@@ -2576,7 +2576,7 @@ fn build_rbac(s: &Sources, pod_security: &PodSecurityDim) -> (RbacDim, Vec<Findi
                     reasons: vec![reason(
                         "rbac_not_reported",
                         "No RBAC inventory for this workload's ServiceAccount \
-                         (controller RBAC ingest off, or not yet reported)",
+                         (evaluator.rbacInventory is off, or it has not reported yet)",
                     )],
                 },
                 analysis: None,

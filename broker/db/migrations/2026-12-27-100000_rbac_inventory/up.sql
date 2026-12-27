@@ -1,6 +1,6 @@
 -- RBAC over-permission inventory (#1533, rbac dimension).
 --
--- The controller resolves, per ServiceAccount a workload runs as, the roles
+-- The evaluator resolves, per ServiceAccount a workload runs as, the roles
 -- bound to it (its RoleBindings + ClusterRoleBindings, and the Roles /
 -- ClusterRoles they name) and posts them to /rbac/spec. The broker stores one
 -- row per (cluster, namespace, ServiceAccount); the rbac dimension reads the
@@ -16,7 +16,7 @@
 -- (the dimension is then `unknown`, never a false `ok`).
 --
 -- Growth is bounded by the number of ServiceAccounts referenced by workloads,
--- not by time: the controller re-posts periodically, upserting in place, and
+-- not by time: the evaluator re-posts periodically, upserting in place, and
 -- retention.rs prunes rows not refreshed within IMAGE_INVENTORY_RETENTION_DAYS.
 --
 -- cluster_id: 'primary' until multi-cluster ingest lands, matching

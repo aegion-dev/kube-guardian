@@ -1,7 +1,7 @@
 //! RBAC over-permission inventory: ingest, storage and read (#1533, rbac
 //! dimension).
 //!
-//! The controller resolves, for each ServiceAccount a workload runs as, the
+//! The evaluator resolves, for each ServiceAccount a workload runs as, the
 //! roles bound to it — its RoleBindings and ClusterRoleBindings, and the Roles
 //! and ClusterRoles they name — and POSTs them to `/rbac/spec`. The broker
 //! stores one row per `(cluster, namespace, ServiceAccount)` in
@@ -48,7 +48,7 @@ pub const MAX_STRING_LEN: usize = 316;
 /// that do not fit are dropped whole and the row is marked truncated.
 pub const MAX_ROW_BYTES: usize = 128 * 1024;
 
-/// The ingest body the controller POSTs to `/rbac/spec`.
+/// The ingest body the evaluator POSTs to `/rbac/spec`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RbacSpecIngest {
@@ -273,6 +273,32 @@ mod tests {
             },
             bound_roles: roles,
         }
+    }
+
+    /// The evaluator's test builds this same file from RBAC objects. A field
+    /// name the two disagree on would be dropped silently on parse.
+    #[test]
+    fn the_evaluators_post_is_parsed_in_full() {
+        let raw = include_str!("../../test/fixtures/contracts/rbac-post.json");
+        let row = row_from_post("primary", serde_json::from_str(raw).unwrap()).unwrap();
+        assert_eq!(
+            (row.namespace.as_str(), row.service_account.as_str()),
+            ("shop", "checkout")
+        );
+        assert!(!row.truncated);
+        let roles: Vec<BoundRole> = serde_json::from_value(row.bound_roles).unwrap();
+        assert_eq!(roles.len(), 3);
+        assert_eq!(roles[0].kind, RoleKind::ClusterRole);
+        assert!(roles[0].cluster_wide);
+        assert_eq!(roles[0].rules[0].non_resource_urls, ["/metrics"]);
+        assert_eq!(roles[1].kind, RoleKind::Role);
+        assert_eq!(roles[1].binding, "ops/config");
+        let r = &roles[1].rules[0];
+        assert_eq!(r.api_groups, [""]);
+        assert_eq!(r.resources, ["secrets"]);
+        assert_eq!(r.verbs, ["get"]);
+        assert_eq!(r.resource_names, ["checkout-tls"]);
+        assert!(roles[2].rules.is_empty());
     }
 
     #[test]

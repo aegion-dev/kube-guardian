@@ -10,6 +10,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
@@ -331,6 +333,26 @@ func (s *Store) GetPod(namespace, name string) *corev1.Pod {
 		return nil
 	}
 	return pod
+}
+
+// PodServiceAccounts returns the distinct namespace/name of every
+// ServiceAccount a known pod runs as, sorted.
+func (s *Store) PodServiceAccounts() []types.NamespacedName {
+	seen := map[types.NamespacedName]bool{}
+	for _, obj := range s.podInformer.GetStore().List() {
+		pod, ok := obj.(*corev1.Pod)
+		// The API server fills serviceAccountName in on admission; only a
+		// static (mirror) pod is without one, and it has no API access.
+		if ok && pod.Spec.ServiceAccountName != "" {
+			seen[types.NamespacedName{Namespace: pod.Namespace, Name: pod.Spec.ServiceAccountName}] = true
+		}
+	}
+	out := make([]types.NamespacedName, 0, len(seen))
+	for sa := range seen {
+		out = append(out, sa)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
 }
 
 // GetNamespaceLabels implements matcher.NamespaceLookup.

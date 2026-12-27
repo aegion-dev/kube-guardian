@@ -98,9 +98,21 @@ spec:
             - name: IMAGE_TRUST_INTERVAL
               value: {{ $it.interval | default "5m" | quote }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn }}
+            {{- $rbacOn := include "kguardian.rbacInventoryEnabled" . }}
+            {{- if $rbacOn }}
+            # RBAC inventory: posts the roles bound to the ServiceAccounts in
+            # use, with a token that can do nothing else.
+            - name: RBAC_INVENTORY_ENABLED
+              value: "true"
+            - name: RBAC_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.rbacInventory.interval | default "5m" | quote }}
+            {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
+            {{- end }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
+            {{- end }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn }}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
             {{- with .Values.evaluator.env }}

@@ -1938,7 +1938,7 @@ pub(crate) const IMAGES_PRUNE_SQL: &str = "WITH expired AS (\
      ) \
      DELETE FROM images WHERE digest IN (SELECT digest FROM expired)";
 
-/// Batched prune of RBAC rows the controller has not re-posted within the
+/// Batched prune of RBAC rows the evaluator has not re-posted within the
 /// window: the ServiceAccount is gone, or no workload runs as it any more.
 pub(crate) const RBAC_PRUNE_SQL: &str = "WITH expired AS (\
          SELECT cluster_id, namespace, service_account \

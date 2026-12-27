@@ -1060,8 +1060,10 @@ What the ServiceAccount the workload runs as is allowed to do:
 - Profile findings have `dimension: "rbac"` and `id` `<analysis id>/<cluster|namespace>/<role>/<binding>`.
 - Not in the snapshot: RBAC changes do not create a version or drift.
 
-The data arrives on `POST /rbac/spec` (INGEST scope), one ServiceAccount per call. No controller release
-posts it yet, so `rbac` is `unknown` everywhere until one does.
+The evaluator lists the cluster's RBAC and posts each ServiceAccount a pod runs as to `POST /rbac/spec`
+(RBAC scope) every `evaluator.rbacInventory.interval`. Off by default (`evaluator.rbacInventory.enabled`):
+`rbac` is then `unknown` everywhere. Grants through the groups every ServiceAccount is in are included. A
+RoleBinding outside the ServiceAccount's own namespace is named `<namespace>/<binding>`.
 
 ### 2.8 `drift` (P2-5; not a core dimension, never sets posture)
 
