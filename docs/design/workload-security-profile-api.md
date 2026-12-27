@@ -948,10 +948,13 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
     `vulnerabilities_partial`, `vulnerabilities_not_scanned`. Only `complete` gives `coverage.level: "full"`.
   - `counts`: `{p0, p1, p2, background, p0Fixable, p1Fixable}`, distinct vulnerability ids at their worst
     tier over the workload; `null` when no image is scanned.
-  - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state`: `scanned`; `stale`
-    (newest exact report over 30 days old); `tag_match` (matched only by repository and tag, so it may
-    describe another build); `not_scanned` (`counts: null`, unknown and not zero). Only `scanned` supports
-    `ok`; findings count from any report. `top`: the worst P0/P1, at most 5,
+  - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state` is the best of the
+    image's reports: `scanned`; `stale` (over 30 days old); `partial_sbom` (matched from a node catalog
+    that is not `full`); `unverified_sbom` (a matcher's report whose `sbomTrust` is not `scanned` or
+    `verified`: a publisher can leave a package out of its own SBOM); `tag_match` (matched only by
+    repository and tag, so it may describe another build); `not_scanned` (`counts: null`, unknown and not
+    zero). Only `scanned` supports `ok`; findings count from any report. A truncated container list
+    (`truncated: true`) is never `complete`. `top`: the worst P0/P1, at most 5,
     `{id, tier, severity, packages (at most 3), kev, epss, fixable}`.
   - Findings: `images.vulnerabilitiesP0/<container>` (critical) and `images.vulnerabilitiesP1/<container>`
     (medium). Their `tier` is the vulnerability tier, not the one implied by `severity`. A container on two

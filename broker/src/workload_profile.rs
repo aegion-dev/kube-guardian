@@ -1852,6 +1852,7 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
     let vulns = crate::profile_vulns::assess(
         &s.vulnerabilities,
         &crate::runtime_capabilities::current_pairs(&s.containers),
+        s.containers_truncated,
         now,
         &mut findings,
     );
@@ -1872,7 +1873,7 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
     } else {
         // Contract v1.13: the status is about what the running digests
         // contain. P0/P1 findings on any scanned digest count; `ok` also
-        // needs a current report about every one of them. With no report at
+        // needs a current, trustworthy report about every one of them. With no report at
         // all it is unknown, and the inventory facts (mixed rollouts, crash
         // loops) stay findings that do not set it.
         //

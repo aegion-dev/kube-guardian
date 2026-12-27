@@ -6,12 +6,16 @@
 //! runtime use of the package and its own observed exposure, not the worst
 //! over everything that runs the image.
 //!
-//! What can make the dimension `ok` is deliberately narrow. A digest no
-//! source reported on, a report older than [`MAX_SCAN_AGE_DAYS`], and a
-//! report matched only by repository and tag (it may describe another
-//! build) all leave it `unknown`. Findings count wherever they come from.
+//! What can make the dimension `ok` is deliberately narrow, because a
+//! missing vulnerability is only as good as the package list behind it. A
+//! digest no source reported on, a report older than
+//! [`MAX_SCAN_AGE_DAYS`], one matched only by repository and tag (it may
+//! describe another build), one matched from an SBOM the publisher supplied
+//! and nobody verified, and one matched from an incomplete node catalog all
+//! leave it `unknown`. Findings count wherever they come from.
 
 use crate::in_use::TierSettings;
+use crate::supplychain::NODE_SOURCE;
 use crate::workload_profile::{
     bound_statement, is_statement_timeout, mk_finding, reason, Finding, Key, Reason,
 };
@@ -35,6 +39,8 @@ pub const ROW_COST_BYTES: u64 = 12 * 1_024;
 
 /// `supplychain_image_links.join_rank` of a repository:tag match.
 const TAG_JOIN_RANK: i16 = 3;
+/// The source that scans images itself rather than matching an SBOM.
+const DIRECT_SCANNER: &str = "trivy-operator";
 
 /// `PROFILE_VULNERABILITY_READ_TIMEOUT_MS`: statement timeout of the
 /// vulnerability aggregate (default 5 s, 0 = only the pool's backstop,
@@ -66,7 +72,49 @@ pub struct ScanRow {
     pub join_rank: i16,
     #[diesel(sql_type = Timestamp)]
     pub scanned_at: NaiveDateTime,
+    /// The SBOM source(s) a matcher used; empty for a direct scanner.
+    #[diesel(sql_type = Array<Text>)]
+    pub sbom_sources: Vec<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub sbom_trust: Option<String>,
+    /// The node catalog SBOM of the report's digest is complete and is the
+    /// one its claim describes (the rule of `kg_node_sbom_guard`).
+    #[diesel(sql_type = Bool)]
+    pub node_full: bool,
 }
+
+impl ScanRow {
+    /// How far this report can vouch for the image. Weakest reason first.
+    fn state(&self, oldest: DateTime<Utc>) -> &'static str {
+        if self.join_rank == TAG_JOIN_RANK {
+            return "tag_match";
+        }
+        let has = |s: &str| self.sbom_sources.iter().any(|x| x == s);
+        // Trivy Operator scans the image itself and states no SBOM. Any
+        // other report is as good as its SBOM; no stated trust is none.
+        let direct = self.source == DIRECT_SCANNER && self.sbom_sources.is_empty();
+        if !direct && !matches!(self.sbom_trust.as_deref(), Some("scanned" | "verified")) {
+            return "unverified_sbom";
+        }
+        if has(NODE_SOURCE) && !has(DIRECT_SCANNER) && !self.node_full {
+            return "partial_sbom";
+        }
+        if utc(self.scanned_at) < oldest {
+            return "stale";
+        }
+        "scanned"
+    }
+}
+
+/// Order of [`ImageVulnView::state`], best first.
+const STATES: [&str; 6] = [
+    "scanned",
+    "stale",
+    "partial_sbom",
+    "unverified_sbom",
+    "tag_match",
+    "not_scanned",
+];
 
 /// Distinct vulnerability ids by their worst tier. `container` and
 /// `digest` are both NULL on the workload total.
@@ -117,7 +165,11 @@ WITH cand AS ( \
     WHERE vs.digest = ANY($1) AND vs.kind = 'vulnerabilities' \
 ) \
 SELECT DISTINCT ON (c.image_digest, c.source) c.image_digest, c.source, \
-    c.digest AS report_digest, c.join_rank, vs.scanned_at \
+    c.digest AS report_digest, c.join_rank, vs.scanned_at, vs.sbom_sources, vs.sbom_trust, \
+    EXISTS (SELECT 1 FROM node_catalog_claims n JOIN vuln_sources sb \
+        ON sb.digest = n.inventory_digest AND sb.source = 'node' AND sb.kind = 'sbom' \
+        WHERE n.inventory_digest = c.digest AND n.completeness = 'full' \
+          AND n.content_hash IS NOT DISTINCT FROM sb.content_hash) AS node_full \
 FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.source \
     AND vs.kind = 'vulnerabilities' \
 ORDER BY c.image_digest, c.source, c.join_rank, vs.scanned_at DESC";
@@ -286,8 +338,8 @@ impl From<&CountRow> for TierCounts {
 pub struct ImageVulnView {
     pub container: String,
     pub digest: String,
-    /// `scanned` | `stale` | `tag_match` | `not_scanned`. Only `scanned`
-    /// can support an `ok`.
+    /// The best of its reports, one of [`STATES`]. Only `scanned` can
+    /// support an `ok`.
     pub state: &'static str,
     pub sources: Vec<String>,
     /// The newest report's scan time; `null` when not scanned.
@@ -352,10 +404,13 @@ fn describe(v: &Value) -> String {
 
 /// Judge `pairs` (the current container/digest pairs) and add one finding
 /// per image and tier for P0 (critical, so `risk`) and P1 (medium, so
-/// `warn`). P2 and Background are counted, never findings.
+/// `warn`). P2 and Background are counted, never findings. `truncated`:
+/// the workload has more container rows than were read, so `pairs` may be
+/// missing a running image and the answer is never complete.
 pub fn assess(
     read: &VulnRead,
     pairs: &[(String, String)],
+    truncated: bool,
     now: DateTime<Utc>,
     findings: &mut Vec<Finding>,
 ) -> Outcome {
@@ -411,14 +466,10 @@ pub fn assess(
                     top: Value::Array(Vec::new()),
                 };
             };
-            let exact = || rs.iter().filter(|r| r.join_rank != TAG_JOIN_RANK);
-            let state = if exact().any(|r| utc(r.scanned_at) >= oldest) {
-                "scanned"
-            } else if exact().next().is_some() {
-                "stale"
-            } else {
-                "tag_match"
-            };
+            let state = STATES
+                .into_iter()
+                .find(|s| rs.iter().any(|r| r.state(oldest) == *s))
+                .unwrap_or("not_scanned");
             // No row = the reports list no vulnerability.
             let row = counts.iter().find(|r| {
                 r.container.as_deref() == Some(container) && r.digest.as_deref() == Some(digest)
@@ -518,9 +569,8 @@ pub fn assess(
             .collect::<BTreeSet<_>>()
             .len()
     };
-    let (missing, stale, tag) = (with("not_scanned"), with("stale"), with("tag_match"));
-    let any = missing < digests.len();
-    let complete = with("scanned") == digests.len();
+    let any = with("not_scanned") < digests.len();
+    let complete = with("scanned") == digests.len() && !truncated;
     let total = any.then(|| {
         counts
             .iter()
@@ -535,17 +585,29 @@ pub fn assess(
             t.p0, t.p1, t.p2, t.background
         ));
     }
-    for (n, what) in [
-        (missing, "not scanned".to_string()),
+    for (state, what) in [
+        ("not_scanned", "not scanned".to_string()),
         (
-            stale,
+            "stale",
             format!("last scanned over {MAX_SCAN_AGE_DAYS} days ago"),
         ),
-        (tag, "matched only by tag".to_string()),
+        (
+            "partial_sbom",
+            "matched from an incomplete package list".into(),
+        ),
+        (
+            "unverified_sbom",
+            "matched from an SBOM nobody verified".into(),
+        ),
+        ("tag_match", "matched only by tag".into()),
     ] {
+        let n = with(state);
         if n > 0 {
             message.push_str(&format!("; {n} {what}"));
         }
+    }
+    if truncated {
+        message.push_str("; more container rows exist than were read");
     }
     let (status, code) = match (any, complete) {
         (false, _) => ("not_scanned", "vulnerabilities_not_scanned"),
@@ -585,6 +647,9 @@ mod tests {
             report_digest: dg(c),
             join_rank,
             scanned_at: (now() - Duration::days(age_days)).naive_utc(),
+            sbom_sources: vec!["registry".into()],
+            sbom_trust: Some("verified".into()),
+            node_full: false,
         }
     }
 
@@ -608,7 +673,7 @@ mod tests {
 
     fn run(read: &VulnRead, p: &[(&str, char)]) -> (Outcome, Vec<Finding>) {
         let mut f = Vec::new();
-        let o = assess(read, &pairs(p), now(), &mut f);
+        let o = assess(read, &pairs(p), false, now(), &mut f);
         (o, f)
     }
 
@@ -711,6 +776,81 @@ mod tests {
             counts: vec![],
         };
         assert!(run(&read, &[("app", 'a')]).0.complete);
+    }
+
+    /// A publisher can leave a package out of its own SBOM, and a partial
+    /// node catalog misses packages: neither can say an image is clean.
+    #[test]
+    fn only_a_trusted_complete_package_list_can_vouch() {
+        let row = |source: &str, sboms: &[&str], trust: Option<&str>, node_full: bool| ScanRow {
+            source: source.into(),
+            sbom_sources: sboms.iter().map(|s| s.to_string()).collect(),
+            sbom_trust: trust.map(Into::into),
+            node_full,
+            ..scan('a', 1, 1)
+        };
+        for (r, want) in [
+            (row("trivy-operator", &[], None, false), "scanned"),
+            (
+                row("grype", &["registry"], Some("verified"), false),
+                "scanned",
+            ),
+            (
+                row("grype", &["registry"], Some("unverified"), false),
+                "unverified_sbom",
+            ),
+            (
+                row("grype", &["registry"], Some("attached-unbound"), false),
+                "unverified_sbom",
+            ),
+            (row("grype", &["registry"], None, false), "unverified_sbom"),
+            (row("grype", &[], None, false), "unverified_sbom"),
+            (row("grype", &["node"], Some("scanned"), true), "scanned"),
+            (
+                row("grype", &["node"], Some("scanned"), false),
+                "partial_sbom",
+            ),
+            (
+                row("grype", &["node", "trivy-operator"], Some("scanned"), false),
+                "scanned",
+            ),
+            (row("grype", &["node"], None, true), "unverified_sbom"),
+        ] {
+            let label = format!("{r:?}");
+            let read = VulnRead::Read {
+                scans: vec![r],
+                counts: vec![count(Some(("app", 'a')), 1, 0, 0), count(None, 1, 0, 0)],
+            };
+            let (o, f) = run(&read, &[("app", 'a')]);
+            assert_eq!(o.view.unwrap().images[0].state, want, "{label}");
+            assert_eq!(o.complete, want == "scanned", "{label}");
+            assert_eq!(f.len(), 1, "its findings still count: {label}");
+        }
+        // A scanner's own report beside a publisher's SBOM vouches.
+        let read = VulnRead::Read {
+            scans: vec![
+                row("grype", &["registry"], Some("unverified"), false),
+                row("trivy-operator", &[], None, false),
+            ],
+            counts: vec![],
+        };
+        assert!(run(&read, &[("app", 'a')]).0.complete);
+    }
+
+    #[test]
+    fn a_cut_container_list_is_never_complete() {
+        let read = VulnRead::Read {
+            scans: vec![scan('a', 1, 1)],
+            counts: vec![],
+        };
+        let o = assess(&read, &pairs(&[("app", 'a')]), true, now(), &mut Vec::new());
+        assert!(o.any && !o.complete);
+        assert_eq!(o.reason.code, "vulnerabilities_partial");
+        assert!(
+            o.reason.message.ends_with("than were read"),
+            "{}",
+            o.reason.message
+        );
     }
 
     #[test]

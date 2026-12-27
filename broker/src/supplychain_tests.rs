@@ -5195,6 +5195,7 @@ fn live_database_profile_tiers_are_per_workload() {
     );
     v["source"] = json!("grype");
     v["sbom_source"] = json!("registry");
+    v["sbom_trust"] = json!("unverified");
     v["observed_in"] = json!([]);
     v["vulnerabilities"][0]["kev"] = json!(true);
     store_v(&mut conn, v);
@@ -5295,7 +5296,9 @@ fn live_database_profile_tiers_are_per_workload() {
             .status
     };
     assert_eq!(st(&s), "unknown", "one digest was never scanned");
-    // Every running digest scanned and clean is the one way to ok.
+    // Every running digest scanned and clean, from an SBOM that vouches, is
+    // the one way to ok.
+    exec(&mut conn, "UPDATE vuln_sources SET sbom_trust = 'verified'");
     exec(
         &mut conn,
         "DELETE FROM workload_containers WHERE container_name = 'sidecar'",
@@ -5303,6 +5306,58 @@ fn live_database_profile_tiers_are_per_workload() {
     let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
     s.signature_discovery_off = true;
     assert_eq!(st(&s), "ok");
+
+    // Clean, but matched from an SBOM the publisher supplied: not ok (above
+    // it was only ok once verified).
+    for (trust, sources, want) in [
+        ("unverified", "registry", "unknown"),
+        ("verified", "registry", "ok"),
+        ("scanned", "node", "unknown"),
+    ] {
+        exec(
+            &mut conn,
+            &format!(
+                "UPDATE vuln_sources SET sbom_trust = '{trust}', sbom_sources = ARRAY['{sources}']"
+            ),
+        );
+        let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+        s.signature_discovery_off = true;
+        assert_eq!(st(&s), want, "{trust} {sources}");
+    }
+    // The same node SBOM once its catalog is complete.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
+               VALUES ('{img}', 'node', 'sbom', 'manifest', timezone('UTC', NOW()), 'h'); \
+             INSERT INTO node_catalog_claims (inventory_digest, state, completeness, content_hash) \
+               VALUES ('{img}', 'done', 'full', 'h')"
+        ),
+    );
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    assert_eq!(st(&s), "ok");
+    exec(&mut conn, "TRUNCATE node_catalog_claims");
+
+    // More rows than are read: history is cut, never the running digest,
+    // and the answer is not complete.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+               container_name, container_kind, image_ref, image_digest, state) \
+             SELECT '{NS}', 'Deployment', 'public', 'aaa', 'regular', 'x:1', \
+               'sha256:' || lpad(to_hex(i + 4096), 64, '0'), 'terminated' FROM generate_series(1, 300) i"
+        ),
+    );
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    assert!(s.containers_truncated);
+    assert!(s
+        .containers
+        .iter()
+        .any(|c| c.container_name == "app" && c.digests.iter().any(|d| d.digest == img)));
+    assert_eq!(st(&s), "unknown");
 
     // Out of time: served, unknown, and says why.
     exec(&mut conn, "SET statement_timeout = 0");

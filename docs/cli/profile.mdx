@@ -81,7 +81,11 @@ Readiness:
   and its own exposure. A P0 makes it `risk`, a P1 makes it `warn`, and P2 and
   Background are counted without changing it. It is `ok` only when every
   running image was scanned in the last 30 days, the report is about exactly
-  that digest rather than its tag, and nothing worse than P2 was found. If
+  that digest rather than its tag, the package list behind it can be trusted,
+  and nothing worse than P2 was found. A package list can be trusted when a
+  scanner read the image, or when the image's SBOM is signed and verified. An
+  SBOM the publisher attached and nobody verified could leave a package out,
+  so its vulnerabilities count but it cannot make images `ok`. If
   signature discovery is on, every image must also be verified. An image nobody
   scanned leaves it `unknown`. A running image whose signature does not verify
   makes it `risk`, with the finding `images.signatureInvalid/<container>`.

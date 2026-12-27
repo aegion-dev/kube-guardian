@@ -12,6 +12,10 @@ function caveatOf(state: string): string | null {
       return null;
     case 'stale':
       return 'The last scan is more than 30 days old, so newer vulnerabilities are missing.';
+    case 'partial_sbom':
+      return 'Matched from an incomplete package list, so vulnerabilities may be missing.';
+    case 'unverified_sbom':
+      return "Matched from the publisher's own SBOM, which nobody verified, so vulnerabilities may be missing.";
     case 'tag_match':
       return 'Matched by repository and tag, so the report may describe another build.';
     default:
