@@ -1171,6 +1171,25 @@ fn workload_service_account(s: &Sources, now: DateTime<Utc>) -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
+/// What the PSS evaluation could not see, or "" when it saw everything.
+fn pss_gap(a: &pod_security::Analysis) -> String {
+    let mut out = Vec::new();
+    if !a.unevaluated_checks.is_empty() {
+        out.push(format!(
+            "{} check(s) were not reported by the controller",
+            a.unevaluated_checks.len()
+        ));
+    }
+    match a.unreported_containers {
+        Some(0) => {}
+        Some(n) => out.push(format!(
+            "{n} container(s) in the pod spec have not been reported"
+        )),
+        None => out.push("the number of containers in the pod is not known".into()),
+    }
+    out.join(" and ")
+}
+
 fn build_pod_security(
     key: &Key,
     s: &Sources,
@@ -1249,6 +1268,8 @@ fn build_pod_security(
             )
         })
         .collect();
+    let confirmed = analysis.level_confidence == Some("confirmed");
+    let gap = pss_gap(&analysis);
     let env = if inputs.is_empty() {
         Envelope {
             status: "unknown",
@@ -1302,17 +1323,22 @@ fn build_pod_security(
             )),
             Some(Level::Baseline) => reasons.push(reason(
                 "pss_fails_restricted",
-                format!(
-                    "At most baseline: {} fail(s) a restricted check; unevaluated checks may lower it further",
-                    failing_at(Level::Baseline)
-                ),
+                if confirmed {
+                    format!(
+                        "Baseline under PSS: {} fail(s) a restricted check",
+                        failing_at(Level::Baseline)
+                    )
+                } else {
+                    format!(
+                        "At most baseline: {} fail(s) a restricted check; {gap}, which may lower it further",
+                        failing_at(Level::Baseline)
+                    )
+                },
             )),
+            Some(Level::Restricted) if confirmed => {}
             Some(Level::Restricted) => reasons.push(reason(
                 "pss_unverified",
-                format!(
-                    "Every evaluated check passes restricted, but {} check(s) cannot be seen (e.g. probe/lifecycle host), so restricted is not confirmed",
-                    analysis.unevaluated_checks.len()
-                ),
+                format!("Every evaluated check passes restricted, but {gap}, so restricted is not confirmed"),
             )),
             None => {}
         }
@@ -1349,15 +1375,16 @@ fn build_pod_security(
         Envelope {
             status: pod_security_status(level, analysis.level_confidence, &findings),
             coverage: Coverage {
-                level: "partial",
+                level: if gap.is_empty() { "full" } else { "partial" },
                 fraction: Some(
                     ((evaluated as f64 / pod_security::ALL_CHECKS.len() as f64) * 100.0).round()
                         / 100.0,
                 ),
                 observed_since: since.map(utc),
                 note: format!(
-                    "{evaluated} of {} PSS checks evaluated; probe/lifecycle host (hostProbesLifecycle) is not yet ingested, and other checks are unevaluated for any workload an older controller reported",
-                    pod_security::ALL_CHECKS.len()
+                    "{evaluated} of {} PSS checks evaluated{}{gap}",
+                    pod_security::ALL_CHECKS.len(),
+                    if gap.is_empty() { "" } else { "; " }
                 ),
             },
             reasons,
@@ -3088,20 +3115,32 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         },
         image_signed_readiness(images.supply_chain.as_ref()),
         match pod_security.analysis.level {
+            Some(Level::Restricted)
+                if pod_security.analysis.level_confidence == Some("confirmed") =>
+            {
+                Readiness {
+                    id: "podSecurityRestricted",
+                    ok: Some(true),
+                    message: "Every check passes restricted".into(),
+                }
+            }
             // A restricted level that is only an upper bound cannot say
-            // yes: checks kguardian cannot see (hostPath...) may fail.
+            // yes: a check or container kguardian has not seen may fail.
             Some(Level::Restricted) => Readiness {
                 id: "podSecurityRestricted",
-                ok: (pod_security.analysis.level_confidence == Some("confirmed")).then_some(true),
+                ok: None,
                 message: format!(
-                    "Every evaluated check passes restricted; {} checks cannot be seen, so restricted is not confirmed",
-                    pod_security.analysis.unevaluated_checks.len()
+                    "Every evaluated check passes restricted, but {}, so restricted is not confirmed",
+                    pss_gap(&pod_security.analysis)
                 ),
             },
             Some(l) => Readiness {
                 id: "podSecurityRestricted",
                 ok: Some(false),
-                message: format!("At most {}", l.as_str()),
+                message: match pod_security.analysis.level_confidence {
+                    Some("confirmed") => format!("Level is {}", l.as_str()),
+                    _ => format!("At most {}", l.as_str()),
+                },
             },
             None => Readiness {
                 id: "podSecurityRestricted",
@@ -4786,6 +4825,7 @@ mod tests {
             app_armor_profile: Some(s(64)),
             proc_mount: Some(s(64)),
             host_process: Some(true),
+            probe_hosts: Some((0..10).map(|_| s(64)).collect()),
         };
         let view = SecurityContextView::from(&max_cs);
         let container_entry = json!({ "kind": "regular", "securityContext": view });
@@ -4813,6 +4853,7 @@ mod tests {
             se_linux_options: Some(sel()),
             app_armor_profile: Some(s(64)),
             host_process: Some(true),
+            container_count: Some(u32::MAX),
         };
         let a = pod_security::analyse(
             "Deployment",
@@ -5827,6 +5868,41 @@ mod tests {
         assert_eq!(r.ok, None);
         assert!(r.message.contains("not confirmed"));
         assert_ne!(p.dimensions.pod_security.env.status, "ok");
+    }
+
+    /// With every check and every container reported, restricted is `ok`; one
+    /// container still unseen and it is not.
+    #[test]
+    fn confirmed_restricted_is_ok_and_ready() {
+        let run = |count: u32| {
+            let mut sc = restricted();
+            sc["probeHosts"] = json!([]);
+            let mut app = container("app", sc);
+            app.digests[0].pod_security = json!({
+                "automountServiceAccountToken": false, "volumeTypes": [], "containerCount": count
+            });
+            let s = Sources {
+                containers: vec![app],
+                ..Default::default()
+            };
+            build(&key(), &s, now())
+        };
+        let p = run(1);
+        let env = &p.dimensions.pod_security.env;
+        assert_eq!(env.status, "ok");
+        assert_eq!(
+            (env.coverage.level, env.coverage.fraction),
+            ("full", Some(1.0))
+        );
+        assert_eq!(env.coverage.note, "18 of 18 PSS checks evaluated");
+        assert!(env.reasons.is_empty(), "{:?}", env.reasons);
+        assert_eq!(p.readiness[4].ok, Some(true));
+
+        let p = run(2);
+        let env = &p.dimensions.pod_security.env;
+        assert_eq!((env.status, env.coverage.level), ("unknown", "partial"));
+        assert!(env.reasons[0].message.contains("1 container(s)"));
+        assert_eq!(p.readiness[4].ok, None);
     }
 
     /// Review item 1: only an ephemeral container fails -> no patch at all

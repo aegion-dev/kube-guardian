@@ -65,7 +65,11 @@ export function PodSecurityTab({ dim, capabilities }: { dim: PodSecurityDimensio
               {pssLevelText(dim.level, dim.levelConfidence)}
             </span>
             {dim.levelConfidence === 'upper_bound' && (
-              <span className="text-xs text-tertiary">unverified: {dim.unevaluatedChecks.length} checks kguardian cannot see</span>
+              <span className="text-xs text-tertiary">
+                {dim.unevaluatedChecks.length > 0
+                  ? `unverified: ${dim.unevaluatedChecks.length} checks kguardian cannot see`
+                  : 'unverified: some containers have not been reported yet'}
+              </span>
             )}
           </div>
           <Reasons reasons={dim.reasons} />

@@ -4,7 +4,7 @@ Part of #1533. Implemented in `broker/src/workload_profile.rs` (read model, post
 `broker/src/pod_security.rs` (Pod Security Standards analyser), PR #1669. Consumers: the frontend profile
 page (#1672), llm-bridge tools and the advisor `profile` commands (#1668).
 
-Status: **v1.11, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
+Status: **v1.12, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
 
 **Examples:** every example below is generated from raw responses of a v1.4 broker build against a
 seeded test database (neutral names only). Values are verbatim. The only edits are: lists longer than the stated
@@ -453,7 +453,7 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
 | `capabilitiesBaseline` | baseline | yes | capabilities.add only AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, MKNOD, NET_BIND_SERVICE, SETFCAP, SETGID, SETPCAP, SETUID, SYS_CHROOT |
 | `hostPathVolumes` | baseline | yes, **if** the pod reported the extended fields | volumes[*].hostPath undefined |
 | `hostPorts` | baseline | yes, if reported | ports[*].hostPort undefined/0 (per container) |
-| `hostProbesLifecycle` | baseline | no (field not ingested) | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
+| `hostProbesLifecycle` | baseline | yes, **if** the container reported it | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
 | `appArmor` | baseline | yes, if reported | appArmorProfile.type (or legacy annotation) undefined/RuntimeDefault/Localhost (pod and container) |
 | `seLinux` | baseline | yes, if reported | seLinuxOptions type in allowed set; user/role undefined (pod and container) |
 | `procMount` | baseline | yes, if reported | procMount undefined/Default |
@@ -471,8 +471,8 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
   the pod `volumeTypes` field being present as the signal that they were all reported; when it is absent
   (an older controller), `hostPathVolumes`, `volumeTypes`, `hostPorts`, `appArmor`, `seLinux`,
   `procMount`, `sysctls` and `hostProcess` are added to `unevaluatedChecks` rather than silently passing
-  (fail closed). `hostProbesLifecycle` (an upstream v1.34+ control) is not yet ingested and is always
-  unevaluated. Linux is assumed. The user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature
+  (fail closed). `hostProbesLifecycle` (an upstream v1.34+ control, applied whatever
+  the cluster version) is unevaluated when any container lacks `securityContext.probeHosts`. Linux is assumed. The user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature
   gate) is not applied.
 - **AppArmor** is read from the typed `appArmorProfile.type` field, falling back per container to the
   pre-1.30 `container.apparmor.security.beta.kubernetes.io/<name>` annotation when the field is unset
@@ -495,8 +495,12 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
   listed in `staleContainers` and does not affect the level, findings, patch or snapshot.
 - **Level** = the minimum over the pod-level checks and every current container:
   - any evaluated baseline check fails -> `"privileged"`, `levelConfidence: "confirmed"`;
-  - else any evaluated restricted check fails -> `"baseline"`, `"upper_bound"`;
-  - else `"restricted"`, `"upper_bound"` (never confirmed in v1).
+  - else any evaluated restricted check fails -> `"baseline"`;
+  - else `"restricted"`.
+  - The last two are `"confirmed"` only when `unevaluatedChecks` is empty **and** `unreportedContainers`
+    is 0, else `"upper_bound"`. A confirmed `restricted` gives status `ok` unless a finding says otherwise.
+- **`unreportedContainers`** (v1.12): containers in the pod spec the inventory has not seen (still pulling
+  an image, or past the 64-per-pod cap); `null` when an older controller did not send the total.
 - **`frameworks`** is a *view* over the same evaluated checks — not a second scan — mapping the PSS
   controls onto two compliance frameworks so a consumer can show which attack techniques and hardening
   sections a workload is exposed to. `mitreAttack` groups controls by [MITRE ATT&CK for Containers](https://attack.mitre.org/matrices/enterprise/containers/)
@@ -507,7 +511,7 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
   could not be evaluated, e.g. `hostProbesLifecycle`), else `satisfied`. Groups are sorted by `id`;
   `controls` are the mapped control ids in upstream order. The mapping is static and authoritative in the
   broker (`pss_frameworks`); technique ids are taken verbatim from the ATT&CK matrix, and a control with no
-  single defensible technique (`hostPorts`) carries a hardening section only, never an invented id.
+  single defensible technique (`hostPorts`, `hostProbesLifecycle`) carries a hardening section only, never an invented id.
   `frameworks` is `null` when `level` is (no current container to evaluate). It is **not** part of the
   stored snapshot or its hash (it is derived from the checks, which are), so it never moves drift.
 
@@ -542,8 +546,6 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
       "groups": [
         { "id": "T1068", "name": "Exploitation for Privilege Escalation", "status": "failing",
           "controls": ["privilegeEscalation", "runAsNonRoot", "runAsUser", "capabilitiesRestricted"] },
-        { "id": "T1609", "name": "Container Administration Command", "status": "unevaluated",
-          "controls": ["hostProbesLifecycle"] },
         { "id": "T1611", "name": "Escape to Host", "status": "failing",
           "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostPathVolumes", "seccompRestricted", "volumeTypes", "hostNamespaces", "capabilitiesRestricted"] }
       ]
@@ -555,7 +557,7 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
         { "id": "Kubernetes Pod security", "name": "Kubernetes Pod security", "status": "failing",
           "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "hostPathVolumes", "hostProbesLifecycle", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostNamespaces", "volumeTypes", "privilegeEscalation", "runAsNonRoot", "runAsUser", "seccompRestricted", "capabilitiesRestricted"] },
         { "id": "Network separation and hardening", "name": "Network separation and hardening", "status": "failing",
-          "controls": ["hostNamespaces", "hostPorts"] }
+          "controls": ["hostNamespaces", "hostPorts", "hostProbesLifecycle"] }
       ]
     }
   },
@@ -2004,6 +2006,13 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-27 (**v1.12**, the last PSS check; needs a controller that reports it):
+  - `hostProbesLifecycle` is evaluated from the new `securityContext.probeHosts`, so all 18 checks can be.
+  - `podSecurity` can now be `ok`: `restricted` and `baseline` are `confirmed` when nothing is hidden
+    (section 2.3), `coverage.level` is then `full` and `readiness.podSecurityRestricted.ok` is `true`.
+  - New `dimensions.podSecurity.unreportedContainers`.
+  - `hostProbesLifecycle` no longer maps to ATT&CK `T1609`: it limits where the kubelet connects, not
+    commands. It now sits in both NSA/CISA sections.
 - 2026-12-27 (**v1.11**, RBAC over-permission; additive):
   - New informational `dimensions.rbac` in the profile (section 2.7a) and in `GET /workloads` items, with
     findings under `dimension: "rbac"`. Outside posture, readiness and the snapshot hash.

@@ -14,11 +14,12 @@
 //! without an apiserver.
 
 use k8s_openapi::api::core::v1::{
-    AppArmorProfile, ContainerPort, ContainerStatus, Pod, PodSecurityContext, SELinuxOptions,
-    SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
+    AppArmorProfile, ContainerPort, ContainerStatus, Lifecycle, Pod, PodSecurityContext, Probe,
+    SELinuxOptions, SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
 };
 use serde::Serialize;
 use serde_derive::Deserialize;
+use std::collections::BTreeSet;
 
 /// Upper bound on containers reported per pod. Real pods have a handful;
 /// the cap exists so a pathological spec cannot inflate one `/pod/spec`
@@ -97,6 +98,10 @@ pub struct ContainerSecurity {
     /// `windowsOptions.hostProcess`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_process: Option<bool>,
+    /// Non-empty `host` values of probe and lifecycle handlers. Always `Some`
+    /// from this controller, so the broker can tell "none" from "not reported".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_hosts: Option<Vec<String>>,
 }
 
 /// A container or pod `seLinuxOptions`, reduced to the fields the PSS
@@ -240,6 +245,11 @@ pub struct PodSecurity {
     pub app_armor_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_process: Option<bool>,
+    /// Containers in the spec, all kinds. A container that has no digest yet,
+    /// or is past [`MAX_CONTAINERS`], is not in the inventory; with this the
+    /// broker knows it has not seen the whole pod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_count: Option<usize>,
 }
 
 /// The source type of a volume: the single key other than `name` in its
@@ -459,6 +469,32 @@ fn host_ports_of(ports: Option<&[ContainerPort]>) -> Vec<i32> {
         .collect()
 }
 
+/// The non-empty `host` of every httpGet/tcpSocket probe and lifecycle
+/// handler, sorted and distinct (PSS "Host Probes / Lifecycle Hooks").
+fn probe_hosts_of(probes: [&Option<Probe>; 3], lifecycle: Option<&Lifecycle>) -> Vec<String> {
+    let hooks = lifecycle
+        .into_iter()
+        .flat_map(|l| [l.post_start.as_ref(), l.pre_stop.as_ref()])
+        .flatten()
+        .map(|h| (h.http_get.as_ref(), h.tcp_socket.as_ref()));
+    probes
+        .into_iter()
+        .flatten()
+        .map(|p| (p.http_get.as_ref(), p.tcp_socket.as_ref()))
+        .chain(hooks)
+        .flat_map(|(http, tcp)| {
+            [
+                http.and_then(|h| h.host.clone()),
+                tcp.and_then(|t| t.host.clone()),
+            ]
+        })
+        .flatten()
+        .filter(|h| !h.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Map a container's `securityContext` to the reported subset.
 pub fn container_security(sc: Option<&SecurityContext>) -> ContainerSecurity {
     let Some(sc) = sc else {
@@ -482,6 +518,8 @@ pub fn container_security(sc: Option<&SecurityContext>) -> ContainerSecurity {
         app_armor_profile: apparmor_type(sc.app_armor_profile.as_ref()),
         proc_mount: sc.proc_mount.clone().filter(|s| !s.is_empty()),
         host_process: windows_host_process(sc.windows_options.as_ref()),
+        // Container-level too; set by the caller.
+        probe_hosts: None,
     }
 }
 
@@ -538,6 +576,11 @@ pub fn pod_security(pod: &Pod) -> PodSecurity {
         se_linux_options: selinux_options(psc.and_then(|p| p.se_linux_options.as_ref())),
         app_armor_profile: apparmor_type(psc.and_then(|p| p.app_armor_profile.as_ref())),
         host_process: windows_host_process(psc.and_then(|p| p.windows_options.as_ref())),
+        container_count: Some(
+            spec.init_containers.as_ref().map_or(0, Vec::len)
+                + spec.containers.len()
+                + spec.ephemeral_containers.as_ref().map_or(0, Vec::len),
+        ),
     }
 }
 
@@ -548,6 +591,7 @@ fn one_container(
     image: Option<&str>,
     sc: Option<&SecurityContext>,
     ports: Option<&[ContainerPort]>,
+    probe_hosts: Vec<String>,
     apparmor_annotation: Option<&str>,
     statuses: Option<&Vec<ContainerStatus>>,
 ) -> ContainerInventory {
@@ -592,6 +636,7 @@ fn one_container(
             // no host ports (not "old controller"). Keeps the wire quiet.
             let hp = host_ports_of(ports);
             cs.host_ports = (!hp.is_empty()).then_some(hp);
+            cs.probe_hosts = Some(probe_hosts);
             // Fall back to the pre-1.30 AppArmor annotation when the typed
             // field is unset, so an annotation-only `unconfined` is not a
             // silent pass.
@@ -627,6 +672,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             c.image.as_deref(),
             c.security_context.as_ref(),
             c.ports.as_deref(),
+            probe_hosts_of(
+                [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
+                c.lifecycle.as_ref(),
+            ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.init_container_statuses.as_ref()),
         ));
@@ -638,6 +687,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             c.image.as_deref(),
             c.security_context.as_ref(),
             c.ports.as_deref(),
+            probe_hosts_of(
+                [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
+                c.lifecycle.as_ref(),
+            ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.container_statuses.as_ref()),
         ));
@@ -649,6 +702,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             c.image.as_deref(),
             c.security_context.as_ref(),
             c.ports.as_deref(),
+            probe_hosts_of(
+                [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
+                c.lifecycle.as_ref(),
+            ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.ephemeral_container_statuses.as_ref()),
         ));
@@ -838,6 +895,7 @@ mod tests {
                 app_armor_profile: None,
                 proc_mount: None,
                 host_process: None,
+                probe_hosts: Some(vec![]),
             }
         );
 
@@ -853,7 +911,48 @@ mod tests {
         assert_eq!(dbg.digest, None);
         assert_eq!(dbg.digest_kind, None);
         assert_eq!(dbg.repository.as_deref(), Some("docker.io/library/busybox"));
-        assert_eq!(dbg.security_context, ContainerSecurity::default());
+        assert_eq!(
+            dbg.security_context,
+            ContainerSecurity {
+                probe_hosts: Some(vec![]),
+                ..Default::default()
+            }
+        );
+    }
+
+    /// Every field the upstream check reads, on init and regular containers.
+    #[test]
+    fn probe_and_lifecycle_hosts_are_reported() {
+        let p = pod(json!({
+            "metadata": {"name": "x"},
+            "spec": {
+                "initContainers": [{"name": "i", "image": "a",
+                    "startupProbe": {"tcpSocket": {"host": "i-start", "port": 1}}}],
+                "containers": [
+                    {"name": "a", "image": "a",
+                        "livenessProbe": {"httpGet": {"host": "live", "port": 1}},
+                        "readinessProbe": {"tcpSocket": {"host": "ready", "port": 1}},
+                        "startupProbe": {"httpGet": {"host": "live", "port": 2}},
+                        "lifecycle": {
+                            "postStart": {"httpGet": {"host": "post", "port": 1}},
+                            "preStop": {"tcpSocket": {"host": "stop", "port": 1}}}},
+                    {"name": "b", "image": "a",
+                        "livenessProbe": {"httpGet": {"host": "", "port": 1}},
+                        "readinessProbe": {"exec": {"command": ["true"]}}}
+                ]
+            }
+        }));
+        let hosts: Vec<_> = pod_containers(&p)
+            .into_iter()
+            .map(|c| c.security_context.probe_hosts.unwrap())
+            .collect();
+        assert_eq!(hosts[0], ["i-start"]);
+        assert_eq!(hosts[1], ["live", "post", "ready", "stop"]);
+        assert!(hosts[2].is_empty());
+        assert_eq!(pod_security(&p).container_count, Some(3));
+        // "None" is said on the wire, not left out.
+        let v = serde_json::to_value(&pod_containers(&p)[2].security_context).unwrap();
+        assert_eq!(v["probeHosts"], json!([]));
     }
 
     #[test]
@@ -1012,7 +1111,7 @@ mod tests {
                 "digest_kind": "repo",
                 "repository": "docker.io/library/nginx",
                 "tag": "latest",
-                "security_context": {"capabilitiesDrop": ["ALL"]},
+                "security_context": {"capabilitiesDrop": ["ALL"], "probeHosts": []},
                 "state": "running"
             }])
         );

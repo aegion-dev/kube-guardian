@@ -332,7 +332,11 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 		if ps.Level != nil {
 			level = *ps.Level
 			if ps.LevelConfidence != nil && *ps.LevelConfidence == "upper_bound" {
-				level = "at most " + level + " (unconfirmed: " + fmt.Sprint(len(ps.UnevaluatedChecks)) + " checks not visible to kguardian)"
+				why := fmt.Sprint(len(ps.UnevaluatedChecks)) + " checks not visible to kguardian"
+				if len(ps.UnevaluatedChecks) == 0 {
+					why = "some containers have not been reported yet"
+				}
+				level = "at most " + level + " (unconfirmed: " + why + ")"
 			}
 		}
 		fmt.Fprintf(&b, "PSS level:  %s\n", level)
