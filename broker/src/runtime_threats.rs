@@ -24,7 +24,7 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
-use diesel::sql_types::{Array, BigInt, Text, Timestamp};
+use diesel::sql_types::{Array, BigInt, Integer, Text, Timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -141,7 +141,9 @@ pub struct Program {
 
 /// Both reads are ranges of the runtime_executables primary key, like the
 /// drift check's. One row per watched name, so nothing a container runs can
-/// push another program out of the result.
+/// push another program out of the result. A dual-use tool's paths are
+/// checked for lateness before they are grouped: a copy run late is not
+/// excused by the one that has run since the start.
 const PROGRAMS_SQL: &str = "\
 SELECT p.container_name AS container, r.name, r.path, r.paths, b.since, r.first_seen, r.last_seen \
 FROM unnest($5::text[], $6::text[]) AS p(container_name, image_digest) \
@@ -161,6 +163,9 @@ CROSS JOIN LATERAL ( \
     WHERE e.cluster_id = $1 AND e.pod_namespace = $2 AND e.workload_kind = $3 \
       AND e.workload_name = $4 AND e.container_name = p.container_name \
       AND e.image_digest = p.image_digest AND e.kind = 'exec' AND n.name = ANY($7) \
+      AND (n.name <> ALL($8) OR ( \
+        e.first_seen >= b.since + make_interval(hours => $9) \
+        AND e.last_seen >= timezone('UTC', now()) - make_interval(days => $10))) \
     GROUP BY n.name \
 ) r \
 ORDER BY p.container_name, r.name";
@@ -186,6 +191,9 @@ pub fn load(
         .bind::<Array<Text>, _>(pairs.iter().map(|p| p.0.as_str()).collect::<Vec<_>>())
         .bind::<Array<Text>, _>(pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>())
         .bind::<Array<Text>, _>([MALWARE, ATTACK_TOOLS, DUAL_USE].concat())
+        .bind::<Array<Text>, _>(DUAL_USE.to_vec())
+        .bind::<Integer, _>(SETTLED_HOURS as i32)
+        .bind::<Integer, _>(LATE_DAYS as i32)
         .load(conn)
 }
 

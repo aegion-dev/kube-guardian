@@ -117,6 +117,9 @@ fn live_database_reads_only_current_digests_and_watched_programs() {
         ("now", "exec", "/usr/bin/nc", 2),
         ("now", "exec", "/usr/bin/xmrig", 3),
         ("now", "exec", "/usr/bin/ls", 1),
+        ("now", "exec", "/usr/bin/socat", 90),
+        ("now", "exec", "/data/socat", 2),
+        ("now", "exec", "/usr/bin/telnet", 90),
         ("now", "exec", "/memfd:Kinsing", 1),
         ("now", "exec", "john", 1),
         ("now", "lib", "/usr/lib/nmap", 1),
@@ -152,9 +155,11 @@ fn live_database_reads_only_current_digests_and_watched_programs() {
             ("john", 1),
             ("kinsing", 1),
             ("nc", 1),
+            ("socat", 1),
             ("xmrig", 1)
         ]
     );
+    assert_eq!(got[4].path, "/data/socat");
     let ids: Vec<_> = detect(&got, vec![], Utc::now())
         .1
         .into_iter()

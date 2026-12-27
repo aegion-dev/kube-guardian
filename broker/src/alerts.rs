@@ -224,9 +224,8 @@ fn covers<'a>(f: &'a Finding, p: &Profile) -> Found<'a> {
         }
     } else if let Some(d) = p.detections.items.iter().find(|d| d.finding_id == f.id) {
         found.facts = d.programs.iter().map(|p| p.name.clone()).collect();
-        if d.programs_total > d.programs.len() {
-            found.weight = d.programs_total as i64;
-        }
+        // The same program from another place is news too.
+        found.weight = d.programs.iter().map(|p| p.paths).sum();
     } else if f.id == "syscalls.denials" {
         found.facts = p
             .dimensions
