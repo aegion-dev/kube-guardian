@@ -1677,6 +1677,10 @@ const FOR_VULN: &str = "l.image_digest IN (SELECT l2.image_digest FROM supplycha
 /// autovacuum falls behind or stops bloats on that alone. Both halves see
 /// the same snapshot and touch disjoint keys (a deleted key is not in
 /// `fresh`, an upserted one is), so one statement does both.
+///
+/// `iu` is MATERIALIZED: it calls `kg_pkg_in_use`, a few hundred buffer
+/// reads each, once per (container, package). Inlined, the planner evaluates
+/// it in the aggregate of `b`, once per finding of every container.
 fn refresh_cve_summary_sql() -> String {
     let cols = CVE_SUMMARY_VALUES.join(", ");
     let set = CVE_SUMMARY_VALUES
@@ -1716,9 +1720,9 @@ fn refresh_cve_summary_sql() -> String {
             FROM eff e JOIN image_vulnerabilities v ON v.digest = e.digest AND v.source = e.source \
             GROUP BY v.vuln_id \
          ), \
-         iu AS ( \
+         iu AS MATERIALIZED ( \
             SELECT p.image_digest, p.pkg_name, wc.cluster_id, wc.pod_namespace, \
-                wc.workload_kind, wc.workload_name, wc.container_name, \
+                wc.workload_kind, wc.workload_name, wc.container_name, {running} AS running, \
                 kg_in_use_rank(kg_pkg_in_use(wc.cluster_id, wc.pod_namespace, wc.workload_kind, \
                     wc.workload_name, wc.container_name, wc.image_digest, p.pkg_name, p.obs)) AS iur \
             FROM (SELECT image_digest, pkg_name, bool_or(obs) AS obs FROM hp \
@@ -1726,18 +1730,14 @@ fn refresh_cve_summary_sql() -> String {
             JOIN workload_containers wc ON wc.image_digest = p.image_digest \
          ), \
          b AS ( \
-            SELECT hp.vuln_id, hp.image_digest, wc.cluster_id, wc.pod_namespace AS ns, \
-                wc.workload_kind, wc.workload_name, wc.container_name, \
-                bool_or({running}) AS running, max(hp.sr) AS sr, max(hp.sc) AS sc, \
+            SELECT hp.vuln_id, hp.image_digest, iu.cluster_id, iu.pod_namespace AS ns, \
+                iu.workload_kind, iu.workload_name, iu.container_name, \
+                bool_or(iu.running) AS running, max(hp.sr) AS sr, max(hp.sc) AS sc, \
                 bool_or(hp.fx) AS fx, bool_or(hp.kev) AS kev, max(hp.ep) AS ep, \
                 max(hp.jr) AS jr, min(iu.iur) AS iur \
-            FROM hp JOIN workload_containers wc ON wc.image_digest = hp.image_digest \
-            JOIN iu ON iu.image_digest = hp.image_digest AND iu.pkg_name = hp.pkg_name \
-                AND iu.cluster_id = wc.cluster_id AND iu.pod_namespace = wc.pod_namespace \
-                AND iu.workload_kind = wc.workload_kind AND iu.workload_name = wc.workload_name \
-                AND iu.container_name = wc.container_name \
-            GROUP BY hp.vuln_id, hp.image_digest, wc.cluster_id, wc.pod_namespace, \
-                wc.workload_kind, wc.workload_name, wc.container_name \
+            FROM hp JOIN iu ON iu.image_digest = hp.image_digest AND iu.pkg_name = hp.pkg_name \
+            GROUP BY hp.vuln_id, hp.image_digest, iu.cluster_id, iu.pod_namespace, \
+                iu.workload_kind, iu.workload_name, iu.container_name \
          ), \
          bt AS ( \
             SELECT b.*, \
