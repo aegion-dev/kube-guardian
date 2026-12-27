@@ -20,6 +20,7 @@ type scanReport struct {
 	Platform       string        `json:"platform,omitempty"`
 	Distro         string        `json:"distro,omitempty"`
 	DistroEOL      bool          `json:"distroEndOfLife"`
+	DistroUnknown  bool          `json:"distroUnknown"`
 	Scanner        string        `json:"scanner"`
 	ScannerVersion string        `json:"scannerVersion"`
 	DatabaseBuilt  string        `json:"databaseBuilt,omitempty"`
@@ -106,6 +107,15 @@ type grypeVuln struct {
 	} `json:"fix"`
 }
 
+// grypeDistros are the distributions Grype's database has data for (0.124.0,
+// database schema 6), by Grype's name for them. A report does not say when
+// there is none, so another name counts as not checked.
+var grypeDistros = []string{
+	"almalinux", "alpine", "amazonlinux", "archlinux", "azurelinux", "centos", "chainguard", "debian", "dhi",
+	"echo", "fedora", "hummingbird", "mariner", "minimos", "oraclelinux", "photon", "postmarketos", "raspbian",
+	"redhat", "rockylinux", "scientific", "secureos", "sles", "ubuntu", "wolfi",
+}
+
 // parseGrype reads a Grype JSON report. Anything that is not a complete
 // report of an image is an error: an empty or cut document must not read as
 // an image without vulnerabilities.
@@ -149,6 +159,8 @@ func parseGrype(raw []byte) (*scanReport, error) {
 			rep.DistroEOL = rep.DistroEOL || a.Type == "distro-eol"
 		}
 	}
+
+	rep.DistroUnknown = indexOf(grypeDistros, strings.ToLower(d.Distro.Name)) < 0
 
 	// One finding per vulnerability and package, whatever the number of
 	// files that revealed it.
@@ -292,14 +304,21 @@ func (r *scanReport) summary() string {
 	return fmt.Sprintf("%d findings: %s", len(r.Findings), strings.Join(parts, ", "))
 }
 
+func (r *scanReport) distroUnknownNote() string {
+	if r.Distro == "" {
+		return "the image names no distribution Grype knows, so its operating system packages, if any, were not checked"
+	}
+	return "Grype has no vulnerability data for " + cell(r.Distro) + ", so its operating system packages were not checked"
+}
+
 // notes are what the finding list alone would hide.
 func (r *scanReport) notes() []string {
 	var out []string
 	if r.DistroEOL {
 		out = append(out, cell(r.Distro)+" is end of life: newer vulnerabilities in its packages are not reported")
 	}
-	if r.Distro == "" {
-		out = append(out, "the image names no distribution: its operating system packages, if any, were not checked")
+	if r.DistroUnknown {
+		out = append(out, r.distroUnknownNote())
 	}
 	if r.Ignored > 0 {
 		out = append(out, fmt.Sprintf("%d match(es) hidden by Grype's ignore rules", r.Ignored))
@@ -518,7 +537,7 @@ func writeJUnit(w io.Writer, r *scanReport, gate *scanGate) error {
 		// Some CI systems fail a report without test cases.
 		s.Cases = []junitCase{{Class: r.Image, Name: "no vulnerabilities found"}}
 	}
-	if r.DistroEOL || r.Distro == "" {
+	if r.DistroEOL || r.DistroUnknown {
 		s.Cases = append(s.Cases, junitCase{Class: r.Image, Name: "operating system packages can be checked",
 			Skipped: &junitMsg{Message: r.notes()[0]}})
 		s.Skipped++

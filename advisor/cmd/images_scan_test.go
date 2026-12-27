@@ -84,6 +84,7 @@ func TestScanExitCodes(t *testing.T) {
 		"end of life, findings":         {nil, scanOptions{failOn: "high", allowEOL: true}, 1},
 		"no distribution":               {noDistro, scanOptions{failOn: "low"}, 3},
 		"no distribution, eol accepted": {noDistro, scanOptions{failOn: "low", allowEOL: true}, 3},
+		"unsupported distribution":      {func(d map[string]any) { noDistro(d); d["distro"] = map[string]any{"name": "gentoo", "version": "2"} }, scanOptions{failOn: "low"}, 3},
 		"no distribution accepted":      {noDistro, scanOptions{failOn: "low", allowNoOS: true}, 0},
 		"tiers need a running workload": {nil, scanOptions{failOn: "p0"}, 2},
 		"bad output":                    {nil, scanOptions{output: "yaml"}, 2},
@@ -287,6 +288,31 @@ func TestScanDuplicateMatchesKeepTheWorst(t *testing.T) {
 			assert.Equal(t, c[2], rep.Findings[0].Severity, c)
 			assert.True(t, rep.Findings[0].KEV)
 		}
+	}
+}
+
+// Grype names a release it has no data for like any other; only its log says so.
+func TestScanReadsThatGrypeHasNoData(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "r.json")
+	require.NoError(t, os.WriteFile(report, []byte(grypeFixture(t, func(d map[string]any) {
+		supported(d)
+		d["matches"] = []any{}
+	})), 0o600))
+	for warning, want := range map[string]int{
+		"": 0, "WARN something else": 0,
+		"WARN no vulnerability data for this distro release distro=alpine@stream":           3,
+		"WARN Unable to determine the OS distribution of some packages. This may result in": 3,
+	} {
+		o := scanOptions{output: "table", failOn: "low", grype: fakeGrype(t, "echo '"+warning+"' >&2; cat "+report)}
+		err := asGateResult(imagesScan(context.Background(), []string{"a"}, o, nil, &bytes.Buffer{}, &bytes.Buffer{}))
+		if want == 0 {
+			assert.NoError(t, err, warning)
+			continue
+		}
+		var ge *gateError
+		require.ErrorAs(t, err, &ge, warning)
+		assert.Equal(t, want, ge.code)
+		assert.Contains(t, ge.msg, "no vulnerability data for alpine 3.15.0")
 	}
 }
 
