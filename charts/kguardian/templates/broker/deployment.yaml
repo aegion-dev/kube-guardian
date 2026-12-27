@@ -267,6 +267,10 @@ spec:
             - name: IMAGE_INVENTORY_RETENTION_DAYS
               value: {{ $inventoryRetention.days | quote }}
             {{- end }}
+            {{- if hasKey $inventoryRetention "finishedRunDays" }}
+            - name: IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS
+              value: {{ $inventoryRetention.finishedRunDays | quote }}
+            {{- end }}
             {{- if hasKey $inventoryRetention "intervalSeconds" }}
             - name: IMAGE_INVENTORY_RETENTION_INTERVAL_SECS
               value: {{ $inventoryRetention.intervalSeconds | quote }}

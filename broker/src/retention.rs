@@ -1877,11 +1877,15 @@ fn retention_batch_size() -> i64 {
 // deleted workload's container rows and then the digests they held.
 //
 // - `IMAGE_INVENTORY_RETENTION_DAYS` (default 30; 0 disables)
+// - `IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS` (default 1; 0 gives these
+//   rows the window above): the shorter window of workloads that never come
+//   back under the same name. See FINISHED_RUNS_PRUNE_SQL.
 // - `IMAGE_INVENTORY_RETENTION_INTERVAL_SECS` (default 3600, floor 60)
 // - `IMAGE_INVENTORY_RETENTION_BATCH_SIZE` (default 5 000, clamped to
 //   [100, 100 000])
 
 const DEFAULT_IMAGE_INVENTORY_RETENTION_DAYS: u32 = 30;
+const DEFAULT_FINISHED_RUN_RETENTION_DAYS: u32 = 1;
 const DEFAULT_IMAGE_INVENTORY_INTERVAL_SECS: u64 = 3600;
 
 fn image_inventory_retention_days() -> u32 {
@@ -1889,6 +1893,15 @@ fn image_inventory_retention_days() -> u32 {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_IMAGE_INVENTORY_RETENTION_DAYS)
+}
+
+/// The shorter window for finished runs, or `None` when it would not be
+/// shorter than `days` (0 turns it off).
+fn finished_run_retention_days(raw: Option<&str>, days: u32) -> Option<u32> {
+    let d = raw
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_FINISHED_RUN_RETENTION_DAYS);
+    (d > 0 && d < days).then_some(d)
 }
 
 fn image_inventory_retention_interval() -> Duration {
@@ -1917,6 +1930,27 @@ pub(crate) const WORKLOAD_CONTAINERS_PRUNE_SQL: &str = "WITH expired AS (\
                 image_digest \
          FROM workload_containers \
          WHERE last_seen < timezone('UTC', NOW()) - $1::interval \
+           AND (ref_seen_at IS NULL OR ref_seen_at < timezone('UTC', NOW()) - $1::interval) \
+         ORDER BY last_seen \
+         LIMIT $2 \
+     ) \
+     DELETE FROM workload_containers wc USING expired e \
+     WHERE wc.cluster_id = e.cluster_id AND wc.pod_namespace = e.pod_namespace \
+       AND wc.workload_kind = e.workload_kind AND wc.workload_name = e.workload_name \
+       AND wc.container_name = e.container_name AND wc.image_digest = e.image_digest";
+
+/// [`WORKLOAD_CONTAINERS_PRUNE_SQL`] for one-off runs only: a Job no CronJob
+/// owns, and a bare pod. Each run is a workload of its own name, so an
+/// operator that creates a Job every few minutes adds thousands of rows a
+/// month that nothing will ever refresh, and every per-workload rebuild pays
+/// for them (#2073). A CronJob's runs are rows of the CronJob and a static
+/// pod keeps being reported, so neither is touched.
+pub(crate) const FINISHED_RUNS_PRUNE_SQL: &str = "WITH expired AS (\
+         SELECT cluster_id, pod_namespace, workload_kind, workload_name, container_name, \
+                image_digest \
+         FROM workload_containers \
+         WHERE workload_kind IN ('Job', 'Pod') \
+           AND last_seen < timezone('UTC', NOW()) - $1::interval \
            AND (ref_seen_at IS NULL OR ref_seen_at < timezone('UTC', NOW()) - $1::interval) \
          ORDER BY last_seen \
          LIMIT $2 \
@@ -1977,6 +2011,17 @@ fn spawn_image_inventory(pool: DbPool) {
 
 async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
     let batch = image_inventory_batch_size();
+    let raw = std::env::var("IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS").ok();
+    if let Some(run_days) = finished_run_retention_days(raw.as_deref(), days) {
+        run_batched_prune(
+            pool,
+            "workload_containers",
+            FINISHED_RUNS_PRUNE_SQL,
+            run_days,
+            batch,
+        )
+        .await;
+    }
     run_batched_prune(
         pool,
         "workload_containers",
@@ -3173,6 +3218,44 @@ mod image_inventory_retention_tests {
             .get_result::<C>(conn)
             .expect("count")
             .n
+    }
+
+    #[test]
+    fn finished_run_window_is_only_used_when_shorter() {
+        assert_eq!(finished_run_retention_days(None, 30), Some(1));
+        assert_eq!(finished_run_retention_days(Some(" 7 "), 30), Some(7));
+        assert_eq!(finished_run_retention_days(Some("junk"), 30), Some(1));
+        assert_eq!(finished_run_retention_days(Some("0"), 30), None);
+        assert_eq!(finished_run_retention_days(Some("30"), 30), None);
+        assert_eq!(finished_run_retention_days(None, 1), None);
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_database_prunes_only_finished_one_off_runs_early() {
+        let mut conn = live_conn();
+        let d = format!("sha256:{:064x}", 7);
+        for (name, kind, age) in [
+            ("run-old", "Job", 2),
+            ("run-new", "Job", 0),
+            ("bare-old", "Pod", 2),
+            ("static", "Pod", 0),
+            ("nightly", "CronJob", 2),
+            ("scaled-down", "Deployment", 2),
+        ] {
+            seed(&mut conn, name, &d, age);
+            conn.batch_execute(&format!(
+                "UPDATE workload_containers SET workload_kind = '{kind}' \
+                 WHERE workload_name = '{name}'"
+            ))
+            .unwrap();
+        }
+        assert_eq!(
+            prune_batch(&mut conn, FINISHED_RUNS_PRUNE_SQL, 1, 100).unwrap(),
+            2
+        );
+        let left: Vec<String> = remaining_rows(&mut conn).into_iter().map(|r| r.0).collect();
+        assert_eq!(left, ["nightly", "run-new", "scaled-down", "static"]);
     }
 
     #[test]
