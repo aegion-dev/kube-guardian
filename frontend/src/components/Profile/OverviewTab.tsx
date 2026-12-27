@@ -86,7 +86,7 @@ function NeedsAttention({ profile, onOpenTab }: { profile: WorkloadProfile; onOp
       ) : (
         <ul className="divide-y divide-hubble-border" aria-label={showAll ? 'All findings' : 'Top findings'}>
           {list.map((f) => {
-            const tab = f.dimension === 'drift' ? 'overview' : (TAB_OF[f.dimension] ?? 'overview');
+            const tab = f.dimension === 'drift' || f.dimension === 'runtime' ? 'overview' : (TAB_OF[f.dimension] ?? 'overview');
             return (
               <li key={f.id}>
                 <button

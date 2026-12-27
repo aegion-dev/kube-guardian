@@ -305,7 +305,7 @@ export const UNTRUSTED_NOTE =
 
 /** What the model is told about reading a profile; attached to every result. */
 export const PROFILE_NOTE =
-  "null means unknown (no data, or the source is not configured) and is never safe or passing; readiness ok:null means kguardian cannot tell. Status is a tier from findings (ok|warn|risk|unknown); there is no numeric score. posture.status is ok only when all four core dimensions are known and ok; with any unknown dimension it is the worst known warn/risk, else unknown. Always report posture.coverage and unknownDimensions with it. images is unknown until every running image has a current scan, unless a P0 (risk), P1 (warn) or invalid signature (risk) is found; vulnerabilities null or not_scanned is never zero. images.supplyChain is the worst signature verdict over the running digests: verified = valid, not trusted; key_signed = not checked; unknown (not_checked = never checked) is never signed or unsigned; status not_configured = discovery is off, so never call the images signed or unsigned. A podSecurity level is unconfirmed when levelConfidence is upper_bound. rbac (what the ServiceAccount may do) never sets posture. Recommendations are for a human to review; kguardian never applies them. drift lists what changed since a baseline or ran without being shipped in the image (dimension drift findings; drift never sets posture). drift.evaluated names the checks that ran for the whole workload; a check not listed there, or listed in drift.notEvaluated (with its reason), was NOT evaluated, so no drift item for it never means no drift. " +
+  "null means unknown (no data or not configured) and is never safe or passing; readiness ok:null means kguardian cannot tell. Status is ok|warn|risk|unknown; there is no numeric score. posture.status is ok only when all four core dimensions are known and ok; with any unknown dimension it is the worst known warn/risk, else unknown. Always report coverage and unknownDimensions with it. images is unknown until every running image has a current scan, unless a P0 (risk), P1 (warn) or invalid signature (risk) is found; vulnerabilities null or not_scanned is never zero. images.supplyChain is the worst signature verdict over the running digests: verified = valid, not trusted; key_signed = not checked; unknown (not_checked = never checked) is never signed or unsigned; status not_configured = discovery is off, so never call the images signed or unsigned. A podSecurity level is unconfirmed when levelConfidence is upper_bound. rbac (what the ServiceAccount may do) never sets posture. Recommendations are for a human to review; kguardian never applies them. drift lists what changed since a baseline or ran without being shipped in the image (dimension drift findings; drift never sets posture). drift.evaluated names the checks that ran for the whole workload; a check not listed there, or listed in drift.notEvaluated (with its reason), was NOT evaluated, so no drift item for it never means no drift. Same for detections when evaluated is false. " +
   UNTRUSTED_NOTE;
 
 /** Trim GET /workloads/{ns}/{kind}/{name}/profile for the model. */
@@ -336,6 +336,17 @@ export function trimProfile(p: unknown): Rec {
       return o;
     });
     out.drift = d;
+  }
+  if (isRecord(p.detections)) {
+    const d = pick(p.detections, ["evaluated"]);
+    capInto(d, p.detections, "notEvaluated", PROFILE_CAPS.driftNotEvaluated);
+    capInto(d, p.detections, "items", PROFILE_CAPS.driftItems, (i) => {
+      if (!isRecord(i)) return i;
+      const o = pick(i, ["type", "findingId", "severity", "container", "programsTotal"]);
+      capInto(o, i, "programs", PROFILE_CAPS.driftFilesPerItem);
+      return o;
+    });
+    out.detections = d;
   }
   if (isRecord(p.dimensions)) {
     const dims: Rec = {};
@@ -373,6 +384,13 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
         out.drift.items = out.drift.items.map((i) =>
           isRecord(i) ? { ...i, detail: isRecord(i.detail) ? pick(i.detail, ["origins", "filesTotal", "truncated"]) : undefined } : i,
         );
+      }
+    }],
+    ["detections programs", () => {
+      if (isRecord(out.detections) && Array.isArray(out.detections.items)) {
+        for (const i of out.detections.items) {
+          if (isRecord(i)) { delete i.programs; delete i.programsOmitted; }
+        }
       }
     }],
     ["dimensions.network.peers", dropFrom("network", "peers")],

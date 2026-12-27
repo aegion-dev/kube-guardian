@@ -33,6 +33,7 @@ mod retention;
 pub mod routes;
 pub mod runtime_capabilities;
 pub mod runtime_inventory;
+mod runtime_threats;
 mod seccomp;
 mod seccomp_denial;
 mod seccomp_profiles_cache;

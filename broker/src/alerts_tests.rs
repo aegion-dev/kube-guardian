@@ -495,7 +495,24 @@ fn facts_come_from_what_the_profile_lists() {
             json!({"newlyFailing": ["privileged"]}),
         ),
     ];
+    let seen = Utc::now();
+    let program = |name: &str, paths| crate::runtime_threats::ProgramView {
+        name: name.into(),
+        path: format!("/tmp/{name}"),
+        paths,
+        first_seen: seen,
+        last_seen: seen,
+    };
+    p.detections.items = vec![crate::runtime_threats::Detection {
+        kind: "attackTool",
+        finding_id: "runtime.attackTool/app".into(),
+        severity: "high",
+        container: "app".into(),
+        programs: vec![program("nmap", 2), program("hydra", 1)],
+        programs_total: 2,
+    }];
     for (id, weight, facts) in [
+        ("runtime.attackTool/app", 3, vec!["nmap", "hydra"]),
         (
             "drift.unshippedExecutable/app",
             40,

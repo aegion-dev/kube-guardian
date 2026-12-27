@@ -653,6 +653,8 @@ pub struct Sources {
     /// Runtime inventory input of the `unshippedExecutable` drift check;
     /// `None` = not loaded (the check is then not evaluated).
     pub runtime: Option<crate::profile_drift::RuntimeDriftInput>,
+    /// Watched programs the current containers ran (runtime_threats.rs).
+    pub programs: Vec<crate::runtime_threats::Program>,
     /// Signature discovery results for the workload's digests, by digest.
     /// A digest missing here has not been checked.
     pub signatures: BTreeMap<String, SignatureRow>,
@@ -861,6 +863,11 @@ pub fn load_sources_bounded(
         key,
         &crate::runtime_capabilities::current_pairs(&containers),
     )?);
+    let programs = crate::runtime_threats::load(
+        conn,
+        key,
+        &crate::runtime_capabilities::current_pairs(&containers),
+    )?;
 
     // Every digest the inventory holds for the workload (at most
     // WORKLOAD_CONTAINERS_MAX rows); the builder picks the current ones.
@@ -912,6 +919,7 @@ pub fn load_sources_bounded(
         recent_versions,
         capabilities,
         runtime,
+        programs,
         signatures,
         signature_discovery_off: !signature_discovery_configured(),
         vulnerabilities,
@@ -939,6 +947,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(PODS_MAX, 256))
     .saturating_add(cost_kib(NETWORK_RULES_MAX, 512))
     .saturating_add(crate::profile_drift::runtime_charge_kib())
+    .saturating_add(crate::runtime_threats::charge_kib())
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
     .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
@@ -2896,6 +2905,9 @@ pub struct Profile {
     pub exposure: Exposure,
     /// Drift against the last export / previous version (contract 2.8).
     pub drift: crate::profile_drift::DriftView,
+    /// Programs that point at an intrusion (contract 2.10). Never sets
+    /// posture.
+    pub detections: crate::runtime_threats::DetectionsView,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -3215,6 +3227,22 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         s,
     );
     findings.extend(drift_findings);
+    // Detections read the same capture as the unshipped-files check, so the
+    // same containers can be vouched for.
+    let (detections, detected) = crate::runtime_threats::detect(
+        &s.programs,
+        drift
+            .not_evaluated
+            .iter()
+            .filter(|n| n.kind == "unshippedExecutable")
+            .map(|n| crate::profile_drift::NotEvaluated {
+                kind: "runtime",
+                ..n.clone()
+            })
+            .collect(),
+        now,
+    );
+    findings.extend(detected);
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -3266,6 +3294,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         readiness,
         exposure,
         drift,
+        detections,
         capabilities,
         dimensions: dims,
         snapshot,
