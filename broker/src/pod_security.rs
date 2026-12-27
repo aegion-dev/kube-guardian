@@ -329,6 +329,42 @@ pub struct Recommendation {
     pub caveats: Vec<String>,
 }
 
+/// One grouping entry in a framework view: an ATT&CK technique (`id` = the
+/// technique id, `name` = its name) or an NSA/CISA section (`id` == `name` ==
+/// the section), the PSS controls that map to it, and the worst status among
+/// those controls for this workload.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkGroup {
+    pub id: String,
+    pub name: String,
+    /// `failing` | `unevaluated` | `satisfied` (worst of the mapped controls).
+    pub status: &'static str,
+    /// PSS control ids that map here, in upstream order.
+    pub controls: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkSummary {
+    pub name: &'static str,
+    pub reference: &'static str,
+    pub groups: Vec<FrameworkGroup>,
+}
+
+/// Which compliance-framework techniques / sections a workload is exposed to,
+/// derived from the PSS checks it already evaluates (see
+/// [`crate::pss_frameworks`]). A view, not a second scan: a `failing` group
+/// means at least one control mapped to it fails; `unevaluated` means the best
+/// evidence is a control that could not be evaluated; `satisfied` means every
+/// mapped control passed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkView {
+    pub mitre_attack: FrameworkSummary,
+    pub nsa_cisa: FrameworkSummary,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -339,11 +375,99 @@ pub struct Analysis {
     /// `None` alongside `level: None`.
     pub level_confidence: Option<&'static str>,
     pub unevaluated_checks: Vec<&'static str>,
+    /// The framework view over the evaluated controls; `None` alongside
+    /// `level: None` (no containers to evaluate).
+    pub frameworks: Option<FrameworkView>,
     pub pod: PodView,
     pub containers: Vec<ContainerResult>,
     pub recommendation: Option<Recommendation>,
     #[serde(skip)]
     pub findings: Vec<Finding>,
+}
+
+/// Worst of two framework statuses (`failing` > `unevaluated` > `satisfied`).
+fn worse_status(a: &'static str, b: &'static str) -> &'static str {
+    let rank = |s: &str| match s {
+        "failing" => 2,
+        "unevaluated" => 1,
+        _ => 0,
+    };
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// Build the framework view from the workload's failing and unevaluated
+/// control ids. Every control in [`ALL_CHECKS`] is classified `failing` (in
+/// `failing`), `unevaluated` (in `unevaluated`, and not failing), or
+/// `satisfied` (evaluated and passed), then grouped by the techniques /
+/// sections it maps to, carrying the worst status of the group's controls.
+pub fn framework_view(
+    failing: &BTreeSet<&'static str>,
+    unevaluated: &BTreeSet<&'static str>,
+) -> FrameworkView {
+    use crate::pss_frameworks as fw;
+    use std::collections::BTreeMap;
+
+    let status_of = |id: &str| -> &'static str {
+        if failing.contains(id) {
+            "failing"
+        } else if unevaluated.contains(id) {
+            "unevaluated"
+        } else {
+            "satisfied"
+        }
+    };
+
+    // id -> (display name, status, controls in ALL_CHECKS order).
+    let mut mitre: BTreeMap<&'static str, (&'static str, &'static str, Vec<&'static str>)> =
+        BTreeMap::new();
+    let mut nsa: BTreeMap<&'static str, (&'static str, Vec<&'static str>)> = BTreeMap::new();
+    for (check, _lvl) in ALL_CHECKS {
+        let st = status_of(check);
+        let m = fw::frameworks_for(check);
+        for (id, name) in m.mitre_attack {
+            let e = mitre.entry(id).or_insert((name, "satisfied", Vec::new()));
+            e.1 = worse_status(e.1, st);
+            e.2.push(check);
+        }
+        for section in m.nsa_cisa {
+            let e = nsa.entry(section).or_insert(("satisfied", Vec::new()));
+            e.0 = worse_status(e.0, st);
+            e.1.push(check);
+        }
+    }
+
+    FrameworkView {
+        mitre_attack: FrameworkSummary {
+            name: fw::MITRE_ATTACK_NAME,
+            reference: fw::MITRE_ATTACK_REF,
+            groups: mitre
+                .into_iter()
+                .map(|(id, (name, status, controls))| FrameworkGroup {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    status,
+                    controls,
+                })
+                .collect(),
+        },
+        nsa_cisa: FrameworkSummary {
+            name: fw::NSA_CISA_NAME,
+            reference: fw::NSA_CISA_REF,
+            groups: nsa
+                .into_iter()
+                .map(|(section, (status, controls))| FrameworkGroup {
+                    id: section.to_string(),
+                    name: section.to_string(),
+                    status,
+                    controls,
+                })
+                .collect(),
+        },
+    }
 }
 
 fn field_path(kind: &str, name: &str, leaf: &str) -> String {
@@ -1291,6 +1415,22 @@ pub fn analyse(
             unevaluated.push("seccompRestricted");
         }
     }
+    // Framework view over the evaluated controls: collect the failing control
+    // ids across the pod and every container, and classify the rest against
+    // the unevaluated set. `None` when there is nothing to evaluate.
+    let frameworks = if containers.is_empty() {
+        None
+    } else {
+        let mut failing_ids: BTreeSet<&'static str> = BTreeSet::new();
+        for f in &pod_failing {
+            failing_ids.insert(f.check);
+        }
+        for f in per.iter().flatten() {
+            failing_ids.insert(f.check);
+        }
+        let uneval_ids: BTreeSet<&'static str> = unevaluated.iter().copied().collect();
+        Some(framework_view(&failing_ids, &uneval_ids))
+    };
     let psc = pod.security_context.clone().unwrap_or_default();
     let recommendation = if containers.is_empty() {
         None
@@ -1309,6 +1449,7 @@ pub fn analyse(
         level,
         level_confidence,
         unevaluated_checks: unevaluated,
+        frameworks,
         pod: PodView {
             known: pod_known,
             service_account_name: pod.service_account_name.clone(),
@@ -1382,6 +1523,80 @@ mod tests {
             probed_capabilities: Vec::new(),
             probed_omitted: Vec::new(),
         }
+    }
+
+    #[test]
+    fn framework_view_reflects_evaluated_controls() {
+        // A privileged container: Escape to Host (T1611) is failing via the
+        // privileged control, and the NSA/CISA Pod security section with it.
+        // The view is derived from the evaluated checks, not a second scan.
+        let a = analyse(
+            "Deployment",
+            Some(&PodSecurity {
+                volume_types: Some(vec![]),
+                ..Default::default()
+            }),
+            &[input(
+                "app",
+                "regular",
+                ContainerSecurity {
+                    privileged: Some(true),
+                    ..Default::default()
+                },
+            )],
+        );
+        let fw = a
+            .frameworks
+            .expect("frameworks present when there are containers");
+        let t1611 = fw
+            .mitre_attack
+            .groups
+            .iter()
+            .find(|g| g.id == "T1611")
+            .expect("T1611 group");
+        assert_eq!(t1611.name, "Escape to Host");
+        assert_eq!(t1611.status, "failing");
+        assert!(t1611.controls.contains(&"privileged"));
+        let pod_sec = fw
+            .nsa_cisa
+            .groups
+            .iter()
+            .find(|g| g.id == "Kubernetes Pod security")
+            .expect("NSA/CISA pod section");
+        assert_eq!(pod_sec.status, "failing");
+
+        // A restricted workload with the extended fields reported: the escape
+        // and escalation techniques are satisfied; hostProbesLifecycle is not
+        // ingested, so Container Administration Command (T1609) stays
+        // unevaluated rather than falsely satisfied.
+        let pod = PodSecurity {
+            volume_types: Some(vec![]),
+            security_context: Some(PodSecurityFields {
+                run_as_non_root: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let clean = analyse(
+            "Deployment",
+            Some(&pod),
+            &[input("app", "regular", restricted_sc())],
+        );
+        let cfw = clean.frameworks.unwrap();
+        let group = |id: &str| {
+            cfw.mitre_attack
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .unwrap_or_else(|| panic!("{id} group"))
+                .status
+        };
+        assert_eq!(group("T1611"), "satisfied");
+        assert_eq!(group("T1068"), "satisfied");
+        assert_eq!(group("T1609"), "unevaluated");
+
+        // No containers to evaluate -> no framework view.
+        assert!(analyse("Deployment", Some(&pod), &[]).frameworks.is_none());
     }
 
     #[test]

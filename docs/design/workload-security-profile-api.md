@@ -494,6 +494,19 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
   - any evaluated baseline check fails -> `"privileged"`, `levelConfidence: "confirmed"`;
   - else any evaluated restricted check fails -> `"baseline"`, `"upper_bound"`;
   - else `"restricted"`, `"upper_bound"` (never confirmed in v1).
+- **`frameworks`** is a *view* over the same evaluated checks — not a second scan — mapping the PSS
+  controls onto two compliance frameworks so a consumer can show which attack techniques and hardening
+  sections a workload is exposed to. `mitreAttack` groups controls by [MITRE ATT&CK for Containers](https://attack.mitre.org/matrices/enterprise/containers/)
+  technique (`id`/`name` the technique, e.g. `T1611` *Escape to Host*); `nsaCisa` groups them by
+  [NSA/CISA Kubernetes Hardening Guidance v1.2](https://media.defense.gov/2022/Aug/29/2003066362/-1/-1/0/CTR_KUBERNETES_HARDENING_GUIDANCE_1.2_20220829.PDF)
+  section (`id` == `name` == the section). Each group's `status` is the **worst** of its controls'
+  statuses — `failing` (a mapped control fails), else `unevaluated` (the best evidence is a control that
+  could not be evaluated, e.g. `hostProbesLifecycle`), else `satisfied`. Groups are sorted by `id`;
+  `controls` are the mapped control ids in upstream order. The mapping is static and authoritative in the
+  broker (`pss_frameworks`); technique ids are taken verbatim from the ATT&CK matrix, and a control with no
+  single defensible technique (`hostPorts`) carries a hardening section only, never an invented id.
+  `frameworks` is `null` when `level` is (no current container to evaluate). It is **not** part of the
+  stored snapshot or its hash (it is derived from the checks, which are), so it never moves drift.
 
 
 From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capture `profile-risk-observability-node-exporter-hostpid-wouldDeny.json`, `body.dimensions.podSecurity`):
@@ -519,6 +532,30 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   "unevaluatedChecks": [
     "hostProbesLifecycle"
   ],
+  "frameworks": {
+    "mitreAttack": {
+      "name": "MITRE ATT&CK for Containers",
+      "reference": "https://attack.mitre.org/matrices/enterprise/containers/",
+      "groups": [
+        { "id": "T1068", "name": "Exploitation for Privilege Escalation", "status": "failing",
+          "controls": ["privilegeEscalation", "runAsNonRoot", "runAsUser", "capabilitiesRestricted"] },
+        { "id": "T1609", "name": "Container Administration Command", "status": "unevaluated",
+          "controls": ["hostProbesLifecycle"] },
+        { "id": "T1611", "name": "Escape to Host", "status": "failing",
+          "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostPathVolumes", "seccompRestricted", "volumeTypes", "hostNamespaces", "capabilitiesRestricted"] }
+      ]
+    },
+    "nsaCisa": {
+      "name": "NSA/CISA Kubernetes Hardening Guidance v1.2",
+      "reference": "https://media.defense.gov/2022/Aug/29/2003066362/-1/-1/0/CTR_KUBERNETES_HARDENING_GUIDANCE_1.2_20220829.PDF",
+      "groups": [
+        { "id": "Kubernetes Pod security", "name": "Kubernetes Pod security", "status": "failing",
+          "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "hostPathVolumes", "hostProbesLifecycle", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostNamespaces", "volumeTypes", "privilegeEscalation", "runAsNonRoot", "runAsUser", "seccompRestricted", "capabilitiesRestricted"] },
+        { "id": "Network separation and hardening", "name": "Network separation and hardening", "status": "failing",
+          "controls": ["hostNamespaces", "hostPorts"] }
+      ]
+    }
+  },
   "pod": {
     "known": true,
     "serviceAccountName": "node-exporter",

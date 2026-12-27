@@ -23,6 +23,7 @@ mod peer;
 mod pod_security;
 mod profile_drift;
 mod profile_export;
+mod pss_frameworks;
 mod read_budget;
 mod retention;
 pub mod routes;
