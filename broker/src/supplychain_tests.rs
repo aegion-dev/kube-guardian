@@ -5404,7 +5404,9 @@ fn live_database_profile_tiers_are_per_workload() {
             r#"{"linux/amd64":"x","linux/arm64":"y"}"#,
             "unknown",
         ),
-        ("index", r#"{"linux/amd64":"x"}"#, "ok"),
+        // Entries without a usable platform are not stored, so one key is
+        // no proof of one platform.
+        ("index", r#"{"linux/amd64":"x"}"#, "unknown"),
         ("manifest", "{}", "ok"),
     ] {
         exec(
@@ -5415,11 +5417,7 @@ fn live_database_profile_tiers_are_per_workload() {
                  WHERE kind = 'vulnerabilities'"
             ),
         );
-        // Only the node catalog's own claim could settle it otherwise.
-        exec(
-            &mut conn,
-            "UPDATE node_catalog_claims SET completeness = 'partial'",
-        );
+        // The complete node catalog beside it was not this report's input.
         assert_eq!(status(&mut conn), want, "{kind} {manifests}");
     }
     exec(

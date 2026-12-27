@@ -87,9 +87,11 @@ pub struct ScanRow {
     /// known, is a mismatch.
     #[diesel(sql_type = Bool)]
     pub node_full: bool,
-    /// The image is known to have one platform, so any report about exactly
+    /// The image is one manifest, not an index, so any report about exactly
     /// it covers what runs. A report on one manifest of an index, or on an
-    /// index, does not say which platform it read.
+    /// index, does not say which platform it read. An index listing one
+    /// platform is no exception: entries without a usable platform are
+    /// dropped before they are stored, so there may be others.
     #[diesel(sql_type = Bool)]
     pub single_platform: bool,
 }
@@ -110,7 +112,9 @@ impl ScanRow {
         if has(NODE_SOURCE) && !has(DIRECT_SCANNER) && !self.node_full {
             return "partial_sbom";
         }
-        if !self.node_full && !self.single_platform {
+        // The node catalog names the platform only of a report made from it.
+        let platform_matched = has(NODE_SOURCE) && self.node_full;
+        if !self.single_platform && !platform_matched {
             return "platform_unknown";
         }
         if utc(self.scanned_at) < oldest {
@@ -199,11 +203,7 @@ SELECT DISTINCT ON (c.image_digest, c.source) c.image_digest, c.source, \
                        AND COALESCE(d.workload_name, d.pod_name) = $5) r \
                LEFT JOIN node_catalog_platforms p ON p.node = r.node) \
         ) AS node_full, \
-    (c.digest = c.image_digest AND (vs.digest_kind = 'manifest' \
-        OR (vs.digest_kind = 'index' AND jsonb_typeof(vs.platform_manifests) = 'object' \
-            AND (SELECT count(*) FROM jsonb_object_keys( \
-                CASE WHEN jsonb_typeof(vs.platform_manifests) = 'object' \
-                     THEN vs.platform_manifests ELSE '{}' END)) = 1))) IS TRUE AS single_platform \
+    (c.digest = c.image_digest AND vs.digest_kind = 'manifest') AS single_platform \
 FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.source \
     AND vs.kind = 'vulnerabilities' \
 ORDER BY c.image_digest, c.source, c.join_rank, vs.scanned_at DESC";
@@ -871,11 +871,22 @@ mod tests {
             assert_eq!(f.len(), 1, "its findings still count: {label}");
         }
         // One platform of a multi-platform image: only a node catalog can
-        // say it is the one running.
-        for (node_full, want) in [(false, "platform_unknown"), (true, "scanned")] {
+        // say it is the one running, and only for a report made from it.
+        for (source, sboms, trust, node_full, want) in [
+            ("trivy-operator", vec![], None, false, "platform_unknown"),
+            ("trivy-operator", vec![], None, true, "platform_unknown"),
+            (
+                "grype",
+                vec!["registry"],
+                Some("verified"),
+                true,
+                "platform_unknown",
+            ),
+            ("grype", vec!["node"], Some("scanned"), true, "scanned"),
+        ] {
             let r = ScanRow {
                 single_platform: false,
-                ..row("trivy-operator", &[], None, node_full)
+                ..row(source, &sboms, trust, node_full)
             };
             let read = VulnRead::Read {
                 scans: vec![r],
@@ -883,7 +894,7 @@ mod tests {
             };
             let o = run(&read, &[("app", 'a')]).0;
             assert_eq!(o.view.unwrap().images[0].state, want);
-            assert_eq!(o.complete, node_full);
+            assert_eq!(o.complete, want == "scanned");
         }
         // A scanner's own report beside a publisher's SBOM vouches.
         let read = VulnRead::Read {

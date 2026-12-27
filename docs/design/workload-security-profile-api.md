@@ -950,7 +950,7 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
     tier over the workload; `null` when no image is scanned.
   - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state` is the best of the
     image's reports: `scanned`; `stale` (over 30 days old); `platform_unknown` (the
-    image is, or may be, a multi-platform index and no complete node catalog matches the platform of every
+    image is, or may be, a multi-platform index and the report was not made from a complete node catalog matching the platform of every
     node with a tracked or live pod of the workload); `partial_sbom` (matched from a node catalog
     that is not `full`, or not known to be for the platform of every node running the image); `unverified_sbom` (a matcher's report whose `sbomTrust` is not `scanned` or
     `verified`: a publisher can leave a package out of its own SBOM); `tag_match` (matched only by
