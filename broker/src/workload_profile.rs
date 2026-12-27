@@ -2615,8 +2615,19 @@ fn build_rbac(
     let Some(row) = row else {
         let note = match sa {
             Some(_) => "RBAC not reported for this workload's ServiceAccount".to_string(),
-            None => "The workload's ServiceAccount is not known (no pod securityContext reported)"
-                .to_string(),
+            None => "The workload's ServiceAccount is not known".to_string(),
+        };
+        let why = match sa {
+            Some(_) => reason(
+                "rbac_not_reported",
+                "No RBAC inventory for this workload's ServiceAccount \
+                 (evaluator.rbacInventory is off, or it has not reported yet)",
+            ),
+            None => reason(
+                "rbac_no_service_account",
+                "The pod names no ServiceAccount. Static pods, such as the control plane, \
+                 have none; for any other pod it has not been reported yet",
+            ),
         };
         return (
             RbacDim {
@@ -2628,11 +2639,7 @@ fn build_rbac(
                         observed_since: None,
                         note,
                     },
-                    reasons: vec![reason(
-                        "rbac_not_reported",
-                        "No RBAC inventory for this workload's ServiceAccount \
-                         (evaluator.rbacInventory is off, or it has not reported yet)",
-                    )],
+                    reasons: vec![why],
                 },
                 analysis: None,
                 truncated: false,
@@ -7001,6 +7008,7 @@ mod tests {
         };
         let p = build(&key(), &s, now());
         assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(p.dimensions.rbac.env.reasons[0].code, "rbac_not_reported");
         assert!(p.dimensions.rbac.analysis.is_none());
         assert_eq!(p.dimensions.rbac.env.coverage.level, "none");
     }
@@ -7014,6 +7022,10 @@ mod tests {
         };
         let p = build(&key(), &s, now());
         assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(
+            p.dimensions.rbac.env.reasons[0].code,
+            "rbac_no_service_account"
+        );
         assert!(p.dimensions.rbac.analysis.is_none());
     }
 

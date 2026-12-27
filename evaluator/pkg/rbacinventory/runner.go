@@ -25,6 +25,11 @@ const maxBody = 1 << 20
 // trusting them.
 const MaxInterval = 15 * time.Minute
 
+// retryMin is the wait after a first failed pass. It doubles with each further
+// failure, up to Interval: an upgrade starts this before the new broker answers,
+// and waiting a whole Interval would leave every workload unknown meanwhile.
+const retryMin = 15 * time.Second
+
 // Runner posts the RBAC of every ServiceAccount in use, once per Interval.
 //
 // It lists rather than watches. A watch whose permission is revoked keeps
@@ -41,24 +46,34 @@ type Runner struct {
 	Interval time.Duration
 	Log      *logrus.Logger
 	HTTP     *http.Client
+
+	retry time.Duration // first retry wait; 0 is retryMin
 }
 
-// Run makes a pass at once and then every Interval until ctx is done.
+// Run makes a pass at once and then every Interval until ctx is done. A failed
+// pass is retried sooner.
 func (r *Runner) Run(ctx context.Context) {
-	t := time.NewTicker(r.Interval)
-	defer t.Stop()
+	first := r.retry
+	if first <= 0 {
+		first = retryMin
+	}
+	backoff := first
 	for {
+		wait := r.Interval
 		if sent, err := r.Pass(ctx); err != nil {
+			wait = min(backoff, r.Interval)
+			backoff = min(backoff*2, r.Interval)
 			if ctx.Err() == nil {
-				r.Log.WithError(err).WithField("sent", sent).Warn("rbac inventory pass failed; retrying next interval")
+				r.Log.WithError(err).WithFields(logrus.Fields{"sent": sent, "retry_in": wait.String()}).Warn("rbac inventory pass failed; retrying")
 			}
 		} else {
+			backoff = first
 			r.Log.WithField("service_accounts", sent).Debug("rbac inventory pass done")
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(wait):
 		}
 	}
 }
