@@ -298,19 +298,31 @@ pub async fn add_pod_details(
 }
 
 /// RBAC over-permission inventory ingest (#1533, rbac dimension). The
-/// controller posts the roles bound to one ServiceAccount; the broker
+/// evaluator posts the roles bound to one ServiceAccount; the broker
 /// sanitises and upserts them for the rbac dimension to read. Like
 /// `/pod/spec`, an empty ServiceAccount reference is rejected before the
 /// write rather than stored as a blank-PK sentinel row.
+///
+/// 503 without scoped auth: on an open broker any pod could post a clean
+/// inventory over a dangerous one.
 #[post(
     "/rbac/spec",
     wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
 )]
 pub async fn add_rbac_spec(
-    pool: web::Data<DbPool>,
-    body: web::Json<crate::rbac_inventory::RbacSpecIngest>,
+    req: actix_web::HttpRequest,
+    // A Result, so the 503 comes before a complaint about the body.
+    body: Result<web::Json<crate::rbac_inventory::RbacSpecIngest>, Error>,
 ) -> Result<HttpResponse, Error> {
-    let ingest = body.into_inner();
+    let auth = req.app_data::<web::Data<crate::auth::AuthConfig>>();
+    if !crate::rbac_inventory::ingest_allowed(auth.map(|a| a.get_ref())) {
+        return Ok(crate::rbac_inventory::not_configured());
+    }
+    let pool = req
+        .app_data::<web::Data<DbPool>>()
+        .cloned()
+        .ok_or_else(|| actix_web::error::ErrorInternalServerError("no database pool"))?;
+    let ingest = body?.into_inner();
     let Some(row) =
         crate::rbac_inventory::row_from_post(crate::image_inventory::DEFAULT_CLUSTER_ID, ingest)
     else {

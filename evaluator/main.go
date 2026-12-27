@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -16,11 +17,13 @@ import (
 
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/appprofile"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/server"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/status"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/store"
 	"github.com/sirupsen/logrus"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -85,6 +88,10 @@ func run() error {
 		return err
 	}
 
+	if err := startRBACInventory(ctx, cfg, st, log); err != nil {
+		return err
+	}
+
 	srv := server.New(addr, st, agg, log)
 
 	// ImageTrustPolicy evaluation (#1533 P2-2): off unless enabled; reads
@@ -146,6 +153,51 @@ func startAppProfiles(ctx context.Context, dyn dynamic.Interface, log *logrus.Lo
 	go ctrl.Run(ctx)
 	log.WithField("resync", resync.String()).WithField("staleAfter", staleAfter.String()).WithField("broker", brokerURL).
 		Info("applicationsecurityprofile status reporting enabled")
+	return nil
+}
+
+// startRBACInventory reports the RBAC of the ServiceAccounts pods run as to
+// the broker when RBAC_INVENTORY_ENABLED=true (set by the chart's
+// evaluator.rbacInventory.enabled, which also grants the list permissions).
+func startRBACInventory(ctx context.Context, cfg *rest.Config, st *store.Store, log *logrus.Logger) error {
+	if !envBool("RBAC_INVENTORY_ENABLED") {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("RBAC_INVENTORY_ENABLED=true requires BROKER_URL")
+	}
+	interval, err := envDuration("RBAC_INVENTORY_INTERVAL", 5*time.Minute, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if interval > rbacinventory.MaxInterval {
+		return fmt.Errorf("RBAC_INVENTORY_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
+			interval, rbacinventory.MaxInterval)
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	r := &rbacinventory.Runner{
+		Client: kc,
+		ServiceAccounts: func() []rbacinventory.ServiceAccount {
+			var out []rbacinventory.ServiceAccount
+			for _, n := range st.PodServiceAccounts() {
+				out = append(out, rbacinventory.ServiceAccount{Namespace: n.Namespace, Name: n.Name})
+			}
+			return out
+		},
+		BrokerURL: brokerURL,
+		// Not BROKER_AUTH_TOKEN: that one is read scope, this one can only
+		// post RBAC.
+		Token:    strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Interval: interval,
+		Log:      log,
+		HTTP:     &http.Client{Timeout: 30 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("rbac inventory enabled")
 	return nil
 }
 

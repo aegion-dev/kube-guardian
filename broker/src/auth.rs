@@ -10,6 +10,7 @@
 //! | `ingest`      | controller                           | ingest + read              |
 //! | `supplychain` | supply-chain component (vuln/attest) | supplychain + read         |
 //! | `catalog`     | controller node catalog (node SBOMs) | catalog                    |
+//! | `rbac`        | evaluator (RBAC inventory)           | rbac                       |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -19,12 +20,15 @@
 //! node), so a stolen one can post node SBOMs for any digest the
 //! inventory sees running on some node, under a grant, and nothing else:
 //! no other source, no read (node_catalog.rs).
+//! `rbac` is its own token so the evaluator, which otherwise only reads,
+//! never holds one that can write flows, pods or syscalls.
 //!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
-//!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_ADMIN`
+//!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
+//!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
 //!
@@ -60,6 +64,8 @@ pub enum Scope {
     Admin,
     /// Node catalog claims and node SBOM uploads (node_catalog.rs).
     Catalog,
+    /// RBAC inventory posts (rbac_inventory.rs).
+    Rbac,
 }
 
 impl Scope {
@@ -70,6 +76,7 @@ impl Scope {
             Scope::SupplyChain => 4,
             Scope::Admin => 8,
             Scope::Catalog => 16,
+            Scope::Rbac => 32,
         }
     }
 
@@ -80,6 +87,7 @@ impl Scope {
             Scope::SupplyChain => "supplychain",
             Scope::Admin => "admin",
             Scope::Catalog => "catalog",
+            Scope::Rbac => "rbac",
         }
     }
 }
@@ -116,6 +124,7 @@ const INGEST: Access = Access::Requires(Scope::Ingest);
 const SUPPLYCHAIN: Access = Access::Requires(Scope::SupplyChain);
 const ADMIN: Access = Access::Requires(Scope::Admin);
 const CATALOG: Access = Access::Requires(Scope::Catalog);
+const RBAC: Access = Access::Requires(Scope::Rbac);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -129,7 +138,6 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/pod/syscalls", INGEST),
     rule("POST", "/svc/spec", INGEST),
     rule("POST", "/node/facts", INGEST),
-    rule("POST", "/rbac/spec", INGEST),
     rule("POST", "/pod/compute/batch", INGEST),
     rule("POST", "/pod/compute/history/batch", INGEST),
     rule("POST", "/seccomp/node-status", INGEST),
@@ -243,6 +251,8 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/catalog/images/{digest}/sbom", CATALOG),
     rule("GET", "/catalog/coverage", READ),
     rule("GET", "/catalog/status", READ),
+    // RBAC inventory, from the evaluator (#1533).
+    rule("POST", "/rbac/spec", RBAC),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.
@@ -262,6 +272,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
         &[Scope::SupplyChain, Scope::Read],
     ),
     ("BROKER_TOKEN_CATALOG", &[Scope::Catalog]),
+    ("BROKER_TOKEN_RBAC", &[Scope::Rbac]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -270,6 +281,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Ingest,
             Scope::SupplyChain,
             Scope::Catalog,
+            Scope::Rbac,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -541,6 +553,7 @@ mod tests {
     const SC_TOK: &str = "supplychain-token-0123456789";
     const ADMIN_TOK: &str = "admin-token-0123456789";
     const CAT_TOK: &str = "catalog-token-0123456789";
+    const RBAC_TOK: &str = "rbac-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -548,6 +561,7 @@ mod tests {
             ("BROKER_TOKEN_INGEST", INGEST_TOK),
             ("BROKER_TOKEN_SUPPLYCHAIN", SC_TOK),
             ("BROKER_TOKEN_CATALOG", CAT_TOK),
+            ("BROKER_TOKEN_RBAC", RBAC_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -582,7 +596,8 @@ mod tests {
         assert_eq!(s(INGEST_TOK), Scope::Ingest.bit() | Scope::Read.bit());
         assert_eq!(s(SC_TOK), Scope::SupplyChain.bit() | Scope::Read.bit());
         assert_eq!(s(CAT_TOK), Scope::Catalog.bit());
-        assert_eq!(s(ADMIN_TOK), 0b11111);
+        assert_eq!(s(RBAC_TOK), Scope::Rbac.bit());
+        assert_eq!(s(ADMIN_TOK), 0b111111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);
@@ -874,6 +889,7 @@ mod tests {
             let ingest = status_of!(app, r.method, &path, Some(INGEST_TOK));
             let sc = status_of!(app, r.method, &path, Some(SC_TOK));
             let cat = status_of!(app, r.method, &path, Some(CAT_TOK));
+            let rbac = status_of!(app, r.method, &path, Some(RBAC_TOK));
             let admin = status_of!(app, r.method, &path, Some(ADMIN_TOK));
             let label = format!("{} {}", r.method, r.pattern);
             match r.access {
@@ -909,6 +925,11 @@ mod tests {
                         allowed(cat),
                         expect(&[Scope::Catalog]),
                         "{label}: catalog token got {cat}"
+                    );
+                    assert_eq!(
+                        allowed(rbac),
+                        expect(&[Scope::Rbac]),
+                        "{label}: rbac token got {rbac}"
                     );
                     if !allowed(read) {
                         assert_eq!(
@@ -1028,13 +1049,14 @@ mod tests {
         let app = app!(AuthConfig::default());
         for r in ROUTES {
             let s = status_of!(app, r.method, &concrete(r.pattern), None);
-            if r.access == SUPPLYCHAIN || r.access == CATALOG {
+            if r.access == SUPPLYCHAIN || r.access == CATALOG || r.access == RBAC {
                 // The one deliberate exception: supply-chain ingest refuses
                 // to run without scoped auth (supplychain::not_scoped), so
                 // an open broker can't be fed forged scan results. 503, not
                 // 403: the component keeps the payload and retries. The
                 // node catalog's writes refuse the same way until its own
-                // token is configured (node_catalog::catalog_allowed).
+                // token is configured (node_catalog::catalog_allowed), and
+                // so does the RBAC inventory (rbac_inventory::ingest_allowed).
                 assert_eq!(
                     s,
                     StatusCode::SERVICE_UNAVAILABLE,

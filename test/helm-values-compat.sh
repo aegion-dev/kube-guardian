@@ -1146,6 +1146,37 @@ assert_render_fails "asp-stale-bad" "is not a Go duration" \
 assert_render_fails "asp-without-evaluator" "requires evaluator.enabled=true" \
   "${ASP_ON[@]}" --set evaluator.enabled=false
 
+# 12g. RBAC inventory: off by default, and off grants nothing.
+RBAC_ON=(--set evaluator.rbacInventory.enabled=true)
+render "rbac-default-off" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth && {
+  assert_absent "rbac-default-off" "RBAC_INVENTORY"
+  assert_absent "rbac-default-off" "_RBAC"
+  assert_absent "rbac-default-off" "clusterrolebindings"
+}
+# On: list and nothing more on RBAC objects; both sides read the rbac key;
+# the evaluator still holds neither the ingest token nor, for this alone, read.
+render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth \
+  --set broker.networkPolicy.enabled=true --set 'broker.networkPolicy.allowedNodeCIDRs={10.0.0.0/16}' && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  br="$(workload Deployment kguardian-broker)"
+  grep -A1 'resources: \[roles, clusterroles, rolebindings, clusterrolebindings\]' <<<"$OUT" | grep -q 'verbs: \[list\]$' || \
+    { echo "FAIL [rbac-on]: RBAC objects must be exactly list"; fail=1; }
+  grep -q 'name: BROKER_URL' <<<"$ev" || { echo "FAIL [rbac-on]: evaluator needs BROKER_URL"; fail=1; }
+  grep -A5 'name: BROKER_RBAC_TOKEN' <<<"$ev" | grep -q 'key: rbac' || \
+    { echo "FAIL [rbac-on]: evaluator must present the rbac token"; fail=1; }
+  grep -A5 'name: BROKER_TOKEN_RBAC' <<<"$br" | grep -q 'optional: true' || \
+    { echo "FAIL [rbac-on]: broker BROKER_TOKEN_RBAC must be optional"; fail=1; }
+  if grep -qE 'key: (ingest|read|admin)|name: BROKER_AUTH_TOKEN' <<<"$ev"; then
+    echo "FAIL [rbac-on]: evaluator must hold only the rbac token"; fail=1
+  fi
+  workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-evaluator' || \
+    { echo "FAIL [rbac-on]: broker NetworkPolicy must admit the evaluator"; fail=1; }
+}
+assert_render_fails "rbac-no-auth" "requires broker.auth.enabled=true" "${RBAC_ON[@]}"
+assert_render_fails "rbac-shared-auth" "requires broker.auth.mode=scoped" "${RBAC_ON[@]}" \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
+render "rbac-evaluator-off" "${RBAC_ON[@]}" --set evaluator.enabled=false && assert_absent "rbac-evaluator-off" "_RBAC"
+
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
 IT_ON=("${SC_ON[@]}" --set supplychain.brokerIngest.enabled=true --set supplychain.signatureDiscovery.enabled=true)
 render "image-trust-on" "${IT_ON[@]}" && {

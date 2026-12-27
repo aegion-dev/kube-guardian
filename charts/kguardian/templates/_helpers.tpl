@@ -181,7 +181,8 @@ scoped: BROKER_TOKEN_<SCOPE> per key. read and ingest are required keys
 (the pod will not start without them, which is the point: a typo must not
 silently leave a scope open). supplychain is required only when a
 supply-chain component is enabled; admin is always optional; catalog renders
-only with nodeCatalog.enabled, and is optional.
+only with nodeCatalog.enabled, and is optional; so does rbac with
+evaluator.rbacInventory.enabled.
 shared: BROKER_AUTH_TOKEN from broker.auth.secretKey.
 Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 */}}
@@ -224,8 +225,50 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
+{{- if include "kguardian.rbacInventoryEnabled" . }}
+{{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
+{{- end }}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+RBAC inventory in the evaluator: "true" or "". Used by the evaluator
+Deployment, its ClusterRole, the broker's tokens and the broker
+NetworkPolicy, so they cannot disagree. Missing values (--reuse-values from
+an older release) read as off.
+*/}}
+{{- define "kguardian.rbacInventoryEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.rbacInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the inventory says which workloads can take over the cluster, and an
+unauthenticated broker would let any pod post a clean one over it.
+*/}}
+{{- define "kguardian.rbacInventoryAuthGuard" -}}
+{{- if include "kguardian.rbacInventoryEnabled" . -}}
+{{- if not .Values.broker.auth.enabled -}}
+{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.enabled=true: the RBAC inventory shows which workloads could take over the cluster and accepts reports, so it is never served without authentication. Create the token Secret (keys read, ingest, rbac) and set broker.auth.enabled=true and broker.auth.existingSecret." -}}
+{{- end -}}
+{{- if eq (include "kguardian.brokerAuthMode" .) "shared" -}}
+{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.mode=scoped: in shared mode every component holds the same token, so any of them could post RBAC reports. Add an rbac key to the auth Secret and use scoped mode." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The rbac token as env var .name, for the Broker and the evaluator alike.
+optional: with the key missing both still start, the Broker refuses the
+posts and the evaluator logs it. The guard above has required scoped auth.
+*/}}
+{{- define "kguardian.rbacTokenEnv" -}}
+- name: {{ .name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" .root }}
+      key: {{ (.root.Values.broker.auth.keys | default dict).rbac | default "rbac" }}
+      optional: true
 {{- end -}}
 
 {{/*

@@ -1,7 +1,7 @@
 //! RBAC over-permission inventory: ingest, storage and read (#1533, rbac
 //! dimension).
 //!
-//! The controller resolves, for each ServiceAccount a workload runs as, the
+//! The evaluator resolves, for each ServiceAccount a workload runs as, the
 //! roles bound to it — its RoleBindings and ClusterRoleBindings, and the Roles
 //! and ClusterRoles they name — and POSTs them to `/rbac/spec`. The broker
 //! stores one row per `(cluster, namespace, ServiceAccount)` in
@@ -48,13 +48,31 @@ pub const MAX_STRING_LEN: usize = 316;
 /// that do not fit are dropped whole and the row is marked truncated.
 pub const MAX_ROW_BYTES: usize = 128 * 1024;
 
-/// The ingest body the controller POSTs to `/rbac/spec`.
+/// The ingest body the evaluator POSTs to `/rbac/spec`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RbacSpecIngest {
     pub service_account: ServiceAccountRef,
     #[serde(default)]
     pub bound_roles: Vec<BoundRole>,
+    /// The sender already left grants out to fit the request.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Whether RBAC posts are accepted: only when some token carries the `rbac`
+/// scope, i.e. auth is on and scoped.
+pub fn ingest_allowed(cfg: Option<&crate::auth::AuthConfig>) -> bool {
+    cfg.is_some_and(|c| c.enabled() && c.configures(crate::auth::Scope::Rbac))
+}
+
+pub fn not_configured() -> actix_web::HttpResponse {
+    actix_web::HttpResponse::ServiceUnavailable()
+        .insert_header(("Retry-After", "60"))
+        .body(
+            "the RBAC inventory requires scoped broker auth: set BROKER_TOKEN_RBAC \
+             (chart: broker.auth.keys.rbac) and give the evaluator that token",
+        )
 }
 
 /// The ServiceAccount the bound roles belong to.
@@ -171,7 +189,7 @@ pub fn row_from_post(cluster_id: &str, mut ingest: RbacSpecIngest) -> Option<Rba
     if namespace.is_empty() || service_account.is_empty() {
         return None;
     }
-    let mut truncated = false;
+    let mut truncated = ingest.truncated;
     if ingest.bound_roles.len() > MAX_BOUND_ROLES {
         truncated = true;
         ingest.bound_roles.truncate(MAX_BOUND_ROLES);
@@ -272,7 +290,34 @@ mod tests {
                 name: name.into(),
             },
             bound_roles: roles,
+            truncated: false,
         }
+    }
+
+    /// The evaluator's test builds this same file from RBAC objects. A field
+    /// name the two disagree on would be dropped silently on parse.
+    #[test]
+    fn the_evaluators_post_is_parsed_in_full() {
+        let raw = include_str!("../../test/fixtures/contracts/rbac-post.json");
+        let row = row_from_post("primary", serde_json::from_str(raw).unwrap()).unwrap();
+        assert_eq!(
+            (row.namespace.as_str(), row.service_account.as_str()),
+            ("shop", "checkout")
+        );
+        assert!(!row.truncated);
+        let roles: Vec<BoundRole> = serde_json::from_value(row.bound_roles).unwrap();
+        assert_eq!(roles.len(), 3);
+        assert_eq!(roles[0].kind, RoleKind::ClusterRole);
+        assert!(roles[0].cluster_wide);
+        assert_eq!(roles[0].rules[0].non_resource_urls, ["/metrics"]);
+        assert_eq!(roles[1].kind, RoleKind::Role);
+        assert_eq!(roles[1].binding, "ops/config");
+        let r = &roles[1].rules[0];
+        assert_eq!(r.api_groups, [""]);
+        assert_eq!(r.resources, ["secrets"]);
+        assert_eq!(r.verbs, ["get"]);
+        assert_eq!(r.resource_names, ["checkout-tls"]);
+        assert!(roles[2].rules.is_empty());
     }
 
     #[test]
@@ -389,6 +434,13 @@ mod tests {
         assert!(back.len() < n);
         assert_eq!(back.last().unwrap().rules[0].verbs, ["*"]);
         assert!(serde_json::to_vec(&row.bound_roles).unwrap().len() <= MAX_ROW_BYTES);
+    }
+
+    #[test]
+    fn the_senders_truncation_is_kept() {
+        let mut post = ingest("ns", "sa", vec![]);
+        post.truncated = true;
+        assert!(row_from_post("primary", post).unwrap().truncated);
     }
 
     #[test]

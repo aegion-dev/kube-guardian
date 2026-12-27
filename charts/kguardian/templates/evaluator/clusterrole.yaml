@@ -51,6 +51,13 @@ rules:
     resources: [imagetrustpolicies/status, clusterimagetrustpolicies/status]
     verbs: [patch]
   {{- end }}
+  {{- if include "kguardian.rbacInventoryEnabled" . }}
+  # RBAC inventory (#1533): list who is allowed to do what. No get or watch,
+  # and never a write: this role must not be able to change RBAC.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, clusterroles, rolebindings, clusterrolebindings]
+    verbs: [list]
+  {{- end }}
   # Emit Kubernetes Events on the AuditNetworkPolicy when a flow would
   # be denied (post-MVP — RBAC pre-granted so it's ready when the
   # event-emission code lands).
