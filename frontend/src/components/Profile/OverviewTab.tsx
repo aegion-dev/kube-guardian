@@ -15,6 +15,7 @@ const TAB_OF: Record<DimensionName, ProfileTab> = {
   podSecurity: 'podSecurity',
   images: 'images',
   compute: 'overview',
+  rbac: 'rbac',
 };
 
 const FINDING_RANK: Record<Finding['severity'], number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };

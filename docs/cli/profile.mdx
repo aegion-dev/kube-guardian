@@ -10,7 +10,8 @@ Read-only views over the broker's workload security profiles. A profile is
 keyed by workload (`namespace/kind/name`), not by pod. It joins what
 kguardian observed: Pod Security Standards checks against the reported
 `securityContext`, network peers and audit verdicts, syscalls and any
-`SeccompProfile` CR, running image digests, and compute settings.
+`SeccompProfile` CR, running image digests, compute settings, and
+what its ServiceAccount is allowed to do.
 
 ```bash
 kubectl kguardian profile get <namespace>/<kind>/<name> [-o table|json|yaml]
@@ -103,11 +104,16 @@ Readiness:
   trust off, evaluator unreachable), never that nothing would be denied.
   See [`images trust`](/cli/images#images-trust) for every workload.
 - **PSS level** "at most restricted" means every check kguardian can evaluate
-  passes, but volumes, host ports, AppArmor, SELinux, procMount and sysctls
-  are not reported to kguardian and could still fail. That is why
+  passes, but some checks or containers have not been reported: usually an
+  older controller, or a container still pulling its image. That is why
   podSecurity is `unknown` there rather than `ok`, and why
-  `podSecurityRestricted` prints `can't tell`. A `privileged` level is
+  `podSecurityRestricted` prints `can't tell`. Once everything is reported it
+  prints `restricted` and podSecurity can be `ok`. A `privileged` level is
   `risk`; `baseline` is at least `warn`.
+- **ServiceAccount** lists the risky permissions granted to the ServiceAccount
+  the workload runs as, with the role and binding behind each. It shows what
+  is allowed, not what was used, and never sets posture. It needs
+  `evaluator.rbacInventory.enabled`; until then `rbac` is `unknown`.
 - A container that was renamed or removed from the spec prints as a
   **Stale** line and is left out of the level, the findings and the patch.
 - When the broker has a patch to recommend, the output ends with the
@@ -232,7 +238,7 @@ kubectl patch daemonset node-exporter -n observability --patch-file node-exporte
 
 When the broker has no patch to recommend, the command prints nothing on
 stdout and explains why on stderr. That is not a pass: it happens when every
-check kguardian can see passes, which is only an upper bound, or when the
+check kguardian can see passes, which may only be an upper bound, or when the
 only failing container is an ephemeral one that a patch cannot change. If no
 container `securityContext` has been reported for the workload, the command
 exits non-zero: there is nothing to base a recommendation on.

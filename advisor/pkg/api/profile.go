@@ -224,6 +224,37 @@ func (p *Profile) SupplyChain() *ProfileSupplyChain {
 	return d.SupplyChain
 }
 
+// RBACDimension is the rbac dimension's fields the CLI reads (contract
+// section 2.7a). Analysis is nil when RBAC was not reported: unknown.
+type RBACDimension struct {
+	Dimension
+	Analysis *struct {
+		ServiceAccount string `json:"serviceAccount"`
+		BoundRoleCount int    `json:"boundRoleCount"`
+		Findings       []struct {
+			Severity    string `json:"severity"`
+			Title       string `json:"title"`
+			Role        string `json:"role"`
+			Binding     string `json:"binding"`
+			ClusterWide bool   `json:"clusterWide"`
+		} `json:"findings"`
+	} `json:"analysis"`
+}
+
+// RBAC decodes the rbac dimension; nil when absent (an older broker) or
+// malformed.
+func (p *Profile) RBAC() *RBACDimension {
+	raw, ok := p.Dimensions["rbac"]
+	if !ok {
+		return nil
+	}
+	var d RBACDimension
+	if json.Unmarshal(raw, &d) != nil {
+		return nil
+	}
+	return &d
+}
+
 // PodSecurity decodes the podSecurity dimension; nil when absent.
 func (p *Profile) PodSecurity() *PodSecurityDimension {
 	raw, ok := p.Dimensions["podSecurity"]

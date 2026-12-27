@@ -153,6 +153,7 @@ export const PROFILE_CAPS = {
   crSyscallDiff: 50,
   denialSyscalls: 50,
   computeContainers: 10,
+  rbacFindings: 20,
   diffEntries: 50,
   driftItems: 20,
   driftNotEvaluated: 20,
@@ -268,12 +269,24 @@ function trimCompute(d: unknown): unknown {
   return out;
 }
 
+function trimRbac(d: unknown): unknown {
+  if (!isRecord(d)) return d;
+  const out = pick(d, [...ENVELOPE, "truncated", "analysis"]);
+  if (isRecord(d.analysis)) {
+    const a = pick(d.analysis, ["serviceAccount", "status", "boundRoleCount", "clusterWide"]);
+    capInto(a, d.analysis, "findings", PROFILE_CAPS.rbacFindings);
+    out.analysis = a;
+  }
+  return out;
+}
+
 const DIMENSION_TRIMMERS: Record<string, (d: unknown) => unknown> = {
   podSecurity: trimPodSecurity,
   network: trimNetwork,
   syscalls: trimSyscalls,
   images: trimImages,
   compute: trimCompute,
+  rbac: trimRbac,
 };
 
 /**
@@ -287,7 +300,7 @@ export const UNTRUSTED_NOTE =
 
 /** What the model is told about reading a profile; attached to every result. */
 export const PROFILE_NOTE =
-  "null means unknown (no data, or the source is not configured) and is never safe or passing; readiness ok:null means kguardian cannot tell. Status is a tier from findings (ok|warn|risk|unknown); there is no numeric score. posture.status is ok only when all four core dimensions are known and ok; with any unknown dimension it is the worst known warn/risk, else unknown. Always report posture.coverage and unknownDimensions with it. images is unknown until vulnerability data exists (except risk when a running image's signature does not verify); its digests, crash loops and pull failures are inventory facts, not a verdict. images.supplyChain is the worst signature verdict over the running digests: verified = valid, not trusted; key_signed = not checked; unknown (not_checked = never checked) is never signed or unsigned; status not_configured = discovery is off, so never call the images signed or unsigned. A podSecurity level of restricted is an upper bound, not confirmed. Any recommendation is a suggestion for a human to review and apply; kguardian never applies it. drift lists what changed since a baseline or ran without being shipped in the image (dimension drift findings; drift never sets posture). drift.evaluated names the checks that ran for the whole workload; a check not listed there, or listed in drift.notEvaluated (with its reason), was NOT evaluated, so no drift item for it never means no drift. " +
+  "null means unknown (no data, or the source is not configured) and is never safe or passing; readiness ok:null means kguardian cannot tell. Status is a tier from findings (ok|warn|risk|unknown); there is no numeric score. posture.status is ok only when all four core dimensions are known and ok; with any unknown dimension it is the worst known warn/risk, else unknown. Always report posture.coverage and unknownDimensions with it. images is unknown until vulnerability data exists (except risk when a running image's signature does not verify); its digests, crash loops and pull failures are inventory facts, not a verdict. images.supplyChain is the worst signature verdict over the running digests: verified = valid, not trusted; key_signed = not checked; unknown (not_checked = never checked) is never signed or unsigned; status not_configured = discovery is off, so never call the images signed or unsigned. A podSecurity level is unconfirmed when levelConfidence is upper_bound. rbac (what the ServiceAccount may do) never sets posture. Recommendations are for a human to review; kguardian never applies them. drift lists what changed since a baseline or ran without being shipped in the image (dimension drift findings; drift never sets posture). drift.evaluated names the checks that ran for the whole workload; a check not listed there, or listed in drift.notEvaluated (with its reason), was NOT evaluated, so no drift item for it never means no drift. " +
   UNTRUSTED_NOTE;
 
 /** Trim GET /workloads/{ns}/{kind}/{name}/profile for the model. */
@@ -359,6 +372,10 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
     }],
     ["dimensions.network.peers", dropFrom("network", "peers")],
     ["dimensions.compute.containers", dropFrom("compute", "containers")],
+    ["dimensions.rbac.analysis.findings", () => {
+      const a = isRecord(dims.rbac) ? dims.rbac.analysis : undefined;
+      if (isRecord(a)) { delete a.findings; delete a.findingsOmitted; }
+    }],
     ["dimensions.images.containers", dropFrom("images", "containers")],
     ["dimensions.podSecurity.containers", dropFrom("podSecurity", "containers")],
   ];
