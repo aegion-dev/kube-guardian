@@ -128,6 +128,57 @@ func TestRoleBindingResolution(t *testing.T) {
 	}
 }
 
+// API validation lets a RoleBinding leave the namespace out.
+func TestSubjectWithoutNamespace(t *testing.T) {
+	sub := []rbacv1.Subject{saSubject("", "checkout")}
+	r := NewResolver(Snapshot{
+		ClusterRoles:        []rbacv1.ClusterRole{{ObjectMeta: meta("", "cr"), Rules: getPods}},
+		RoleBindings:        []rbacv1.RoleBinding{{ObjectMeta: meta("shop", "rb"), RoleRef: ref("ClusterRole", "cr"), Subjects: sub}},
+		ClusterRoleBindings: []rbacv1.ClusterRoleBinding{{ObjectMeta: meta("", "crb"), RoleRef: ref("ClusterRole", "cr"), Subjects: sub}},
+	})
+	if got := bindings(r.For(checkout)); !reflect.DeepEqual(got, []string{"rb"}) {
+		t.Errorf("got %v", got)
+	}
+	if got := bindings(r.For(ServiceAccount{"ops", "checkout"})); len(got) != 0 {
+		t.Errorf("another namespace's checkout got %v", got)
+	}
+}
+
+func TestEncodeLeavesOutWhatDoesNotFit(t *testing.T) {
+	small := BoundRole{Role: "small", Rules: []Rule{}}
+	big := BoundRole{Role: strings.Repeat("x", 3000), Rules: []Rule{}}
+	b, err := encode(Post{ServiceAccount: checkout, BoundRoles: []BoundRole{big, small}}, 2048)
+	if err != nil || len(b) > 2048 {
+		t.Fatalf("%d bytes, err %v", len(b), err)
+	}
+	var p Post
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Truncated || len(p.BoundRoles) != 1 || p.BoundRoles[0].Role != "small" {
+		t.Errorf("got %+v", p)
+	}
+}
+
+// A rejected body must not leave the previous, possibly clean, row in place.
+func TestARejectedBodyIsReplacedByATruncatedPost(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		truncated := 0
+		r, _ := runner(t, func(w http.ResponseWriter, req *http.Request) {
+			var p Post
+			_ = json.NewDecoder(req.Body).Decode(&p)
+			if !p.Truncated {
+				w.WriteHeader(status)
+				return
+			}
+			truncated++
+		})
+		if sent, err := r.Pass(context.Background()); err != nil || sent != 3 || truncated != 3 {
+			t.Errorf("%d: sent %d, truncated %d, err %v", status, sent, truncated, err)
+		}
+	}
+}
+
 func TestNoBindingsIsAnEmptyListNotNull(t *testing.T) {
 	b, _ := json.Marshal(NewResolver(Snapshot{}).For(checkout))
 	if !strings.Contains(string(b), `"boundRoles":[]`) {
@@ -193,11 +244,10 @@ func TestBrokerRefusals(t *testing.T) {
 		posts int
 		err   bool
 	}{
-		http.StatusRequestEntityTooLarge: {3, false},
-		http.StatusBadRequest:            {3, false},
-		http.StatusForbidden:             {1, true},
-		http.StatusNotFound:              {1, true},
-		http.StatusServiceUnavailable:    {1, true},
+		http.StatusBadRequest:         {2, true}, // the truncated post was refused too
+		http.StatusForbidden:          {1, true},
+		http.StatusNotFound:           {1, true},
+		http.StatusServiceUnavailable: {1, true},
 	} {
 		posts := 0
 		r, _ := runner(t, func(w http.ResponseWriter, _ *http.Request) { posts++; w.WriteHeader(status) })

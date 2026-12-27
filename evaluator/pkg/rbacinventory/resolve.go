@@ -23,6 +23,8 @@ type ServiceAccount struct {
 type Post struct {
 	ServiceAccount ServiceAccount `json:"serviceAccount"`
 	BoundRoles     []BoundRole    `json:"boundRoles"`
+	// Truncated: some grants were left out to fit the request.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // BoundRole is one role a binding grants to the ServiceAccount.
@@ -110,7 +112,14 @@ func NewResolver(s Snapshot) *Resolver {
 			var k string
 			switch sub.Kind {
 			case rbacv1.ServiceAccountKind:
-				k = userPrefix + userName(ServiceAccount{sub.Namespace, sub.Name})
+				// The authorizer reads a missing namespace as the binding's.
+				ns := sub.Namespace
+				if ns == "" {
+					ns = namespace
+				}
+				if ns != "" {
+					k = userPrefix + userName(ServiceAccount{ns, sub.Name})
+				}
 			case rbacv1.UserKind:
 				k = userPrefix + sub.Name
 			case rbacv1.GroupKind:

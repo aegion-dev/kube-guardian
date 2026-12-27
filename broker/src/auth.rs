@@ -30,8 +30,7 @@
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
 //!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
-//!   read + ingest, i.e. what it granted before scopes existed, + rbac
-//!   (every component holds this one token, the evaluator included).
+//!   read + ingest, i.e. what it granted before scopes existed.
 //!
 //! Any one of them being set turns auth on. `/health` and `/metrics` stay
 //! open (kubelet probes and Prometheus can't carry the header).
@@ -285,11 +284,8 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Rbac,
         ],
     ),
-    // Pre-scopes shared token: what it granted before, + rbac.
-    (
-        "BROKER_AUTH_TOKEN",
-        &[Scope::Read, Scope::Ingest, Scope::Rbac],
-    ),
+    // Pre-scopes shared token: exactly what it granted before.
+    ("BROKER_AUTH_TOKEN", &[Scope::Read, Scope::Ingest]),
 ];
 
 /// Tokens shorter than this draw a startup warning.
@@ -609,16 +605,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_shared_token_grants_read_ingest_and_rbac_only() {
+    fn legacy_shared_token_grants_read_and_ingest_only() {
         let cfg =
             AuthConfig::from_lookup(lookup(&[("BROKER_AUTH_TOKEN", "legacy-token-0123456789")]))
                 .unwrap();
         assert!(cfg.enabled());
         let s = cfg.scopes_for(b"legacy-token-0123456789").unwrap();
-        assert_eq!(
-            s,
-            Scope::Read.bit() | Scope::Ingest.bit() | Scope::Rbac.bit()
-        );
+        assert_eq!(s, Scope::Read.bit() | Scope::Ingest.bit());
         assert_eq!(s & Scope::SupplyChain.bit(), 0);
     }
 
@@ -1056,13 +1049,14 @@ mod tests {
         let app = app!(AuthConfig::default());
         for r in ROUTES {
             let s = status_of!(app, r.method, &concrete(r.pattern), None);
-            if r.access == SUPPLYCHAIN || r.access == CATALOG {
+            if r.access == SUPPLYCHAIN || r.access == CATALOG || r.access == RBAC {
                 // The one deliberate exception: supply-chain ingest refuses
                 // to run without scoped auth (supplychain::not_scoped), so
                 // an open broker can't be fed forged scan results. 503, not
                 // 403: the component keeps the payload and retries. The
                 // node catalog's writes refuse the same way until its own
-                // token is configured (node_catalog::catalog_allowed).
+                // token is configured (node_catalog::catalog_allowed), and
+                // so does the RBAC inventory (rbac_inventory::ingest_allowed).
                 assert_eq!(
                     s,
                     StatusCode::SERVICE_UNAVAILABLE,

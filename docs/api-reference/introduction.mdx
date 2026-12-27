@@ -127,7 +127,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
 | `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec` only) |
 | `BROKER_TOKEN_ADMIN` | all |
-| `BROKER_AUTH_TOKEN` | read, ingest, rbac (the shared token from before scopes existed) |
+| `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
 
 Setting any of these turns auth on. Tokens are compared in constant time.
 

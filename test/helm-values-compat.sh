@@ -1172,10 +1172,9 @@ render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.aut
   workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-evaluator' || \
     { echo "FAIL [rbac-on]: broker NetworkPolicy must admit the evaluator"; fail=1; }
 }
-render "rbac-no-auth" "${RBAC_ON[@]}" && {
-  assert_has    "rbac-no-auth" "name: RBAC_INVENTORY_ENABLED"
-  assert_absent "rbac-no-auth" "BROKER_RBAC_TOKEN"
-}
+assert_render_fails "rbac-no-auth" "requires broker.auth.enabled=true" "${RBAC_ON[@]}"
+assert_render_fails "rbac-shared-auth" "requires broker.auth.mode=scoped" "${RBAC_ON[@]}" \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 render "rbac-evaluator-off" "${RBAC_ON[@]}" --set evaluator.enabled=false && assert_absent "rbac-evaluator-off" "_RBAC"
 
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.

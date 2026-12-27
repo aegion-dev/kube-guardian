@@ -1052,8 +1052,8 @@ What the ServiceAccount the workload runs as is allowed to do:
 - `status`: `risk` with a high finding, `warn` with a medium one, `ok` when the bound roles grant nothing
   dangerous (including no bound roles at all).
 - `unknown`, never `ok`, when RBAC was not reported for the ServiceAccount or the ServiceAccount is not
-  known (`rbac_not_reported`), when the stored row cannot be read (`rbac_unreadable`), or when it was
-  truncated and nothing was found in what is left (`rbac_truncated`).
+  known (`rbac_not_reported`), when the stored row cannot be read (`rbac_unreadable`), or when nothing was
+  found but the row was truncated (`rbac_truncated`) or is over an hour old (`rbac_stale`).
 - `truncated`: the grants exceeded the stored bounds (128 roles, 256 rules per role, 128 entries per list,
   128 KiB in all), so some were not evaluated. Findings from the rest still count; `coverage.level` is
   `partial`.
@@ -1061,7 +1061,7 @@ What the ServiceAccount the workload runs as is allowed to do:
 - Not in the snapshot: RBAC changes do not create a version or drift.
 
 The evaluator lists the cluster's RBAC and posts each ServiceAccount a pod runs as to `POST /rbac/spec`
-(RBAC scope) every `evaluator.rbacInventory.interval`. Off by default (`evaluator.rbacInventory.enabled`):
+(RBAC scope; `503` without scoped auth) every `evaluator.rbacInventory.interval`. Off by default (`evaluator.rbacInventory.enabled`):
 `rbac` is then `unknown` everywhere. Grants through the groups every ServiceAccount is in are included. A
 RoleBinding outside the ServiceAccount's own namespace is named `<namespace>/<binding>`.
 

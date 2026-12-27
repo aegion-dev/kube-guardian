@@ -55,6 +55,24 @@ pub struct RbacSpecIngest {
     pub service_account: ServiceAccountRef,
     #[serde(default)]
     pub bound_roles: Vec<BoundRole>,
+    /// The sender already left grants out to fit the request.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Whether RBAC posts are accepted: only when some token carries the `rbac`
+/// scope, i.e. auth is on and scoped.
+pub fn ingest_allowed(cfg: Option<&crate::auth::AuthConfig>) -> bool {
+    cfg.is_some_and(|c| c.enabled() && c.configures(crate::auth::Scope::Rbac))
+}
+
+pub fn not_configured() -> actix_web::HttpResponse {
+    actix_web::HttpResponse::ServiceUnavailable()
+        .insert_header(("Retry-After", "60"))
+        .body(
+            "the RBAC inventory requires scoped broker auth: set BROKER_TOKEN_RBAC \
+             (chart: broker.auth.keys.rbac) and give the evaluator that token",
+        )
 }
 
 /// The ServiceAccount the bound roles belong to.
@@ -171,7 +189,7 @@ pub fn row_from_post(cluster_id: &str, mut ingest: RbacSpecIngest) -> Option<Rba
     if namespace.is_empty() || service_account.is_empty() {
         return None;
     }
-    let mut truncated = false;
+    let mut truncated = ingest.truncated;
     if ingest.bound_roles.len() > MAX_BOUND_ROLES {
         truncated = true;
         ingest.bound_roles.truncate(MAX_BOUND_ROLES);
@@ -272,6 +290,7 @@ mod tests {
                 name: name.into(),
             },
             bound_roles: roles,
+            truncated: false,
         }
     }
 
@@ -415,6 +434,13 @@ mod tests {
         assert!(back.len() < n);
         assert_eq!(back.last().unwrap().rules[0].verbs, ["*"]);
         assert!(serde_json::to_vec(&row.bound_roles).unwrap().len() <= MAX_ROW_BYTES);
+    }
+
+    #[test]
+    fn the_senders_truncation_is_kept() {
+        let mut post = ingest("ns", "sa", vec![]);
+        post.truncated = true;
+        assert!(row_from_post("primary", post).unwrap().truncated);
     }
 
     #[test]

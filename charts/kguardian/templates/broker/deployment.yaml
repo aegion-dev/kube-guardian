@@ -1,5 +1,6 @@
 {{- /* Refuses to render supply-chain components against an open broker. */ -}}
 {{- include "kguardian.supplychainAuthGuard" . }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment

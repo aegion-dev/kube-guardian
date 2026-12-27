@@ -18,6 +18,13 @@ import (
 // pageSize bounds each list response.
 const pageSize = 500
 
+// maxBody bounds one post, under the broker's 2 MiB request limit.
+const maxBody = 1 << 20
+
+// MaxInterval keeps rows well inside the hour after which the broker stops
+// trusting them.
+const MaxInterval = 15 * time.Minute
+
 // Runner posts the RBAC of every ServiceAccount in use, once per Interval.
 //
 // It lists rather than watches. A watch whose permission is revoked keeps
@@ -28,7 +35,8 @@ type Runner struct {
 	// ServiceAccounts returns the ServiceAccounts pods run as.
 	ServiceAccounts func() []ServiceAccount
 	BrokerURL       string
-	// Token is the broker's rbac-scope token; empty when broker auth is off.
+	// Token is the broker's rbac-scope token. The broker refuses posts
+	// without one.
 	Token    string
 	Interval time.Duration
 	Log      *logrus.Logger
@@ -56,8 +64,9 @@ func (r *Runner) Run(ctx context.Context) {
 }
 
 // Pass lists the cluster's RBAC and posts every ServiceAccount in use. It
-// returns how many were accepted. A body the broker rejects is logged and
-// skipped; any other failure would hit every post, so it ends the pass.
+// returns how many were accepted. When the broker rejects a body, a truncated
+// post with no roles replaces it, so the row stored before cannot go on
+// reading as clean; any other failure would hit every post, so it ends the pass.
 func (r *Runner) Pass(ctx context.Context) (int, error) {
 	snap, err := r.list(ctx)
 	if err != nil {
@@ -66,15 +75,18 @@ func (r *Runner) Pass(ctx context.Context) (int, error) {
 	res := NewResolver(snap)
 	sent := 0
 	for _, sa := range r.ServiceAccounts() {
-		status, err := r.post(ctx, res.For(sa))
+		p := res.For(sa)
+		status, err := r.post(ctx, p)
+		if err == nil && (status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge) {
+			r.Log.WithFields(logrus.Fields{"namespace": sa.Namespace, "service_account": sa.Name, "status": status}).
+				Warn("broker rejected this ServiceAccount's RBAC; reporting it as truncated")
+			status, err = r.post(ctx, Post{ServiceAccount: sa, BoundRoles: []BoundRole{}, Truncated: true})
+		}
 		switch {
 		case err != nil:
 			return sent, err
 		case status >= 200 && status < 300:
 			sent++
-		case status == http.StatusBadRequest, status == http.StatusRequestEntityTooLarge:
-			r.Log.WithFields(logrus.Fields{"namespace": sa.Namespace, "service_account": sa.Name, "status": status}).
-				Warn("broker rejected this ServiceAccount's RBAC")
 		case status == http.StatusUnauthorized, status == http.StatusForbidden:
 			return sent, fmt.Errorf("broker returned %d for /rbac/spec: check the rbac key of the broker auth Secret", status)
 		default:
@@ -146,8 +158,31 @@ func pages(what string, page func(metav1.ListOptions) (string, error)) error {
 	}
 }
 
-func (r *Runner) post(ctx context.Context, p Post) (int, error) {
+// encode marshals p, leaving out roles that do not fit in limit bytes and
+// marking the post truncated when it does.
+func encode(p Post, limit int) ([]byte, error) {
 	body, err := json.Marshal(p)
+	if err != nil || len(body) <= limit {
+		return body, err
+	}
+	kept := []BoundRole{}
+	size := 1024 // the envelope: names are at most 253 bytes each
+	for _, b := range p.BoundRoles {
+		role, err := json.Marshal(b)
+		if err != nil {
+			return nil, err
+		}
+		if size+len(role)+1 <= limit {
+			size += len(role) + 1
+			kept = append(kept, b)
+		}
+	}
+	p.BoundRoles, p.Truncated = kept, true
+	return json.Marshal(p)
+}
+
+func (r *Runner) post(ctx context.Context, p Post) (int, error) {
+	body, err := encode(p, maxBody)
 	if err != nil {
 		return 0, err
 	}

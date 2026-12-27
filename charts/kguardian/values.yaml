@@ -2264,10 +2264,11 @@ evaluator:
     # Secret reads, privilege escalation and similar. The evaluator lists
     # every Role, ClusterRole and binding in the cluster, so enabling this
     # adds `list` on those four resources to its ClusterRole. Off by default;
-    # `dimensions.rbac` is then `unknown`. With broker.auth.enabled=true add
-    # an `rbac` key (broker.auth.keys.rbac) to the auth Secret first.
+    # `dimensions.rbac` is then `unknown`. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret.
     enabled: false
-    # -- How often RBAC is listed and reported (Go duration, floor 30s).
+    # -- How often RBAC is listed and reported (Go duration, 30s to 15m).
     interval: 5m
 
   applicationSecurityProfiles:

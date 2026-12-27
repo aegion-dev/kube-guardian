@@ -1,4 +1,5 @@
 {{- if .Values.evaluator.enabled }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- /*
   Multi-replica guardrail. The evaluator's status aggregator keeps
   per-policy counters in process memory and writes back to the CRD's

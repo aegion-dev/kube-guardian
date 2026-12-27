@@ -171,6 +171,10 @@ func startRBACInventory(ctx context.Context, cfg *rest.Config, st *store.Store, 
 	if err != nil {
 		return err
 	}
+	if interval > rbacinventory.MaxInterval {
+		return fmt.Errorf("RBAC_INVENTORY_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
+			interval, rbacinventory.MaxInterval)
+	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return fmt.Errorf("constructing kubernetes client: %w", err)

@@ -96,6 +96,9 @@ pub const AUDIT_POLICIES_MAX: i64 = 50;
 /// their bound, times 8 because the row is held as a JSON tree and again as
 /// typed rules, and its strings are short enough that their headers dominate.
 pub const RBAC_ROW_COST_BYTES: u64 = 8 * crate::rbac_inventory::MAX_ROW_BYTES as u64;
+/// An RBAC row older than this no longer proves the grants are clean. The
+/// evaluator reports at least every 15 minutes, so it has missed several.
+pub const RBAC_STALE_SECS: i64 = 3_600;
 /// Window for audit verdicts.
 pub const AUDIT_WINDOW_HOURS: i64 = 24;
 /// Findings surfaced in `attention`.
@@ -2548,7 +2551,11 @@ pub struct RbacDim {
 /// must be for that same ServiceAccount. No row, no known ServiceAccount or a row
 /// that cannot be read is `unknown`; a row with no bound roles is a real,
 /// evaluable `ok`.
-fn build_rbac(s: &Sources, pod_security: &PodSecurityDim) -> (RbacDim, Vec<Finding>) {
+fn build_rbac(
+    s: &Sources,
+    pod_security: &PodSecurityDim,
+    now: DateTime<Utc>,
+) -> (RbacDim, Vec<Finding>) {
     let sa = pod_security
         .analysis
         .pod
@@ -2684,7 +2691,15 @@ fn build_rbac(s: &Sources, pod_security: &PodSecurityDim) -> (RbacDim, Vec<Findi
              and was truncated; some grants were not evaluated",
         ));
     }
-    let status = if incomplete && analysis.status == "ok" {
+    let stale = now - utc(row.updated_at) > chrono::Duration::seconds(RBAC_STALE_SECS);
+    if stale {
+        reasons.push(reason(
+            "rbac_stale",
+            "RBAC has not been reported for this ServiceAccount recently; grants made \
+             since then are not shown",
+        ));
+    }
+    let status = if (incomplete || stale) && analysis.status == "ok" {
         "unknown"
     } else {
         analysis.status
@@ -2692,7 +2707,11 @@ fn build_rbac(s: &Sources, pod_security: &PodSecurityDim) -> (RbacDim, Vec<Findi
     let env = Envelope {
         status,
         coverage: Coverage {
-            level: if incomplete { "partial" } else { "full" },
+            level: if incomplete || stale {
+                "partial"
+            } else {
+                "full"
+            },
             fraction: None,
             observed_since: Some(utc(row.updated_at)),
             note: format!(
@@ -2932,7 +2951,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
     let (syscalls, f_sc) = build_syscalls(s);
     let (network, f_net) = build_network(s);
     let (compute, f_co) = build_compute(s);
-    let (rbac, f_rbac) = build_rbac(s, &pod_security);
+    let (rbac, f_rbac) = build_rbac(s, &pod_security, now);
 
     let core: [(&'static str, &Envelope); 4] = [
         ("network", &network.env),
@@ -6870,7 +6889,7 @@ mod tests {
             service_account: sa.into(),
             bound_roles,
             truncated: false,
-            updated_at: ts(2),
+            updated_at: now().naive_utc(),
         }
     }
 
@@ -6975,6 +6994,30 @@ mod tests {
     }
 
     #[test]
+    fn rbac_stale_row_is_not_ok_and_keeps_its_findings() {
+        let status = |roles: Value, age_secs: i64| {
+            let mut row = rbac_row("checkout", roles);
+            row.updated_at -= chrono::Duration::seconds(age_secs);
+            let s = Sources {
+                containers: vec![container_with_sa("checkout")],
+                rbac: Some(row),
+                ..Default::default()
+            };
+            build(&key(), &s, now()).dimensions.rbac.env
+        };
+        assert_eq!(status(json!([]), RBAC_STALE_SECS).status, "ok");
+        let stale = status(json!([]), RBAC_STALE_SECS + 1);
+        assert_eq!(stale.status, "unknown");
+        assert_eq!(stale.coverage.level, "partial");
+        assert_eq!(stale.reasons[0].code, "rbac_stale");
+        let admin = json!([{
+            "kind": "clusterRole", "role": "admin", "binding": "b", "clusterWide": true,
+            "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+        }]);
+        assert_eq!(status(admin, RBAC_STALE_SECS + 1).status, "risk");
+    }
+
+    #[test]
     fn rbac_unreadable_row_is_unknown_not_ok() {
         let s = Sources {
             containers: vec![container_with_sa("checkout")],
@@ -6995,7 +7038,7 @@ mod tests {
             service_account: "checkout".into(),
             bound_roles: json!([]),
             truncated: true,
-            updated_at: ts(2),
+            updated_at: now().naive_utc(),
         };
         let s = Sources {
             containers: vec![container_with_sa("checkout")],
@@ -7027,7 +7070,7 @@ mod tests {
             service_account: "checkout".into(),
             bound_roles: roles,
             truncated: true,
-            updated_at: ts(2),
+            updated_at: now().naive_utc(),
         };
         let s = Sources {
             containers: vec![container_with_sa("checkout")],
@@ -7153,6 +7196,13 @@ mod live_tests {
         let app = actix_web::test::init_service(
             actix_web::App::new()
                 .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(
+                    crate::auth::AuthConfig::from_lookup(|k| {
+                        (k == "BROKER_TOKEN_RBAC").then(|| "rbac-token-0123456789".to_string())
+                    })
+                    .unwrap(),
+                ))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
                 .service(crate::add_rbac_spec),
         )
         .await;
@@ -7173,6 +7223,7 @@ mod live_tests {
         ] {
             let req = actix_web::test::TestRequest::post()
                 .uri("/rbac/spec")
+                .insert_header(("Authorization", "Bearer rbac-token-0123456789"))
                 .set_json(json!({
                     "serviceAccount": { "namespace": ns, "name": sa }, "boundRoles": roles
                 }))
