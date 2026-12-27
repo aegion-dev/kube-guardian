@@ -13,9 +13,16 @@
 //! Everything in a post is untrusted text: bounded, stripped of control
 //! characters, and links are http(s) only.
 //!
-//! Bounds: [`MAX_PER_REPOSITORY`] scans per repository and [`MAX_TOTAL`]
-//! overall, oldest first, at ingest; `CI_SCANS_RETENTION_DAYS` (default 90,
-//! 0 keeps them) in the supply-chain pass.
+//! Bounds: the newest [`MAX_PER_REPOSITORY`] scans of a repository, and
+//! [`MAX_TOTAL`] overall. At the total, a scan older than [`EVICT_AFTER_DAYS`]
+//! makes room, from the repository that has most; when none is that old the
+//! post is refused, so a flood of made-up names cannot wipe the history of
+//! real ones. `CI_SCANS_RETENTION_DAYS` (default 90, 0 keeps them) applies in
+//! the supply-chain pass.
+//!
+//! The `ci` token is the least trusted one and shares the ingest worker with
+//! the trusted sources, so at most one CI scan is ever in its queue and at
+//! most [`MAX_WAITING`] are held in memory.
 
 use crate::auth::AuthConfig;
 use crate::image_inventory::{is_valid_digest, running_sql, running_window_secs};
@@ -33,18 +40,24 @@ use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Bool, Double, Integer, Jsonb, Nullable, Text, Timestamp};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
+use tracing::{debug, info, warn};
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 pub const SCHEMA_VERSION: i64 = 1;
 /// Findings read from one post; more is refused.
-pub const MAX_FINDINGS: usize = 20_000;
+pub const MAX_FINDINGS: usize = 10_000;
 /// Findings stored, worst first. The counts cover all of them.
 pub const MAX_STORED_FINDINGS: usize = 1000;
 pub const MAX_PER_REPOSITORY: i64 = 20;
 pub const MAX_TOTAL: i64 = 1000;
+const EVICT_AFTER_DAYS: i32 = 7;
+const MAX_WAITING: usize = 8;
+/// A post inflated: about four times what [`MAX_FINDINGS`] usual ones take.
+const MAX_INFLATED_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_LIMIT: i64 = 50;
 pub const MAX_LIMIT: i64 = 200;
 const DEFAULT_RETENTION_DAYS: i32 = 90;
@@ -97,13 +110,18 @@ fn de_findings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<WireFinding
     bounded_vec(d, MAX_FINDINGS, true)
 }
 
+/// A finding's own lists: capped while parsing, the rest skipped unread.
+fn de_short<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    bounded_vec(d, MAX_FIXED, false)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireFinding {
     id: String,
     severity: String,
     package: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_short")]
     aliases: Vec<String>,
     score: Option<f64>,
     #[serde(default)]
@@ -112,7 +130,7 @@ struct WireFinding {
     version: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_short")]
     fixed_versions: Vec<String>,
     url: Option<String>,
 }
@@ -199,22 +217,28 @@ fn repository_of(image: &str) -> Option<String> {
     normalise_repository(None, Some(name))
 }
 
-fn prepare(raw: &[u8], gzip: bool) -> Result<Scan, PrepareError> {
+fn parse(raw: &[u8], gzip: bool) -> Result<Post, PrepareError> {
     let inflated;
     let body = if gzip {
-        inflated = inflate_bounded(raw, max_decompressed_bytes()).map_err(PrepareError::Body)?;
+        inflated = inflate_bounded(raw, max_decompressed_bytes().min(MAX_INFLATED_BYTES))
+            .map_err(PrepareError::Body)?;
         &inflated[..]
     } else {
         raw
     };
-    let mut post: Post = serde_json::from_slice(body).map_err(|e| {
+    serde_json::from_slice(body).map_err(|e| {
         let m = e.to_string();
         if m.contains(TOO_MANY_ITEMS) {
             PrepareError::TooMany(format!("more than {MAX_FINDINGS} findings"))
         } else {
             PrepareError::Json(m)
         }
-    })?;
+    })
+}
+
+fn prepare(raw: &[u8], gzip: bool) -> Result<Scan, PrepareError> {
+    // The inflated text is gone before the rows are built.
+    let mut post = parse(raw, gzip)?;
     if post.schema_version != SCHEMA_VERSION {
         return Err(reject(
             "unsupported schemaVersion: this broker reads version 1; use a kguardian CLI of its release",
@@ -317,11 +341,46 @@ struct IdRow {
     id: i64,
 }
 
-fn store(conn: &mut PgConnection, s: &Scan) -> Result<i64, DbError> {
+/// The scan's id, or `None` when the list is full of recent scans.
+fn store(conn: &mut PgConnection, s: &Scan) -> Result<Option<i64>, DbError> {
+    store_within(conn, s, MAX_TOTAL)
+}
+
+fn store_within(conn: &mut PgConnection, s: &Scan, max: i64) -> Result<Option<i64>, DbError> {
     let r = &s.report;
     conn.transaction(|conn| {
         // One writer at a time, so two posts cannot both see room.
         sql_query("SELECT pg_advisory_xact_lock(hashtext('kguardian.ci_scans'))").execute(conn)?;
+        // Room first: this repository's own oldest, then an old scan of the
+        // repository with most.
+        let own = sql_query(
+            "DELETE FROM ci_scans WHERE id IN (SELECT id FROM ci_scans WHERE repository = $1 \
+             ORDER BY id DESC OFFSET $2)",
+        )
+        .bind::<Text, _>(&s.repository)
+        .bind::<BigInt, _>(MAX_PER_REPOSITORY - 1)
+        .execute(conn)?;
+        let total = sql_query("SELECT COUNT(*) AS id FROM ci_scans")
+            .get_result::<IdRow>(conn)?
+            .id;
+        if total >= max {
+            let evicted = sql_query(
+                "DELETE FROM ci_scans WHERE id IN (SELECT id FROM (SELECT id, received_at, \
+                 COUNT(*) OVER (PARTITION BY repository) AS n FROM ci_scans) s \
+                 WHERE received_at < timezone('UTC', NOW()) - make_interval(days => $1) \
+                 ORDER BY n DESC, id LIMIT $2)",
+            )
+            .bind::<Integer, _>(EVICT_AFTER_DAYS)
+            .bind::<BigInt, _>(total - max + 1)
+            .execute(conn)? as i64;
+            if total - evicted >= max {
+                return Ok(None);
+            }
+            info!(evicted, "CI scan list full: removed the oldest scans");
+        }
+        if own > 0 {
+            debug!(repository = %s.repository, own, "older CI scans of the repository removed");
+        }
         let id = sql_query(
             "INSERT INTO ci_scans (image, repository, digest, manifest_digest, platform, distro, \
              distro_eol, distro_unknown, scanner, scanner_version, database_built, ignored, \
@@ -359,19 +418,7 @@ fn store(conn: &mut PgConnection, s: &Scan) -> Result<i64, DbError> {
         .bind::<Integer, _>(s.omitted)
         .get_result::<IdRow>(conn)?
         .id;
-        sql_query(
-            "DELETE FROM ci_scans WHERE id IN (SELECT id FROM ci_scans WHERE repository = $1 \
-             ORDER BY id DESC OFFSET $2)",
-        )
-        .bind::<Text, _>(&s.repository)
-        .bind::<BigInt, _>(MAX_PER_REPOSITORY)
-        .execute(conn)?;
-        sql_query(
-            "DELETE FROM ci_scans WHERE id IN (SELECT id FROM ci_scans ORDER BY id DESC OFFSET $1)",
-        )
-        .bind::<BigInt, _>(MAX_TOTAL)
-        .execute(conn)?;
-        Ok(id)
+        Ok(Some(id))
     })
 }
 
@@ -536,6 +583,23 @@ fn enabled(req: &HttpRequest) -> bool {
         .is_some_and(|c| c.enabled() && c.configured_by("BROKER_TOKEN_CI"))
 }
 
+/// Posts being handled, and the one that may be with the ingest worker.
+fn slots() -> &'static (Arc<Semaphore>, Arc<Semaphore>) {
+    static S: OnceLock<(Arc<Semaphore>, Arc<Semaphore>)> = OnceLock::new();
+    S.get_or_init(|| {
+        (
+            Arc::new(Semaphore::new(MAX_WAITING)),
+            Arc::new(Semaphore::new(1)),
+        )
+    })
+}
+
+fn too_many(m: &'static str, retry_after: &'static str) -> HttpResponse {
+    HttpResponse::TooManyRequests()
+        .insert_header(("Retry-After", retry_after))
+        .body(m)
+}
+
 async fn post_scan(req: HttpRequest, body: web::Payload) -> HttpResponse {
     if !enabled(&req) {
         return HttpResponse::ServiceUnavailable().body(
@@ -543,6 +607,10 @@ async fn post_scan(req: HttpRequest, body: web::Payload) -> HttpResponse {
              add a ci key to the broker auth Secret (BROKER_TOKEN_CI)",
         );
     }
+    // Before the body, so a flood is not held in memory.
+    let Ok(_waiting) = slots().0.clone().try_acquire_owned() else {
+        return too_many("too many CI scans at once; retry", "5");
+    };
     let (raw, gzip) =
         match read_ingest_body_limited(&req, body, "ci scan", MAX_COMPRESSED_BYTES).await {
             Ok(b) => b,
@@ -553,13 +621,22 @@ async fn post_scan(req: HttpRequest, body: web::Payload) -> HttpResponse {
     };
     enum Failed {
         Refused(PrepareError),
+        Full,
         Db(DbError),
     }
+    let Ok(turn) = slots().1.clone().acquire_owned().await else {
+        return HttpResponse::InternalServerError().finish();
+    };
     let work = move || -> Result<(i64, String), Failed> {
+        // Held by the job, not the request: a client that hangs up does not
+        // free the slot while its scan is still queued.
+        let _turn = turn;
         let scan = prepare(&raw, gzip).map_err(Failed::Refused)?;
         drop(raw);
         let mut conn = pool.get().map_err(|e| Failed::Db(Box::new(e)))?;
-        let id = store(&mut conn, &scan).map_err(Failed::Db)?;
+        let id = store(&mut conn, &scan)
+            .map_err(Failed::Db)?
+            .ok_or(Failed::Full)?;
         Ok((id, scan.repository))
     };
     let Some(result) = submit_ingest(work, || Err(Failed::Db("ingest worker panicked".into())))
@@ -574,6 +651,10 @@ async fn post_scan(req: HttpRequest, body: web::Payload) -> HttpResponse {
         Ok(Err(Failed::Refused(e))) => {
             warn!(error = ?e, "CI scan refused");
             e.into_response()
+        }
+        Ok(Err(Failed::Full)) => {
+            warn!("CI scan refused: the list is full of scans from the last days");
+            too_many("the CI scan list is full of recent scans", "3600")
         }
         Ok(Err(Failed::Db(e))) => {
             warn!(error = %e, "storing a CI scan failed");

@@ -32,13 +32,13 @@ fn post(repo: &str, d: Option<String>) -> Value {
     })
 }
 
-fn parse(v: &Value) -> Result<Scan, PrepareError> {
+fn prep(v: &Value) -> Result<Scan, PrepareError> {
     prepare(v.to_string().as_bytes(), false)
 }
 
 #[test]
 fn counts_everything_and_puts_the_worst_first() {
-    let s = parse(&post("ghcr.io/example/app", Some(digest(1)))).unwrap();
+    let s = prep(&post("ghcr.io/example/app", Some(digest(1)))).unwrap();
     assert_eq!(s.repository, "ghcr.io/example/app");
     // unknown, none, low, medium, high, critical
     assert_eq!((s.counts, s.kev), ([1, 0, 1, 0, 0, 1], 1));
@@ -59,7 +59,7 @@ fn counts_everything_and_puts_the_worst_first() {
     let mut list = vec![f; MAX_STORED_FINDINGS + 5];
     list.push(json!({"id": "CVE-2099-9", "severity": "high", "package": "z"}));
     many["report"]["findings"] = json!(list);
-    let s = parse(&many).unwrap();
+    let s = prep(&many).unwrap();
     assert_eq!(
         (s.counts[2], s.omitted),
         (MAX_STORED_FINDINGS as i32 + 5, 6)
@@ -95,7 +95,7 @@ fn what_is_not_a_complete_scan_is_refused() {
     for (name, edit) in edits {
         let mut v = post("app", None);
         edit(&mut v);
-        let s = parse(&v).expect_err(name).into_response().status();
+        let s = prep(&v).expect_err(name).into_response().status();
         assert!(s.is_client_error(), "{name}: {s}");
     }
     assert!(prepare(b"\x1f\x8bnope", true).is_err());
@@ -106,7 +106,7 @@ fn text_and_links_are_made_safe() {
     let mut v = post("app", None);
     v["report"]["distro"] = json!("alp\u{1b}[31mine");
     v["run"] = json!({"url": "https://user:pw@example.com/", "ref": "x\ny"});
-    let s = parse(&v).unwrap();
+    let s = prep(&v).unwrap();
     assert_eq!(s.report.distro.as_deref(), Some("alp[31mine"));
     assert_eq!((s.run.url, s.run.git_ref.as_deref()), (None, Some("xy")));
     for bad in [
@@ -125,6 +125,19 @@ fn text_and_links_are_made_safe() {
     ] {
         assert_eq!(repository_of(image).as_deref(), Some(want), "{image}");
     }
+}
+
+#[test]
+fn a_findings_lists_are_capped_while_parsing() {
+    let mut v = post("app", None);
+    v["report"]["findings"][0]["aliases"] = json!(vec!["a"; 500_000]);
+    v["report"]["findings"][0]["fixedVersions"] = json!(vec!["1"; 500_000]);
+    let p = super::parse(v.to_string().as_bytes(), false).unwrap();
+    let f = &p.report.findings[0];
+    assert_eq!(
+        (f.aliases.len(), f.fixed_versions.len()),
+        (MAX_FIXED, MAX_FIXED)
+    );
 }
 
 fn auth(vars: &'static [(&'static str, &'static str)]) -> AuthConfig {
@@ -299,5 +312,68 @@ async fn live_database_ci_scans_are_recorded_bounded_and_kept_apart() {
     c.batch_execute("UPDATE ci_scans SET received_at = received_at - interval '91 days' WHERE repository LIKE 'ghcr%'").unwrap();
     assert_eq!(prune_older_than(&mut c, 0).unwrap(), 0);
     assert_eq!(prune_older_than(&mut c, 90).unwrap(), 3);
+
+    // Full of recent scans: refused, and nobody's history goes.
+    let new = prep(&post("ghcr.io/example/new", None)).unwrap();
+    let n = |c: &mut PgConnection, repo: &str| {
+        sql_query("SELECT COUNT(*) AS n FROM ci_scans WHERE repository = $1")
+            .bind::<Text, _>(repo)
+            .get_result::<N>(c)
+            .unwrap()
+            .n
+    };
+    let busy = "docker.io/library/busy";
+    assert_eq!(
+        store_within(&mut c, &new, MAX_PER_REPOSITORY).unwrap(),
+        None
+    );
+    assert_eq!(n(&mut c, busy), MAX_PER_REPOSITORY);
+    // A repository's own next scan still replaces its oldest.
+    let again = prep(&post("busy", None)).unwrap();
+    assert!(store_within(&mut c, &again, MAX_PER_REPOSITORY)
+        .unwrap()
+        .is_some());
+    // Old scans make room, from the repository with most.
+    assert!(store_within(&mut c, &new, MAX_PER_REPOSITORY + 1)
+        .unwrap()
+        .is_some());
+    c.batch_execute("UPDATE ci_scans SET received_at = received_at - interval '8 days'")
+        .unwrap();
+    let other = prep(&post("ghcr.io/example/other", None)).unwrap();
+    assert!(store_within(&mut c, &other, MAX_PER_REPOSITORY + 1)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        (n(&mut c, busy), n(&mut c, "ghcr.io/example/new")),
+        (MAX_PER_REPOSITORY - 1, 1)
+    );
     c.batch_execute(clean).unwrap();
+}
+
+#[actix_web::test]
+async fn a_flood_is_refused_before_its_bodies_are_read() {
+    let app = atest::init_service(
+        App::new()
+            .wrap(from_fn(crate::auth::authenticate))
+            .app_data(web::Data::new(auth(&[("BROKER_TOKEN_CI", CI)])))
+            .configure(crate::routes::configure),
+    )
+    .await;
+    let held = slots()
+        .0
+        .clone()
+        .acquire_many_owned(MAX_WAITING as u32)
+        .await
+        .unwrap();
+    let body = post("app", None).to_string();
+    assert_eq!(
+        call!(app, POST, "/ci/scans", CI, body.clone()).0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(held);
+    // Reaches the handler's need for a database, which this app lacks.
+    assert_eq!(
+        call!(app, POST, "/ci/scans", CI, body).0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }

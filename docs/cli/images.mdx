@@ -527,7 +527,7 @@ changes what kguardian reports for a running image.
    broker:
      ciScans:
        enabled: true
-       retentionDays: 90 # at most 20 scans per repository, 1000 in all
+       retentionDays: 90 # the newest 20 scans per repository, 1000 in all
    ```
 
 2. Let CI reach the broker. For runners outside the cluster, route only
@@ -544,7 +544,10 @@ changes what kguardian reports for a running image.
 
 The `ci` token can add scans and nothing else: it cannot read, or change
 anything about running workloads. Whoever holds it can post any result, so
-the list shows what pipelines reported, not what kguardian checked.
+the list shows what pipelines reported, not what kguardian checked. Pipelines
+sharing the token can also push each other's older scans of one repository
+out of the list. When it is full of scans from the last 7 days, new
+repositories are refused instead of removing those.
 
 If the broker cannot be reached or refuses the scan, the command prints a
 warning and keeps the gate's exit code. A missing address or token is a
