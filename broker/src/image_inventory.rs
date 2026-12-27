@@ -361,6 +361,17 @@ fn bounded(s: Option<String>, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= max)
 }
 
+/// Like [`bounded`] (drop when over `max`), but neutralises control characters
+/// first, so a NUL — which Postgres rejects in a `text`/`jsonb` value and which
+/// would otherwise abort the whole inventory-ingest transaction — or a
+/// line/paragraph separator can never reach the database through an enum-like
+/// or identity string (`seccompProfileType`, `serviceAccountName`,
+/// `stateReason`). Image references keep the stricter [`bounded_ref`], which
+/// rejects a control character outright rather than replacing it.
+fn bounded_text(s: Option<String>, max: usize) -> Option<String> {
+    bounded(s.map(|s| neutralise_controls(&s)), max)
+}
+
 /// Replace control characters (NUL included) and the Unicode line/paragraph
 /// separators (U+2028/U+2029) with U+FFFD. Postgres rejects NUL in a `text`
 /// or `jsonb` value, so an un-neutralised NUL anywhere in the inventory would
@@ -557,7 +568,7 @@ fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
     ContainerSecurity {
         capabilities_add: bound_capabilities(sc.capabilities_add),
         capabilities_drop: bound_capabilities(sc.capabilities_drop),
-        seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
+        seccomp_profile_type: bounded_text(sc.seccomp_profile_type, MAX_SHORT_LEN),
         host_ports: bound_ports(sc.host_ports, MAX_HOST_PORTS),
         se_linux_options: sc.se_linux_options.map(sanitise_selinux),
         app_armor_profile: clamped(sc.app_armor_profile, MAX_SHORT_LEN),
@@ -568,9 +579,9 @@ fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
 
 fn sanitise_pod_security(ps: PodSecurity) -> PodSecurity {
     PodSecurity {
-        service_account_name: bounded(ps.service_account_name, MAX_NAME_LEN),
+        service_account_name: bounded_text(ps.service_account_name, MAX_NAME_LEN),
         security_context: ps.security_context.map(|sc| PodSecurityFields {
-            seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
+            seccomp_profile_type: bounded_text(sc.seccomp_profile_type, MAX_SHORT_LEN),
             ..sc
         }),
         volume_types: bound_type_list(
@@ -774,7 +785,7 @@ pub fn inventory_from_post(
         // A reason only means something next to a known state.
         let state_reason = state
             .as_ref()
-            .and_then(|_| bounded(c.state_reason, MAX_SHORT_LEN));
+            .and_then(|_| bounded_text(c.state_reason, MAX_SHORT_LEN));
         out.containers.push(ContainerRow {
             state,
             state_reason,
@@ -1657,6 +1668,20 @@ mod tests {
         assert!(caps
             .iter()
             .all(|c| !crate::pod_security::BASELINE_ALLOWED_CAPS.contains(&c.as_str())));
+    }
+
+    #[test]
+    fn bounded_text_neutralises_controls_but_still_drops_over_long() {
+        // A NUL would abort the whole Postgres ingest; bounded_text replaces it
+        // with U+FFFD and KEEPS the value, so e.g. a non-RuntimeDefault seccomp
+        // profile still fails its check instead of vanishing (fail closed).
+        let v = bounded_text(Some("Unconfined\u{0}".into()), MAX_SHORT_LEN).unwrap();
+        assert!(!v.contains('\u{0}') && v.contains('\u{FFFD}'), "{v:?}");
+        // Over-long is still dropped, unchanged from bounded().
+        assert_eq!(
+            bounded_text(Some("x".repeat(MAX_SHORT_LEN + 1)), MAX_SHORT_LEN),
+            None
+        );
     }
 
     #[test]
