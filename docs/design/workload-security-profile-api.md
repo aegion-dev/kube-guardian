@@ -1077,8 +1077,8 @@ What the ServiceAccount the workload runs as is allowed to do:
   detail, role, binding, clusterWide } ] }`, or `null` when there is nothing to evaluate.
 - `status`: `risk` with a high finding, `warn` with a medium one, `ok` when the bound roles grant nothing
   dangerous (including no bound roles at all).
-- `unknown`, never `ok`, when RBAC was not reported for the ServiceAccount or the ServiceAccount is not
-  known (`rbac_not_reported`), when the stored row cannot be read (`rbac_unreadable`), or when nothing was
+- `unknown`, never `ok`, when RBAC was not reported for the ServiceAccount (`rbac_not_reported`), when the
+  pod names none, as static pods do not, or it is not known (`rbac_no_service_account`), when the stored row cannot be read (`rbac_unreadable`), or when nothing was
   found but the row was truncated (`rbac_truncated`) or is over an hour old (`rbac_stale`).
 - `truncated`: the grants exceeded the stored bounds (128 roles, 256 rules per role, 128 entries per list,
   128 KiB in all), so some were not evaluated. Findings from the rest still count; `coverage.level` is

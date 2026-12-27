@@ -10,7 +10,9 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -255,5 +257,30 @@ func TestBrokerRefusals(t *testing.T) {
 		if sent != 0 || posts != want.posts || (err != nil) != want.err {
 			t.Errorf("%d: sent %d, posts %d, err %v", status, sent, posts, err)
 		}
+	}
+}
+
+// The first pass of an upgrade can meet the old broker (404). It is retried
+// well before Interval, and once it works the runner waits a whole Interval.
+func TestAFailedPassIsRetriedBeforeTheInterval(t *testing.T) {
+	var calls atomic.Int32
+	r, _ := runner(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) <= 2 {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r.ServiceAccounts = func() []ServiceAccount { return []ServiceAccount{checkout} }
+	r.Interval, r.retry = time.Hour, time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	for end := time.Now().Add(5 * time.Second); calls.Load() < 3 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("posts = %d, want 3: two failures, one success, then a wait", n)
 	}
 }
