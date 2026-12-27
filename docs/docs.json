@@ -43,6 +43,7 @@
             "pages": [
               "guides/generating-network-policies",
               "guides/mcp-endpoint",
+              "guides/alerts",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges"
             ]

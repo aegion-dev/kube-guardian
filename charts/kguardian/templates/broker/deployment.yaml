@@ -257,6 +257,27 @@ spec:
             */}}
             - name: SIGNATURE_DISCOVERY_ENABLED
               value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
+            {{- $alerts := .Values.broker.alerts | default dict }}
+            {{- if $alerts.enabled }}
+            {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}
+            - name: ALERT_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $alertSecret }}
+                  key: {{ $alerts.urlKey | default "url" }}
+            - name: ALERT_WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $alertSecret }}
+                  key: {{ $alerts.tokenKey | default "token" }}
+                  optional: true
+            - name: ALERT_FORMAT
+              value: {{ $alerts.format | default "slack" | quote }}
+            - name: ALERT_MIN_TIER
+              value: {{ $alerts.minTier | default "P1" | quote }}
+            - name: ALERT_UI_URL
+              value: {{ $alerts.uiUrl | default "" | quote }}
+            {{- end }}
             {{- $inventory := .Values.broker.imageInventory | default dict }}
             {{- $inventoryRetention := $inventory.retention | default dict }}
             {{- if hasKey $inventory "runningWindowSeconds" }}

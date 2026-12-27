@@ -915,6 +915,31 @@ broker:
   # check its max_connections when raising replicaCount or this value.
   dbPoolMaxSize: 32
 
+  # Messages to Slack or a webhook when a workload gets a new P0/P1 finding
+  # or drifts from its baseline. The first hour records what is already
+  # there and sends nothing. Needs outbound access to the receiver.
+  alerts:
+    enabled: false
+    # -- Name of an existing Secret in the release namespace holding the
+    # webhook URL. REQUIRED when enabled=true. A Slack webhook URL is a
+    # credential, so it has no plain value here:
+    #   kubectl -n <ns> create secret generic kguardian-alerts \
+    #     --from-literal=url=https://hooks.slack.com/services/...
+    existingSecret: ""
+    # -- Secret key holding the URL.
+    urlKey: url
+    # -- Secret key holding a bearer token to send. Optional: ignored when
+    # the Secret has no such key.
+    tokenKey: token
+    # -- "slack" (Slack, Mattermost, Rocket.Chat) or "webhook" (JSON with
+    # every field of the finding).
+    format: slack
+    # -- Lowest tier that alerts: "P1" (P0, P1 and drift) or "P0" (P0 only).
+    minTier: P1
+    # -- Base URL of the kguardian UI, e.g. https://kguardian.example.com.
+    # Messages then link to the workload.
+    uiUrl: ""
+
   imageInventory:
     # -- How long, in seconds, an image digest keeps counting as running
     # after a pod last reported it. The controller re-posts every live pod
