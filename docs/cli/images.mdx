@@ -6,7 +6,8 @@ icon: "box"
 
 ## Synopsis
 
-Read-only views over the broker's image inventory. The controller reports
+[`scan`](#images-scan) scans any image, without a cluster. The others are
+read-only views over the broker's image inventory. The controller reports
 each container's image identity; the broker keys it by digest, not tag, so
 two nodes that resolved `nginx:latest` differently show as two images.
 
@@ -18,6 +19,7 @@ kubectl kguardian images sbom <digest> [flags]
 kubectl kguardian images signers <digest> [flags]
 kubectl kguardian images trust [flags]
 kubectl kguardian images admission-policy [flags]
+kubectl kguardian images scan <image> [flags]
 ```
 
 `list` and `get` show identity only; an image listed there is neither vetted
@@ -444,4 +446,62 @@ kubectl kguardian images list --repository docker.io/library/nginx
 
 # Which workloads still run an old digest
 kubectl kguardian images get sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+## images scan
+
+Scans an image before it is deployed, typically in CI. It needs
+[Grype](https://github.com/anchore/grype#installation) on `PATH` and nothing
+else: no kubeconfig, no broker.
+
+```bash
+kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
+```
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
+| `--fail-on` | string | `critical`, `high`, `medium`, `low`, or `kev` for known exploited vulnerabilities | off |
+| `--only-fixed` | bool | Leave out findings with no fixed version, from the reports and the gate | `false` |
+| `--allow-eol` | bool | Let an end-of-life distribution pass | `false` |
+| `--sarif` | string | Also write SARIF to this file, for GitHub code scanning | |
+| `--junit` | string | Also write JUnit to this file, for a CI test report | |
+| `--input` | string | Read a report made with `grype -o json` (`-` for stdin) instead of scanning | |
+| `--platform` | string | Platform of a multi-platform image, e.g. `linux/arm64` | Grype's choice |
+| `--grype`, `--grype-config` | string | The Grype program and its configuration file | `grype` |
+| `-o, --output` | string | `table` or `json` | `table` |
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Nothing at or above `--fail-on` |
+| `1` | At least one finding at or above it. `UNKNOWN` severity counts. |
+| `2` | The scan could not run, or an argument was wrong |
+| `3` | Nothing at or above it, but the distribution is end of life. It no longer gets vulnerability data, so this is not a pass unless you add `--allow-eol`. |
+
+- **No P0 to P2.** Those tiers need to know whether a package is in use and
+  exposed, and this image is not running.
+- **A `.grype.yaml` in the repository is not used.** A pull request could
+  otherwise add an ignore rule and pass its own scan. Name the file with
+  `--grype-config` to use it. The command says how many findings ignore rules hid.
+- **End of life is what Grype reports.** It does not mark every old
+  distribution, for example Debian 8.
+
+### GitHub Actions
+
+The gate fails the job, so the upload runs `if: always()`.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write # code scanning upload
+steps:
+  # Install grype and the kguardian plugin first.
+  - name: Scan the image
+    run: kubectl kguardian images scan "$IMAGE" --fail-on high --sarif kguardian.sarif
+    env:
+      IMAGE: ghcr.io/example/app:${{ github.sha }}
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always() && hashFiles('kguardian.sarif') != ''
+    with:
+      sarif_file: kguardian.sarif
+      category: kguardian
 ```
