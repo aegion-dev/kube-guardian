@@ -11,6 +11,7 @@
 //! | `supplychain` | supply-chain component (vuln/attest) | supplychain + read         |
 //! | `catalog`     | controller node catalog (node SBOMs) | catalog                    |
 //! | `rbac`        | evaluator (RBAC inventory)           | rbac                       |
+//! | `ci`          | CI pipelines (`images scan --record`) | post CI scans              |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -22,13 +23,15 @@
 //! no other source, no read (node_catalog.rs).
 //! `rbac` is its own token so the evaluator, which otherwise only reads,
 //! never holds one that can write flows, pods or syscalls.
+//! `ci` is the only token meant to leave the cluster, so it can do one
+//! thing: add a row to a list nothing else reads (ci_scans.rs).
 //!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
-//!   `BROKER_TOKEN_ADMIN`
+//!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
 //!
@@ -66,6 +69,8 @@ pub enum Scope {
     Catalog,
     /// RBAC inventory posts (rbac_inventory.rs).
     Rbac,
+    /// Image scans from CI (ci_scans.rs).
+    Ci,
 }
 
 impl Scope {
@@ -77,6 +82,7 @@ impl Scope {
             Scope::Admin => 8,
             Scope::Catalog => 16,
             Scope::Rbac => 32,
+            Scope::Ci => 64,
         }
     }
 
@@ -88,6 +94,7 @@ impl Scope {
             Scope::Admin => "admin",
             Scope::Catalog => "catalog",
             Scope::Rbac => "rbac",
+            Scope::Ci => "ci",
         }
     }
 }
@@ -125,6 +132,7 @@ const SUPPLYCHAIN: Access = Access::Requires(Scope::SupplyChain);
 const ADMIN: Access = Access::Requires(Scope::Admin);
 const CATALOG: Access = Access::Requires(Scope::Catalog);
 const RBAC: Access = Access::Requires(Scope::Rbac);
+const CI: Access = Access::Requires(Scope::Ci);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -253,6 +261,10 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/catalog/status", READ),
     // RBAC inventory, from the evaluator (#1533).
     rule("POST", "/rbac/spec", RBAC),
+    // Image scans from CI (#1896).
+    rule("POST", "/ci/scans", CI),
+    rule("GET", "/ci/scans", READ),
+    rule("GET", "/ci/scans/{id}", READ),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.
@@ -273,6 +285,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ),
     ("BROKER_TOKEN_CATALOG", &[Scope::Catalog]),
     ("BROKER_TOKEN_RBAC", &[Scope::Rbac]),
+    ("BROKER_TOKEN_CI", &[Scope::Ci]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -282,6 +295,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::SupplyChain,
             Scope::Catalog,
             Scope::Rbac,
+            Scope::Ci,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -554,6 +568,7 @@ mod tests {
     const ADMIN_TOK: &str = "admin-token-0123456789";
     const CAT_TOK: &str = "catalog-token-0123456789";
     const RBAC_TOK: &str = "rbac-token-0123456789";
+    const CI_TOK: &str = "ci-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -562,6 +577,7 @@ mod tests {
             ("BROKER_TOKEN_SUPPLYCHAIN", SC_TOK),
             ("BROKER_TOKEN_CATALOG", CAT_TOK),
             ("BROKER_TOKEN_RBAC", RBAC_TOK),
+            ("BROKER_TOKEN_CI", CI_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -597,7 +613,8 @@ mod tests {
         assert_eq!(s(SC_TOK), Scope::SupplyChain.bit() | Scope::Read.bit());
         assert_eq!(s(CAT_TOK), Scope::Catalog.bit());
         assert_eq!(s(RBAC_TOK), Scope::Rbac.bit());
-        assert_eq!(s(ADMIN_TOK), 0b111111);
+        assert_eq!(s(CI_TOK), Scope::Ci.bit());
+        assert_eq!(s(ADMIN_TOK), 0b1111111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);
@@ -890,6 +907,7 @@ mod tests {
             let sc = status_of!(app, r.method, &path, Some(SC_TOK));
             let cat = status_of!(app, r.method, &path, Some(CAT_TOK));
             let rbac = status_of!(app, r.method, &path, Some(RBAC_TOK));
+            let ci = status_of!(app, r.method, &path, Some(CI_TOK));
             let admin = status_of!(app, r.method, &path, Some(ADMIN_TOK));
             let label = format!("{} {}", r.method, r.pattern);
             match r.access {
@@ -930,6 +948,11 @@ mod tests {
                         allowed(rbac),
                         expect(&[Scope::Rbac]),
                         "{label}: rbac token got {rbac}"
+                    );
+                    assert_eq!(
+                        allowed(ci),
+                        expect(&[Scope::Ci]),
+                        "{label}: ci token got {ci}"
                     );
                     if !allowed(read) {
                         assert_eq!(

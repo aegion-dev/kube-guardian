@@ -940,6 +940,18 @@ broker:
     # Messages then link to the workload.
     uiUrl: ""
 
+  # Image scans posted by CI with `kubectl kguardian images scan --record`,
+  # listed in the UI under Images, CI scans. A record only: they never change
+  # the tier, findings or alerts of anything that runs.
+  ciScans:
+    # -- Accept scans from CI. Requires broker.auth.enabled=true in scoped
+    # mode, with a `ci` key (broker.auth.keys.ci) in the auth Secret. CI must
+    # be able to reach the Broker: expose only `POST /ci/scans`, over TLS.
+    enabled: false
+    # -- Delete scans older than this many days. 0 keeps them. At most 20 per
+    # repository and 1000 in all are kept either way.
+    retentionDays: 90
+
   imageInventory:
     # -- How long, in seconds, an image digest keeps counting as running
     # after a pod last reported it. The controller re-posts every live pod
@@ -1189,7 +1201,8 @@ broker:
     # catalog is read only when nodeCatalog.enabled, and optional (without
     # it the node catalog idles); rbac is read only when
     # evaluator.rbacInventory.enabled, and optional (without it the RBAC
-    # inventory is refused).
+    # inventory is refused); ci is read only when broker.ciScans.enabled, and
+    # must then exist.
     keys:
       read: read
       ingest: ingest
@@ -1197,6 +1210,7 @@ broker:
       admin: admin
       catalog: catalog
       rbac: rbac
+      ci: ci
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
 

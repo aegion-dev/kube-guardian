@@ -19,6 +19,14 @@
             "uiUrl": { "type": "string", "pattern": "^(https?://.+)?$" }
           }
         },
+        "ciScans": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "retentionDays": { "type": "integer", "minimum": 0 }
+          }
+        },
         "auth": {
           "type": "object",
           "properties": {

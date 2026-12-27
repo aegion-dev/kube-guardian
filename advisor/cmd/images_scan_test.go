@@ -2,15 +2,19 @@ package cmd
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kguardian-dev/kguardian/advisor/pkg/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -329,4 +333,71 @@ func TestScanShowsGrypeWarnings(t *testing.T) {
 	o := scanOptions{output: "table", grype: fakeGrype(t, "echo 'WARN not checked' >&2; cat "+report)}
 	require.NoError(t, imagesScan(context.Background(), []string{"a"}, o, nil, &bytes.Buffer{}, &errw))
 	assert.Contains(t, errw.String(), "grype: WARN not checked\n")
+}
+
+func TestScanRecord(t *testing.T) {
+	var got struct {
+		SchemaVersion int
+		Report        scanReport
+		Gate          *ciGate
+		Run           ciRun
+	}
+	status, posts := http.StatusCreated, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		assert.Equal(t, "POST /ci/scans Bearer ci-token", r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		zr, err := gzip.NewReader(r.Body)
+		if assert.NoError(t, err) {
+			got.Gate = nil
+			assert.NoError(t, json.NewDecoder(zr).Decode(&got))
+		}
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	oldURL, oldToken := api.BrokerBaseURL, api.BrokerAuthToken
+	defer func() { api.BrokerBaseURL, api.BrokerAuthToken = oldURL, oldToken }()
+	for k, v := range map[string]string{
+		brokerURLEnv: srv.URL, "KGUARDIAN_BROKER_TOKEN": "ci-token", "GITHUB_ACTIONS": "true", "GITHUB_SERVER_URL": "https://github.com",
+		"GITHUB_REPOSITORY": "example/app", "GITHUB_RUN_ID": "7", "GITHUB_REF_NAME": "main", "GITHUB_SHA": "abc",
+	} {
+		t.Setenv(k, v)
+	}
+	record := func(o scanOptions) (int, string) {
+		o.record = true
+		code, _, msg := scan(t, grypeFixture(t, supported), o)
+		return code, msg
+	}
+
+	code, msg := record(scanOptions{failOn: "high"})
+	assert.Equal(t, 1, code)
+	assert.Contains(t, msg, "recorded in kguardian")
+	assert.Equal(t, 1, got.SchemaVersion)
+	assert.Equal(t, &ciGate{FailOn: "high", Result: "fail"}, got.Gate)
+	assert.Equal(t, ciRun{URL: "https://github.com/example/app/actions/runs/7", Ref: "main", Commit: "abc"}, got.Run)
+	require.Len(t, got.Report.Findings, 5)
+	assert.Empty(t, got.Report.Findings[0].Description)
+	record(scanOptions{failOn: "kev"})
+	assert.Equal(t, &ciGate{FailOn: "kev", Result: "pass"}, got.Gate)
+	record(scanOptions{})
+	assert.Nil(t, got.Gate)
+
+	// A broker that refuses never changes the build's result.
+	for _, status = range []int{503, 403, 404, 302} {
+		posts = 0
+		code, msg = record(scanOptions{failOn: "kev"})
+		assert.Equal(t, 0, code, status)
+		assert.Contains(t, msg, "was not recorded")
+		assert.NotContains(t, msg, "ci-token")
+		assert.Equal(t, 1, posts, "no redirect followed")
+	}
+
+	// Nowhere to record to is a mistake in the pipeline: found before scanning.
+	t.Setenv("KGUARDIAN_BROKER_TOKEN", "")
+	t.Setenv("BROKER_AUTH_TOKEN", "")
+	code, _ = record(scanOptions{})
+	assert.Equal(t, 2, code)
+	t.Setenv(brokerURLEnv, "")
+	code, _ = record(scanOptions{})
+	assert.Equal(t, 2, code)
 }

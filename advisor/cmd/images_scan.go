@@ -21,6 +21,7 @@ import (
 // embedding it takes this binary from about 30 MB to about 70 MB.
 
 type scanOptions struct {
+	record    bool
 	input     string
 	grype     string
 	config    string
@@ -42,6 +43,9 @@ var imagesScanCmd = &cobra.Command{
 	Long: `Scan an image with Grype and optionally fail on what it finds. Needs no
 cluster and no broker: only the grype program (https://github.com/anchore/grype)
 on PATH, or a Grype JSON report through --input.
+
+With --record the scan is also listed in the kguardian UI. A scan that cannot
+be recorded prints a warning and does not change the exit code.
 
 The image is not running anywhere, so findings have a severity but no risk
 tier: whether a package is in use or exposed is not known.
@@ -88,6 +92,7 @@ func init() {
 	f.BoolVar(&scanOpts.allowNoOS, "allow-unknown-distro", false, "Let an image pass --fail-on whose distribution is not named (built from scratch) or has no vulnerability data")
 	f.StringVar(&scanOpts.sarif, "sarif", "", "Also write a SARIF report to this file (GitHub code scanning)")
 	f.StringVar(&scanOpts.junit, "junit", "", "Also write a JUnit report to this file")
+	f.BoolVar(&scanOpts.record, "record", false, "Also record the scan in kguardian, through "+brokerURLEnv+" with the broker's ci token")
 	f.StringVar(&scanOpts.input, "input", "", "Read a Grype JSON report from this file (- for stdin) instead of scanning")
 	f.StringVar(&scanOpts.platform, "platform", "", "Platform of a multi-platform image, e.g. linux/arm64")
 	f.StringVar(&scanOpts.grype, "grype", "grype", "The grype program: a name on PATH or a path")
@@ -97,6 +102,7 @@ func init() {
 
 // scanGate is a parsed --fail-on.
 type scanGate struct {
+	name  string // as given: critical, high, medium, low or kev
 	label string
 	kev   bool
 	max   int // index into severityOrder
@@ -108,13 +114,13 @@ func parseScanGate(raw string) (*scanGate, error) {
 		return nil, nil
 	}
 	if t == "KEV" {
-		return &scanGate{label: "known exploited", kev: true}, nil
+		return &scanGate{name: "kev", label: "known exploited", kev: true}, nil
 	}
 	i := indexOf(severityOrder, t)
 	if i < 0 || t == "NONE" {
 		return nil, fmt.Errorf("invalid --fail-on %q: use critical, high, medium, low or kev (an image that is not running has no p0, p1 or p2)", raw)
 	}
-	return &scanGate{label: "at or above " + t, max: i}, nil
+	return &scanGate{name: strings.ToLower(t), label: "at or above " + t, max: i}, nil
 }
 
 // hits says whether the finding fails the gate. A severity nobody knows is
@@ -134,6 +140,11 @@ func imagesScan(ctx context.Context, args []string, o scanOptions, in io.Reader,
 	gate, err := parseScanGate(o.failOn)
 	if err != nil {
 		return err
+	}
+	if o.record {
+		if err := checkRecord(errw); err != nil {
+			return err
+		}
 	}
 	var raw []byte
 	noData := false
@@ -185,7 +196,17 @@ func imagesScan(ctx context.Context, args []string, o scanOptions, in io.Reader,
 	for _, n := range rep.notes() {
 		_, _ = fmt.Fprintln(errw, "note: "+n)
 	}
-	return gateScan(rep, gate, o, errw)
+	result := gateScan(rep, gate, o, errw)
+	if o.record {
+		// The build's result is the gate's: a broker that is down must not
+		// fail it, and must not go unnoticed.
+		if err := recordScan(rep, gateOutcome(gate, result)); err != nil {
+			_, _ = fmt.Fprintf(errw, "warning: the scan was not recorded in kguardian: %s\n", cell(err.Error()))
+		} else {
+			_, _ = fmt.Fprintln(errw, "recorded in kguardian (Images, CI scans)")
+		}
+	}
+	return result
 }
 
 func gateScan(rep *scanReport, gate *scanGate, o scanOptions, errw io.Writer) error {

@@ -18,12 +18,14 @@ import { CatalogPendingChip, CoverageBanner, NotAssessableState, ProvenanceChips
 import { catalogPending, notAssessable } from '../utils/nodeCatalog';
 import { ImageDrawer } from './Vulns/ImageDrawer';
 import { SupplyChainTab } from './Vulns/SupplyChainTab';
+import { CiScansTab } from './Vulns/CiScansTab';
 
-export type ImagesTab = 'vulns' | 'images' | 'supply';
+export type ImagesTab = 'vulns' | 'images' | 'supply' | 'ci';
 const TABS: readonly { id: ImagesTab; label: string }[] = [
   { id: 'vulns', label: 'Vulnerabilities' },
   { id: 'images', label: 'Images' },
   { id: 'supply', label: 'Supply chain' },
+  { id: 'ci', label: 'CI scans' },
 ];
 
 interface ImagesViewProps {
@@ -313,6 +315,8 @@ export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cvePa
           {tab === 'images' && <ImagesTable namespace={ns} scopeLabel={scopeLabel} refreshTick={refreshTick} api={api} catalogOn={catalogOn} onOpen={(img) => { setOpenedImage(img); onParamsChange({ digest: img.digest, cve: undefined }); }} />}
 
           {tab === 'supply' && <SupplyChainTab namespace={ns} scopeLabel={scopeLabel} refreshTick={refreshTick} api={api} onOpenWorkload={onOpenWorkload} />}
+
+          {tab === 'ci' && <CiScansTab refreshTick={refreshTick} api={api} />}
         </div>
       </div>
 

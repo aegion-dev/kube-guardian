@@ -1,6 +1,7 @@
 {{- /* Refuses to render supply-chain components against an open broker. */ -}}
 {{- include "kguardian.supplychainAuthGuard" . }}
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.ciScansAuthGuard" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -257,6 +258,11 @@ spec:
             */}}
             - name: SIGNATURE_DISCOVERY_ENABLED
               value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
+            {{- $ciScans := .Values.broker.ciScans | default dict }}
+            {{- if $ciScans.enabled }}
+            - name: CI_SCANS_RETENTION_DAYS
+              value: {{ (hasKey $ciScans "retentionDays") | ternary $ciScans.retentionDays 90 | quote }}
+            {{- end }}
             {{- $alerts := .Values.broker.alerts | default dict }}
             {{- if $alerts.enabled }}
             {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}

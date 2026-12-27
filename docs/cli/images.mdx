@@ -466,6 +466,7 @@ kubectl kguardian images scan ghcr.io/example/app:1.2.3 --fail-on high
 | `--allow-unknown-distro` | bool | Let an image pass whose distribution is not named, as in one built from scratch, or has no vulnerability data | `false` |
 | `--sarif` | string | Also write SARIF to this file, for GitHub code scanning | |
 | `--junit` | string | Also write JUnit to this file, for a CI test report | |
+| `--record` | bool | Also list the scan in kguardian, see [below](#record-scans-in-kguardian) | `false` |
 | `--input` | string | Read a report made with `grype -o json` (`-` for stdin) instead of scanning | |
 | `--platform` | string | Platform of a multi-platform image, e.g. `linux/arm64` | Grype's choice |
 | `--grype`, `--grype-config` | string | The Grype program and its configuration file | `grype` |
@@ -509,3 +510,43 @@ steps:
       sarif_file: kguardian.sarif
       category: kguardian
 ```
+
+### Record scans in kguardian
+
+`--record` also sends the scan to the broker. The UI lists it under
+**Images**, **CI scans**, with the gate's result, a link to the pipeline and
+whether that digest runs in the cluster now.
+
+These are a record only. A CI scan never gets a tier, raises an alert or
+changes what kguardian reports for a running image.
+
+1. Turn on [scoped broker auth](/api-reference/introduction#authentication),
+   add a `ci` key to its Secret, and set:
+
+   ```yaml
+   broker:
+     ciScans:
+       enabled: true
+       retentionDays: 90 # at most 20 scans per repository, 1000 in all
+   ```
+
+2. Let CI reach the broker. For runners outside the cluster, route only
+   `POST /ci/scans`, over TLS. Do not expose the rest of the broker API.
+3. Give the pipeline the address and the token:
+
+   ```yaml
+   - run: kubectl kguardian images scan "$IMAGE" --fail-on high --record
+     env:
+       IMAGE: ghcr.io/example/app:${{ github.sha }}
+       KGUARDIAN_BROKER_URL: https://kguardian-ci.example.com
+       KGUARDIAN_BROKER_TOKEN: ${{ secrets.KGUARDIAN_CI_TOKEN }}
+   ```
+
+The `ci` token can add scans and nothing else: it cannot read, or change
+anything about running workloads. Whoever holds it can post any result, so
+the list shows what pipelines reported, not what kguardian checked.
+
+If the broker cannot be reached or refuses the scan, the command prints a
+warning and keeps the gate's exit code. A missing address or token is a
+mistake in the pipeline and exits `2` before scanning. In GitHub Actions and
+GitLab CI the pipeline link, branch and commit are filled in automatically.
