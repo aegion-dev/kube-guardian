@@ -24,6 +24,7 @@ mod pod_security;
 mod profile_drift;
 mod profile_export;
 mod pss_frameworks;
+pub mod rbac_analysis;
 mod read_budget;
 mod retention;
 pub mod routes;
