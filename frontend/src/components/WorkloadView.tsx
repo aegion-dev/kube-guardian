@@ -21,6 +21,7 @@ import { SyscallsTab } from './Profile/SyscallsTab';
 import { SyscallsFallbackTab } from './Profile/SyscallsFallbackTab';
 import { ImagesTab } from './Profile/ImagesTab';
 import { PodSecurityTab } from './Profile/PodSecurityTab';
+import { RbacTab } from './Profile/RbacTab';
 import { VersionsTab } from './Profile/VersionsTab';
 import { SectionError, SectionSkeleton } from './Profile/parts';
 
@@ -164,6 +165,7 @@ export function WorkloadView({ ns, kind, name, tab: tabParam, from, to, onParams
           {tab === 'syscalls' && <SyscallsTab dim={d.syscalls} onOpenSeccomp={d.syscalls.observed ? () => setDrawerOpen(true) : undefined} />}
           {tab === 'images' && <ImagesTab dim={d.images} signatures={signatures} workload={{ ns, kind, name }} api={vulnApi} />}
           {tab === 'podSecurity' && <PodSecurityTab dim={d.podSecurity} capabilities={profile.capabilities} />}
+          {tab === 'rbac' && <RbacTab dim={d.rbac} />}
           {tab === 'versions' && versionsTab}
         </div>
       </div>

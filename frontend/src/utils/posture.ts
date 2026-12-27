@@ -45,6 +45,7 @@ export const DIMENSION_LABEL: Record<DimensionName, string> = {
   podSecurity: 'Pod security',
   images: 'Images',
   compute: 'Compute',
+  rbac: 'RBAC',
 };
 
 /** Label of a finding's dimension, including drift (not a core dimension). */

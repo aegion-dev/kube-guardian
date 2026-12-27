@@ -12,7 +12,7 @@
 export type PostureStatus = 'ok' | 'warn' | 'risk' | 'unknown';
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type FindingTier = 'P0' | 'P1' | 'P2';
-export type DimensionName = 'network' | 'syscalls' | 'podSecurity' | 'images' | 'compute';
+export type DimensionName = 'network' | 'syscalls' | 'podSecurity' | 'images' | 'compute' | 'rbac';
 /** A finding's dimension: a core one, or `drift` (contract section 2.8), which never sets posture. */
 export type FindingDimension = DimensionName | 'drift';
 export type PssLevel = 'privileged' | 'baseline' | 'restricted';
@@ -64,6 +64,8 @@ export interface ComputedWorkloadListItem extends WorkloadListItemBase {
     podSecurity: DimensionBrief & { level: PssLevel | null; levelConfidence: LevelConfidence | null };
     images: DimensionBrief & { runningDigests: number | null; mixedDigests: boolean | null };
     compute: DimensionBrief;
+    /** Absent from a broker before contract v1.11. */
+    rbac?: DimensionBrief & { findings: number | null };
   };
   findingCounts: Record<FindingSeverity, number>;
 }
@@ -353,6 +355,28 @@ export interface ComputeDimension extends DimensionEnvelope {
   truncated: boolean;
 }
 
+/** What the workload's ServiceAccount may do (contract section 2.7a); not in the rollup. */
+export interface RbacDimension extends DimensionEnvelope {
+  /** null = not reported or unreadable: unknown, never "no permissions". */
+  analysis: {
+    serviceAccount: string;
+    status: PostureStatus;
+    boundRoleCount: number;
+    clusterWide: boolean;
+    findings: Array<{
+      id: string;
+      severity: FindingSeverity;
+      title: string;
+      detail: string;
+      role: string;
+      binding: string;
+      clusterWide: boolean;
+    }>;
+  } | null;
+  /** Some grants were too many to store, so were not checked. */
+  truncated: boolean;
+}
+
 export interface Control {
   control: 'networkPolicy' | 'seccompProfile' | 'imageAdmission';
   /** networkPolicy audit|unknown; seccompProfile enforcing|audit|none; imageAdmission null (v1). */
@@ -403,6 +427,8 @@ export interface WorkloadProfile {
     podSecurity: PodSecurityDimension;
     images: ImagesDimension;
     compute: ComputeDimension;
+    /** Absent from a broker before contract v1.11. */
+    rbac?: RbacDimension;
   };
   /** Absent from a broker without drift (contract v1.4+; notEvaluated v1.7). */
   drift?: ProfileDrift;

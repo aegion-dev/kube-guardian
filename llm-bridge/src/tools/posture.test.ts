@@ -270,6 +270,23 @@ test("get_workload_security_profile: the restricted upper bound stays unknown wi
   assert.equal(got.dimensions.images.vulnerabilities, null, "not-configured vulnerabilities stay null");
 });
 
+test("get_workload_security_profile: rbac findings are kept with their role and binding, and capped", async () => {
+  const body = fixture("profile_warn.json") as Record<string, any>;
+  const finding = { id: "rbac.secretsAccess", severity: "high", title: "t", detail: "d", role: "r", binding: "b", clusterWide: true };
+  body.dimensions.rbac = {
+    status: "risk", coverage: null, reasons: [], truncated: false,
+    analysis: { serviceAccount: "checkout", status: "risk", boundRoleCount: 1, clusterWide: true, findings: Array(25).fill(finding) },
+  };
+  routes[PROFILE_PATH] = { status: 200, body };
+  const call = async () => JSON.parse((await executeInProcessTool("get_workload_security_profile", { namespace: "payments", kind: "Deployment", name: "checkout" })).text);
+  const got = await call();
+  assert.equal(got.dimensions.rbac.analysis.findings.length, 20);
+  assert.equal(got.dimensions.rbac.analysis.findingsOmitted, 5);
+  assert.deepEqual(got.dimensions.rbac.analysis.findings[0], finding);
+  body.dimensions.rbac = { status: "unknown", coverage: null, reasons: [], truncated: false, analysis: null };
+  assert.equal((await call()).dimensions.rbac.analysis, null, "not reported stays null");
+});
+
 test("get_workload_security_profile: a risk profile carries the broker's patch verbatim; stale containers pass through", async () => {
   const risk = fixture("profile_risk.json") as Record<string, any>;
   routes["/workloads/observability/DaemonSet/node-exporter/profile"] = { status: 200, body: risk };

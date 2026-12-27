@@ -266,7 +266,7 @@ func fmtOK(v *bool) string {
 }
 
 // profileDimensionOrder is the display order; unknown extra dimensions follow.
-var profileDimensionOrder = []string{"podSecurity", "network", "syscalls", "images", "compute"}
+var profileDimensionOrder = []string{"podSecurity", "network", "syscalls", "images", "compute", "rbac"}
 
 func orderedDimensions(dims map[string]json.RawMessage) []string {
 	seen := map[string]bool{}
@@ -380,6 +380,22 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 		_, _ = fmt.Fprintln(tw, "SEVERITY\tFINDING\tCONTAINER\tTITLE")
 		for _, f := range p.Attention {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", f.Severity, f.ID, orDash(f.Container), cell(f.Title))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	if r := p.RBAC(); r != nil && r.Analysis != nil && len(r.Analysis.Findings) > 0 {
+		a := r.Analysis
+		_, _ = fmt.Fprintf(w, "\nServiceAccount %s, %d role(s) bound (never sets posture):\n", cell(a.ServiceAccount), a.BoundRoleCount)
+		tw = tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "SEVERITY\tPERMISSION\tROLE\tBINDING\tSCOPE")
+		for _, f := range a.Findings {
+			scope := "namespace"
+			if f.ClusterWide {
+				scope = "cluster"
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Severity, cell(f.Title), cell(f.Role), cell(f.Binding), scope)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
