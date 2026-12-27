@@ -30,9 +30,8 @@ source is not configured (vulnerability scanning), its status is
 `unknown`, and a readiness check it cannot evaluate prints `can't tell`. There
 is no numeric score: status is a tier (`ok`, `warn`, `risk`, `unknown`)
 derived from findings. Posture is `ok` only when all four core dimensions
-are known and ok, and images stay `unknown` until vulnerability data exists
-(or `risk` when a running image's signature does not verify), so today no
-workload reads `ok`. Always read the status with its coverage.
+are known and ok. Images stay `unknown` while a running image has no current
+vulnerability scan, unless kguardian already found something wrong. Always read the status with its coverage.
 </Warning>
 
 ## profile get
@@ -77,11 +76,15 @@ Readiness:
   **Coverage** is how many of the four kguardian knows. Compute is
   informational and outside the rollup. Each dimension that is not `ok` gets
   a one-line reason under the posture.
-- **images** stays `unknown` until a vulnerability source exists. Running
-  digests, mixed rollouts, crash loops and pull failures are still reported
-  as inventory facts and findings; they are not a verdict on the image. The
-  one exception is a current image whose signature does not verify: images
-  is then `risk`, with the finding `images.signatureInvalid/<container>`.
+- **images** follows the [risk tier](/cli/vulns) of the vulnerabilities in
+  the running images, judged for this workload: its own use of the package
+  and its own exposure. A P0 makes it `risk`, a P1 makes it `warn`, and P2 and
+  Background are counted without changing it. It is `ok` only when every
+  running image was scanned in the last 30 days, the report is about exactly
+  that digest rather than its tag, and nothing worse than P2 was found. If
+  signature discovery is on, every image must also be verified. An image nobody
+  scanned leaves it `unknown`. A running image whose signature does not verify
+  makes it `risk`, with the finding `images.signatureInvalid/<container>`.
 - **Signature** shows the worst
   [signature discovery](/cli/images#images-signers) verdict over the
   workload's current digests, for example
@@ -144,7 +147,7 @@ payments   Deployment  ledger    warn    25%       network,podSecurity,images  0
 payments   Deployment  refunds   warn    25%       network,syscalls,images     0/0/2             1
 ```
 
-`UNKNOWN` lists the core dimensions kguardian has no data for; `images` is among them until vulnerability data exists, unless a running image's signature does not verify (images is then `risk`).
+`UNKNOWN` lists the core dimensions kguardian has no data for; `images` is among them while a running image has no current vulnerability scan, unless a P0, a P1 or an invalid signature already decides it.
 `--status unknown` lists the workloads it cannot judge at all. When more
 pages exist, the `--after` cursor is printed on stderr.
 

@@ -5135,3 +5135,191 @@ fn live_database_non_node_content_hash_is_pinned() {
         .unwrap();
     assert_eq!(h.content_hash, format!("md5:{GOLDEN_MD5}"));
 }
+
+/// The profile's vulnerability read: each workload running one image gets
+/// the tier of its OWN package use and exposure, the tiers agree with
+/// `GET /images/{digest}/vulnerabilities`, and an unscanned digest, or a
+/// broker nothing reported to, is never `ok`.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_profile_tiers_are_per_workload() {
+    use crate::profile_vulns::{self, VulnRead};
+    use crate::supplychain_read::{image_vulnerabilities_filtered, ListFilters};
+    use crate::workload_profile::{build, load_sources_bounded, Key};
+    let mut conn = live_conn();
+    exec(
+        &mut conn,
+        "TRUNCATE runtime_package_use, runtime_unowned_paths, runtime_in_use_coverage, \
+            workload_network_exposure;",
+    );
+    let (img, other) = (d(301), d(302));
+    for name in ["public", "internal"] {
+        seed_inventory(
+            &mut conn,
+            &img,
+            "ghcr.io/example/api",
+            "2.4.1",
+            "Deployment",
+            name,
+            "app",
+            0,
+        );
+    }
+    let key = |name: &str| Key {
+        namespace: NS.into(),
+        kind: "Deployment".into(),
+        name: name.into(),
+    };
+    let profile = |conn: &mut PgConnection, name: &str| {
+        let s = load_sources_bounded(conn, &key(name), 0).unwrap();
+        build(&key(name), &s, Utc::now())
+    };
+    // Nothing has ever reported: not configured, as before.
+    let p = profile(&mut conn, "public");
+    assert_eq!(p.dimensions.images.env.status, "unknown");
+    assert_eq!(
+        p.dimensions.images.env.reasons[0].code,
+        "vulnerabilities_not_configured"
+    );
+    let hash_before = p.content_hash.clone();
+
+    let scanned = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let mut v = vulns_json(
+        &img,
+        &scanned,
+        &[
+            ("CVE-2026-0401", "HIGH", Some("2")),
+            ("CVE-2026-0402", "CRITICAL", None),
+            ("CVE-2026-0403", "LOW", None),
+        ],
+    );
+    v["source"] = json!("grype");
+    v["sbom_source"] = json!("registry");
+    v["observed_in"] = json!([]);
+    v["vulnerabilities"][0]["kev"] = json!(true);
+    store_v(&mut conn, v);
+    relink_batch(&mut conn, None, 100).unwrap();
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO workload_network_exposure (cluster_id, pod_namespace, workload_kind, \
+                workload_name, window_hours, pods, ingress_flows, exposed, exposed_via, computed_at) \
+             VALUES ('primary', '{NS}', 'Deployment', 'public', 168, 1, 10, true, \
+                '{{public_ip}}', timezone('UTC', NOW())), \
+                    ('primary', '{NS}', 'Deployment', 'internal', 168, 1, 10, false, '{{}}', \
+                timezone('UTC', NOW()))"
+        ),
+    );
+
+    let tiers = |p: &crate::workload_profile::Profile| {
+        let c = p.dimensions.images.vulnerabilities.as_ref().unwrap();
+        let c = c.counts.as_ref().unwrap();
+        (c.p0, c.p1, c.p2, c.background)
+    };
+    let public = profile(&mut conn, "public");
+    assert_eq!(tiers(&public), (1, 1, 1, 0));
+    assert_eq!(public.dimensions.images.env.status, "risk");
+    assert_eq!(
+        public.content_hash, hash_before,
+        "a scan result never makes a profile version"
+    );
+    let f = public
+        .findings
+        .iter()
+        .find(|f| f.id == "images.vulnerabilitiesP0/app")
+        .unwrap();
+    assert!(
+        f.detail
+            .contains("CVE-2026-0401 (pkg-CVE-2026-0401; known exploited; fix available)"),
+        "{}",
+        f.detail
+    );
+    // Same image, not exposed: KEV drops to P1, and the unfixable
+    // critical stays P1 (rank 5 is not the P2 exception).
+    let internal = profile(&mut conn, "internal");
+    assert_eq!(tiers(&internal), (0, 2, 1, 0));
+    assert_eq!(internal.dimensions.images.env.status, "warn");
+
+    // The image page takes the worst workload; with only `public` left the
+    // two must agree finding by finding.
+    exec(
+        &mut conn,
+        "DELETE FROM workload_containers WHERE workload_name = 'internal'",
+    );
+    let page =
+        image_vulnerabilities_filtered(&mut conn, &img, None, &ListFilters::default(), None, 10)
+            .unwrap();
+    let n = |t: &str| page.items.iter().filter(|f| f.tier == t).count() as i64;
+    assert_eq!(tiers(&public), (n("P0"), n("P1"), n("P2"), n("Background")));
+
+    // Observed in use changes nothing: unknown use already counts.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO runtime_package_use (cluster_id, pod_namespace, workload_kind, workload_name, \
+                container_name, image_digest, pkg_name, pkg_version, state, path_match, sample_path, \
+                first_seen, last_seen) VALUES ('primary', '{NS}', 'Deployment', 'public', 'app', '{img}', \
+                'pkg-CVE-2026-0401', '1.0.0', 'loaded', 'exact', '/x', \
+                timezone('UTC', NOW()), timezone('UTC', NOW()))"
+        ),
+    );
+    assert_eq!(tiers(&profile(&mut conn, "public")), (1, 1, 1, 0));
+
+    // A second, unscanned container: findings still count, but clean
+    // findings would not be ok.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO images (digest, repository, tags, digest_kind) \
+               VALUES ('{other}', 'ghcr.io/example/sidecar', ARRAY['1'], 'repo'); \
+             INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+               container_name, container_kind, image_ref, image_digest, state) \
+             VALUES ('{NS}', 'Deployment', 'public', 'sidecar', 'regular', \
+               'ghcr.io/example/sidecar:1', '{other}', 'running')"
+        ),
+    );
+    let p = profile(&mut conn, "public");
+    assert_eq!(p.dimensions.images.env.status, "risk");
+    assert_eq!(
+        p.dimensions.images.vulnerabilities.as_ref().unwrap().status,
+        "partial"
+    );
+    exec(&mut conn, "DELETE FROM image_vulnerabilities");
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    let st = |s: &crate::workload_profile::Sources| {
+        build(&key("public"), s, Utc::now())
+            .dimensions
+            .images
+            .env
+            .status
+    };
+    assert_eq!(st(&s), "unknown", "one digest was never scanned");
+    // Every running digest scanned and clean is the one way to ok.
+    exec(
+        &mut conn,
+        "DELETE FROM workload_containers WHERE container_name = 'sidecar'",
+    );
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    assert_eq!(st(&s), "ok");
+
+    // Out of time: served, unknown, and says why.
+    exec(&mut conn, "SET statement_timeout = 0");
+    let pairs = vec![("app".to_string(), img.clone())];
+    let locked = {
+        let mut blocker =
+            PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
+        exec(
+            &mut blocker,
+            "BEGIN; LOCK TABLE vuln_sources IN ACCESS EXCLUSIVE MODE",
+        );
+        let r = profile_vulns::load(&mut conn, "primary", &key("public"), &pairs, 200).unwrap();
+        exec(&mut blocker, "ROLLBACK");
+        r
+    };
+    assert!(
+        matches!(&locked, VulnRead::Unread(w) if w.contains("200 ms")),
+        "{locked:?}"
+    );
+}

@@ -325,12 +325,57 @@ export interface ImageTrust {
   truncated: boolean;
 }
 
+/** Distinct vulnerabilities by their worst tier in this workload. */
+export interface VulnTierCounts {
+  p0: number;
+  p1: number;
+  p2: number;
+  background: number;
+  p0Fixable: number;
+  p1Fixable: number;
+}
+
+export interface ImageVulnTop {
+  id: string;
+  tier: 'P0' | 'P1';
+  severity: string;
+  packages: string[];
+  kev: boolean | null;
+  epss: number | null;
+  fixable: boolean;
+}
+
+/** One running (container, digest) in `images.vulnerabilities` (v1.13). */
+export interface ImageVulnState {
+  container: string;
+  digest: string;
+  /** scanned | stale | tag_match | not_scanned. Only `scanned` can support an ok. */
+  state: string;
+  sources: string[];
+  scannedAt: string | null;
+  /** null = not scanned: unknown, not zero. */
+  counts: VulnTierCounts | null;
+  /** The worst P0/P1 vulnerabilities, at most 5. */
+  top: ImageVulnTop[];
+}
+
+export interface ProfileVulnerabilities {
+  /** complete | partial | not_scanned */
+  status: string;
+  counts: VulnTierCounts | null;
+  images: ImageVulnState[];
+}
+
 export interface ImagesDimension extends DimensionEnvelope {
   runningWindowSeconds: number;
   containers: ImageContainer[];
   truncated: boolean;
-  /** Always null in v1 = no vulnerability source configured. */
-  vulnerabilities: unknown | null;
+  /**
+   * Tier counts of the running images (contract v1.13). `null` = no source
+   * configured, not read in time, or nothing running (the first reason says
+   * which); always `null` from an older Broker.
+   */
+  vulnerabilities: ProfileVulnerabilities | null;
   /**
    * Signature results of the current digests (contract v1.8). `null` means no
    * current digest on a v1.8 Broker; an older Broker always sends `null`.

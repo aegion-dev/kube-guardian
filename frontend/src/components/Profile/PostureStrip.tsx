@@ -29,7 +29,7 @@ function detailOf(p: WorkloadProfile, d: DimensionName): string | null {
     return dims.podSecurity.level ? pssLevelText(dims.podSecurity.level, dims.podSecurity.levelConfidence) : null;
   }
   if (d === 'images') {
-    // Inventory is known even while the status is unknown (no vulnerability data).
+    // Inventory is known even while the status is unknown (no vulnerability scan).
     const running = dims.images.containers.reduce((n, c) => n + c.running.length, 0);
     return dims.images.containers.length ? `${running} running digest${running === 1 ? '' : 's'}` : null;
   }
@@ -125,8 +125,8 @@ export function PostureStrip({ profile, onOpenTab, signatures }: { profile: Work
 /** How a verdict affects the posture under profile contract v1.8 (section 2.2, images). */
 function postureEffect(worst: SignatureState): string {
   if (worst === 'invalid') return 'Affects the posture: an invalid signature makes Images risk.';
-  if (worst === 'verified') return 'Verified with a named signer lets Images be OK once vulnerability data exists; signatures alone never make it OK.';
-  return 'Not verified: keeps Images from OK once vulnerability data exists, but is not a risk on its own.';
+  if (worst === 'verified') return 'Verified with a named signer lets Images be OK when its vulnerability scan allows it; signatures alone never make it OK.';
+  return 'Not verified: keeps Images from OK even with a clean vulnerability scan, but is not a risk on its own.';
 }
 
 /**
