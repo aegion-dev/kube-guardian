@@ -940,6 +940,12 @@ broker:
       # days. Set to 0 to disable pruning (rows of deleted workloads are
       # then kept forever).
       days: 30
+      # -- Shorter window, in days, for one-off runs: Jobs no CronJob owns
+      # and bare pods. Each run is a workload of its own, so on clusters
+      # where an operator creates Jobs continuously they pile up and slow the
+      # vulnerability rebuilds. A pod that still exists keeps its row. 0
+      # applies `days` to them too; ignored when not shorter than `days`.
+      finishedRunDays: 1
       # -- How often the cleanup pass runs, in seconds. Minimum 60.
       intervalSeconds: 3600
       # -- Rows deleted per batched DELETE. Same [100, 100000] clamp as
