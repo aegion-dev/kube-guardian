@@ -4,7 +4,7 @@ Part of #1533. Implemented in `broker/src/workload_profile.rs` (read model, post
 `broker/src/pod_security.rs` (Pod Security Standards analyser), PR #1669. Consumers: the frontend profile
 page (#1672), llm-bridge tools and the advisor `profile` commands (#1668).
 
-Status: **v1.9, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
+Status: **v1.11, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
 
 **Examples:** every example below is generated from raw responses of a v1.4 broker build against a
 seeded test database (neutral names only). Values are verbatim. The only edits are: lists longer than the stated
@@ -191,7 +191,9 @@ From `GET /workloads?limit=2` -> 200 (capture `list-page1-limit2.json`, `body`):
   is `{}` when there is no drift.
 - `posture`: see 2.2. `dimensions.images.runningDigests` / `mixedDigests` are `null` when there is no
   inventory. `dimensions.images.signature` (v1.8) is `images.supplyChain.verdict` of the latest computed
-  profile, `null` when there is no current digest (absent in rows computed by an older broker). `podSecurity.level` / `levelConfidence` are `null` when no current container is known.
+  profile, `null` when there is no current digest (absent in rows computed by an older broker).
+  `dimensions.rbac` (v1.11) is `{ status, findings }`, `findings` a count or `null` when RBAC was not
+  evaluated (absent in rows computed by an older broker). `podSecurity.level` / `levelConfidence` are `null` when no current container is known.
 
 ## 2. `GET /workloads/{namespace}/{kind}/{name}/profile` — full profile, computed live
 
@@ -408,7 +410,8 @@ From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profi
 
 ### 2.2 Posture rollup and status rules
 
-- Core dimensions: network, syscalls, podSecurity, images. `compute` is informational and excluded.
+- Core dimensions: network, syscalls, podSecurity, images. `compute` and `rbac` are informational and
+  excluded.
 - `posture.status`:
   - `ok` **only when every core dimension is known and ok**;
   - with any unknown core dimension: the worst known status if that is `warn` or `risk`, otherwise
@@ -1039,6 +1042,27 @@ truncated }` from `pod_compute_latest` for the live pods (max 50). `oomKills` = 
 interval. No rows -> `unknown`, reason `no_compute_data`. Findings: `compute.missingMemoryLimit/<c>` low,
 `compute.oomKilled/<c>` medium.
 
+### 2.7a `rbac` (v1.11; informational, not in the rollup)
+
+What the ServiceAccount the workload runs as is allowed to do:
+`{ status, coverage, reasons, analysis, truncated }`.
+
+- `analysis`: `{ serviceAccount, status, boundRoleCount, clusterWide, findings: [ { id, severity, title,
+  detail, role, binding, clusterWide } ] }`, or `null` when there is nothing to evaluate.
+- `status`: `risk` with a high finding, `warn` with a medium one, `ok` when the bound roles grant nothing
+  dangerous (including no bound roles at all).
+- `unknown`, never `ok`, when RBAC was not reported for the ServiceAccount or the ServiceAccount is not
+  known (`rbac_not_reported`), when the stored row cannot be read (`rbac_unreadable`), or when it was
+  truncated and nothing was found in what is left (`rbac_truncated`).
+- `truncated`: the grants exceeded the stored bounds (128 roles, 256 rules per role, 128 entries per list,
+  128 KiB in all), so some were not evaluated. Findings from the rest still count; `coverage.level` is
+  `partial`.
+- Profile findings have `dimension: "rbac"` and `id` `<analysis id>/<cluster|namespace>/<role>/<binding>`.
+- Not in the snapshot: RBAC changes do not create a version or drift.
+
+The data arrives on `POST /rbac/spec` (INGEST scope), one ServiceAccount per call. No controller release
+posts it yet, so `rbac` is `unknown` everywhere until one does.
+
 ### 2.8 `drift` (P2-5; not a core dimension, never sets posture)
 
 Four checks, each a finding with `dimension: "drift"` and an entry in `drift.items`:
@@ -1314,7 +1338,7 @@ A version is an **immutable, content-hashed snapshot of the policy-relevant part
   flows** of the workload's pods (deduplicated in SQL, at most 2 000 rules), not the newest-N peer table.
   `peer` is `pod:<ns>/<workloadKind>/<workloadName>` (or `pod:<ns>/<name>` without a workload),
   `service:<ns>/<name>`, `node`, `external:<ip>`, `unresolved:<ip>`.
-- NOT included: timestamps, counts, flow truncation, the 24 h audit state, compute, posture, stale
+- NOT included: timestamps, counts, flow truncation, the 24 h audit state, compute, rbac, posture, stale
   containers. None of them change the hash.
 
 `contentHash` = FNV-1a 64 over the canonical JSON, prefixed `fnv1a64:`; `dimensionHashes` = the same per
@@ -1978,3 +2002,6 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-27 (**v1.11**, RBAC over-permission; additive):
+  - New informational `dimensions.rbac` in the profile (section 2.7a) and in `GET /workloads` items, with
+    findings under `dimension: "rbac"`. Outside posture, readiness and the snapshot hash.

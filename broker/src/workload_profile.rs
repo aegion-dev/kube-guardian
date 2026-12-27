@@ -92,6 +92,10 @@ pub const POD_NAMES_LISTED: usize = 20;
 pub const COMPUTE_ROWS_MAX: i64 = 50;
 /// AuditNetworkPolicy groups returned.
 pub const AUDIT_POLICIES_MAX: i64 = 50;
+/// Read-budget cost of the one RBAC row a profile reads: the stored bytes at
+/// their bound, times 8 because the row is held as a JSON tree and again as
+/// typed rules, and its strings are short enough that their headers dominate.
+pub const RBAC_ROW_COST_BYTES: u64 = 8 * crate::rbac_inventory::MAX_ROW_BYTES as u64;
 /// Window for audit verdicts.
 pub const AUDIT_WINDOW_HOURS: i64 = 24;
 /// Findings surfaced in `attention`.
@@ -633,6 +637,9 @@ pub struct Sources {
     pub audit: Vec<AuditRow>,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
+    /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
+    /// never reported for it, or the ServiceAccount is not known.
+    pub rbac: Option<crate::rbac_inventory::RbacReadRow>,
     pub stored: Option<StoredVersionHead>,
     /// Drift baselines (see `profile_drift.rs`): the latest export record
     /// and the newest stored versions, newest first.
@@ -872,7 +879,7 @@ pub fn load_sources_bounded(
             .collect()
     };
 
-    Ok(Sources {
+    let mut sources = Sources {
         containers,
         containers_truncated: truncated,
         running_window_seconds,
@@ -886,6 +893,7 @@ pub fn load_sources_bounded(
         audit,
         compute,
         compute_truncated,
+        rbac: None,
         stored,
         last_export,
         recent_versions,
@@ -894,7 +902,12 @@ pub fn load_sources_bounded(
         signatures,
         signature_discovery_off: !signature_discovery_configured(),
         image_trust: None,
-    })
+    };
+    if let Some(sa) = workload_service_account(&sources, Utc::now()) {
+        sources.rbac =
+            crate::rbac_inventory::read_one(conn, DEFAULT_CLUSTER_ID, &key.namespace, &sa)?;
+    }
+    Ok(sources)
 }
 
 /// Read-budget charge for one live profile: every bounded read above.
@@ -913,6 +926,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(NETWORK_RULES_MAX, 512))
     .saturating_add(crate::profile_drift::runtime_charge_kib())
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
+    .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
     // Drift holds every recent baseline plus the export baseline in memory at
     // once (podSecurity dimension only), and build() materialises the one live
@@ -1137,6 +1151,21 @@ fn parse_pod_security(v: &Value) -> Option<PodSecurity> {
         Value::Object(m) if !m.is_empty() => serde_json::from_value(v.clone()).ok(),
         _ => None,
     }
+}
+
+/// The ServiceAccount the workload runs as: the pod block of its most recently
+/// seen current row, the same block [`build_pod_security`] evaluates.
+fn workload_service_account(s: &Sources, now: DateTime<Utc>) -> Option<String> {
+    let mut newest: Option<&ContainerDigest> = None;
+    for (row, _) in s.containers.iter().filter_map(|c| current_row(c, s, now)) {
+        if newest.is_none_or(|n| row.last_seen > n.last_seen) {
+            newest = Some(row);
+        }
+    }
+    parse_pod_security(&newest?.pod_security)?
+        .service_account_name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
 }
 
 fn build_pod_security(
@@ -2498,6 +2527,191 @@ fn build_compute(s: &Sources) -> (ComputeDim, Vec<Finding>) {
     )
 }
 
+// ---- rbac ---------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RbacDim {
+    #[serde(flatten)]
+    pub env: Envelope,
+    /// The over-permission analysis for the workload's ServiceAccount, or
+    /// `null` when RBAC was not reported for it (the dimension is then
+    /// `unknown`, never a false `ok`).
+    pub analysis: Option<crate::rbac_analysis::RbacAnalysis>,
+    /// The ServiceAccount's grants exceeded the stored bounds, so some were
+    /// not evaluated.
+    pub truncated: bool,
+}
+
+/// Build the (informational) rbac dimension. The workload's ServiceAccount
+/// comes from the already-built podSecurity dimension (the pod block); the row
+/// must be for that same ServiceAccount. No row, no known ServiceAccount or a row
+/// that cannot be read is `unknown`; a row with no bound roles is a real,
+/// evaluable `ok`.
+fn build_rbac(s: &Sources, pod_security: &PodSecurityDim) -> (RbacDim, Vec<Finding>) {
+    let sa = pod_security
+        .analysis
+        .pod
+        .service_account_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let row = sa.and_then(|sa| s.rbac.as_ref().filter(|r| r.service_account == sa));
+    let Some(row) = row else {
+        let note = match sa {
+            Some(_) => "RBAC not reported for this workload's ServiceAccount".to_string(),
+            None => "The workload's ServiceAccount is not known (no pod securityContext reported)"
+                .to_string(),
+        };
+        return (
+            RbacDim {
+                env: Envelope {
+                    status: "unknown",
+                    coverage: Coverage {
+                        level: "none",
+                        fraction: None,
+                        observed_since: None,
+                        note,
+                    },
+                    reasons: vec![reason(
+                        "rbac_not_reported",
+                        "No RBAC inventory for this workload's ServiceAccount \
+                         (controller RBAC ingest off, or not yet reported)",
+                    )],
+                },
+                analysis: None,
+                truncated: false,
+            },
+            Vec::new(),
+        );
+    };
+    let bound_roles = match Vec::<crate::rbac_analysis::BoundRole>::deserialize(&row.bound_roles) {
+        Ok(roles) => roles,
+        // Not "no roles": reading it as an empty list would report `ok`.
+        Err(_) => {
+            return (
+                RbacDim {
+                    env: Envelope {
+                        status: "unknown",
+                        coverage: Coverage {
+                            level: "none",
+                            fraction: None,
+                            observed_since: None,
+                            note: "The stored RBAC inventory could not be read".into(),
+                        },
+                        reasons: vec![reason(
+                            "rbac_unreadable",
+                            "The stored RBAC inventory for this workload's ServiceAccount \
+                             could not be read",
+                        )],
+                    },
+                    analysis: None,
+                    truncated: row.truncated,
+                },
+                Vec::new(),
+            )
+        }
+    };
+    let analysis = crate::rbac_analysis::analyse(&crate::rbac_analysis::RbacInput {
+        service_account: row.service_account.clone(),
+        bound_roles,
+    });
+    // One profile finding per analyser finding. The id carries the binding and
+    // its scope as well as the role: one role can be bound more than once.
+    let findings: Vec<Finding> = analysis
+        .findings
+        .iter()
+        .map(|f| {
+            mk_finding(
+                "rbac",
+                format!(
+                    "{}/{}/{}/{}",
+                    f.id,
+                    if f.cluster_wide {
+                        "cluster"
+                    } else {
+                        "namespace"
+                    },
+                    f.role,
+                    f.binding
+                ),
+                f.severity,
+                None,
+                f.title.clone(),
+                format!(
+                    "{} (role {}, via {}{})",
+                    f.detail,
+                    f.role,
+                    f.binding,
+                    if f.cluster_wide { ", cluster-wide" } else { "" }
+                ),
+            )
+        })
+        .collect();
+    let high = analysis
+        .findings
+        .iter()
+        .filter(|f| f.severity == "high")
+        .count();
+    let medium = analysis
+        .findings
+        .iter()
+        .filter(|f| f.severity == "medium")
+        .count();
+    let mut reasons = Vec::new();
+    if high > 0 {
+        reasons.push(reason(
+            "rbac_high_risk",
+            format!("{high} high-severity over-permission grant(s)"),
+        ));
+    }
+    if medium > 0 {
+        reasons.push(reason(
+            "rbac_broad_grant",
+            format!("{medium} broad grant(s) worth review"),
+        ));
+    }
+    // The stored row was truncated at ingest (the ServiceAccount's grants
+    // exceeded the stored bounds): a dropped verb or resource could hide a
+    // dangerous grant, so a row that would otherwise be `ok` is reported
+    // `unknown` — never a false clean — and the coverage is `partial`. A row
+    // that already found a problem keeps its `warn`/`risk`.
+    let incomplete = row.truncated;
+    if incomplete {
+        reasons.push(reason(
+            "rbac_truncated",
+            "RBAC inventory for this ServiceAccount exceeded the stored bounds \
+             and was truncated; some grants were not evaluated",
+        ));
+    }
+    let status = if incomplete && analysis.status == "ok" {
+        "unknown"
+    } else {
+        analysis.status
+    };
+    let env = Envelope {
+        status,
+        coverage: Coverage {
+            level: if incomplete { "partial" } else { "full" },
+            fraction: None,
+            observed_since: Some(utc(row.updated_at)),
+            note: format!(
+                "{} role(s) bound to ServiceAccount {}",
+                analysis.bound_role_count, analysis.service_account
+            ),
+        },
+        reasons,
+    };
+    (
+        RbacDim {
+            env,
+            analysis: Some(analysis),
+            truncated: incomplete,
+        },
+        findings,
+    )
+}
+
 // ---------------------------------------------------------------------
 // Profile
 // ---------------------------------------------------------------------
@@ -2589,6 +2803,7 @@ pub struct Dimensions {
     pub pod_security: PodSecurityDim,
     pub images: ImagesDim,
     pub compute: ComputeDim,
+    pub rbac: RbacDim,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2717,6 +2932,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
     let (syscalls, f_sc) = build_syscalls(s);
     let (network, f_net) = build_network(s);
     let (compute, f_co) = build_compute(s);
+    let (rbac, f_rbac) = build_rbac(s, &pod_security);
 
     let core: [(&'static str, &Envelope); 4] = [
         ("network", &network.env),
@@ -2731,6 +2947,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         .chain(f_ps)
         .chain(f_im)
         .chain(f_co)
+        .chain(f_rbac)
         .collect();
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
@@ -2898,6 +3115,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         pod_security,
         images,
         compute,
+        rbac,
     };
     let (snapshot, dimension_hashes, content_hash) = snapshot_of(&dims, s);
     // Drift (P2-5) compares the live snapshot with a baseline, so it runs
@@ -3301,6 +3519,10 @@ fn list_summary(p: &Profile) -> Value {
                 "signature": d.images.supply_chain.as_ref().map(|sc| &sc.verdict),
             },
             "compute": { "status": d.compute.env.status },
+            "rbac": {
+                "status": d.rbac.env.status,
+                "findings": d.rbac.analysis.as_ref().map(|a| a.findings.len()),
+            },
         },
         "findingCounts": counts,
         "drift": {
@@ -6632,6 +6854,205 @@ mod tests {
         assert_eq!(cr_mode("SCMP_ACT_ERRNO"), "enforce");
         assert_eq!(cr_mode("SCMP_ACT_KILL_PROCESS"), "enforce");
     }
+
+    // ---- rbac dimension ------------------------------------------------
+
+    /// A container whose pod block reports a given ServiceAccount name, so the
+    /// rbac builder can match it to a stored RBAC row.
+    fn container_with_sa(sa: &str) -> ContainerImages {
+        let mut c = container("app", restricted());
+        c.digests[0].pod_security = json!({ "serviceAccountName": sa });
+        c
+    }
+
+    fn rbac_row(sa: &str, bound_roles: Value) -> crate::rbac_inventory::RbacReadRow {
+        crate::rbac_inventory::RbacReadRow {
+            service_account: sa.into(),
+            bound_roles,
+            truncated: false,
+            updated_at: ts(2),
+        }
+    }
+
+    #[test]
+    fn rbac_unknown_when_no_row_for_the_service_account() {
+        // A row exists for a different SA, so ingest is live, but not for ours.
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("other", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert!(p.dimensions.rbac.analysis.is_none());
+        assert_eq!(p.dimensions.rbac.env.coverage.level, "none");
+    }
+
+    #[test]
+    fn rbac_unknown_when_no_service_account_reported() {
+        let s = Sources {
+            containers: vec![container("app", restricted())],
+            rbac: Some(rbac_row("default", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert!(p.dimensions.rbac.analysis.is_none());
+    }
+
+    #[test]
+    fn rbac_ok_when_service_account_has_no_bound_roles() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let rbac = &p.dimensions.rbac;
+        assert_eq!(rbac.env.status, "ok");
+        let a = rbac.analysis.as_ref().unwrap();
+        assert_eq!(a.service_account, "checkout");
+        assert_eq!(a.bound_role_count, 0);
+        assert!(a.findings.is_empty());
+    }
+
+    #[test]
+    fn rbac_risk_surfaces_a_high_finding_in_the_profile() {
+        let roles = json!([{
+            "kind": "clusterRole",
+            "role": "cluster-admin",
+            "binding": "cluster-admin-binding",
+            "clusterWide": true,
+            "rules": [{
+                "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"],
+                "resourceNames": [], "nonResourceUrls": []
+            }]
+        }]);
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", roles)),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "risk");
+        // The analyser's superuser finding reaches the profile findings list,
+        // tagged to the rbac dimension and carrying the role in its id.
+        let f = p
+            .findings
+            .iter()
+            .find(|f| f.dimension == "rbac")
+            .expect("an rbac finding");
+        assert!(f.id.starts_with("rbac.superuser/"), "{}", f.id);
+        assert_eq!(f.severity, "high");
+        // Informational: rbac does not move the overall posture rollup.
+        assert!(!p.posture.unknown_dimensions.contains(&"rbac"));
+    }
+
+    #[test]
+    fn rbac_finding_ids_are_unique_when_a_role_is_bound_twice() {
+        let bound = |binding: &str, cluster_wide: bool| {
+            json!({
+                "kind": "clusterRole", "role": "admin", "binding": binding,
+                "clusterWide": cluster_wide,
+                "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+            })
+        };
+        let roles = json!([bound("a", false), bound("a", true), bound("b", false)]);
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", roles)),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let ids: Vec<_> = p
+            .findings
+            .iter()
+            .filter(|f| f.dimension == "rbac")
+            .map(|f| f.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 3, "{ids:?}");
+    }
+
+    #[test]
+    fn rbac_unreadable_row_is_unknown_not_ok() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([{ "kind": "somethingNew" }]))),
+            ..Default::default()
+        };
+        let rbac = build(&key(), &s, now()).dimensions.rbac;
+        assert_eq!(rbac.env.status, "unknown");
+        assert_eq!(rbac.env.reasons[0].code, "rbac_unreadable");
+        assert!(rbac.analysis.is_none());
+    }
+
+    #[test]
+    fn rbac_truncated_row_with_no_findings_is_unknown_not_ok() {
+        // A truncated row that the analyser read as clean must not report `ok`:
+        // a dropped verb/resource could hide a dangerous grant.
+        let row = crate::rbac_inventory::RbacReadRow {
+            service_account: "checkout".into(),
+            bound_roles: json!([]),
+            truncated: true,
+            updated_at: ts(2),
+        };
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(row),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(p.dimensions.rbac.env.coverage.level, "partial");
+        assert!(p.dimensions.rbac.truncated);
+        assert!(p
+            .dimensions
+            .rbac
+            .env
+            .reasons
+            .iter()
+            .any(|r| r.code == "rbac_truncated"));
+    }
+
+    #[test]
+    fn rbac_truncated_row_keeps_a_real_risk_finding() {
+        // Truncation never downgrades a problem that was already found.
+        let roles = json!([{
+            "kind": "clusterRole", "role": "admin", "binding": "b", "clusterWide": true,
+            "rules": [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"],
+                       "resourceNames": [], "nonResourceUrls": []}]
+        }]);
+        let row = crate::rbac_inventory::RbacReadRow {
+            service_account: "checkout".into(),
+            bound_roles: roles,
+            truncated: true,
+            updated_at: ts(2),
+        };
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(row),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "risk");
+    }
+
+    #[test]
+    fn rbac_dimension_serialises_under_dimensions() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["dimensions"]["rbac"]["status"], "ok");
+        assert_eq!(
+            v["dimensions"]["rbac"]["analysis"]["serviceAccount"],
+            "checkout"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -6705,6 +7126,60 @@ mod live_tests {
             namespace: ns.into(),
             kind: "Deployment".into(),
             name: "checkout".into(),
+        }
+    }
+
+    /// `POST /rbac/spec` to the rbac dimension: only the workload's own
+    /// ServiceAccount is read, and nothing reported is `unknown`.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_rbac_post_reaches_the_profile() {
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-rbac";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '6', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM rbac_service_account_permissions WHERE namespace = '{ns}'; \
+             UPDATE workload_containers SET pod_security = '{{\"serviceAccountName\": \"web\"}}' \
+             WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .service(crate::add_rbac_spec),
+        )
+        .await;
+        let status = |conn: &mut PgConnection| {
+            let k = key(ns);
+            let s = load_sources(conn, &k).unwrap();
+            build(&k, &s, Utc::now()).dimensions.rbac.env.status
+        };
+        let admin = json!([{
+            "kind": "clusterRole", "role": "cluster-admin", "binding": "b", "clusterWide": true,
+            "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+        }]);
+        for (sa, roles, upserted, want) in [
+            ("", &admin, 0, "unknown"),
+            ("other", &admin, 1, "unknown"),
+            ("web", &json!([]), 1, "ok"),
+            ("web", &admin, 1, "risk"),
+        ] {
+            let req = actix_web::test::TestRequest::post()
+                .uri("/rbac/spec")
+                .set_json(json!({
+                    "serviceAccount": { "namespace": ns, "name": sa }, "boundRoles": roles
+                }))
+                .to_request();
+            let body: Value = actix_web::test::call_and_read_body_json(&app, req).await;
+            assert_eq!(body["upserted"], upserted, "{sa}");
+            assert_eq!(status(&mut conn), want, "{sa}");
         }
     }
 

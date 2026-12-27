@@ -20,13 +20,13 @@
 //! is called out as such, because it widens the blast radius beyond the
 //! workload's namespace.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A Kubernetes RBAC PolicyRule, as reported for a bound role. Empty vectors
 /// mean "none"; `*` in a vector is the Kubernetes wildcard (all).
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PolicyRule {
     pub api_groups: Vec<String>,
     pub resources: Vec<String>,
@@ -36,7 +36,7 @@ pub struct PolicyRule {
 }
 
 /// `Role` (namespaced) or `ClusterRole` (cluster-scoped definition).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RoleKind {
     Role,
@@ -44,7 +44,7 @@ pub enum RoleKind {
 }
 
 /// One role bound to the workload's ServiceAccount.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoundRole {
     pub kind: RoleKind,
