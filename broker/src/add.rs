@@ -297,6 +297,35 @@ pub async fn add_pod_details(
     Ok(HttpResponse::Ok().json(pods))
 }
 
+/// RBAC over-permission inventory ingest (#1533, rbac dimension). The
+/// controller posts the roles bound to one ServiceAccount; the broker
+/// sanitises and upserts them for the rbac dimension to read. Like
+/// `/pod/spec`, an empty ServiceAccount reference is rejected before the
+/// write rather than stored as a blank-PK sentinel row.
+#[post(
+    "/rbac/spec",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn add_rbac_spec(
+    pool: web::Data<DbPool>,
+    body: web::Json<crate::rbac_inventory::RbacSpecIngest>,
+) -> Result<HttpResponse, Error> {
+    let ingest = body.into_inner();
+    let Some(row) =
+        crate::rbac_inventory::row_from_post(crate::image_inventory::DEFAULT_CLUSTER_ID, ingest)
+    else {
+        tracing::warn!("skipping /rbac/spec upsert for empty namespace/serviceAccount");
+        return Ok(HttpResponse::Ok().json(serde_json::json!({ "upserted": 0 })));
+    };
+    let written = web::block(move || {
+        let mut conn = pool.get()?;
+        crate::rbac_inventory::upsert_rbac(&mut conn, &row)
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({ "upserted": written })))
+}
+
 /// Build the `pod_ips` array stored alongside the scalar `pod_ip`.
 ///
 /// `posted` is the optional array the controller sent; `primary` is

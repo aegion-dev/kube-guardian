@@ -25,6 +25,7 @@ mod profile_drift;
 mod profile_export;
 mod pss_frameworks;
 pub mod rbac_analysis;
+mod rbac_inventory;
 mod read_budget;
 mod retention;
 pub mod routes;
@@ -40,8 +41,8 @@ mod types;
 mod version_check;
 mod workload_profile;
 pub use add::{
-    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_svc_details,
-    mark_pod_dead,
+    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_rbac_spec,
+    add_svc_details, mark_pod_dead,
 };
 pub use admission::get_attestation_policy;
 pub use attestation::{

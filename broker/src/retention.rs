@@ -1938,6 +1938,19 @@ pub(crate) const IMAGES_PRUNE_SQL: &str = "WITH expired AS (\
      ) \
      DELETE FROM images WHERE digest IN (SELECT digest FROM expired)";
 
+/// Batched prune of RBAC rows the controller has not re-posted within the
+/// window: the ServiceAccount is gone, or no workload runs as it any more.
+pub(crate) const RBAC_PRUNE_SQL: &str = "WITH expired AS (\
+         SELECT cluster_id, namespace, service_account \
+         FROM rbac_service_account_permissions \
+         WHERE updated_at < timezone('UTC', NOW()) - $1::interval \
+         ORDER BY updated_at \
+         LIMIT $2 \
+     ) \
+     DELETE FROM rbac_service_account_permissions r USING expired e \
+     WHERE r.cluster_id = e.cluster_id AND r.namespace = e.namespace \
+       AND r.service_account = e.service_account";
+
 fn spawn_image_inventory(pool: DbPool) {
     let days = image_inventory_retention_days();
     let interval = image_inventory_retention_interval();
@@ -1973,6 +1986,14 @@ async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
     )
     .await;
     run_batched_prune(pool, "images", IMAGES_PRUNE_SQL, days, batch).await;
+    run_batched_prune(
+        pool,
+        "rbac_service_account_permissions",
+        RBAC_PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
 }
 
 /// One statement's prune, as bounded batches — same discipline and caps
