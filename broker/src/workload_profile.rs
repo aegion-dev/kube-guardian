@@ -7461,7 +7461,7 @@ mod live_tests {
         };
         let good = json!({ "namespace": ns, "groups": [
             { "pods": ["someone-else"], "ingress": side("open"), "egress": side("open") },
-            { "pods": [pod], "ingress": side("restricted"), "egress": side("open") },
+            { "pods": [pod], "ingress": side("restricted"), "egress": side("open"), "ciliumEndpoint": true },
         ]});
         let refused =
             actix_web::test::try_call_service(&app, send(good.clone(), "wrong-token-0123456789"))

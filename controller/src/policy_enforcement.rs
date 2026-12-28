@@ -1,41 +1,49 @@
-//! Whether NetworkPolicies are enforced on this node, for CNIs whose agent
-//! does not say so in its own arguments.
+//! Whether network policies are enforced on this node, and by what, for CNIs
+//! whose agent does not say so in its own arguments.
 //!
 //! `enforced` is a claim other features rely on to call a workload
-//! protected, so it is only made when the agent is ready and its settings
-//! are known to be the ones it runs with. Everything else is `unknown`.
+//! protected, so it is only made on what the agent is known to run with.
+//! Everything else is `unknown`.
 
-use k8s_openapi::api::core::v1::{ConfigMap, Pod};
-use kube::{
-    api::{ApiResource, DynamicObject, ListParams},
-    Api, Client,
-};
-use std::collections::BTreeMap;
+use k8s_openapi::api::core::v1::Pod;
+use serde_json::Value;
+use std::path::Path;
 use tracing::debug;
 
 pub const ENFORCED: &str = "enforced";
 pub const UNENFORCED: &str = "unenforced";
 pub const UNKNOWN: &str = "unknown";
 
+pub const AWS: &str = "aws-vpc-cni";
+pub const CILIUM: &str = "cilium";
+pub const CALICO: &str = "calico";
+
 /// The agents looked for on the node, as a label selector.
 pub const AGENT_SELECTOR: &str = "k8s-app in (aws-node, cilium, calico-node, canal)";
-/// Where every Cilium install, GKE's and AKS's too, keeps its settings.
-const CILIUM_CONFIG: &str = "cilium-config";
-/// The settings that decide whether policies are enforced.
-const CILIUM_KEYS: [&str; 5] = [
-    "enable-policy",
-    "policy-audit-mode",
-    "enable-k8s-networkpolicy",
-    "enable-cilium-network-policy",
-    "enable-cilium-clusterwide-network-policy",
-];
 
-fn is_app(pod: &Pod, apps: &[&str]) -> bool {
+/// Where the CNIs install their agents. Anyone can label a pod.
+const AGENT_NAMESPACES: [&str; 4] = ["kube-system", "calico-system", "cilium", "cilium-system"];
+
+/// Whether a pod really is a node agent: in a system namespace, on the node's
+/// network, and part of a DaemonSet.
+pub fn is_agent(pod: &Pod) -> bool {
+    let ns = pod.metadata.namespace.as_deref().unwrap_or_default();
+    AGENT_NAMESPACES.contains(&ns)
+        && pod.spec.as_ref().and_then(|s| s.host_network) == Some(true)
+        && pod
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .any(|o| o.kind == "DaemonSet" && o.controller == Some(true))
+}
+
+fn app(pod: &Pod) -> &str {
     pod.metadata
         .labels
         .as_ref()
         .and_then(|l| l.get("k8s-app"))
-        .is_some_and(|v| apps.contains(&v.as_str()))
+        .map_or("", |v| v)
 }
 
 fn ready(pod: &Pod) -> bool {
@@ -45,16 +53,20 @@ fn ready(pod: &Pod) -> bool {
         .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
 }
 
-/// Calico's agent always enforces NetworkPolicies when it reads them from
-/// the Kubernetes API. With its own etcd it depends on another component.
+/// Calico's agent always enforces NetworkPolicies when it reads them from the
+/// Kubernetes API. With etcd, its default when nothing is said, it depends on
+/// another component.
 fn calico(pod: &Pod) -> &'static str {
-    let kubernetes = pod.spec.as_ref().is_some_and(|s| {
-        s.containers
+    let env = |name: &str| {
+        pod.spec
             .iter()
+            .flat_map(|s| &s.containers)
             .flat_map(|c| c.env.iter().flatten())
-            .filter(|e| e.name == "DATASTORE_TYPE")
-            .all(|e| e.value.as_deref() == Some("kubernetes"))
-    });
+            .find(|e| e.name == name)
+            .map(|e| e.value.as_deref().unwrap_or_default())
+    };
+    let kubernetes = env("DATASTORE_TYPE") == Some("kubernetes")
+        && matches!(env("FELIX_DATASTORETYPE"), None | Some("kubernetes"));
     if ready(pod) && kubernetes {
         ENFORCED
     } else {
@@ -62,107 +74,92 @@ fn calico(pod: &Pod) -> &'static str {
     }
 }
 
-fn cilium(pod: &Pod, config: &ConfigMap) -> &'static str {
-    // The agent reads its settings when its pod starts, so a later change is
-    // not in effect yet, and which one it was cannot be told.
-    let changed = config
-        .metadata
-        .managed_fields
-        .iter()
-        .flatten()
-        .filter_map(|f| f.time.as_ref())
-        .max();
-    let started = pod.status.as_ref().and_then(|s| s.start_time.as_ref());
-    if !ready(pod) || !matches!((changed, started), (Some(c), Some(s)) if c < s) {
-        return UNKNOWN;
-    }
-    let none = BTreeMap::new();
-    let data = config.data.as_ref().unwrap_or(&none);
-    let get = |k: &str| data.get(k).map(|v| v.trim().to_lowercase());
-    if get("enable-policy").as_deref() == Some("never")
-        || get("policy-audit-mode").as_deref() == Some("true")
-    {
+/// `running` is what the agent wrote down when it started: the settings it
+/// runs with, whether they came from its ConfigMap, a CiliumNodeConfig, its
+/// arguments or its environment.
+fn cilium(running: &Value) -> &'static str {
+    let mode = running["EnablePolicy"].as_str();
+    let audit = running["PolicyAuditMode"].as_bool();
+    if mode == Some("never") || audit == Some(true) {
         return UNENFORCED;
     }
-    // One kind of policy switched off is neither answer for the node.
-    let kinds_on = CILIUM_KEYS[2..]
-        .iter()
-        .all(|k| matches!(get(k).as_deref(), None | Some("true")));
-    match get("enable-policy").as_deref() {
-        None | Some("default" | "always") if kinds_on => ENFORCED,
-        _ => UNKNOWN,
-    }
-}
-
-/// The node's answer. `own` is what the CNI itself said (`node_facts`): a
-/// policy agent beside it, as with Cilium or Calico on top of the AWS VPC CNI
-/// or flannel, can enforce what the CNI does not.
-pub fn resolve(own: &str, agents: &[Pod], cilium_config: Option<&ConfigMap>) -> &'static str {
-    let answers: Vec<&str> = agents
-        .iter()
-        .filter_map(|p| {
-            if is_app(p, &["cilium"]) {
-                Some(cilium_config.map_or(UNKNOWN, |c| cilium(p, c)))
-            } else if is_app(p, &["calico-node", "canal"]) {
-                Some(calico(p))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if own == ENFORCED || answers.contains(&ENFORCED) {
-        ENFORCED
-    } else if answers.is_empty() && own == UNENFORCED
-        || !answers.is_empty() && answers.iter().all(|a| *a == UNENFORCED)
+    // Older versions do not have all three, and could not switch those off.
+    let kinds_on = [
+        "EnableK8sNetworkPolicy",
+        "EnableCiliumNetworkPolicy",
+        "EnableCiliumClusterwideNetworkPolicy",
+    ]
+    .iter()
+    .all(|k| running[*k].is_null() || running[*k] == true);
+    // With its own choice of labels, a policy on any other selects nothing.
+    let default_labels = running["Labels"].as_array().is_none_or(Vec::is_empty)
+        && running["LabelPrefixFile"]
+            .as_str()
+            .is_none_or(str::is_empty);
+    if matches!(mode, Some("default" | "always"))
+        && audit == Some(false)
+        && kinds_on
+        && default_labels
     {
-        UNENFORCED
+        ENFORCED
     } else {
         UNKNOWN
     }
 }
 
-/// The settings of the Cilium agent among `agents`. `None` when there is no
-/// agent, they cannot be read, or a CiliumNodeConfig may override them.
-pub async fn cilium_config(client: &Client, agents: &[Pod]) -> Option<ConfigMap> {
-    let ns = agents
-        .iter()
-        .find(|p| is_app(p, &["cilium"]))?
-        .metadata
-        .namespace
-        .as_deref()?;
-    let config = Api::<ConfigMap>::namespaced(client.clone(), ns)
-        .get(CILIUM_CONFIG)
-        .await
-        .inspect_err(|e| debug!(error = %e, "could not read cilium-config"))
+/// What the Cilium agent of this pod runs with, read through its process.
+/// The process is matched by the pod's UID in its cgroup: a name is not proof.
+fn cilium_running(host_proc: &Path, pod: &Pod) -> Option<Value> {
+    let uid = pod.metadata.uid.as_deref().filter(|u| !u.is_empty())?;
+    let escaped = uid.replace('-', "_"); // the systemd cgroup driver
+    let found = std::fs::read_dir(host_proc).ok()?.flatten().find(|e| {
+        let dir = e.path();
+        std::fs::read_to_string(dir.join("comm")).is_ok_and(|c| c.trim() == "cilium-agent")
+            && std::fs::read_to_string(dir.join("cgroup"))
+                .is_ok_and(|c| c.contains(uid) || c.contains(&escaped))
+    })?;
+    // Not /var/run: that is a link to /run, and would be followed here
+    // instead of in the agent's filesystem.
+    let file = found
+        .path()
+        .join("root/run/cilium/state/agent-runtime-config.json");
+    let text = std::fs::read(&file)
+        .inspect_err(|e| debug!(error = %e, file = %file.display(), "could not read the Cilium agent's settings"))
         .ok()?;
-    for version in ["v2", "v2alpha1"] {
-        let kind = ApiResource {
-            group: "cilium.io".into(),
-            version: version.into(),
-            api_version: format!("cilium.io/{version}"),
-            kind: "CiliumNodeConfig".into(),
-            plural: "ciliumnodeconfigs".into(),
-        };
-        let api: Api<DynamicObject> = Api::all_with(client.clone(), &kind);
-        match api.list(&ListParams::default()).await {
-            Ok(l) if l.items.iter().any(|o| overrides(&o.data)) => return None,
-            Ok(_) => return Some(config),
-            Err(kube::Error::Api(e)) if e.code == 404 => {}
-            Err(e) => {
-                debug!(error = %e, "could not list CiliumNodeConfigs");
-                return None;
-            }
-        }
-    }
-    Some(config)
+    serde_json::from_slice(&text).ok()
 }
 
-/// Whether a CiliumNodeConfig sets anything about policies. Which nodes it is
-/// for does not matter: the answer is then not known.
-fn overrides(object: &serde_json::Value) -> bool {
-    object["spec"]["defaults"]
-        .as_object()
-        .is_some_and(|d| CILIUM_KEYS.iter().any(|k| d.contains_key(*k)))
+/// The node's answer, and what gives it. `own` is what the CNI itself said
+/// (`node_facts`): a policy agent beside it, as with Cilium or Calico on top
+/// of the AWS VPC CNI or flannel, can enforce what the CNI does not. `agents`
+/// have passed [`is_agent`].
+pub fn resolve(
+    own: &str,
+    own_name: &str,
+    agents: &[Pod],
+    host_proc: &Path,
+) -> (&'static str, Option<&'static str>) {
+    if own == ENFORCED {
+        return (ENFORCED, (own_name == AWS).then_some(AWS));
+    }
+    let answers: Vec<(&str, &str)> = agents
+        .iter()
+        .filter_map(|p| match app(p) {
+            "cilium" => {
+                let running = ready(p).then(|| cilium_running(host_proc, p)).flatten();
+                Some((running.as_ref().map_or(UNKNOWN, cilium), CILIUM))
+            }
+            "calico-node" | "canal" => Some((calico(p), CALICO)),
+            _ => None,
+        })
+        .collect();
+    match answers.as_slice() {
+        [] if own == UNENFORCED => (UNENFORCED, None),
+        [(ENFORCED, by)] => (ENFORCED, Some(by)),
+        [(UNENFORCED, _)] => (UNENFORCED, None),
+        // None, or two during a migration: a pod belongs to one of them.
+        _ => (UNKNOWN, None),
+    }
 }
 
 #[cfg(test)]
@@ -170,133 +167,167 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn agent(app: &str, ready: &str, env: serde_json::Value) -> Pod {
+    const UID: &str = "40982834-8afb-4e4c-a7f7-e0c14216d3c3";
+
+    fn agent(app: &str, ready: &str, env: Value) -> Pod {
         serde_json::from_value(json!({
-            "metadata": { "name": "a", "namespace": "kube-system", "labels": { "k8s-app": app } },
-            "spec": { "containers": [{ "name": "agent", "env": env }] },
-            "status": { "startTime": "2026-12-21T05:00:00Z",
-                        "conditions": [{ "type": "Ready", "status": ready }] }
+            "metadata": { "name": "a", "namespace": "kube-system", "uid": UID, "labels": { "k8s-app": app },
+                "ownerReferences": [{ "apiVersion": "apps/v1", "kind": "DaemonSet", "name": app, "uid": "x", "controller": true }] },
+            "spec": { "hostNetwork": true, "containers": [{ "name": "agent", "env": env }] },
+            "status": { "conditions": [{ "type": "Ready", "status": ready }] }
         }))
         .unwrap()
     }
 
-    fn config(changed: serde_json::Value, data: serde_json::Value) -> ConfigMap {
-        serde_json::from_value(json!({
-            "metadata": { "name": "cilium-config", "managedFields": [
-                { "manager": "old", "time": "2025-01-01T00:00:00Z" },
-                { "manager": "helm", "time": changed },
-                { "manager": "kubectl" }
-            ]},
-            "data": data
-        }))
-        .unwrap()
+    /// Cilium v1.20's file, less what is not read.
+    fn running() -> Value {
+        json!({
+            "EnablePolicy": "default", "PolicyAuditMode": false, "Labels": [], "LabelPrefixFile": "",
+            "EnableK8sNetworkPolicy": true, "EnableCiliumNetworkPolicy": true,
+            "EnableCiliumClusterwideNetworkPolicy": true
+        })
     }
-
-    const BEFORE: &str = "2026-09-15T00:00:00Z";
-    const AFTER: &str = "2026-12-22T00:00:00Z";
 
     #[test]
-    fn cilium_is_enforced_only_on_settings_the_agent_runs_with() {
-        for (ready, changed, data, want) in [
-            ("True", json!(BEFORE), json!({}), ENFORCED),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-policy": "default", "enable-k8s-networkpolicy": "true" }),
-                ENFORCED,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-policy": "always" }),
-                ENFORCED,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-policy": "never" }),
-                UNENFORCED,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "policy-audit-mode": "true" }),
-                UNENFORCED,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-policy": "sometimes" }),
-                UNKNOWN,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-k8s-networkpolicy": "false" }),
-                UNKNOWN,
-            ),
-            (
-                "True",
-                json!(BEFORE),
-                json!({ "enable-cilium-network-policy": "false" }),
-                UNKNOWN,
-            ),
-            ("True", json!(AFTER), json!({}), UNKNOWN),
-            ("False", json!(BEFORE), json!({}), UNKNOWN),
+    fn cilium_is_enforced_only_when_everything_is_on() {
+        assert_eq!(cilium(&running()), ENFORCED);
+        for (key, value, want) in [
+            ("EnablePolicy", json!("always"), ENFORCED),
+            ("EnablePolicy", json!("never"), UNENFORCED),
+            ("EnablePolicy", json!(""), UNKNOWN),
+            ("EnablePolicy", Value::Null, UNKNOWN),
+            ("PolicyAuditMode", json!(true), UNENFORCED),
+            ("PolicyAuditMode", Value::Null, UNKNOWN),
+            ("EnableK8sNetworkPolicy", json!(false), UNKNOWN),
+            ("EnableCiliumNetworkPolicy", json!(false), UNKNOWN),
+            ("EnableCiliumNetworkPolicy", Value::Null, ENFORCED), // before v1.18
+            ("Labels", json!(["k8s:app"]), UNKNOWN),
+            ("Labels", Value::Null, ENFORCED),
+            ("LabelPrefixFile", json!("/labels.json"), UNKNOWN),
         ] {
-            let pods = [agent("cilium", ready, json!([]))];
-            let c = config(changed.clone(), data.clone());
-            assert_eq!(
-                resolve(UNKNOWN, &pods, Some(&c)),
-                want,
-                "{ready} {changed} {data}"
-            );
+            let mut r = running();
+            r[key] = value.clone();
+            assert_eq!(cilium(&r), want, "{key}={value}");
         }
+    }
+
+    #[test]
+    fn the_cilium_agents_own_process_is_read() {
+        let proc = std::env::temp_dir().join(format!("kg-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&proc);
+        let process = |pid: &str, comm: &str, cgroup: &str, file: Value| {
+            let d = proc.join(pid);
+            std::fs::create_dir_all(d.join("root/run/cilium/state")).unwrap();
+            std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+            std::fs::write(d.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
+            std::fs::write(
+                d.join("root/run/cilium/state/agent-runtime-config.json"),
+                file.to_string(),
+            )
+            .unwrap();
+        };
         let pods = [agent("cilium", "True", json!([]))];
-        assert_eq!(resolve(UNKNOWN, &pods, None), UNKNOWN);
-        let mut undated = config(json!(BEFORE), json!({}));
-        undated.metadata.managed_fields = None;
-        assert_eq!(resolve(UNKNOWN, &pods, Some(&undated)), UNKNOWN);
+        let ask = |pods: &[Pod]| resolve(UNKNOWN, "cilium", pods, &proc);
+        // Another pod's process of the same name says nothing.
+        process("10", "cilium-agent", "/kubepods/pod1111/abc", running());
+        assert_eq!(ask(&pods), (UNKNOWN, None));
+        process(
+            "20",
+            "cilium-agent",
+            &format!("/kubepods/burstable/pod{UID}/abc"),
+            running(),
+        );
+        assert_eq!(ask(&pods), (ENFORCED, Some(CILIUM)));
+        assert_eq!(ask(&[agent("cilium", "False", json!([]))]), (UNKNOWN, None));
+        let mut audit = running();
+        audit["PolicyAuditMode"] = json!(true);
+        let slice = format!(
+            "/kubepods.slice/kubepods-pod{}.slice/x",
+            UID.replace('-', "_")
+        );
+        process("20", "cilium-agent", &slice, audit);
+        assert_eq!(ask(&pods), (UNENFORCED, None));
+        let _ = std::fs::remove_dir_all(&proc);
+        assert_eq!(ask(&pods), (UNKNOWN, None));
+    }
+
+    fn at() -> &'static Path {
+        Path::new("/nonexistent")
     }
 
     #[test]
     fn calico_enforces_when_it_reads_the_kubernetes_api() {
         let env = |v: &str| json!([{ "name": "DATASTORE_TYPE", "value": v }]);
         for (app, ready, env, want) in [
-            ("calico-node", "True", env("kubernetes"), ENFORCED),
-            ("calico-node", "True", json!([]), ENFORCED),
-            ("canal", "True", env("kubernetes"), ENFORCED),
-            ("calico-node", "False", env("kubernetes"), UNKNOWN),
-            ("calico-node", "True", env("etcdv3"), UNKNOWN),
+            (
+                "calico-node",
+                "True",
+                env("kubernetes"),
+                (ENFORCED, Some(CALICO)),
+            ),
+            ("canal", "True", env("kubernetes"), (ENFORCED, Some(CALICO))),
+            (
+                "calico-node",
+                "True",
+                json!([{ "name": "ETCD_ENDPOINTS", "value": "x" }]),
+                (UNKNOWN, None),
+            ),
+            (
+                "calico-node",
+                "True",
+                json!([{ "name": "DATASTORE_TYPE", "value": "kubernetes" }, { "name": "FELIX_DATASTORETYPE", "value": "etcdv3" }]),
+                (UNKNOWN, None),
+            ),
+            ("calico-node", "False", env("kubernetes"), (UNKNOWN, None)),
+            ("calico-node", "True", env("etcdv3"), (UNKNOWN, None)),
         ] {
-            assert_eq!(resolve(UNKNOWN, &[agent(app, ready, env)], None), want);
+            assert_eq!(
+                resolve(UNKNOWN, "calico", &[agent(app, ready, env)], at()),
+                want
+            );
         }
     }
 
     /// Cilium or Calico on top of a CNI that does not enforce.
     #[test]
     fn a_policy_agent_beside_the_cni_decides() {
+        let env = json!([{ "name": "DATASTORE_TYPE", "value": "kubernetes" }]);
         let aws = agent("aws-node", "True", json!([]));
-        let calico = agent("calico-node", "True", json!([]));
-        let broken = agent("calico-node", "False", json!([]));
+        let calico = agent("calico-node", "True", env.clone());
+        let broken = agent("calico-node", "False", env);
+        let cilium = agent("cilium", "True", json!([]));
+        let ask = |own: &str, pods: &[Pod]| resolve(own, AWS, pods, at());
         assert_eq!(
-            resolve(UNENFORCED, std::slice::from_ref(&aws), None),
-            UNENFORCED
+            ask(UNENFORCED, std::slice::from_ref(&aws)),
+            (UNENFORCED, None)
         );
-        assert_eq!(resolve(UNENFORCED, &[aws.clone(), calico], None), ENFORCED);
         assert_eq!(
-            resolve(UNENFORCED, &[aws.clone(), broken.clone()], None),
-            UNKNOWN
+            ask(UNENFORCED, &[aws.clone(), calico.clone()]),
+            (ENFORCED, Some(CALICO))
         );
-        assert_eq!(resolve(ENFORCED, &[aws, broken], None), ENFORCED);
-        assert_eq!(resolve(UNKNOWN, &[], None), UNKNOWN);
+        assert_eq!(
+            ask(UNENFORCED, &[aws.clone(), broken.clone()]),
+            (UNKNOWN, None)
+        );
+        assert_eq!(ask(ENFORCED, &[aws, broken]), (ENFORCED, Some(AWS)));
+        // Two of them, as during a migration.
+        assert_eq!(ask(UNKNOWN, &[calico, cilium]), (UNKNOWN, None));
+        assert_eq!(ask(UNKNOWN, &[]), (UNKNOWN, None));
     }
 
+    /// Any pod can carry the label.
     #[test]
-    fn node_configs_that_touch_policies_are_noticed() {
-        let o = |d: serde_json::Value| json!({ "spec": { "defaults": d } });
-        assert!(overrides(&o(json!({ "enable-policy": "never" }))));
-        assert!(!overrides(&o(json!({ "mtu": "1400" }))));
-        assert!(!overrides(&json!({})));
+    fn a_label_does_not_make_an_agent() {
+        let real = agent("calico-node", "True", json!([]));
+        assert!(is_agent(&real));
+        let mut p = real.clone();
+        p.metadata.namespace = Some("team-a".into());
+        assert!(!is_agent(&p));
+        let mut p = real.clone();
+        p.metadata.owner_references = None;
+        assert!(!is_agent(&p));
+        let mut p = real;
+        p.spec.as_mut().unwrap().host_network = None;
+        assert!(!is_agent(&p));
     }
 }

@@ -20,17 +20,6 @@ rules:
   resources: ["nodes"]
   verbs:
     - get
-# Whether Cilium enforces network policies: its settings, by name, and the
-# per-node overrides of them.
-- apiGroups: [""]
-  resources: ["configmaps"]
-  resourceNames: ["cilium-config"]
-  verbs:
-    - get
-- apiGroups: ["cilium.io"]
-  resources: ["ciliumnodeconfigs"]
-  verbs:
-    - list
 - apiGroups: ["apps"]
   resources:
   - deployments

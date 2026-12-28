@@ -297,6 +297,10 @@ pub struct NodeFact {
     pub cgroup_version: Option<i16>,
     #[serde(default)]
     pub psi_available: Option<bool>,
+    /// What enforces network policies when they are `enforced`: `cilium`,
+    /// `calico` or `aws-vpc-cni`. NULL from an older controller.
+    #[serde(default)]
+    pub policy_agent: Option<String>,
 }
 
 /// Serde default for rows arriving without a timestamp (the controller

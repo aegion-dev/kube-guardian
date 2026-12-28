@@ -48,6 +48,8 @@ pub struct NodeFacts {
     /// in force when it is inert is the worst answer available, so
     /// `unknown` is reported wherever it cannot be established.
     pub policy_enforcement: String,
+    /// What enforces policies when they are `enforced`.
+    pub policy_agent: Option<&'static str>,
     /// Static compute facts (design D10), read from the node itself
     /// rather than the Node object. `None` when the source could not be
     /// read; an older broker ignores the fields.
@@ -418,6 +420,7 @@ pub fn derive_facts(node_name: &str, node: &Node, agent_pods: &[Pod]) -> NodeFac
         ip_family: ip_family(node).to_string(),
         node_os: node_os(node).to_string(),
         policy_enforcement: enforcement.to_string(),
+        policy_agent: None,
         cpu_cores: None,
         memory_bytes: None,
         kernel_version: None,
@@ -456,12 +459,16 @@ async fn report_node_facts(node_name: String, broker_url: String) {
     // this reported anyway. Field-selected to this node so it is one
     // small list, not a cluster-wide scan.
     let agent_pods: Vec<Pod> = {
-        let pods: Api<Pod> = Api::all(client.clone());
+        let pods: Api<Pod> = Api::all(client);
         let params = ListParams::default()
             .fields(&format!("spec.nodeName={}", node_name))
             .labels(policy_enforcement::AGENT_SELECTOR);
         match pods.list(&params).await {
-            Ok(list) => list.items,
+            Ok(list) => list
+                .items
+                .into_iter()
+                .filter(policy_enforcement::is_agent)
+                .collect(),
             Err(e) => {
                 debug!(error = %e, "could not list CNI agent pods; CNI facts fall back to Node annotations");
                 Vec::new()
@@ -491,10 +498,14 @@ async fn report_node_facts(node_name: String, broker_url: String) {
         &compute_cfg.host_proc,
         &compute_cfg.cgroup_root,
     ));
-    let cilium = policy_enforcement::cilium_config(&client, &agent_pods).await;
-    facts.policy_enforcement =
-        policy_enforcement::resolve(&facts.policy_enforcement, &agent_pods, cilium.as_ref())
-            .to_string();
+    let (enforcement, by) = policy_enforcement::resolve(
+        &facts.policy_enforcement,
+        &facts.cni,
+        &agent_pods,
+        &compute_cfg.host_proc,
+    );
+    facts.policy_enforcement = enforcement.to_string();
+    facts.policy_agent = by;
     debug!(?facts, "derived node environment facts");
     let url = format!("{}/node/facts", broker_url.trim_end_matches('/'));
     // The shared client: it carries the request/connect ceilings and the

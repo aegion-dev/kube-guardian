@@ -381,6 +381,10 @@ func TestExpandedPoliciesAreBounded(t *testing.T) {
 	}
 }
 
+func endpoint(name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "cilium.io/v2", "kind": "CiliumEndpoint", "metadata": map[string]any{"namespace": "shop", "name": name}}}
+}
+
 func groupList(c *fake.Clientset, names ...string) {
 	d := c.Discovery().(*fakediscovery.FakeDiscovery)
 	for _, n := range names {
@@ -412,8 +416,8 @@ func TestPassPostsWhatTheBrokerReads(t *testing.T) {
 	egress := &unstructured.Unstructured{}
 	_ = yaml.Unmarshal([]byte("apiVersion: cilium.io/v2\nkind: CiliumNetworkPolicy\nmetadata: {name: db-egress, namespace: shop}\nspec: {endpointSelector: {matchLabels: {app: db}}, egress: [{}]}"), &egress.Object)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		ciliumPolicies[0]: "CiliumNetworkPolicyList", ciliumPolicies[1]: "CiliumClusterwideNetworkPolicyList",
-	}, egress)
+		ciliumPolicies[0]: "CiliumNetworkPolicyList", ciliumPolicies[1]: "CiliumClusterwideNetworkPolicyList", ciliumEndpoints: "CiliumEndpointList",
+	}, egress, endpoint("web-1"), endpoint("web-2"))
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 	r := &Runner{Client: c, Dynamic: dyn, NamespaceLabels: nsLabels, BrokerURL: srv.URL, Token: "tok", Log: log, Pods: func() []*corev1.Pod {

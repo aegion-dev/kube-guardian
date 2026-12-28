@@ -4,12 +4,14 @@
     {
       "pods": ["db-0"],
       "ingress": { "state": "restricted", "policies": ["NetworkPolicy/default-deny"], "reason": "" },
-      "egress": { "state": "restricted", "policies": ["CiliumNetworkPolicy/db-egress"], "reason": "" }
+      "egress": { "state": "restricted", "policies": ["CiliumNetworkPolicy/db-egress"], "reason": "" },
+      "ciliumEndpoint": false
     },
     {
       "pods": ["web-1", "web-2"],
       "ingress": { "state": "restricted", "policies": ["NetworkPolicy/default-deny"], "reason": "" },
-      "egress": { "state": "open", "policies": [], "reason": "no policy selects it" }
+      "egress": { "state": "open", "policies": [], "reason": "no policy selects it" },
+      "ciliumEndpoint": true
     }
   ]
 }

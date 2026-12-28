@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -37,6 +38,8 @@ type Group struct {
 	Pods    []string `json:"pods"`
 	Ingress Side     `json:"ingress"`
 	Egress  Side     `json:"egress"`
+	// CiliumEndpoint: Cilium manages the pods.
+	CiliumEndpoint bool `json:"ciliumEndpoint"`
 }
 
 // Post is the body of POST /network/policies.
@@ -57,6 +60,7 @@ var otherEngines = map[string]struct {
 	"crd.antrea.io":            {"Antrea policies", []string{"networkpolicies", "clusternetworkpolicies"}},
 	"policy.networking.k8s.io": {"cluster-wide admin policies", []string{"adminnetworkpolicies", "baselineadminnetworkpolicies", "clusternetworkpolicies"}},
 	"networking.k8s.aws":       {"AWS policies", []string{"clusternetworkpolicies", "applicationnetworkpolicies"}},
+	"networking.gke.io":        {"GKE FQDN policies", []string{"fqdnnetworkpolicies"}},
 	"k8s.ovn.org":              {"OVN egress firewalls", []string{"egressfirewalls"}},
 }
 
@@ -64,6 +68,9 @@ var ciliumPolicies = []schema.GroupVersionResource{
 	{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"},
 	{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"},
 }
+
+// Cilium keeps one for every pod it manages, under the pod's name.
+var ciliumEndpoints = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumendpoints"}
 
 // Runner posts the coverage of every namespace with running pods, once per
 // Interval. Policies are listed, not watched: a list that fails posts nothing
@@ -165,24 +172,39 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 		return e, nil
 	}
 	for _, gvr := range ciliumPolicies {
-		o := metav1.ListOptions{Limit: pageSize}
-		for {
-			l, err := r.Dynamic.Resource(gvr).List(ctx, o)
-			if apierrors.IsNotFound(err) {
-				break // this kind is not installed
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing %s: %w", gvr.Resource, err)
-			}
-			for i := range l.Items {
-				e.policies = append(e.policies, fromCilium(&l.Items[i], r.NamespaceLabels)...)
-			}
-			if o.Continue = l.GetContinue(); o.Continue == "" {
-				break
-			}
+		if err := r.each(ctx, gvr, func(u *unstructured.Unstructured) {
+			e.policies = append(e.policies, fromCilium(u, r.NamespaceLabels)...)
+		}); err != nil {
+			return nil, err
 		}
 	}
+	e.managed = map[string]bool{}
+	if err := r.each(ctx, ciliumEndpoints, func(u *unstructured.Unstructured) {
+		e.managed[u.GetNamespace()+"/"+u.GetName()] = true
+	}); err != nil {
+		return nil, err
+	}
 	return e, nil
+}
+
+// each calls f for every object of a kind. One that is not installed has none.
+func (r *Runner) each(ctx context.Context, gvr schema.GroupVersionResource, f func(*unstructured.Unstructured)) error {
+	o := metav1.ListOptions{Limit: pageSize}
+	for {
+		l, err := r.Dynamic.Resource(gvr).List(ctx, o)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("listing %s: %w", gvr.Resource, err)
+		}
+		for i := range l.Items {
+			f(&l.Items[i])
+		}
+		if o.Continue = l.GetContinue(); o.Continue == "" {
+			return nil
+		}
+	}
 }
 
 // inUse reports whether any of the resources exists in the group, or might:
@@ -225,12 +247,13 @@ func (e *Evaluator) posts(pods []*corev1.Pod) []Post {
 		}
 		p := &out[len(out)-1]
 		in, eg := e.sides(pod)
-		key := fmt.Sprintf("%q", []any{in, eg})
+		managed := e.managed[pod.Namespace+"/"+pod.Name]
+		key := fmt.Sprintf("%q %v", []any{in, eg}, managed)
 		i, ok := index[key]
 		if !ok {
 			i = len(p.Groups)
 			index[key] = i
-			p.Groups = append(p.Groups, Group{Ingress: in, Egress: eg})
+			p.Groups = append(p.Groups, Group{Ingress: in, Egress: eg, CiliumEndpoint: managed})
 		}
 		p.Groups[i].Pods = append(p.Groups[i].Pods, pod.Name)
 	}
