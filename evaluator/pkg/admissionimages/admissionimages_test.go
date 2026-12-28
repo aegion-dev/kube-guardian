@@ -45,7 +45,7 @@ func TestBuild(t *testing.T) {
 		{Digest: "sha256:b", Refs: []string{"docker.io/library/a:1", "x/b:1"}, Scanned: true},
 		{Digest: "sha256:c"},
 	}}
-	data, n := build(a, maxData)
+	data, n, _ := build(a, maxData)
 	bad := "exploitedVulnerabilities: CVE-1, CVE-2\nurgentVulnerabilities: 9, such as CVE-1, CVE-2, CVE-3\nimageSecrets: private key"
 	want := map[string]string{
 		"sha256." + hex: bad, "docker.io..library..a_.1": bad,
@@ -56,17 +56,55 @@ func TestBuild(t *testing.T) {
 	}
 
 	a.Truncated = true
-	if data, _ := build(a, maxData); data[CompleteKey] != "" {
+	if data, _, _ := build(a, maxData); data[CompleteKey] != "" {
 		t.Error("a truncated list says it is complete")
 	}
 	a.Truncated = false
 	// Room for the first image and nothing else.
 	limit := 0
 	for n = 0; n < 1; limit++ {
-		data, n = build(a, limit)
+		data, n, _ = build(a, limit)
 	}
 	if n != 1 || data[CompleteKey] != "" || data["sha256."+hex] != bad {
 		t.Errorf("a full list: %d %q", n, data)
+	}
+}
+
+func TestBuildWithCIScans(t *testing.T) {
+	cve := func(id string) vulnerabilities { return vulnerabilities{1, []string{id}} }
+	a := &answer{
+		Items: []image{
+			{Digest: "sha256:a", Refs: []string{"x/a:1"}, Scanned: true, Exploited: cve("CVE-1")},
+			{Digest: "sha256:b", Refs: []string{"x/b:1"}, Scanned: true},
+			{Digest: "sha256:c"},
+		},
+		CI: []image{
+			{Digest: "sha256:a"},
+			{Digest: "sha256:b", Exploited: cve("CVE-2")},
+			{Digest: "sha256:d", Refs: []string{"x/a:1"}, Scanned: true},
+		},
+	}
+	data, n, skipped := build(a, maxData)
+	want := map[string]string{
+		"sha256.a": "exploitedVulnerabilities: CVE-1", "x..a_.1": "exploitedVulnerabilities: CVE-1",
+		"sha256.b": "exploitedVulnerabilities: CVE-2", "x..b_.1": "exploitedVulnerabilities: CVE-2",
+		"sha256.c": "unscanned", "sha256.d": "unscanned", "complete": "true",
+	}
+	if n != 3 || skipped != 0 || !same(data, want) {
+		t.Fatalf("a CI scan adds and never takes away: %d %d %q", n, skipped, data)
+	}
+
+	// However much CI posts, what kguardian found stays, and so does "complete".
+	own, _, _ := build(&answer{Items: a.Items}, maxData)
+	limit := 0
+	for n = 0; n < len(a.Items); limit++ {
+		_, n, _ = build(&answer{Items: a.Items}, limit)
+	}
+	for i := range 2000 {
+		a.CI = append(a.CI, image{Digest: fmt.Sprintf("sha256:%064d", i), Urgent: cve("CVE-3")})
+	}
+	if data, n, skipped = build(a, limit-1); n != 3 || skipped < 2000 || !same(data, own) {
+		t.Errorf("CI scans took the room of known images: %d %d %q", n, skipped, data)
 	}
 }
 

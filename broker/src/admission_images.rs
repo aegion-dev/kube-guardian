@@ -13,8 +13,8 @@
 //! is in use, and the network exposure unknown.
 //!
 //! CI scans are left out unless asked for: whoever holds the `ci` token can
-//! post any result for any digest. They can add to what is said about an
-//! image, never take away from it, and never name one by its tag.
+//! post any result for any digest. They come as a list of their own, so that
+//! nothing in it can take the place of what kguardian found itself.
 
 use crate::image_inventory::is_valid_digest;
 use crate::in_use::TierSettings;
@@ -26,7 +26,6 @@ use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
 use diesel::sql_types::{Array, BigInt, Bool, Double, Text};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
 
@@ -61,8 +60,8 @@ pub struct Image {
     /// `docker.io/library/nginx:1.27`, spelled in full. A name too long for a
     /// ConfigMap key is left out.
     pub refs: Vec<String>,
-    /// Whether kguardian looked for vulnerabilities in it. When not, the counts
-    /// below are at most what a CI scan said.
+    /// Whether kguardian looked for vulnerabilities in it, so never from a CI
+    /// scan. When not, no finding says nothing.
     pub scanned: bool,
     /// Listed as exploited, or likely to be (EPSS).
     pub exploited: Vulnerabilities,
@@ -76,7 +75,10 @@ pub struct Image {
 pub struct Answer {
     /// The last seen first.
     pub items: Vec<Image>,
+    /// More images are known than `items` holds.
     pub truncated: bool,
+    /// What CI scans said, by digest only.
+    pub ci: Vec<Image>,
 }
 
 #[derive(QueryableByName)]
@@ -204,34 +206,6 @@ fn image(r: Row) -> Image {
     }
 }
 
-/// Adds CI scans: an image keeps the worse of the two answers. It does not
-/// become `scanned`, or the CI token could vouch for an image.
-fn merge(items: &mut Vec<Image>, ci: Vec<Image>) {
-    let at: BTreeMap<String, usize> = items
-        .iter()
-        .enumerate()
-        .map(|(i, x)| (x.digest.clone(), i))
-        .collect();
-    for c in ci {
-        let Some(&i) = at.get(&c.digest) else {
-            items.push(Image {
-                scanned: false,
-                ..c
-            });
-            continue;
-        };
-        let mine = &mut items[i];
-        for (a, b) in [
-            (&mut mine.exploited, c.exploited),
-            (&mut mine.urgent, c.urgent),
-        ] {
-            if b.count > a.count {
-                *a = b;
-            }
-        }
-    }
-}
-
 pub fn load(
     conn: &mut PgConnection,
     ci_scans: bool,
@@ -247,9 +221,9 @@ pub fn load(
         .load(conn)?;
     let mut items: Vec<Image> = known.into_iter().map(image).collect();
     items.retain(|i| is_valid_digest(&i.digest));
-    // About kguardian's own images: CI scans must not push any of them out.
     let truncated = items.len() as i64 > max;
     items.truncate(max as usize);
+    let mut ci = Vec::new();
     if ci_scans {
         let rows: Vec<Row> = sql_query(CI_SQL)
             .bind::<BigInt, _>(crate::ci_scans::MAX_TOTAL)
@@ -257,9 +231,16 @@ pub fn load(
             .bind::<Bool, _>(t.unknown_exposure_as_exposed)
             .bind::<BigInt, _>(MAX_IDS)
             .load(conn)?;
-        merge(&mut items, rows.into_iter().map(image).collect());
+        ci = rows.into_iter().map(image).collect();
+        for i in &mut ci {
+            i.scanned = false;
+        }
     }
-    Ok(Answer { items, truncated })
+    Ok(Answer {
+        items,
+        truncated,
+        ci,
+    })
 }
 
 #[get(

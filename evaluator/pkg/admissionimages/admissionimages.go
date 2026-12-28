@@ -64,6 +64,9 @@ type image struct {
 type answer struct {
 	Items     []image `json:"items"`
 	Truncated bool    `json:"truncated"`
+	// CI is what CI scans said. Whoever holds the CI token can post any result
+	// for any digest, so it only adds to Items and gets only the room they leave.
+	CI []image `json:"ci"`
 }
 
 // Runner copies the broker's answer into the ConfigMap once per Interval. The
@@ -113,7 +116,10 @@ func (r *Runner) Pass(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	data, n := build(a, maxData)
+	data, n, skipped := build(a, maxData)
+	if skipped > 0 {
+		r.Log.WithField("skipped", skipped).Warn("not every CI scan fits the admission image list")
+	}
 	if n < len(a.Items) || a.Truncated {
 		r.Log.WithFields(logrus.Fields{"listed": n, "known": len(a.Items), "more": a.Truncated}).
 			Warn("not every image fits the admission image list; the ones not seen for longest are left out")
@@ -246,33 +252,73 @@ func describe(i image) string {
 	return s[:min(len(s), maxValue)]
 }
 
-// build returns the ConfigMap's data and how many images are in it. Images that
-// do not fit are left out from the end, where the ones not seen for longest are.
-func build(a *answer, limit int) (map[string]string, int) {
-	data := map[string]string{}
-	size, n := len(CompleteKey)+4, 0
-	for _, i := range a.Items {
-		v := describe(i)
-		add, keys := 0, []string{}
-		for _, ref := range append([]string{i.Digest}, i.Refs...) {
-			k := Key(ref)
-			if _, taken := data[k]; taken || k == CompleteKey || !validKey.MatchString(k) {
-				continue
+// add takes over what is worse in a CI scan of the same image.
+func (i image) add(ci image) image {
+	if ci.Exploited.Count > i.Exploited.Count {
+		i.Exploited = ci.Exploited
+	}
+	if ci.Urgent.Count > i.Urgent.Count {
+		i.Urgent = ci.Urgent
+	}
+	return i
+}
+
+// build returns the ConfigMap's data, how many of a.Items are in it, and how
+// many CI scans found no room. Images that do not fit are left out from the
+// end, where the ones not seen for longest are.
+func build(a *answer, limit int) (data map[string]string, n, skipped int) {
+	data = map[string]string{}
+	type entry struct {
+		image
+		keys []string
+	}
+	known := map[string]entry{}
+	size := len(CompleteKey) + 4
+	// put lists an image, under the keys it has when it is listed already.
+	put := func(i image) bool {
+		v, more, keys := describe(i), 0, known[i.Digest].keys
+		if keys != nil {
+			more = len(keys) * (len(v) - len(data[keys[0]]))
+		} else {
+			keys = []string{}
+			for _, ref := range append([]string{i.Digest}, i.Refs...) {
+				k := Key(ref)
+				if _, taken := data[k]; taken || k == CompleteKey || !validKey.MatchString(k) {
+					continue
+				}
+				keys = append(keys, k)
+				more += len(k) + len(v)
 			}
-			keys = append(keys, k)
-			add += len(k) + len(v)
 		}
-		if size+add > limit {
-			return data, n
+		if size+more > limit {
+			return false
 		}
 		for _, k := range keys {
 			data[k] = v
 		}
-		size += add
+		if len(keys) > 0 {
+			known[i.Digest] = entry{i, keys}
+		}
+		size += more
+		return true
+	}
+	for _, i := range a.Items {
+		if !put(i) {
+			break
+		}
 		n++
 	}
-	if !a.Truncated {
+	if n == len(a.Items) && !a.Truncated {
 		data[CompleteKey] = "true"
 	}
-	return data, n
+	for _, ci := range a.CI {
+		i := image{Digest: ci.Digest}
+		if e, ok := known[ci.Digest]; ok {
+			i = e.image
+		}
+		if !put(i.add(ci)) {
+			skipped++
+		}
+	}
+	return data, n, skipped
 }

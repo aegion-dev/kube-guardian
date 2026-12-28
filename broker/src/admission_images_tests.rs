@@ -14,54 +14,6 @@ fn found(count: i64, id: &str) -> Vulnerabilities {
 }
 
 #[test]
-fn a_ci_scan_adds_and_never_takes_away() {
-    let mut items = vec![
-        Image {
-            digest: d(1),
-            refs: vec!["docker.io/library/a:1".into()],
-            scanned: true,
-            exploited: found(2, "CVE-A"),
-            urgent: found(3, "CVE-A"),
-            secrets: vec!["private key".into()],
-        },
-        Image {
-            digest: d(2),
-            ..Default::default()
-        },
-    ];
-    let before = items[0].clone();
-    merge(
-        &mut items,
-        vec![
-            Image {
-                digest: d(1),
-                scanned: true,
-                ..Default::default()
-            },
-            Image {
-                digest: d(2),
-                scanned: true,
-                urgent: found(1, "CVE-B"),
-                ..Default::default()
-            },
-            Image {
-                digest: d(3),
-                scanned: true,
-                exploited: found(1, "CVE-C"),
-                ..Default::default()
-            },
-        ],
-    );
-    assert_eq!(items[0], before, "a clean CI scan clears nothing");
-    assert!(
-        !items[1].scanned && !items[2].scanned,
-        "CI vouches for none"
-    );
-    assert_eq!(items[1].urgent, found(1, "CVE-B"));
-    assert_eq!((items.len(), &items[2].digest), (3, &d(3)));
-}
-
-#[test]
 #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
 fn live_images_are_judged_by_what_is_known_about_them() {
     use diesel_migrations::MigrationHarness;
@@ -155,17 +107,20 @@ fn live_images_are_judged_by_what_is_known_about_them() {
         assert!(!by(&a, &unseen).scanned);
         assert_eq!(by(&a, &secret).secrets, ["private key"]);
 
+        assert!(a.ci.is_empty(), "CI scans only when asked for");
+        let own = a.items;
+
         let a = load(c, true, &t, 100)?;
-        assert_eq!(a.items.len(), 8);
-        assert_eq!(by(&a, &d(7)).urgent, found(1, "CVE-7"));
-        assert!(by(&a, &d(7)).refs.is_empty());
-        assert_eq!(by(&a, &d(8)).urgent.count, 0);
-        assert_eq!(by(&a, &hot).exploited.count, 2, "CI cleared nothing");
+        assert_eq!(a.items, own, "CI changes nothing kguardian found");
+        let ci = |dig: &str| a.ci.iter().find(|i| i.digest == dig).cloned().unwrap();
+        assert_eq!(a.ci.len(), 3);
+        assert_eq!(ci(&d(7)).urgent, found(1, "CVE-7"));
+        assert_eq!(ci(&d(8)).urgent.count, 0);
+        assert!(a.ci.iter().all(|i| i.refs.is_empty() && !i.scanned));
 
         let a = load(c, true, &t, 3)?;
-        assert_eq!((a.items.len(), a.truncated), (5, true), "3 known, 2 more from CI");
-        let a = load(c, true, &t, 6)?;
-        assert!(!a.truncated, "CI scans take no room from known images");
+        assert_eq!((a.items.len(), a.ci.len(), a.truncated), (3, 3, true));
+        assert!(!load(c, true, &t, 6)?.truncated);
         Ok(())
     });
 }
