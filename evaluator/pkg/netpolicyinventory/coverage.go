@@ -7,6 +7,7 @@
 package netpolicyinventory
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -72,6 +73,8 @@ type Evaluator struct {
 	unread []string
 	// cilium: Cilium is installed, and may be what applies NetworkPolicies.
 	cilium bool
+	// seen keeps answers: pods selected by the same policies share one.
+	seen map[string]level
 }
 
 func (e *Evaluator) sides(pod *corev1.Pod) (ingress, egress Side) {
@@ -79,14 +82,15 @@ func (e *Evaluator) sides(pod *corev1.Pod) (ingress, egress Side) {
 		s := Side{State: Open, Policies: []string{}, Reason: "the pod uses the node's network, which policies do not cover"}
 		return s, s
 	}
-	return e.side(pod, func(p policy) effect { return p.ingress }), e.side(pod, func(p policy) effect { return p.egress })
+	return e.side(pod, "in", func(p policy) effect { return p.ingress }), e.side(pod, "out", func(p policy) effect { return p.egress })
 }
 
-func (e *Evaluator) side(pod *corev1.Pod, dir func(policy) effect) Side {
+func (e *Evaluator) side(pod *corev1.Pod, name string, dir func(policy) effect) Side {
+	key := name + " "
 	s := Side{State: Open, Policies: []string{}, Reason: "no policy selects it"}
 	var sum effect
 	var unsure []string
-	for _, p := range e.policies {
+	for i, p := range e.policies {
 		eff := dir(p)
 		if eff.none() || (p.namespace != "" && p.namespace != pod.Namespace) {
 			continue
@@ -102,21 +106,21 @@ func (e *Evaluator) side(pod *corev1.Pod, dir func(policy) effect) Side {
 		s.Policies = append(s.Policies, p.name)
 		sum.restricts = sum.restricts || eff.restricts
 		sum.denies = sum.denies || eff.denies
-		for _, a := range eff.allows {
-			if a.podBlocks && e.cilium {
-				// To Cilium an address range never includes the cluster's pods.
-				a.podBlocks = false
-				if v4, v6 := families(pod); everyAddress(a.blocks, v4, v6) != no {
-					a.cluster = max(a.cluster, maybe)
-				}
-			}
-			sum.allows = append(sum.allows, a)
-		}
+		sum.allows = append(sum.allows, eff.allows...)
+		key += fmt.Sprint(i, " ")
 	}
 	open := yes // nothing is denied by default
 	if sum.restricts {
 		v4, v6 := families(pod)
-		open = everything(sum.allows, v4, v6)
+		key += fmt.Sprint(v4, v6)
+		var done bool
+		if open, done = e.seen[key]; !done {
+			open = everything(sum.allows, v4, v6, e.cilium)
+			if e.seen == nil {
+				e.seen = map[string]level{}
+			}
+			e.seen[key] = open
+		}
 	}
 	switch {
 	case len(e.unread) > 0:
@@ -152,10 +156,8 @@ func npAllow(peers []networkingv1.NetworkPolicyPeer, ports []networkingv1.Networ
 	}
 	empty := func(s *metav1.LabelSelector) bool { return len(s.MatchLabels)+len(s.MatchExpressions) == 0 }
 	for _, p := range peers {
-		if p.IPBlock != nil && len(p.IPBlock.Except) == 0 {
-			if b, ok := prefix(p.IPBlock.CIDR); ok {
-				a.blocks = append(a.blocks, b)
-			}
+		if p.IPBlock != nil {
+			a.block(p.IPBlock.CIDR, p.IPBlock.Except)
 		}
 		if p.NamespaceSelector != nil && empty(p.NamespaceSelector) && (p.PodSelector == nil || empty(p.PodSelector)) {
 			a.cluster = max(a.cluster, maybe) // every pod, but not the nodes
@@ -178,6 +180,8 @@ func npAllow(peers []networkingv1.NetworkPolicyPeer, ports []networkingv1.Networ
 				s.to = int(*p.EndPort)
 			}
 			a.ports = append(a.ports, s)
+		default:
+			a.named = append(a.named, proto)
 		}
 	}
 	return a

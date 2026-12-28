@@ -25,6 +25,13 @@ type span struct {
 
 const maxPort = 65535
 
+// Anyone who can write a policy decides how much work it is, so past these
+// bounds the answer is maybe.
+const (
+	maxExcept = 256
+	maxWork   = 1_000_000
+)
+
 func whole(protos ...corev1.Protocol) []span {
 	var out []span
 	for _, p := range protos {
@@ -39,18 +46,78 @@ func everyPort() []span { return whole(corev1.ProtocolTCP, corev1.ProtocolUDP) }
 // narrow to matter for "is everything allowed?" are left out.
 type allow struct {
 	ports []span
+	// named are the protocols of ports given by name: each is some one port.
+	named []corev1.Protocol
 	// cluster and world: everything inside, and everything outside, the cluster.
 	cluster, world level
 	// blocks are address ranges outside the cluster and, if podBlocks, those
 	// pods can have as well.
 	blocks    []netip.Prefix
 	podBlocks bool
+	// uncut are the blocks that had exceptions, without them.
+	uncut []netip.Prefix
+}
+
+// block adds an address range less its exceptions. False if it is not one.
+func (a *allow) block(cidr string, except []string) bool {
+	p, ok := prefix(cidr)
+	if !ok {
+		return false
+	}
+	var cut []netip.Prefix
+	for _, x := range except {
+		if c, ok := prefix(x); ok {
+			cut = append(cut, c)
+		}
+	}
+	if len(cut) > maxExcept {
+		a.cluster, a.world = max(a.cluster, maybe), max(a.world, maybe)
+		return true
+	}
+	if len(cut) > 0 {
+		a.uncut = append(a.uncut, p)
+	}
+	a.blocks = append(a.blocks, without(p, cut)...)
+	return true
+}
+
+// without is what remains of p once the cuts are taken out.
+func without(p netip.Prefix, cuts []netip.Prefix) []netip.Prefix {
+	var near []netip.Prefix
+	for _, c := range cuts {
+		if c.Bits() <= p.Bits() && c.Contains(p.Addr()) {
+			return nil
+		}
+		if c.Overlaps(p) {
+			near = append(near, c)
+		}
+	}
+	if len(near) == 0 {
+		return []netip.Prefix{p}
+	}
+	low, high := halves(p)
+	return append(without(low, near), without(high, near)...)
+}
+
+func halves(p netip.Prefix) (low, high netip.Prefix) {
+	b := p.Addr().AsSlice()
+	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
+	a, _ := netip.AddrFromSlice(b)
+	return netip.PrefixFrom(p.Addr(), p.Bits()+1), netip.PrefixFrom(a, p.Bits()+1)
 }
 
 // everything reports whether the rules together let every peer through on
 // every port. Rules add up: half of the addresses or ports in one policy and
-// the other half in another is everything.
-func everything(allows []allow, v4, v6 bool) level {
+// the other half in another is everything. cilium: it may be Cilium that
+// applies them, to which an address range never includes the cluster's pods.
+func everything(allows []allow, v4, v6, cilium bool) level {
+	size := 0
+	for _, a := range allows {
+		size += len(a.ports) + len(a.blocks) + len(a.uncut)
+	}
+	if size*size > maxWork {
+		return maybe
+	}
 	result := yes
 	for _, proto := range []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP} {
 		// Between two neighbouring starts the same rules apply to every port.
@@ -63,17 +130,25 @@ func everything(allows []allow, v4, v6 bool) level {
 			}
 		}
 		slices.Sort(starts)
-		for _, port := range slices.Compact(starts) {
+		starts = slices.Compact(append(starts, maxPort+1))
+		for i, port := range starts {
 			if port > maxPort {
-				continue
+				break
 			}
-			var here []allow
+			var here, named []allow
 			for _, a := range allows {
 				if slices.ContainsFunc(a.ports, func(s span) bool { return s.proto == proto && s.from <= port && port <= s.to }) {
 					here = append(here, a)
+				} else if slices.Contains(a.named, proto) {
+					named = append(named, a)
 				}
 			}
-			if result = min(result, everyone(here, v4, v6)); result == no {
+			got := everyone(here, v4, v6, cilium)
+			if got == no && starts[i+1] == port+1 {
+				// A port given by name may be this very one.
+				got = min(maybe, everyone(append(here, named...), v4, v6, cilium))
+			}
+			if result = min(result, got); result == no {
 				return no
 			}
 		}
@@ -81,17 +156,27 @@ func everything(allows []allow, v4, v6 bool) level {
 	return result
 }
 
-func everyone(allows []allow, v4, v6 bool) level {
+func everyone(allows []allow, v4, v6, cilium bool) level {
 	var cluster, world level
-	var all, pods []netip.Prefix
+	var all, pods, uncut []netip.Prefix
 	for _, a := range allows {
 		cluster, world = max(cluster, a.cluster), max(world, a.world)
 		all = append(all, a.blocks...)
+		uncut = append(append(uncut, a.blocks...), a.uncut...)
 		if a.podBlocks {
 			pods = append(pods, a.blocks...)
 		}
 	}
-	return min(max(cluster, everyAddress(pods, v4, v6)), max(world, everyAddress(all, v4, v6)))
+	inPods := everyAddress(pods, v4, v6)
+	if cilium {
+		inPods = min(inPods, maybe)
+	}
+	cluster, world = max(cluster, inPods), max(world, everyAddress(all, v4, v6))
+	if cluster != no && world == no && everyAddress(uncut, v4, v6) != no {
+		// The exceptions may be the cluster's own addresses, allowed anyway.
+		world = maybe
+	}
+	return min(cluster, world)
 }
 
 // everyAddress reports whether the blocks cover every address of the families
@@ -125,10 +210,8 @@ func covers(set []netip.Prefix, p netip.Prefix) bool {
 	if len(near) < 2 {
 		return false
 	}
-	b := p.Addr().AsSlice()
-	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
-	high, _ := netip.AddrFromSlice(b)
-	return covers(near, netip.PrefixFrom(p.Addr(), p.Bits()+1)) && covers(near, netip.PrefixFrom(high, p.Bits()+1))
+	low, high := halves(p)
+	return covers(near, low) && covers(near, high)
 }
 
 // prefix parses a CIDR or a single address. False for anything else.

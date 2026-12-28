@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
@@ -69,26 +73,32 @@ func TestKubernetesPolicies(t *testing.T) {
 		policies []string
 		want     string
 	}{
-		"none":                              {nil, "open/open"},
-		"default deny both":                 {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
-		"types default to ingress":          {[]string{"  podSelector: {}"}, "restricted/open"},
-		"other pods":                        {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
-		"allow all":                         {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"allow all addresses":               {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
-		"all addresses on one port":         {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
-		"deny undone by an allow all":       {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"egress rules without a type":       {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
-		"all addresses but some":            {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
-		"all addresses in halves":           {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
-		"TCP and UDP in two rules":          {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}, {ports: [{protocol: UDP}]}]"}, "open/open"},
-		"ports in halves":                   {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32767}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "open/open"},
-		"ports with a gap":                  {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32766}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "restricted/open"},
-		"addresses in halves, two policies": {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}]", "  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
-		"halves on different ports":         {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}], ports: [{port: 80}]}]"}, "restricted/open"},
-		"the other address family":          {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: '::/0'}}]}]"}, "unknown/open"},
-		"every namespace":                   {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}]}]"}, "restricted/open"},
-		"all of TCP and UDP":                {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
-		"all of TCP":                        {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
+		"none":                                     {nil, "open/open"},
+		"default deny both":                        {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
+		"types default to ingress":                 {[]string{"  podSelector: {}"}, "restricted/open"},
+		"other pods":                               {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
+		"allow all":                                {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"allow all addresses":                      {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
+		"all addresses on one port":                {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
+		"deny undone by an allow all":              {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"egress rules without a type":              {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
+		"all addresses but some":                   {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
+		"all addresses in halves":                  {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"TCP and UDP in two rules":                 {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}, {ports: [{protocol: UDP}]}]"}, "open/open"},
+		"ports in halves":                          {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32767}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "open/open"},
+		"ports with a gap":                         {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32766}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "restricted/open"},
+		"addresses in halves, two policies":        {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}]", "  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"halves on different ports":                {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}], ports: [{port: 80}]}]"}, "restricted/open"},
+		"internet and private ranges in two rules": {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]}, {from: [{ipBlock: {cidr: 10.0.0.0/8}}, {ipBlock: {cidr: 172.16.0.0/12}}, {ipBlock: {cidr: 192.168.0.0/16}}]}]"}, "open/open"},
+		"exceptions that fill each other":          {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [192.168.0.0/16]}}]}]"}, "open/open"},
+		"exceptions that overlap":                  {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.1.0.0/16]}}]}]"}, "restricted/open"},
+		"every pod, and all but a range":           {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.244.0.0/16]}}]}]"}, "unknown/open"},
+		"a named port in the only gap":             {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 81, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "unknown/open"},
+		"a named port in a wide gap":               {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 90, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "restricted/open"},
+		"the other address family":                 {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: '::/0'}}]}]"}, "unknown/open"},
+		"every namespace":                          {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}]}]"}, "restricted/open"},
+		"all of TCP and UDP":                       {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
+		"all of TCP":                               {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
 	} {
 		e := &Evaluator{}
 		for _, y := range c.policies {
@@ -133,7 +143,7 @@ func TestCiliumPolicies(t *testing.T) {
 		"default deny on without a rule":   {c, "spec: {endpointSelector: {}, enableDefaultDeny: {ingress: true}, egress: [{toEntities: [world]}]}", "open/restricted"},
 		"cluster and world":                {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster, world]}]}", "open/open"},
 		"cluster and any address":          {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidr: 0.0.0.0/0}]}]}", "open/open"},
-		"cluster and most addresses":       {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidr: 0.0.0.0/0, except: [10.0.0.0/8]}]}]}", "restricted/open"},
+		"cluster and most addresses":       {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidr: 0.0.0.0/0, except: [10.0.0.0/8]}]}]}", "unknown/open"},
 		"any address is not the cluster":   {c, "spec: {endpointSelector: {}, ingress: [{fromCIDR: [0.0.0.0/0]}]}", "restricted/open"},
 		"clusterwide, every pod and world": {cw, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{}]}, {fromEntities: [world]}]}", "unknown/open"},
 		"all, empty port list":             {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], toPorts: [], icmps: []}]}", "open/open"},
@@ -150,6 +160,10 @@ func TestCiliumPolicies(t *testing.T) {
 		"allow all, deny some":             {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all]}], ingressDeny: [{fromEntities: [world]}]}", "unknown/open"},
 		"deny only, default deny off":      {c, "spec: {endpointSelector: {}, enableDefaultDeny: {ingress: false}, ingressDeny: [{fromEntities: [all]}]}", "unknown/open"},
 		"another namespace is overridden":  {c, "spec: {endpointSelector: {matchLabels: {'k8s:io.kubernetes.pod.namespace': other}}, ingress: [{}]}", "restricted/open"},
+		"cluster and a CIDR group":         {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidrGroupRef: any}]}]}", "unknown/open"},
+		"a CIDR group":                     {c, "spec: {endpointSelector: {}, ingress: [{fromCIDRSet: [{cidrGroupRef: any}]}]}", "restricted/open"},
+		"ICMP types and ports":             {c, "spec: {endpointSelector: {}, ingress: [{icmps: [{fields: [{type: 8}]}], toPorts: [{ports: [{port: '80'}]}]}]}", "unknown/unknown"},
+		"every pod by ServiceAccount":      {cw, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.policy.serviceaccount, operator: Exists}]}]}, {fromEntities: [world]}]}", "unknown/open"},
 		"ports without peers":              {c, "spec: {endpointSelector: {}, ingress: [{toPorts: [{ports: [{port: '1', endPort: 65535}]}]}]}", "open/open"},
 		"one port without peers":           {c, "spec: {endpointSelector: {}, ingress: [{toPorts: [{ports: [{port: '80'}]}]}]}", "restricted/open"},
 		"ports with an empty peer list":    {c, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [], toPorts: [{ports: [{port: '0'}]}]}]}", "restricted/open"},
@@ -254,16 +268,92 @@ func TestEveryAddress(t *testing.T) {
 func TestNetworkPoliciesOnCilium(t *testing.T) {
 	web := pod("shop", "web-1", map[string]string{"app": "web", "pod-template-hash": "x"})
 	for y, want := range map[string][2]string{
-		"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]": {"open/open", "unknown/open"},
-		"  podSelector: {}\n  ingress: [{}]":                                     {"open/open", "open/open"},
-		"  podSelector: {matchLabels: {pod-template-hash: x}}":                   {"restricted/open", "unknown/open"},
-		"  podSelector: {matchLabels: {app: web}}":                               {"restricted/open", "restricted/open"},
+		"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]":                                           {"open/open", "unknown/open"},
+		"  podSelector: {}\n  ingress: [{}]":                                                                               {"open/open", "open/open"},
+		"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]": {"open/open", "unknown/open"},
+		"  podSelector: {matchLabels: {pod-template-hash: x}}":                                                             {"restricted/open", "unknown/open"},
+		"  podSelector: {matchLabels: {app: web}}":                                                                         {"restricted/open", "restricted/open"},
 	} {
 		for i, cilium := range []bool{false, true} {
 			if got := states(&Evaluator{cilium: cilium, policies: []policy{np(t, y)}}, web); got != want[i] {
 				t.Errorf("cilium %v, %s: got %s, want %s", cilium, y, got, want[i])
 			}
 		}
+	}
+}
+
+// The calculation against trying every address and port, on random rules.
+func TestEverythingMatchesBruteForce(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	block := func() string { // a random /0 to /3
+		n := rnd.IntN(4)
+		return fmt.Sprintf("%d.0.0.0/%d", rnd.IntN(1<<n)<<(8-n), n)
+	}
+	cuts := []int{1, 80, 81, 1000, maxPort + 1}
+	count := map[level]int{}
+	for range 200000 {
+		type raw struct {
+			cidr, except string
+			spans        []span
+		}
+		var raws []raw
+		var allows []allow
+		for range 1 + rnd.IntN(5) {
+			x := raw{cidr: block()}
+			a := allow{podBlocks: true}
+			var except []string
+			if rnd.IntN(3) == 0 {
+				x.except = block()
+				except = []string{x.except}
+			}
+			for _, proto := range []corev1.Protocol{"TCP", "UDP"} {
+				i := rnd.IntN(len(cuts) - 1)
+				j := i + 1 + rnd.IntN(len(cuts)-1-i)
+				if rnd.IntN(2) == 0 {
+					i, j = 0, len(cuts)-1
+				}
+				x.spans = append(x.spans, span{proto, cuts[i], cuts[j] - 1})
+			}
+			a.block(x.cidr, except)
+			a.ports = x.spans
+			raws, allows = append(raws, x), append(allows, a)
+		}
+		want := yes
+		for addr := range 8 {
+			ip := netip.AddrFrom4([4]byte{byte(addr << 5), 1, 1, 1})
+			for _, proto := range []corev1.Protocol{"TCP", "UDP"} {
+				for _, port := range []int{1, 79, 80, 81, 999, 1000, maxPort} {
+					if !slices.ContainsFunc(raws, func(x raw) bool {
+						return netip.MustParsePrefix(x.cidr).Contains(ip) && (x.except == "" || !netip.MustParsePrefix(x.except).Contains(ip)) &&
+							slices.ContainsFunc(x.spans, func(s span) bool { return s.proto == proto && s.from <= port && port <= s.to })
+					}) {
+						want = no
+					}
+				}
+			}
+		}
+		if got := everything(allows, true, false, false); got != want {
+			t.Fatalf("%+v: got %v, want %v", raws, got, want)
+		}
+		count[want]++
+	}
+	if count[yes] < 1000 || count[no] < 1000 {
+		t.Errorf("lopsided: %v", count)
+	}
+}
+
+// A policy written to be slow is a maybe, quickly.
+func TestHugePoliciesAreBounded(t *testing.T) {
+	var a allow
+	var except []string
+	for i := range 60000 {
+		a.ports = append(a.ports, span{"TCP", i + 1, i + 1})
+		except = append(except, fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
+	}
+	start := time.Now()
+	a.block("0.0.0.0/0", except)
+	if got := everything([]allow{a}, true, false, false); got != maybe || time.Since(start) > time.Second {
+		t.Errorf("%v in %s", got, time.Since(start))
 	}
 }
 

@@ -89,6 +89,10 @@ Cilium and Calico it is not detected yet, so a covered workload there shows as
 recorded when the controller starts, so restart it after changing the CNI's
 settings.
 
+On EKS with Cilium or Calico enforcing policies on top of the VPC CNI, the VPC
+CNI's own setting is what is read, so covered workloads can fail although they
+are protected.
+
 Allowing `0.0.0.0/0` in a Cilium policy opens a workload to the internet but
 not to the cluster's own pods, so it still counts as restricted.
 

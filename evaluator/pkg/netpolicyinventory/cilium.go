@@ -63,7 +63,7 @@ func fromCilium(u *unstructured.Unstructured, nsLabels func(string) map[string]s
 	}
 	for _, s := range specs {
 		rules := slices.Concat(s.Ingress, s.IngressDeny, s.Egress, s.EgressDeny)
-		rejected = rejected || (ns != "" && s.NodeSelector != nil) || len(rules) == 0 || slices.ContainsFunc(rules, twoPeerKinds)
+		rejected = rejected || (ns != "" && s.NodeSelector != nil) || len(rules) == 0 || slices.ContainsFunc(rules, invalid)
 	}
 	var out []policy
 	for _, s := range specs {
@@ -97,15 +97,16 @@ func fromCilium(u *unstructured.Unstructured, nsLabels func(string) map[string]s
 
 var ciliumPeers = []string{"Endpoints", "Entities", "CIDR", "CIDRSet", "Groups", "Nodes", "Services", "FQDNs"}
 
-// twoPeerKinds: Cilium rejects a rule that names its peers in two ways.
-func twoPeerKinds(rule map[string]json.RawMessage) bool {
+// invalid: Cilium rejects a rule that names its peers in two ways, or has both
+// ICMP types and ports.
+func invalid(rule map[string]json.RawMessage) bool {
 	n := 0
 	for _, k := range ciliumPeers {
 		if filled(rule["from"+k]) || filled(rule["to"+k]) {
 			n++
 		}
 	}
-	return n > 1
+	return n > 1 || (filled(rule["icmps"]) && filled(rule["toPorts"]))
 }
 
 // ciliumEffect: a direction is denied by default once it has a rule of any
@@ -135,7 +136,7 @@ func ciliumAllow(rule map[string]json.RawMessage, dir string, clusterwide bool) 
 		return a, errors.New("requires is not evaluated")
 	}
 	var err error
-	if a.ports, err = ciliumPorts(rule); err != nil {
+	if a.ports, a.named, err = ciliumPorts(rule); err != nil {
 		return a, err
 	}
 	var endpoints []metav1.LabelSelector
@@ -190,31 +191,32 @@ func ciliumAllow(rule map[string]json.RawMessage, dir string, clusterwide bool) 
 		}
 	}
 	for _, x := range sets {
-		if len(x.Except) == 0 {
-			cidrs = append(cidrs, x.CIDR)
+		if !a.block(x.CIDR, x.Except) {
+			a.world = max(a.world, maybe) // a CIDR group, which is not read
 		}
 	}
 	for _, c := range cidrs {
-		if p, ok := prefix(c); ok {
-			a.blocks = append(a.blocks, p)
-		}
+		a.block(c, nil)
 	}
 	return a, nil
 }
 
 // everyPod: {} is every pod in a clusterwide policy and the policy's own
-// namespace otherwise; "the namespace label exists" is every pod in both.
+// namespace otherwise. The namespace label exists on every pod, and so does
+// the ServiceAccount's, which on its own keeps to the policy's namespace.
 func everyPod(s metav1.LabelSelector, clusterwide bool) bool {
 	if len(s.MatchLabels) > 0 {
 		return false
 	}
+	all := clusterwide
 	for _, e := range s.MatchExpressions {
 		key := strings.TrimPrefix(strings.TrimPrefix(e.Key, "k8s:"), "any:")
-		if key != ciliumNamespace || e.Operator != metav1.LabelSelectorOpExists {
+		if (key != ciliumNamespace && key != ciliumServiceAccount) || e.Operator != metav1.LabelSelectorOpExists {
 			return false
 		}
+		all = all || key == ciliumNamespace
 	}
-	return clusterwide || len(s.MatchExpressions) > 0
+	return all
 }
 
 // filled reports a list or object that is there and not empty.
@@ -229,20 +231,20 @@ func filled(raw json.RawMessage) bool {
 // ciliumPorts is what a rule allows in full: nothing when it is narrowed by
 // ICMP type, authentication, layer 7 rules or TLS names. An error when that
 // cannot be told.
-func ciliumPorts(rule map[string]json.RawMessage) ([]span, error) {
+func ciliumPorts(rule map[string]json.RawMessage) (out []span, named []corev1.Protocol, err error) {
 	var auth struct {
 		Mode string `json:"mode"`
 	}
 	if raw := rule["authentication"]; filled(raw) {
 		if err := json.Unmarshal(raw, &auth); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if filled(rule["icmps"]) || (auth.Mode != "" && auth.Mode != "disabled") {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if !filled(rule["toPorts"]) {
-		return everyPort(), nil
+		return everyPort(), nil, nil
 	}
 	var to []struct {
 		Ports []struct {
@@ -254,24 +256,24 @@ func ciliumPorts(rule map[string]json.RawMessage) ([]span, error) {
 		ServerNames json.RawMessage `json:"serverNames"`
 	}
 	if err := json.Unmarshal(rule["toPorts"], &to); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []span
 	for _, t := range to {
 		if len(t.Ports) == 0 {
-			return nil, errors.New("toPorts without ports")
+			return nil, nil, errors.New("toPorts without ports")
 		}
 		if filled(t.Rules) || filled(t.ServerNames) {
 			continue
 		}
 		for _, p := range t.Ports {
-			n, err := strconv.Atoi(p.Port)
-			if err != nil {
-				continue // a named port
-			}
 			protos := []corev1.Protocol{corev1.Protocol(strings.ToUpper(p.Protocol))}
 			if protos[0] == "" || protos[0] == "ANY" {
 				protos = []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP}
+			}
+			n, err := strconv.Atoi(p.Port)
+			if err != nil {
+				named = append(named, protos...)
+				continue
 			}
 			for _, proto := range protos {
 				s := span{proto, n, max(n, p.EndPort)}
@@ -282,12 +284,13 @@ func ciliumPorts(rule map[string]json.RawMessage) ([]span, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, named, nil
 }
 
 const (
 	ciliumNamespaceLabels = "io.cilium.k8s.namespace.labels."
 	ciliumNamespace       = "io.kubernetes.pod.namespace"
+	ciliumServiceAccount  = "io.cilium.k8s.policy.serviceaccount"
 	// Stands for the "reserved:" source, which no ordinary pod has.
 	reserved = "reserved.invalid/"
 )
@@ -369,7 +372,7 @@ func ciliumLabels(pod *corev1.Pod, ns map[string]string) (labels.Set, bool) {
 		}
 	}
 	set[ciliumNamespace] = pod.Namespace
-	set["io.cilium.k8s.policy.serviceaccount"] = pod.Spec.ServiceAccountName
+	set[ciliumServiceAccount] = pod.Spec.ServiceAccountName
 	for k, v := range ns {
 		set[ciliumNamespaceLabels+k] = v
 	}
