@@ -301,6 +301,27 @@ type Response struct {
 	OS              *OS         `json:"os,omitempty"`
 	Stats           Stats       `json:"stats"`
 	Components      []Component `json:"components"`
+	// Secrets is absent when the image was not searched.
+	Secrets *Secrets `json:"secrets,omitempty"`
+}
+
+// MaxSecrets is how many files Secrets lists.
+const MaxSecrets = 50
+
+// Secrets are the files of the image that hold a key, token or password.
+type Secrets struct {
+	Found []Secret `json:"found"`
+	// More is how many further files were left out of Found.
+	More int `json:"more,omitempty"`
+	// Complete is false when some files could not be searched, so that an
+	// empty Found does not mean there are none.
+	Complete bool `json:"complete"`
+}
+
+// Secret is one file and one kind of secret in it, never its value.
+type Secret struct {
+	Path string `json:"path"`
+	What string `json:"what"`
 }
 
 // Failed builds a failure response.

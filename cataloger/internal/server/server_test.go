@@ -565,3 +565,17 @@ func TestRuntimeOutOfMemoryAbortIsOOM(t *testing.T) {
 		t.Errorf("crash line %q", l)
 	}
 }
+
+func TestValidateTakesOnlyKnownKindsOfSecret(t *testing.T) {
+	of := func(p, what string) error {
+		r := &protocol.Response{Status: protocol.StatusOK, Completeness: protocol.CompletenessFull,
+			Secrets: &protocol.Secrets{Found: []protocol.Secret{{Path: p, What: what}}}}
+		return Validate(r, protocol.Budgets{}.Effective())
+	}
+	if err := of("/app/.env", "private key"); err != nil {
+		t.Error(err)
+	}
+	if of("/app/.env", "Hunter2") == nil || of("app", "private key") == nil {
+		t.Error("free text or a relative path was taken")
+	}
+}

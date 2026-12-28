@@ -219,6 +219,7 @@ func Run(ctx context.Context, fd int, o Options) *protocol.Response {
 	if !osOnly && len(resp.PartialReasons) > 0 {
 		resp.Completeness = protocol.CompletenessPartial
 	}
+	resp.Secrets = findSecrets(ctx, res, resp)
 	resp.Stats.DurationMS = time.Since(start).Milliseconds()
 	if err := Fit(resp, int(o.Budgets.MaxResponseBytes)); err != nil {
 		return fail(protocol.ReasonOutputTooLarge, err.Error())

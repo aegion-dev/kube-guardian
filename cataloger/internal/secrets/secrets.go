@@ -22,7 +22,6 @@ const (
 	// MaxFileSize is the largest file that is read.
 	MaxFileSize = 1 << 20
 	minFileSize = 16
-	maxLine     = 64 << 10
 )
 
 type format struct {
@@ -47,12 +46,29 @@ var formats = []format{
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}`), "signed token", []string{"eyJ"}},
 }
 
+// Kinds are all the answers In gives.
+func Kinds() []string {
+	out := []string{keyKind, urlKind, settingKind, registryKind}
+	for _, f := range formats {
+		out = append(out, f.what)
+	}
+	return out
+}
+
+const (
+	keyKind      = "private key"
+	urlKind      = "password in a URL"
+	settingKind  = "password or token"
+	registryKind = "registry login"
+)
+
 var (
-	// A key starts on a line of its own and is followed by its data. Code
-	// that only knows the header does not match. An encrypted key is not
-	// usable by itself.
+	// A key is a header followed by its data, on lines of their own or with
+	// the line ends escaped, as in JSON. Code that only knows the header does
+	// not match, and an encrypted key is not usable by itself.
 	keyHeader = regexp.MustCompile(`^\s*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\s*$`)
-	keyData   = regexp.MustCompile(`^\s*(?:[A-Za-z0-9+/=]{40,}|(?:Proc-Type|Version|Comment): .*)\s*$`)
+	keyData   = regexp.MustCompile(`^\s*(?:[A-Za-z0-9+/=]{40,}|(?:Version|Comment): .*)\s*$`)
+	keyInline = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\\+[rn]|\s)*[A-Za-z0-9+/=]{40,}`)
 
 	urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
 	setting     = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[:=]\s*["']?([^"'\s#]+)`)
@@ -150,20 +166,22 @@ func namedSecret(name, v string) bool {
 	return len(v) >= 8 && strings.Trim(v, "0123456789") != "" && !aName.MatchString(v)
 }
 
-func known(line string, among []format) string {
+// known returns every kind of known credential in a line.
+func known(line string, among []format) []string {
+	var out []string
 	for _, f := range among {
-		if m := f.re.FindString(line); m != "" && !strings.HasSuffix(m, "EXAMPLE") {
-			return f.what
+		if slices.ContainsFunc(f.re.FindAllString(line, -1), func(m string) bool { return !strings.HasSuffix(m, "EXAMPLE") }) {
+			out = append(out, f.what)
 		}
 	}
 	if strings.Contains(line, "://") {
 		for _, m := range urlPassword.FindAllStringSubmatch(line, -1) {
 			if !isReference(m[1]) {
-				return "password in a URL"
+				return append(out, urlKind)
 			}
 		}
 	}
-	return ""
+	return out
 }
 
 func isComment(line string) bool {
@@ -204,13 +222,14 @@ func In(p string, r io.Reader) ([]string, error) {
 	afterHeader := false
 	for sc.Scan() {
 		line := sc.Text()
-		if len(line) > maxLine {
-			line = line[:maxLine]
+		if keys {
+			if afterHeader && keyData.MatchString(line) || slices.ContainsFunc(keyInline.FindAllString(line, -1), usable) {
+				found[keyKind] = true
+			}
+			if strings.TrimSpace(line) != "" {
+				afterHeader = keyHeader.MatchString(line) && usable(line)
+			}
 		}
-		if afterHeader && keyData.MatchString(line) {
-			found["private key"] = true
-		}
-		afterHeader = keys && keyHeader.MatchString(line)
 		if base == ".npmrc" {
 			// Its lines start with "//", so before comments are left out.
 			if m := npmAuth.FindStringSubmatch(line); m != nil && !isReference(m[1]) {
@@ -222,22 +241,24 @@ func In(p string, r io.Reader) ([]string, error) {
 		}
 		// A URL with a password is common in the text of programs, so there it
 		// has to be a file of settings.
-		if what := known(line, among); what != "" && (what != "password in a URL" || credentials || base == ".git-credentials" || isConfig(base)) {
-			found[what] = true
+		for _, what := range known(line, among) {
+			if what != urlKind || credentials || base == ".git-credentials" || isConfig(base) {
+				found[what] = true
+			}
 		}
 		if credentials {
 			if m := setting.FindStringSubmatch(line); m != nil && namedSecret(m[1], m[2]) {
-				found["password or token"] = true
+				found[settingKind] = true
 			}
 		}
 		if base == ".netrc" || base == "_netrc" {
 			if m := netrc.FindStringSubmatch(line); m != nil && !isReference(m[1]) {
-				found["password or token"] = true
+				found[settingKind] = true
 			}
 		}
 		if special && strings.HasSuffix(strings.ToLower(base), "json") {
 			if dockerAuth.MatchString(line) {
-				found["registry login"] = true
+				found[registryKind] = true
 			}
 		}
 	}
@@ -251,6 +272,8 @@ func In(p string, r io.Reader) ([]string, error) {
 	slices.Sort(out)
 	return out, nil
 }
+
+func usable(key string) bool { return !strings.Contains(key, "ENCRYPTED") }
 
 func isConfig(base string) bool {
 	switch strings.ToLower(path.Ext(base)) {

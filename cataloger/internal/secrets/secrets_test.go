@@ -64,6 +64,10 @@ func TestFound(t *testing.T) {
 		{"/etc/ssh/ssh_host_rsa_key", pem, "private key"},
 		{"/app/server.pem", "junk\n" + strings.Replace(pem, "RSA ", "", 1), "private key"},
 		{"/app/key", "-----BEGIN RSA {PRIVATE KEY:11}-----\nVersion: GnuPG v2\n\nabc", "private key"},
+		{"/app/key", "-----BEGIN PGP {PRIVATE KEY:11} BLOCK-----\n\n{lQVYBG12:64}\n", "private key"},
+		{"/app/account.json", `{"type":"service_account","private_key":"-----BEGIN {PRIVATE KEY:11}-----\n{MIIabc12:64}\n"}`, "private key"},
+		{"/app/keys.txt", "AKIAIOSFODNN7EXAMPLE AKIA{A1B2C3D4:16}\n", "AWS access key"},
+		{"/app/bundle.json", `{"a":"` + strings.Repeat("x ", 100_000) + `","k":"AKIA{A1B2C3D4:16}"}`, "AWS access key"},
 		{"/app/.env", "A=1\nexport DB_PASSWORD='abc'\n", "password or token"},
 		{"/app/prod.env", "API_KEY=Zk3qPz81mmA\n", "password or token"},
 		{"/root/.aws/credentials", "[default]\naws_secret_access_key = {Ab1/:40}\n", "password or token"},
@@ -79,11 +83,19 @@ func TestFound(t *testing.T) {
 	}
 }
 
+func TestEveryKindOnALineIsFound(t *testing.T) {
+	got := in(t, "/app/a.json", `{"a":"AKIA{A1B2C3D4:16}","b":"ghp_{A1b2C3d4:36}"}`)
+	if !slices.Equal(got, []string{"AWS access key", "GitHub token"}) {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestNotFound(t *testing.T) {
 	for _, c := range []struct{ p, text string }{
 		{"/app/pem.js", "const h = '-----BEGIN {PRIVATE KEY:11}-----';\nconst b = '{MIIabc12:64}'\n"},
 		{"/app/a.txt", "-----BEGIN {PRIVATE KEY:11}-----\nyour key here\n"},
-		{"/app/enc.pem", "-----BEGIN ENCRYPTED {PRIVATE KEY:11}-----\nnot data\n"},
+		{"/app/enc.pem", "-----BEGIN ENCRYPTED {PRIVATE KEY:11}-----\n{MIIabc12:64}\n"},
+		{"/app/enc2.pem", "-----BEGIN RSA {PRIVATE KEY:11}-----\nProc-Type: 4,ENCRYPTED\n\n{MIIabc12:64}\n"},
 		{"/app/aws.txt", "key: AKIAIOSFODNN7EXAMPLE and more text\n"},
 		{"/app/main.py", "url = 'postgres://user:abcdefg1@localhost/x'\n"},
 		{"/app/config.yaml", "password: abcdefg1 and more text\n"},

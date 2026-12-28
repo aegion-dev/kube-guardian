@@ -256,6 +256,7 @@ Top level:
 | `os` | object | `{family, name}`: os-release `ID` and `VERSION_ID` (or `PRETTY_NAME` without one). Maps to the broker's `WireOs`. Omitted when no os-release was found, or when either value is over 64 bytes (the broker's limit) or holds control characters. |
 | `stats` | object | Always present, also on failure (what was measured before it). The runtime-drift fields are in §4.2. `reclaims` / `reclaim_ms`: heap collections the scan ran before handing a cataloger a file of 32 MiB or more (only when the process held 192 MiB or more), and their total time. |
 | `components` | object[] | §4.3. |
+| `secrets` | object | Only on `ok`. Files of the image that hold a key, token or password: `{found: [{path, what}], more?, complete}`. `path` follows the rules of `ctime_dropped_sample`; `what` is one of a fixed list (`internal/secrets.Kinds`), and the parent rejects anything else, so no value can leave this way. At most 50 are listed, `more` counts the rest. `complete: false`: some files could not be searched, so an empty `found` does not mean there are none. Files over 1 MiB, encrypted keys, runtime drift, package directories, documentation, examples and tests are not searched and do not make it incomplete. The search never changes `completeness` or `partial_reasons`. |
 
 ### 4.2 Completeness
 
