@@ -64,6 +64,7 @@ describe('Compliance', () => {
         { namespace: 'shop', kind: 'Deployment', name: 'web', checks: ['privileged'], reason: 'Needs the device', owner: 'platform', expires: '2027-03-31', status: 'active', accepted: 1, problem: null },
         { namespace: 'old', kind: null, name: null, checks: ['privileged'], reason: 'x', owner: 'y', expires: '2026-01-01', status: 'expired', accepted: 0, problem: null },
         { namespace: null, kind: null, name: null, checks: [], reason: null, owner: null, expires: null, status: 'invalid', accepted: 0, problem: 'exception 3: owner is empty' },
+        { namespace: null, node: '*', kind: null, name: null, checks: ['kubeletAnonymousAuth'], reason: 'x', owner: 'y', expires: '2027-03-31', status: 'active', accepted: 3, problem: null },
       ],
     });
     r.frameworks[0].controls = [control({ status: 'accepted', fail: 0, unknown: 0, accepted: 1 })];
@@ -74,7 +75,7 @@ describe('Compliance', () => {
     fireEvent.click(screen.getByRole('button', { name: /No privileged containers/ }));
     expect(await screen.findByText(/Accepted by platform until 2027-03-31/)).toBeTruthy();
     const list = within(screen.getByRole('region', { name: 'Exceptions' }));
-    expect(list.getAllByRole('listitem').map((l) => l.textContent)).toEqual([expect.stringContaining('owner is empty'), expect.stringContaining('Expired 2026-01-01'), expect.stringContaining('accepts 1 failing check')]);
+    expect(list.getAllByRole('listitem').map((l) => l.textContent)).toEqual([expect.stringContaining('owner is empty'), expect.stringContaining('Expired 2026-01-01'), expect.stringContaining('accepts 1 failing check'), expect.stringMatching(/^Every node .*accepts 3 failing checks/)]);
     expect(complianceCsv(r.frameworks[0], [accepted])).toContain('accepted,container app,2026-12-28T09:59:00Z,Needs the device,platform,2027-03-31');
   });
 

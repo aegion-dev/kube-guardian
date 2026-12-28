@@ -565,6 +565,9 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
         json!({ "checks": ["privilegd"] }),
         json!({ "kind": null }),
         json!({ "workload": "web" }),
+        json!({ "node": "n1" }),
+        json!({ "namespace": null, "node": "n1" }),
+        json!({ "checks": ["kubeletAnonymousAuth"] }),
     ] {
         let e = one(bad.clone());
         assert!(!hit(&e, "shop", "Deployment", "web", "privileged"), "{bad}");
@@ -575,6 +578,28 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
         );
     }
     assert!(Exceptions::parse(b"{}").is_err());
+    let on = |node: &str, checks: Value| {
+        one(json!({
+            "namespace": null, "kind": null, "name": null, "node": node, "checks": checks,
+        }))
+    };
+    let e = on("n1", json!(["kubeletAnonymousAuth", "nodeVulnerabilities"]));
+    assert!(e.find_node("n1", "nodeVulnerabilities", now).is_some());
+    assert!(e.find_node("n10", "nodeVulnerabilities", now).is_none());
+    assert!(e.find_node("n1", "kubeletAuthorization", now).is_none());
+    assert!(e
+        .find_node("n1", "nodeVulnerabilities", now + Duration::days(1))
+        .is_none());
+    assert_eq!(e.listed(None, &[2], now)[0]["node"], "n1");
+    assert!(e.listed(Some("shop"), &[0], now).is_empty());
+    let all = on("*", json!(["nodeVulnerabilities"]));
+    assert!(all.find_node("n10", "nodeVulnerabilities", now).is_some());
+    for checks in [json!(["privileged"]), json!(["nope"])] {
+        assert_eq!(
+            on("*", checks).listed(None, &[0], now)[0]["status"],
+            "invalid"
+        );
+    }
     assert_eq!(worst(["pass", "accepted"].into_iter()), "accepted");
     assert_eq!(worst(["unknown", "accepted"].into_iter()), "unknown");
     assert_eq!(worst(["accepted", "fail"].into_iter()), "fail");
@@ -604,7 +629,7 @@ fn node_tally(control: &str, reports: &[NodeReport]) -> (usize, usize, usize) {
     };
     let f = framework("nist-800-53").unwrap();
     let mut t = vec![vec![Tally::default(); f.controls.len()]];
-    count_nodes(&[f], &mut t, &nodes, Utc::now());
+    count_nodes(&[f], &mut t, &nodes, &Exceptions::default(), Utc::now());
     let i = f.controls.iter().position(|c| c.id == control).unwrap();
     // Nothing about the nodes is counted for a workload's control.
     assert!(f
@@ -685,6 +710,45 @@ fn live_database_node_controls_are_reported_listed_and_kept() {
     assert!(gap(&on, "1.2.1").unwrap().contains("provider"));
     let one = report(&mut c, Some("kg-nc"), Some(cis), &none, now).unwrap();
     assert!(gap(&one, "4.2.1").unwrap().contains("all namespaces"));
+
+    // One failing node accepted, the other not; then both.
+    let accept = |node: &str| {
+        exceptions(json!([{
+            "node": node, "checks": ["kubeletAnonymousAuth"], "reason": "r", "owner": "o",
+            "expires": now.date_naive(),
+        }]))
+    };
+    for (node, status, fail, accepted) in [("n2", "failing", 1, 1), ("*", "accepted", 0, 2)] {
+        let ex = accept(node);
+        let v = report(&mut c, None, Some(cis), &ex, now).unwrap();
+        let k = control(&v, "4.2.1");
+        assert_eq!(
+            (&k["status"], &k["pass"], &k["fail"], &k["accepted"]),
+            (&json!(status), &json!(1), &json!(fail), &json!(accepted)),
+            "{node}"
+        );
+        assert_eq!(v["exceptions"][0]["accepted"], accepted);
+        let check = v["checks"].as_array().unwrap().iter();
+        let check = check.clone().find(|x| x["id"] == "kubeletAnonymousAuth");
+        assert_eq!(check.unwrap()["accepted"], accepted);
+    }
+    let ex = accept("n2");
+    let checks = ["kubeletAnonymousAuth"];
+    let p = all_results(
+        &mut c,
+        None,
+        &checks,
+        Some("accepted"),
+        true,
+        None,
+        9,
+        &ex,
+        now,
+    )
+    .unwrap();
+    assert_eq!(p["items"].as_array().unwrap().len(), 1);
+    assert_eq!(p["items"][0]["name"], "n2");
+    assert_eq!(p["items"][0]["results"][0]["exception"]["owner"], "o");
 
     // Pages: the failing ones of a control, then everything, workloads first.
     let ids = cis

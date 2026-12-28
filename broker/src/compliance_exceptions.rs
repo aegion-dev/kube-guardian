@@ -5,8 +5,8 @@
 //! is reviewed and recorded where the rest of the configuration is. The file
 //! is read for every report, so an edit needs no restart.
 //!
-//! An exception turns `fail` into `accepted` for the named workloads and
-//! checks, until its last day ends (UTC). It never touches `unknown`, and
+//! An exception turns `fail` into `accepted` for the named workloads, or
+//! nodes, and checks, until its last day ends (UTC). It never touches `unknown`, and
 //! nothing accepted is ever reported as passing. An entry that cannot be used
 //! is listed with the reason and changes nothing.
 
@@ -22,7 +22,10 @@ const MAX_TEXT: usize = 500;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exception {
-    pub namespace: String,
+    /// Of the workloads it is about. This or `node`.
+    pub namespace: Option<String>,
+    /// For the checks on nodes: one node, or `*` for all of them.
+    pub node: Option<String>,
     /// Both unset = every workload of the namespace.
     pub kind: Option<String>,
     pub name: Option<String>,
@@ -35,8 +38,13 @@ pub struct Exception {
 
 impl Exception {
     fn problem(&self) -> Option<String> {
+        let (scope, on) = match (&self.namespace, &self.node) {
+            (Some(ns), None) => ("namespace", ns),
+            (None, Some(n)) => ("node", n),
+            _ => return Some("either namespace or node must be set".into()),
+        };
         for (field, v) in [
-            ("namespace", &self.namespace),
+            (scope, on),
             ("reason", &self.reason),
             ("owner", &self.owner),
         ] {
@@ -50,13 +58,26 @@ impl Exception {
         if self.name.is_some() != self.kind.is_some() {
             return Some("kind and name must be set together".into());
         }
+        if self.node.is_some() && self.name.is_some() {
+            return Some("kind and name are for workloads, not for a node".into());
+        }
         if self.checks.is_empty() {
             return Some("checks is empty".into());
         }
-        self.checks
-            .iter()
-            .find(|c| !crate::compliance::CHECKS.iter().any(|k| k.0 == *c))
-            .map(|c| format!("no check is called {c:?}"))
+        // A check of the other sort would never match, and nobody would know.
+        self.checks.iter().find_map(|c| {
+            let on_nodes = crate::compliance_nodes::find(c).is_some();
+            if on_nodes == self.node.is_some()
+                && (on_nodes || crate::compliance::CHECKS.iter().any(|k| k.0 == *c))
+            {
+                return None;
+            }
+            Some(match (on_nodes, &self.node) {
+                (true, _) => format!("{c:?} is about nodes: set node, not namespace"),
+                (false, Some(_)) => format!("no check on nodes is called {c:?}"),
+                (false, None) => format!("no check is called {c:?}"),
+            })
+        })
     }
 
     fn active(&self, now: DateTime<Utc>) -> bool {
@@ -64,9 +85,14 @@ impl Exception {
     }
 
     fn covers(&self, ns: &str, kind: &str, name: &str, check: &str) -> bool {
-        self.namespace == ns
+        self.namespace.as_deref() == Some(ns)
             && self.kind.as_deref().is_none_or(|k| k == kind)
             && self.name.as_deref().is_none_or(|n| n == name)
+            && self.checks.iter().any(|c| c == check)
+    }
+
+    fn covers_node(&self, node: &str, check: &str) -> bool {
+        self.node.as_deref().is_some_and(|n| n == "*" || n == node)
             && self.checks.iter().any(|c| c == check)
     }
 }
@@ -136,9 +162,27 @@ impl Exceptions {
         check: &str,
         now: DateTime<Utc>,
     ) -> Option<(usize, &Exception)> {
+        self.first(now, |e| e.covers(ns, kind, name, check))
+    }
+
+    /// The same for a check on a node.
+    pub fn find_node(
+        &self,
+        node: &str,
+        check: &str,
+        now: DateTime<Utc>,
+    ) -> Option<(usize, &Exception)> {
+        self.first(now, |e| e.covers_node(node, check))
+    }
+
+    fn first(
+        &self,
+        now: DateTime<Utc>,
+        covers: impl Fn(&Exception) -> bool,
+    ) -> Option<(usize, &Exception)> {
         self.entries.iter().enumerate().find_map(|(i, e)| {
             let e = e.as_ref().ok()?;
-            (e.active(now) && e.covers(ns, kind, name, check)).then_some((i, e))
+            (e.active(now) && covers(e)).then_some((i, e))
         })
     }
 
@@ -158,8 +202,8 @@ impl Exceptions {
             .zip(used)
             .enumerate()
             .filter_map(|(i, (e, used))| match e {
-                Ok(e) if ns.is_none_or(|n| n == e.namespace) => Some(json!({
-                    "namespace": e.namespace, "kind": e.kind, "name": e.name, "checks": e.checks,
+                Ok(e) if ns.is_none_or(|n| Some(n) == e.namespace.as_deref()) => Some(json!({
+                    "namespace": e.namespace, "node": e.node, "kind": e.kind, "name": e.name, "checks": e.checks,
                     "reason": e.reason, "owner": e.owner, "expires": e.expires,
                     "status": if e.active(now) { "active" } else { "expired" },
                     "accepted": used, "problem": null,
@@ -167,7 +211,7 @@ impl Exceptions {
                 Ok(_) => None,
                 // Its namespace may be what is wrong, so it is always shown.
                 Err(p) => Some(json!({
-                    "namespace": null, "kind": null, "name": null, "checks": [],
+                    "namespace": null, "node": null, "kind": null, "name": null, "checks": [],
                     "reason": null, "owner": null, "expires": null,
                     "status": "invalid", "accepted": 0,
                     "problem": format!("exception {}: {p}", i + 1),

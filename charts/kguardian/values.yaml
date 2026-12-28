@@ -1002,7 +1002,9 @@ broker:
     # -- Failures of the compliance report you accept, each with a reason, an
     # owner and the last day it applies (UTC). They show as `accepted`, never
     # as passing, and count as failing again once expired. Leave out kind and
-    # name to cover a whole namespace. An edit needs no restart.
+    # name to cover a whole namespace. For the checks on nodes, set `node`
+    # instead of `namespace`: a node's name, or "*" for every node. An edit
+    # needs no restart.
     # Example:
     #   - namespace: monitoring
     #     kind: DaemonSet

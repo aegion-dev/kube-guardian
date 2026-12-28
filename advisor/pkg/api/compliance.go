@@ -24,16 +24,18 @@ type ComplianceControl struct {
 
 // ComplianceException is a failure someone accepted, until it expires.
 type ComplianceException struct {
-	Namespace *string  `json:"namespace"`
-	Kind      *string  `json:"kind"`
-	Name      *string  `json:"name"`
-	Checks    []string `json:"checks"`
-	Reason    *string  `json:"reason"`
-	Owner     *string  `json:"owner"`
-	Expires   *string  `json:"expires"`
-	Status    string   `json:"status"` // active | expired | invalid
-	Accepted  int      `json:"accepted"`
-	Problem   *string  `json:"problem"`
+	Namespace *string `json:"namespace"`
+	// Node is set instead of Namespace for checks on nodes; "*" is every node.
+	Node     *string  `json:"node"`
+	Kind     *string  `json:"kind"`
+	Name     *string  `json:"name"`
+	Checks   []string `json:"checks"`
+	Reason   *string  `json:"reason"`
+	Owner    *string  `json:"owner"`
+	Expires  *string  `json:"expires"`
+	Status   string   `json:"status"` // active | expired | invalid
+	Accepted int      `json:"accepted"`
+	Problem  *string  `json:"problem"`
 }
 
 // ComplianceGap is a control kguardian has no evidence for.
