@@ -623,3 +623,18 @@ test("trimProfile: image vulnerabilities keep status and counts and cap the imag
   assert.ok(v.images.length < images.length);
   assert.equal(v.images[0].counts, null, "not scanned stays null, never zero");
 });
+
+test("trimProfile keeps the exec guard's mode and counts, and null for never covered", () => {
+  const programs = Array.from({ length: 9 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}`, blocked: true }));
+  const execGuard = { mode: "audit", programs, programsTotal: 40, programsComplete: false };
+  const got = trimProfile({ execGuard }) as any;
+  assert.equal(got.execGuard.programs.length, 5);
+  assert.equal(got.execGuard.programsOmitted, 4);
+  assert.equal(got.execGuard.programsComplete, false);
+  const small = shrinkProfile({ execGuard: got.execGuard, findings: [] }, 900) as any;
+  assert.match(small.execGuard.note, /not known to be guarded/);
+  delete small.execGuard.note;
+  assert.deepEqual(small.execGuard, { mode: "audit", programsTotal: 40, programsComplete: false });
+  assert.equal((trimProfile({ execGuard: null }) as any).execGuard, null);
+  assert.equal("execGuard" in (trimProfile({}) as any), false);
+});

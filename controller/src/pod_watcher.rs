@@ -1326,6 +1326,11 @@ async fn update_pods_details(
             None => (None, None),
         };
 
+        crate::exec_guard::note_workload(
+            pod,
+            workload_kind.as_deref().zip(workload_name.as_deref()),
+        );
+
         // Runtime inventory is keyed by the same workload; its events are
         // attributed through this registry (see runtime_inventory).
         if runtime_inventory {

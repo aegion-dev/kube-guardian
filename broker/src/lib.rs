@@ -18,6 +18,7 @@ mod compute_api;
 mod compute_types;
 pub mod config_secrets;
 mod error;
+pub mod exec_guard;
 mod get;
 mod image_inventory;
 mod image_secrets;

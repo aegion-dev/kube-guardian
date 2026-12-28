@@ -8,16 +8,23 @@
 //! containers start, so what runs before that is a pod's containers already
 //! running when the Controller started. Pods in excluded namespaces are never
 //! listed. Whenever the Controller does not run, nothing is refused.
+//!
+//! The Broker is told what was refused or reported every [`EVENTS_EVERY`], and
+//! which workloads are guarded and how every [`STATE_EVERY`], also when this
+//! node cannot guard them.
 
 use crate::bpf::kernel_can_fentry;
 use crate::runtime_inventory::{
     classify, generations, may_take, pod_runtime, Origin, PodRuntime, RuntimeEventData,
 };
+use chrono::{NaiveDateTime, Utc};
 use k8s_openapi::api::core::v1::Pod;
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
 use libbpf_rs::{MapCore, MapFlags, MapHandle, OpenObject, RingBufferBuilder};
-use std::collections::{HashMap, HashSet};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
@@ -39,6 +46,22 @@ const MMAP_SYMBOL: &str = "security_mmap_file";
 /// How often what the kernel could not judge or report is looked at.
 const STATS_EVERY: Duration = Duration::from_secs(60);
 const MAX_POLL_ERRORS: u32 = 100;
+pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
+/// The Broker forgets a workload's mode after three of these.
+pub const STATE_EVERY: Duration = Duration::from_secs(300);
+/// Different programs waiting to be sent, and per container. A container can
+/// make up any number of names; its first ones say enough.
+const MAX_WAITING: usize = 1_000;
+const MAX_WAITING_PER_CONTAINER: usize = 50;
+/// Events per POST: with the longest paths well under what the Broker takes.
+const MAX_EVENTS: usize = 100;
+/// POSTs waiting for the Broker, and how often each is tried.
+const MAX_UNSENT: usize = 20;
+const MAX_TRIES: u32 = 60;
+/// How long an event waits for its container's name.
+const NAME_WAIT_SECS: i64 = 60;
+/// Workloads per POST.
+const MAX_GUARDED: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -135,6 +158,8 @@ struct Guarded {
     pod: PodRuntime,
     mode: Mode,
     noted: Instant,
+    /// `pod` names the owning workload, not just the pod.
+    resolved: bool,
 }
 
 /// The pods to judge by generation, and the kernel's copy once it is loaded.
@@ -146,18 +171,26 @@ struct Registry {
 
 impl Registry {
     /// `Off` is remembered too: no other pod may then claim the generation.
-    fn set(&mut self, generation: u32, pod: PodRuntime, mode: Mode) {
+    fn set(&mut self, generation: u32, mut pod: PodRuntime, mode: Mode) {
         let holder = self.pods.get(&generation).map(|b| b.pod.uid.as_str());
         if holder.is_some_and(|h| !may_take(generation, h, &pod.uid)) {
             return;
+        }
+        let before = self.pods.get(&generation).filter(|b| b.pod.uid == pod.uid);
+        let changed = before.map(|b| b.mode) != Some(mode);
+        let resolved = before.is_some_and(|b| b.resolved);
+        if let Some(b) = before.filter(|b| b.resolved) {
+            pod.workload_kind.clone_from(&b.pod.workload_kind);
+            pod.workload_name.clone_from(&b.pod.workload_name);
         }
         let guarded = Guarded {
             pod,
             mode,
             noted: Instant::now(),
+            resolved,
         };
-        let before = self.pods.insert(generation, guarded);
-        if before.map(|b| b.mode) != Some(mode) {
+        self.pods.insert(generation, guarded);
+        if changed {
             self.write(generation, mode);
         }
     }
@@ -218,6 +251,26 @@ fn note(reg: &mut Registry, config: &Config, pod: &Pod, tracked: bool) {
     let mode = config.mode_of(pod, tracked);
     for g in generations(pod, &rt.uid) {
         reg.set(g, rt.clone(), mode);
+    }
+}
+
+/// Name the workload a guarded pod belongs to (None = the pod itself).
+pub fn note_workload(pod: &Pod, workload: Option<(&str, &str)>) {
+    if CONFIG.mode == Mode::Off {
+        return;
+    }
+    name(&mut registry(), pod, workload);
+}
+
+fn name(reg: &mut Registry, pod: &Pod, workload: Option<(&str, &str)>) {
+    let Some(rt) = pod_runtime(pod, workload) else {
+        return;
+    };
+    for g in generations(pod, &rt.uid) {
+        if let Some(p) = reg.pods.get_mut(&g).filter(|p| p.pod.uid == rt.uid) {
+            p.pod = rt.clone();
+            p.resolved = true;
+        }
     }
 }
 
@@ -348,8 +401,250 @@ pub(crate) fn stats(skel: &ExecGuardSkel) -> [u64; 2] {
     })
 }
 
+// ---- For the Broker ------------------------------------------------------
+
+/// A program refused or reported, as `POST /runtime/guard` takes it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EventPost {
+    pub pod_namespace: String,
+    pub pod_name: String,
+    pub workload_kind: String,
+    pub workload_name: String,
+    pub container_name: String,
+    pub image_digest: String,
+    pub path: String,
+    pub origin: String,
+    pub process: String,
+    pub by_loader: bool,
+    pub blocked: bool,
+    /// Times since the last post.
+    pub count: u64,
+    pub first_seen: NaiveDateTime,
+    pub last_seen: NaiveDateTime,
+}
+
+/// How a workload's pods on this node are guarded: `block`, `audit`, or
+/// `unavailable` when they should be but this kernel cannot.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct GuardedPost {
+    pub pod_namespace: String,
+    pub workload_kind: String,
+    pub workload_name: String,
+    pub mode: &'static str,
+    /// More programs were seen than are reported.
+    pub more: bool,
+}
+
+/// (generation, container id, path, blocked, by the loader)
+type WaitingKey = (u32, String, String, bool, bool);
+
+#[derive(Debug, Default)]
+struct Waiting {
+    events: HashMap<WaitingKey, (Sighting, NaiveDateTime, NaiveDateTime)>,
+    dropped: u64,
+    /// Pods with events that were dropped.
+    more: HashSet<u32>,
+}
+
+impl Waiting {
+    fn add(&mut self, reg: &Registry, generation: u32, s: Sighting, now: NaiveDateTime) {
+        let id = s.container.clone().unwrap_or_default();
+        let key = (generation, id, s.path.clone(), s.blocked, s.by_loader);
+        if let Some((seen, _, last)) = self.events.get_mut(&key) {
+            seen.count += s.count;
+            *last = now;
+            return;
+        }
+        let here = self.events.keys().filter(|k| k.0 == key.0 && k.1 == key.1);
+        if here.count() >= MAX_WAITING_PER_CONTAINER
+            || (self.events.len() >= MAX_WAITING && !self.make_room(reg, generation))
+        {
+            self.drop_one(generation);
+            return;
+        }
+        self.events.insert(key, (s, now, now));
+    }
+
+    fn drop_one(&mut self, generation: u32) {
+        self.dropped += 1;
+        self.more.insert(generation);
+    }
+
+    /// Takes a place from the namespace that has the most of them. False when
+    /// that is the pod's own.
+    fn make_room(&mut self, reg: &Registry, generation: u32) -> bool {
+        let ns = |g: u32| reg.pods.get(&g).map_or("", |p| p.pod.namespace.as_str());
+        let mut held: HashMap<&str, usize> = HashMap::new();
+        for k in self.events.keys() {
+            *held.entry(ns(k.0)).or_default() += 1;
+        }
+        let Some((most, _)) = held.into_iter().max_by_key(|(_, n)| *n) else {
+            return true;
+        };
+        if most == ns(generation) {
+            return false;
+        }
+        let Some(victim) = self.events.keys().find(|k| ns(k.0) == most).cloned() else {
+            return false;
+        };
+        self.events.remove(&victim);
+        self.drop_one(victim.0);
+        true
+    }
+
+    /// What can be sent: events of pods whose workload is known. The others
+    /// stay until it is, and go when the pod does.
+    fn take(&mut self, reg: &Registry, now: NaiveDateTime) -> Vec<EventPost> {
+        let mut out = Vec::new();
+        self.events.retain(|(g, id, ..), (s, first, last)| {
+            let Some(p) = reg.pods.get(g) else {
+                return false;
+            };
+            if !p.resolved {
+                return true;
+            }
+            let c = p.pod.containers.get(id);
+            // The pod's status can be behind its first program.
+            if c.is_none() && now - *first < chrono::TimeDelta::seconds(NAME_WAIT_SECS) {
+                return true;
+            }
+            out.push(EventPost {
+                pod_namespace: p.pod.namespace.clone(),
+                pod_name: p.pod.pod_name.clone(),
+                workload_kind: p.pod.workload_kind.clone(),
+                workload_name: p.pod.workload_name.clone(),
+                container_name: c.map(|c| c.name.clone()).unwrap_or_default(),
+                image_digest: c.map(|c| c.digest.clone()).unwrap_or_default(),
+                path: s.path.clone(),
+                origin: s.origin.to_string(),
+                process: s.process.clone(),
+                by_loader: s.by_loader,
+                blocked: s.blocked,
+                count: s.count,
+                first_seen: *first,
+                last_seen: *last,
+            });
+            false
+        });
+        out
+    }
+}
+
+/// The weakest mode of each workload's pods here.
+fn guarded(reg: &Registry, available: bool, more: &HashSet<u32>) -> Vec<GuardedPost> {
+    let mut by: BTreeMap<(&str, &str, &str), (Mode, bool)> = BTreeMap::new();
+    let on = |p: &Guarded| p.resolved && p.mode != Mode::Off;
+    for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
+        let (ns, kind, name) = (&p.pod.namespace, &p.pod.workload_kind, &p.pod.workload_name);
+        let w = by.entry((ns, kind, name)).or_insert((p.mode, false));
+        if p.mode == Mode::Audit {
+            w.0 = Mode::Audit;
+        }
+        w.1 |= more.contains(g);
+    }
+    by.into_iter()
+        .map(|((ns, kind, name), (mode, more))| GuardedPost {
+            more,
+            pod_namespace: ns.to_string(),
+            workload_kind: kind.to_string(),
+            workload_name: name.to_string(),
+            mode: if available {
+                mode.as_str()
+            } else {
+                "unavailable"
+            },
+        })
+        .collect()
+}
+
+static WAITING: LazyLock<Mutex<Waiting>> = LazyLock::new(Default::default);
+static AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Taken before [`registry`] where both are needed.
+fn waiting() -> MutexGuard<'static, Waiting> {
+    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn post(guarded: &[GuardedPost], events: &[EventPost]) -> bool {
+    let body = serde_json::json!({
+        "node": std::env::var("CURRENT_NODE").unwrap_or_default(),
+        "guarded": guarded,
+        "events": events,
+    });
+    match crate::client::api_post_call_json(body, "runtime/guard").await {
+        Ok(_) => true,
+        Err(e) => {
+            warn!(error = %e, guarded = guarded.len(), events = events.len(), "exec guard: report not taken by the broker");
+            false
+        }
+    }
+}
+
+/// Sends what waits. What the Broker does not take is tried again for a while.
+async fn report() {
+    let mut tick = tokio::time::interval(EVENTS_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Soon after the start, once pods are known.
+    let mut state_at = Instant::now() + EVENTS_EVERY * 3;
+    let mut unsent: Vec<(Vec<EventPost>, u32)> = Vec::new();
+    loop {
+        tick.tick().await;
+        let (new, dropped) = {
+            let mut w = waiting();
+            let new = if unsent.len() < MAX_UNSENT {
+                w.take(&registry(), Utc::now().naive_utc())
+            } else {
+                Vec::new()
+            };
+            (new, std::mem::take(&mut w.dropped))
+        };
+        if dropped > 0 {
+            warn!(
+                dropped,
+                "exec guard: more different programs than are reported; the log has them all"
+            );
+        }
+        unsent.extend(new.chunks(MAX_EVENTS).map(|c| (c.to_vec(), 0)));
+        let mut failed = Vec::new();
+        for (events, tries) in unsent.drain(..) {
+            // Two that fail: it is not about what is in them.
+            if failed.len() >= 2 {
+                failed.push((events, tries));
+            } else if !post(&[], &events).await {
+                if tries + 1 < MAX_TRIES {
+                    failed.push((events, tries + 1));
+                } else {
+                    error!(
+                        events = events.len(),
+                        "exec guard: reports given up on; they are in the log above"
+                    );
+                }
+            }
+        }
+        unsent = failed;
+        if Instant::now() >= state_at {
+            state_at = Instant::now() + STATE_EVERY;
+            let more = waiting().more.clone();
+            let all = guarded(&registry(), AVAILABLE.load(Ordering::Relaxed), &more);
+            let mut taken = true;
+            for chunk in all.chunks(MAX_GUARDED) {
+                taken = taken && post(chunk, &[]).await;
+            }
+            if taken {
+                waiting().more.retain(|g| !more.contains(g));
+            }
+        }
+    }
+}
+
 fn log(ev: &GuardEventData) {
     let s = ev.sighting();
+    waiting().add(
+        &registry(),
+        ev.file.generation,
+        s.clone(),
+        Utc::now().naive_utc(),
+    );
     let reg = registry();
     let pod = reg.pods.get(&ev.file.generation).map(|g| &g.pod);
     let id = s.container.as_deref().unwrap_or_default();
@@ -378,9 +673,12 @@ pub async fn run() -> Result<(), crate::Error> {
         info!("exec guard off");
         return Ok(());
     }
-    tokio::task::spawn_blocking(guard)
+    tokio::spawn(report());
+    let ended = tokio::task::spawn_blocking(guard)
         .await
-        .map_err(|e| crate::Error::Custom(format!("exec guard: {e}")))?
+        .map_err(|e| crate::Error::Custom(format!("exec guard: {e}")))?;
+    AVAILABLE.store(false, Ordering::Relaxed);
+    ended
 }
 
 fn guard() -> Result<(), crate::Error> {
@@ -408,6 +706,7 @@ fn guard() -> Result<(), crate::Error> {
     .map_err(failed)?;
     let rb = rb.build().map_err(failed)?;
     registry().attach(MapHandle::try_from(&loaded.skel.maps.guard_modes).map_err(failed)?);
+    AVAILABLE.store(true, Ordering::Relaxed);
     info!(
         mode = CONFIG.mode.as_str(),
         namespaces = ?CONFIG.namespaces,

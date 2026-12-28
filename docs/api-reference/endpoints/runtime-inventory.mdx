@@ -440,3 +440,32 @@ because a capability was last used long ago.
 `capability` is the Kubernetes spelling without `CAP_` (upper case, digits
 and `_`, up to 32 characters). Invalid entries are dropped and counted in
 the response.
+
+### POST /runtime/guard
+
+Controller ingest for the [exec guard](/concepts/exec-guard); requires the
+`ingest` scope. At most 1000 entries per list (`413` above that), 8 MiB
+body. `count` is how often the program was tried since the previous post;
+counts add up. `mode` is `block`, `audit` or `unavailable`, and `more` says
+the Controller saw more programs than it reports. Invalid entries are
+dropped and counted in the response. The workload profile returns all this
+as `execGuard`.
+
+```json
+{
+  "node": "node-1",
+  "guarded": [
+    { "pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web", "mode": "block", "more": false }
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop", "pod_name": "web-7d9f-abcde",
+      "workload_kind": "Deployment", "workload_name": "web",
+      "container_name": "web", "image_digest": "sha256:0123…cdef",
+      "path": "/tmp/x", "origin": "writableLayer", "process": "sh",
+      "by_loader": false, "blocked": true, "count": 5,
+      "first_seen": "2026-12-28T10:00:00", "last_seen": "2026-12-28T10:00:05"
+    }
+  ]
+}
+```

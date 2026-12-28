@@ -511,6 +511,8 @@ fn facts_come_from_what_the_profile_lists() {
         programs: vec![program("nmap", 2), program("hydra", 1)],
         programs_total: 2,
     }];
+    let guard: crate::exec_guard::Read = crate::exec_guard::test_read(&["/tmp/b", "/tmp/a"]);
+    p.exec_guard = crate::exec_guard::view(&guard, seen);
     for (id, weight, facts) in [
         ("runtime.attackTool/app", 3, vec!["nmap", "hydra"]),
         (
@@ -524,6 +526,7 @@ fn facts_come_from_what_the_profile_lists() {
             1,
             vec![r#""privileged""#],
         ),
+        ("runtime.blockedProgram/app", 2, vec!["/tmp/a", "/tmp/b"]),
         ("compute.oomKilled/app", 1, vec![]),
     ] {
         let f = finding(id, "high");

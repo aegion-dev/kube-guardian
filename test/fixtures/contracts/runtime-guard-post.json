@@ -1,0 +1,24 @@
+{
+  "node": "node-1",
+  "guarded": [
+    {"pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web", "mode": "block", "more": false}
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop",
+      "pod_name": "web",
+      "workload_kind": "Deployment",
+      "workload_name": "web",
+      "container_name": "web",
+      "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "/tmp/x",
+      "origin": "writableLayer",
+      "process": "sh",
+      "by_loader": false,
+      "blocked": true,
+      "count": 5,
+      "first_seen": "2026-12-28T10:00:00",
+      "last_seen": "2026-12-28T10:00:05"
+    }
+  ]
+}

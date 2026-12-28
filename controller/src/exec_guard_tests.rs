@@ -131,6 +131,117 @@ fn a_pod_newer_than_the_list_stays_guarded() {
     assert_eq!(left, ["live", "new"]);
 }
 
+fn seen(id: &str, path: &str, blocked: bool, count: u64) -> Sighting {
+    Sighting {
+        container: Some(id.into()),
+        path: path.into(),
+        origin: "writableLayer",
+        blocked,
+        by_loader: false,
+        process: "sh".into(),
+        count,
+    }
+}
+
+fn running(uid: &str, id: &str) -> Pod {
+    let mut p = pod("shop", uid, None);
+    p.status = serde_json::from_value(serde_json::json!({"containerStatuses": [{
+        "name": "web", "containerID": format!("containerd://{id}"), "image": "web:1",
+        "imageID": format!("ghcr.io/x/web@sha256:{}", "a".repeat(64)), "ready": true, "restartCount": 0,
+        "state": {"running": {"startedAt": "2026-12-28T10:00:00Z"}},
+    }]}))
+    .unwrap();
+    p
+}
+
+/// The Broker's test reads this same file.
+#[test]
+fn what_the_broker_is_told() {
+    let (mut reg, c) = (
+        Registry::default(),
+        Config::from_values(Some("block"), None),
+    );
+    let mut w = Waiting::default();
+    let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap();
+    let (t0, t1) = (at("2026-12-28T10:00:00"), at("2026-12-28T10:00:05"));
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    note(&mut reg, &c, &pod("shop", "u1", None), true);
+    w.add(&reg, g, seen(CID, "/tmp/x", true, 1), t0);
+    w.add(&reg, g, seen(CID, "/tmp/x", true, 4), t1);
+    assert_eq!(w.take(&reg, t1), [], "its workload is not known yet");
+    assert_eq!(guarded(&reg, true, &w.more), []);
+    name(
+        &mut reg,
+        &pod("shop", "u1", None),
+        Some(("Deployment", "web")),
+    );
+    assert_eq!(w.take(&reg, t1), [], "nor its container");
+    // A later event of the pod does not unlearn the workload.
+    note(&mut reg, &c, &running("u1", CID), true);
+    let events = w.take(&reg, t1);
+    let post = serde_json::json!({
+        "node": "node-1", "guarded": guarded(&reg, true, &w.more), "events": events,
+    });
+    let want: serde_json::Value = serde_json::from_str(include_str!(
+        "../../test/fixtures/contracts/runtime-guard-post.json"
+    ))
+    .unwrap();
+    assert_eq!(post, want, "{post}");
+    assert_eq!(w.take(&reg, t1), [], "sent once");
+
+    // The weakest pod decides.
+    note(&mut reg, &c, &pod("shop", "u2", Some("audit")), true);
+    name(
+        &mut reg,
+        &pod("shop", "u2", None),
+        Some(("Deployment", "web")),
+    );
+    let modes = |a| {
+        guarded(&reg, a, &HashSet::new())
+            .iter()
+            .map(|g| g.mode)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (modes(true), modes(false)),
+        (vec!["audit"], vec!["unavailable"])
+    );
+
+    // One container cannot take all the room, and a pod that is gone none.
+    for i in 0..100 {
+        w.add(&reg, g, seen(CID, &format!("/tmp/{i}"), true, 1), t0);
+    }
+    assert_eq!((w.events.len(), w.dropped), (MAX_WAITING_PER_CONTAINER, 50));
+    assert!(guarded(&reg, true, &w.more)[0].more);
+    // Nor one namespace the room of the others.
+    for pod_no in 0..30 {
+        let uid = format!("flood{pod_no}");
+        note(&mut reg, &c, &pod("evil", &uid, None), true);
+        for i in 0..MAX_WAITING_PER_CONTAINER {
+            let g = pod_flags::generation_for_uid(Some(&uid));
+            w.add(&reg, g, seen(CID, &format!("/tmp/{i}"), true, 1), t0);
+        }
+    }
+    assert_eq!(w.events.len(), MAX_WAITING);
+    note(&mut reg, &c, &pod("quiet", "q", None), true);
+    let q = pod_flags::generation_for_uid(Some("q"));
+    w.add(&reg, q, seen(CID, "/tmp/x", true, 1), t0);
+    let of = |g: u32| w.events.keys().filter(|k| k.0 == g).count();
+    assert_eq!(
+        (w.events.len(), of(q), of(g)),
+        (MAX_WAITING, 1, MAX_WAITING_PER_CONTAINER)
+    );
+
+    reg.remove(g, "u1");
+    for i in 0..30 {
+        let uid = format!("flood{i}");
+        reg.remove(pod_flags::generation_for_uid(Some(&uid)), &uid);
+    }
+    reg.remove(q, "q");
+    assert_eq!(w.take(&reg, t1), []);
+    assert!(w.events.is_empty());
+}
+
 // ---- On the running kernel, in the ebpf-kernels CI job -------------------
 
 const UID_BLOCK: &str = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
