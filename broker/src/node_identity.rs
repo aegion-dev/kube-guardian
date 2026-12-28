@@ -56,7 +56,8 @@ const MAX_LOOKUPS: usize = 2;
 /// counts, so that no node can use up what the others need.
 const MAX_LATER: usize = 64;
 const MAX_LATER_ALL: usize = 4096;
-/// Pods of one write that are looked up.
+/// More pods in one write than any node runs. Such a write is not looked up:
+/// it counts as about another node, so that padding hides nothing.
 const MAX_PODS: usize = 1000;
 /// The longest name Kubernetes allows.
 const MAX_NAME: usize = 253;
@@ -293,6 +294,8 @@ pub struct About {
     pods: BTreeSet<(String, String)>,
     /// It is also about pods that cannot be looked up.
     unnamed: bool,
+    /// It is about more than [`MAX_PODS`] pods, which are not kept.
+    crowded: bool,
 }
 
 impl About {
@@ -305,15 +308,23 @@ impl About {
     pub fn pods<'a>(pods: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>) -> Self {
         let mut a = About::default();
         for (ns, name) in pods {
-            let (ns, name) = (ns.unwrap_or(""), name.unwrap_or(""));
-            if name.is_empty() || name.len() > MAX_NAME || ns.len() > MAX_NAME {
+            let (ns, name) = (ns.unwrap_or("").trim(), name.unwrap_or("").trim());
+            // One that Kubernetes would not have must not fail the lookup of
+            // the rest: Postgres refuses a NUL.
+            let valid = |s: &str| {
+                s.len() <= MAX_NAME
+                    && s.bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
+            };
+            if name.is_empty() || !valid(name) || !valid(ns) {
                 a.unnamed = true;
                 continue;
             }
             a.pods.insert((ns.to_string(), name.to_string()));
             if a.pods.len() > MAX_PODS {
-                a.pods.pop_last();
-                a.unnamed = true;
+                a.pods.clear();
+                a.crowded = true;
+                break;
             }
         }
         a
@@ -367,6 +378,7 @@ impl Agent {
             // The evaluator may not have reported a new pod yet. Another
             // node's name stays wrong.
             let may_change = matches!(verdict, Verdict::Other | Verdict::Unlocated)
+                && !about.crowded
                 && about.node.as_deref().is_none_or(|n| n == node);
             if let Some(_place) = may_change.then(|| Later::take(&node)).flatten() {
                 tokio::time::sleep(SECOND_LOOK).await;
@@ -396,6 +408,9 @@ async fn judge(pool: &web::Data<DbPool>, node: &str, about: &About) -> (Verdict,
     if let Some(n) = about.node.as_deref().filter(|n| *n != node) {
         let n: String = n.chars().take(MAX_NAME).collect();
         return (Verdict::Other, format!("node {n}"));
+    }
+    if about.crowded {
+        return (Verdict::Other, format!("more than {MAX_PODS} pods"));
     }
     if about.pods.is_empty() {
         let v = if about.unnamed {
@@ -481,7 +496,7 @@ fn locate(
         "SELECT q.namespace, q.name, \
                 EXISTS (SELECT 1 FROM pod_locations \
                     WHERE seen_at > timezone('UTC', NOW()) - make_interval(secs => $5)) AS reporting, \
-                COALESCE(bool_or(q.namespace IN ('', l.namespace)), false) AS known, \
+                COALESCE(bool_or(l.name IS NOT NULL AND q.namespace IN ('', l.namespace)), false) AS known, \
                 COALESCE(bool_or(l.here AND q.namespace IN ('', l.namespace)), false) AS here, \
                 COALESCE(bool_or(NOT l.here AND q.namespace <> l.namespace), false) AS elsewhere \
          FROM unnest($1, $2) AS q(namespace, name) \

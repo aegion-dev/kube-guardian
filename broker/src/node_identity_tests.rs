@@ -112,13 +112,25 @@ fn one_node_cannot_take_every_second_look() {
 #[test]
 fn what_cannot_be_looked_up_is_not_called_the_nodes_own() {
     let long = "x".repeat(MAX_NAME + 1);
-    for name in [None, Some(""), Some(long.as_str())] {
+    for name in [
+        None,
+        Some(" "),
+        Some(long.as_str()),
+        Some("a\0b"),
+        Some("A"),
+    ] {
         let a = About::pods([(Some("ns"), name)].into_iter());
         assert!(a.unnamed && a.pods.is_empty());
     }
     let names: Vec<String> = (0..MAX_PODS + 5).map(|i| format!("p{i}")).collect();
     let a = About::pods(names.iter().map(|n| (Some("ns"), Some(n.as_str()))));
-    assert!(a.unnamed && a.pods.len() == MAX_PODS);
+    assert!(a.crowded && a.pods.is_empty());
+    let a = About::pods(
+        names[..MAX_PODS]
+            .iter()
+            .map(|n| (Some("ns"), Some(n.as_str()))),
+    );
+    assert!(!a.crowded && a.pods.len() == MAX_PODS);
 }
 
 /// A new route for agents has to be put in one of these on purpose.
@@ -228,6 +240,18 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
         judge(&data, "n1", &about(&["shop/db", "shop/new"])).await.0,
         Verdict::Unlocated
     );
+    // A pod nobody has seen, as when a short Job is marked as finished.
+    let unseen = About::pods([(None, Some("gone"))].into_iter());
+    assert_eq!(judge(&data, "n1", &unseen).await.0, Verdict::Unlocated);
+    // One bad name does not keep the others from being looked up.
+    let bad = [(Some("x"), Some("a\0b")), (Some("bank"), Some(" only-n2 "))];
+    let bad = About::pods(bad.into_iter());
+    assert_eq!(judge(&data, "n1", &bad).await.0, Verdict::Other);
+    // Padding does not hide what else is in there.
+    let padding: Vec<String> = (0..=MAX_PODS).map(|i| format!("p{i}")).collect();
+    let padded = padding.iter().map(|n| (Some("0"), Some(n.as_str())));
+    let padded = About::pods(padded.chain([(Some("bank"), Some("only-n2"))]));
+    assert_eq!(judge(&data, "n1", &padded).await.0, Verdict::Other);
     let nameless = About::pods([(None, Some("web"))].into_iter());
     assert_eq!(judge(&data, "n1", &nameless).await.0, Verdict::Shared);
     assert_eq!(

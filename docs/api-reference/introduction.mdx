@@ -169,7 +169,7 @@ by `result`:
 | Result | Meaning |
 |--------|---------|
 | `own_node` | The write is about the controller's own node |
-| `other_node` | The write names another node, or a pod seen on another node. Look into these |
+| `other_node` | The write names another node, a pod seen on another node, or more than 1,000 pods at once. Look into these |
 | `shared_name` | The write is about a pod on the controller's own node, but a pod with the same name in another namespace runs elsewhere. Most data is stored by pod name, so the write may change the other pod's data. Normal if you use the same StatefulSet name in several namespaces |
 | `unlocated` | The evaluator hasn't said where the pod runs |
 | `no_token` | The controller sent no node token. Expected while controllers are being upgraded |
