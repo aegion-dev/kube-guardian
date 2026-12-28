@@ -331,7 +331,9 @@ type Malware struct {
 	Compared int64 `json:"compared"`
 	// Unread is how many should have been and were not. Complete is false
 	// then, and when not every directory was looked at: an empty Found does
-	// not mean that there is none.
+	// not mean that there is none. It is about the container's own files:
+	// what is mounted into it is never read, and the Controller, which knows
+	// the mounts, says which.
 	Unread   int64 `json:"unread"`
 	Complete bool  `json:"complete"`
 }

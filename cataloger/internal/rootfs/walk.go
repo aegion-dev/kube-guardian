@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path"
+	"slices"
 	"sort"
 
 	"golang.org/x/sys/unix"
@@ -43,6 +44,9 @@ func (r *Root) Walk(visit func(File) error) error {
 	return err
 }
 
+// maxRounds is how often a directory is read when files in it disappear.
+const maxRounds = 4
+
 type walker struct {
 	r     *Root
 	visit func(File) error
@@ -54,10 +58,7 @@ func (w *walker) dir(fd int, at string, depth int) error {
 	defer func() { _ = unix.Close(fd) }()
 	r := w.r
 	r.Stats.Dirs.Add(1)
-	names, truncated, err := readDirNames(fd, maxNamesPerDir)
-	if truncated {
-		r.Stats.FileBudget.Store(true)
-	}
+	names, err := w.names(fd)
 	if err != nil {
 		if isAccessErr(err) && depth == 0 {
 			return ErrLSMDenied
@@ -65,9 +66,36 @@ func (w *walker) dir(fd int, at string, depth int) error {
 		r.Stats.EACCES.Add(1)
 		return nil
 	}
-	sort.Strings(names)
 	var subs []string
-	for _, name := range names {
+	var seen map[string]bool
+	gone, rounds := false, 1
+	for i := 0; ; i++ {
+		if i == len(names) {
+			if !gone {
+				break
+			}
+			// A file that is gone may only have another name now. One that is
+			// moved to another directory meanwhile can be missed.
+			if rounds++; rounds > maxRounds {
+				r.Stats.Swapped.Add(1)
+				break
+			}
+			if seen == nil {
+				seen = map[string]bool{}
+			}
+			for _, n := range names {
+				seen[n] = true
+			}
+			now, err := w.names(fd)
+			if err != nil {
+				r.Stats.EACCES.Add(1)
+				break
+			}
+			names = slices.DeleteFunc(now, func(n string) bool { return seen[n] })
+			gone, i = false, -1
+			continue
+		}
+		name := names[i]
 		if w.count++; r.opts.MaxFiles > 0 && w.count > r.opts.MaxFiles {
 			r.Stats.FileBudget.Store(true)
 			return errStop
@@ -79,7 +107,9 @@ func (w *walker) dir(fd int, at string, depth int) error {
 		}
 		st, err := statx(fd, name)
 		if err != nil {
-			if isAccessErr(err) {
+			if errors.Is(err, unix.ENOENT) {
+				gone = true
+			} else {
 				r.Stats.EACCES.Add(1)
 			}
 			continue
@@ -99,7 +129,11 @@ func (w *walker) dir(fd int, at string, depth int) error {
 			r.Stats.Files.Add(1)
 			err := w.visit(File{
 				Path: p, Size: int64(st.Size), Mode: uint32(st.Mode) & 0o7777, Late: r.late(&st),
-				Open: func() (*os.File, error) { return openSame(fd, name, p, &st) },
+				Open: func() (*os.File, error) {
+					f, err := openSame(fd, name, p, &st)
+					gone = gone || errors.Is(err, unix.ENOENT)
+					return f, err
+				},
 			})
 			if err != nil {
 				return err
@@ -128,6 +162,19 @@ func (w *walker) dir(fd int, at string, depth int) error {
 		}
 	}
 	return nil
+}
+
+// names reads the directory open at fd from its start.
+func (w *walker) names(fd int) ([]string, error) {
+	if _, err := unix.Seek(fd, 0, unix.SEEK_SET); err != nil {
+		return nil, err
+	}
+	names, truncated, err := readDirNames(fd, maxNamesPerDir)
+	if truncated {
+		w.r.Stats.FileBudget.Store(true)
+	}
+	sort.Strings(names)
+	return names, err
 }
 
 // openSame opens the file that was stat'ed as st, or fails.
