@@ -115,6 +115,8 @@ const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 const LOGGED: &[(&str, &str, &str)] = &[
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),
+    ("GET", "/node/packages", VIEW),
+    ("GET", "/node/packages/{node}", VIEW),
     ("GET", "/compliance/results", VIEW),
     ("GET", "/compliance/history", VIEW),
     ("GET", "/vulnerabilities", VIEW),
@@ -176,6 +178,8 @@ const NOT_LOGGED: &[&str] = &[
     "/compute/findings",
     "/compute/nodes",
     "/node/status",
+    "/node/package-lists",
+    "/node/package-lists/{id}",
     "/version",
     "/cluster/environment",
     "/seccomp/profiles",

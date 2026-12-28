@@ -28,6 +28,7 @@ import (
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/dispatch"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/match"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/metrics"
+	"github.com/kguardian-dev/kguardian/supplychain/pkg/nodepackages"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/nodesource"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/registry"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/regsource"
@@ -267,6 +268,20 @@ func serve() error {
 			defer wg.Done()
 			coord.Run(ctx, time.Minute)
 		}()
+		if nodeSBOM && c.BrokerIngest {
+			nc, err := broker.NewNodePackageClient(c.BrokerURL, c.BrokerToken)
+			if err != nil {
+				return err
+			}
+			// Not part of readiness: a broker without node packages must
+			// not take the component out of service.
+			np := &nodepackages.Source{Broker: nc, Matcher: hm, Log: log, Interval: c.NodeSBOMInterval}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				np.Run(ctx)
+			}()
+		}
 	}
 
 	if ac.Enabled {
