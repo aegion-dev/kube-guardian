@@ -1929,9 +1929,10 @@ WITH hdr AS ( \
       AND i.repository = h.norm_repository AND h.tag = ANY(i.tags) \
       AND ((wc.workload_kind = o->>'kind' AND wc.workload_name = o->>'name') \
         OR (o->>'kind' IN ('ReplicaSet', 'Job') \
-            AND wc.workload_kind = CASE o->>'kind' WHEN 'ReplicaSet' THEN 'Deployment' ELSE 'CronJob' END \
+            AND (wc.workload_kind = CASE o->>'kind' WHEN 'ReplicaSet' THEN 'Deployment' ELSE 'CronJob' END \
+              OR (wc.workload_kind = 'Job' AND o->>'kind' = 'Job')) \
             AND left(o->>'name', length(wc.workload_name) + 1) = wc.workload_name || '-' \
-            AND substr(o->>'name', length(wc.workload_name) + 2) ~ '^[a-z0-9]{1,12}$')) \
+            AND substr(o->>'name', length(wc.workload_name) + 2) ~ '^([a-z0-9]{1,12}|[0-9]{8,19}|[0-9]{8}[-.t][0-9]{4,9}z?|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$')) \
 ), wanted AS ( \
     SELECT DISTINCT ON (image_digest) image_digest, join_kind, join_rank \
     FROM (SELECT * FROM exact UNION ALL SELECT * FROM tagged) c \

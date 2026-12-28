@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
@@ -2131,7 +2131,8 @@ fn classify_owner(owners: Option<&[OwnerReference]>) -> OwnerClass {
 /// `Deployment` (each rollout creates a fresh ReplicaSet, so keying on
 /// it would fragment the profile), and a `Job` to its `CronJob` (Jobs
 /// created by a CronJob carry a generated name per scheduled run). A
-/// ReplicaSet or Job that has no controller of its own is kept as-is.
+/// ReplicaSet that has no controller of its own is kept as-is, a Job goes by
+/// the part of its name that its runs share (`job_base_name`).
 /// A pod with no controller owner reference — a bare or static pod —
 /// returns `None`.
 async fn resolve_workload(pod: &Pod, client: &Client) -> Option<(String, String)> {
@@ -2143,11 +2144,7 @@ async fn resolve_workload(pod: &Pod, client: &Client) -> Option<(String, String)
                 .await
                 .unwrap_or(("ReplicaSet".to_string(), rs)),
         ),
-        OwnerClass::ViaJob(job) => Some(
-            job_cronjob(&job, namespace, client)
-                .await
-                .unwrap_or(("Job".to_string(), job)),
-        ),
+        OwnerClass::ViaJob(job) => Some(job_workload(&job, namespace, client).await),
         OwnerClass::None => None,
     }
 }
@@ -2174,21 +2171,51 @@ async fn replicaset_deployment(
     }
 }
 
-/// `("CronJob", name)` when the Job is owned by one, else `None` (a
-/// standalone Job).
-async fn job_cronjob(name: &str, namespace: &str, client: &Client) -> Option<(String, String)> {
+/// The CronJob that owns the Job, else the Job without what makes its name
+/// different on every run.
+async fn job_workload(name: &str, namespace: &str, client: &Client) -> (String, String) {
     let api: Api<Job> = Api::namespaced(client.clone(), namespace);
-    match api.get(name).await {
-        Ok(job) => job
-            .metadata
-            .owner_references?
-            .into_iter()
-            .find(|o| o.kind == "CronJob" && o.controller == Some(true))
-            .map(|o| ("CronJob".to_string(), o.name)),
+    let meta = match api.get(name).await {
+        Ok(job) => job.metadata,
         Err(e) => {
             warn!("resolve_workload: failed to get Job {name}: {e}");
-            None
+            Default::default()
         }
+    };
+    let owners = meta.owner_references.unwrap_or_default();
+    let cronjob = owners
+        .into_iter()
+        .find(|o| o.kind == "CronJob" && o.controller == Some(true));
+    match cronjob {
+        Some(o) => ("CronJob".to_string(), o.name),
+        None => (
+            "Job".to_string(),
+            job_base_name(name, meta.generate_name.as_deref()),
+        ),
+    }
+}
+
+/// What an operator that names Jobs itself adds for each run: a UUID, or a
+/// date, with or without a time, or seconds and smaller since 1970.
+static RUN_SUFFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"[-.]([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|20\d{6}([-.t]?\d{4,9}z?)?|\d{10,19})$",
+    )
+    .expect("valid")
+});
+
+/// The part of a Job's name that its runs share. An operator that creates a
+/// Job every few minutes would otherwise add a workload each time, and none
+/// would ever be seen twice.
+fn job_base_name(name: &str, generate_name: Option<&str>) -> String {
+    let trim = |s: &str| s.trim_end_matches(['-', '.']).to_string();
+    let base = match generate_name.filter(|g| name.starts_with(g) && !trim(g).is_empty()) {
+        Some(g) => trim(g),
+        None => name.to_string(),
+    };
+    match RUN_SUFFIX.find(&base).map(|m| trim(&base[..m.start()])) {
+        Some(b) if !b.is_empty() => b,
+        _ => base,
     }
 }
 
@@ -3448,6 +3475,47 @@ mod tests {
             classify_owner(Some(&[controller_owner("Job", "nightly-28919")])),
             OwnerClass::ViaJob("nightly-28919".to_string())
         );
+    }
+
+    #[test]
+    fn the_runs_of_a_job_share_a_name() {
+        let named = |n| job_base_name(n, None);
+        for (run, base) in [
+            ("nas-20261229030000", "nas"),
+            ("nas-20261229-030000", "nas"),
+            ("nas-20261229t0300z", "nas"),
+            ("report-20261229", "report"),
+            ("backup-1767000000", "backup"),
+            ("backup-1767000000123", "backup"),
+            (
+                "snapdel-repo-3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab",
+                "snapdel-repo",
+            ),
+        ] {
+            assert_eq!(named(run), base);
+        }
+        // Nothing here says that it changes from run to run.
+        for n in [
+            "migrate",
+            "migrate-v2",
+            "migrate-42",
+            "db-5432",
+            "postgres-16-upgrade",
+            "etl-abcde",
+            "import-19991231",
+            "20261229030000",
+            "3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab",
+        ] {
+            assert_eq!(named(n), n);
+        }
+        assert_eq!(job_base_name("etl-x7k2p", Some("etl-")), "etl");
+        assert_eq!(
+            job_base_name("etl-20261229-x7k2p", Some("etl-20261229-")),
+            "etl"
+        );
+        // Copied from another Job, or nothing but a separator.
+        assert_eq!(job_base_name("etl-copy", Some("load-")), "etl-copy");
+        assert_eq!(job_base_name("-x7k2p", Some("-")), "-x7k2p");
     }
 
     #[test]
