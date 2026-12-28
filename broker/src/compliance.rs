@@ -9,6 +9,7 @@
 //! The report is evidence for an assessment, not its result: it has no score
 //! and never calls anything compliant.
 
+use crate::compliance_exceptions::{Exception, Exceptions};
 use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::read_budget::{cost_kib, ReadBudget};
@@ -494,6 +495,22 @@ fn read_check(r: &Row, id: &str, now: DateTime<Utc>) -> Outcome {
     )
 }
 
+/// A check's status in the report, and the exception that accepted it.
+fn settle<'e>(
+    r: &Row,
+    id: &str,
+    o: &Outcome,
+    ex: &'e Exceptions,
+    now: DateTime<Utc>,
+) -> (&'static str, Option<(usize, &'e Exception)>) {
+    if let Fail(_) = o {
+        if let Some(hit) = ex.find((&r.ns, &r.kind, &r.name), id, now) {
+            return ("accepted", Some(hit));
+        }
+    }
+    (o.status(), None)
+}
+
 #[derive(Debug, Clone, QueryableByName)]
 struct Row {
     #[diesel(sql_type = Text)]
@@ -551,6 +568,7 @@ fn page(
 struct Tally {
     pass: usize,
     fail: usize,
+    accepted: usize,
     unknown: usize,
 }
 
@@ -559,15 +577,19 @@ impl Tally {
         match status {
             "pass" => self.pass += 1,
             "fail" => self.fail += 1,
+            "accepted" => self.accepted += 1,
             _ => self.unknown += 1,
         }
     }
-    /// `passing` only when every workload passed, and there is one.
+    /// `passing` only when every workload passed, and there is one;
+    /// `accepted` when all that failed was.
     fn status(&self, truncated: bool) -> &'static str {
         if self.fail > 0 {
             "failing"
-        } else if self.unknown > 0 || self.pass == 0 || truncated {
+        } else if self.unknown > 0 || self.pass + self.accepted == 0 || truncated {
             "unknown"
+        } else if self.accepted > 0 {
+            "accepted"
         } else {
             "passing"
         }
@@ -581,6 +603,8 @@ fn worst<'a>(statuses: impl Iterator<Item = &'a str>) -> &'static str {
         match s {
             "fail" => return "fail",
             "pass" => {}
+            "accepted" if out == "pass" => out = "accepted",
+            "accepted" => {}
             _ => out = "unknown",
         }
     }
@@ -591,15 +615,17 @@ pub fn report(
     conn: &mut PgConnection,
     ns: Option<&str>,
     only: Option<&'static Framework>,
+    ex: &Exceptions,
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
-    report_within(conn, ns, only, now, MAX_WORKLOADS)
+    report_within(conn, ns, only, ex, now, MAX_WORKLOADS)
 }
 
 fn report_within(
     conn: &mut PgConnection,
     ns: Option<&str>,
     only: Option<&'static Framework>,
+    ex: &Exceptions,
     now: DateTime<Utc>,
     max: usize,
 ) -> Result<Value, DbError> {
@@ -613,6 +639,7 @@ fn report_within(
         .iter()
         .map(|f| vec![Tally::default(); f.controls.len()])
         .collect();
+    let mut used = vec![0; ex.len()];
     let (mut total, mut evaluated, mut truncated) = (0, 0, false);
     let mut oldest: Option<NaiveDateTime> = None;
     let mut after: Option<RowKey> = None;
@@ -627,7 +654,13 @@ fn report_within(
             total += 1;
             let got: BTreeMap<&str, &str> = CHECKS
                 .iter()
-                .map(|c| (c.0, read_check(r, c.0, now).status()))
+                .map(|c| {
+                    let (status, hit) = settle(r, c.0, &read_check(r, c.0, now), ex, now);
+                    if let Some((i, _)) = hit {
+                        used[i] += 1;
+                    }
+                    (c.0, status)
+                })
                 .collect();
             // The namespace check alone always has an answer.
             if got
@@ -658,7 +691,12 @@ fn report_within(
         .iter()
         .zip(&controls)
         .map(|(f, tallies)| {
-            let mut summary = BTreeMap::from([("passing", 0), ("failing", 0), ("unknown", 0)]);
+            let mut summary = BTreeMap::from([
+                ("passing", 0),
+                ("failing", 0),
+                ("accepted", 0),
+                ("unknown", 0),
+            ]);
             let list: Vec<Value> = f
                 .controls
                 .iter()
@@ -668,7 +706,8 @@ fn report_within(
                     *summary.entry(status).or_insert(0) += 1;
                     json!({
                         "id": c.id, "title": c.title, "note": c.note, "checks": c.checks,
-                        "status": status, "pass": t.pass, "fail": t.fail, "unknown": t.unknown,
+                        "status": status, "pass": t.pass, "fail": t.fail,
+                        "accepted": t.accepted, "unknown": t.unknown,
                     })
                 })
                 .collect();
@@ -676,6 +715,7 @@ fn report_within(
                 "id": f.id, "name": f.name, "reference": f.reference,
                 "summary": {
                     "passing": summary["passing"], "failing": summary["failing"],
+                    "accepted": summary["accepted"],
                     "unknown": summary["unknown"], "notAssessed": f.gaps.len(),
                 },
                 "controls": list,
@@ -694,8 +734,10 @@ fn report_within(
         "oldestEvidenceAt": oldest.map(utc),
         "checks": CHECKS.iter().map(|(id, title)| {
             let t = checks[id];
-            json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "unknown": t.unknown })
+            json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "accepted": t.accepted, "unknown": t.unknown })
         }).collect::<Vec<_>>(),
+        "exceptions": ex.listed(ns, &used, now),
+        "exceptionsError": ex.error,
         "frameworks": frameworks,
     }))
 }
@@ -716,6 +758,7 @@ fn results(
     as_one: bool,
     mut after: Option<RowKey>,
     limit: usize,
+    ex: &Exceptions,
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
     let mut items = Vec::new();
@@ -724,15 +767,28 @@ fn results(
         let rows = page(conn, ns, after.as_ref())?;
         let full = rows.len() as i64 == PAGE;
         for r in rows {
-            let all: Vec<(&&str, Outcome)> =
-                checks.iter().map(|c| (c, read_check(&r, c, now))).collect();
-            let whole = worst(all.iter().map(|(_, o)| o.status()));
+            let all: Vec<_> = checks
+                .iter()
+                .map(|c| {
+                    let o = read_check(&r, c, now);
+                    let (status, hit) = settle(&r, c, &o, ex, now);
+                    (c, status, o, hit)
+                })
+                .collect();
+            let whole = worst(all.iter().map(|x| x.1));
             let counted = !as_one || status.is_none_or(|s| s == whole);
             let found: Vec<Value> = all
                 .into_iter()
                 .filter(|_| counted)
-                .filter(|(_, o)| status.is_none_or(|s| s == o.status()))
-                .map(|(c, o)| json!({ "check": c, "status": o.status(), "evidence": o.text() }))
+                .filter(|x| status.is_none_or(|s| s == x.1))
+                .map(|(c, st, o, hit)| {
+                    json!({
+                        "check": c, "status": st, "evidence": o.text(),
+                        "exception": hit.map(|(_, e)| json!({
+                            "reason": e.reason, "owner": e.owner, "expires": e.expires,
+                        })),
+                    })
+                })
                 .collect();
             if !found.is_empty() {
                 if items.len() == limit {
@@ -809,7 +865,13 @@ pub async fn get_compliance(
     };
     let v = web::block(move || {
         let mut conn = pool.get()?;
-        report(&mut conn, ns.as_deref(), only, Utc::now())
+        report(
+            &mut conn,
+            ns.as_deref(),
+            only,
+            &Exceptions::load(),
+            Utc::now(),
+        )
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -867,9 +929,9 @@ pub async fn get_compliance_results(
     let status = some(q.status);
     if status
         .as_deref()
-        .is_some_and(|s| !["pass", "fail", "unknown"].contains(&s))
+        .is_some_and(|s| !["pass", "fail", "accepted", "unknown"].contains(&s))
     {
-        return Ok(bad("status must be pass, fail or unknown"));
+        return Ok(bad("status must be pass, fail, accepted or unknown"));
     }
     let after = match some(q.after) {
         None => None,
@@ -899,6 +961,7 @@ pub async fn get_compliance_results(
             as_one,
             after,
             limit,
+            &Exceptions::load(),
             Utc::now(),
         )
     })

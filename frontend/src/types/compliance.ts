@@ -1,6 +1,6 @@
 /** Broker compliance report (`/compliance`, `/compliance/results`). */
-export type ControlStatus = 'passing' | 'failing' | 'unknown';
-export type CheckStatus = 'pass' | 'fail' | 'unknown';
+export type ControlStatus = 'passing' | 'failing' | 'accepted' | 'unknown';
+export type CheckStatus = 'pass' | 'fail' | 'accepted' | 'unknown';
 
 export interface ComplianceControl {
   id: string;
@@ -13,7 +13,25 @@ export interface ComplianceControl {
   /** Workloads. */
   pass: number;
   fail: number;
+  /** Every failure is covered by an exception. Never a pass. */
+  accepted: number;
   unknown: number;
+}
+
+/** A failure accepted in the chart's `broker.compliance.exceptions`. */
+export interface ComplianceException {
+  namespace: string | null;
+  kind: string | null;
+  name: string | null;
+  checks: string[];
+  reason: string | null;
+  owner: string | null;
+  /** The last day it applies. */
+  expires: string | null;
+  status: 'active' | 'expired' | 'invalid';
+  /** Failures it accepts now. */
+  accepted: number;
+  problem: string | null;
 }
 
 export interface ComplianceFramework {
@@ -31,7 +49,10 @@ export interface ComplianceReport {
   disclaimer: string;
   workloads: { total: number; evaluated: number; truncated: boolean };
   oldestEvidenceAt: string | null;
-  checks: Array<{ id: string; title: string; pass: number; fail: number; unknown: number }>;
+  checks: Array<{ id: string; title: string; pass: number; fail: number; accepted: number; unknown: number }>;
+  exceptions: ComplianceException[];
+  /** The exceptions file could not be used; nothing is accepted. */
+  exceptionsError: string | null;
   frameworks: ComplianceFramework[];
 }
 
@@ -40,7 +61,7 @@ export interface ComplianceResult {
   kind: string;
   name: string;
   computedAt: string | null;
-  results: Array<{ check: string; status: CheckStatus; evidence: string | null }>;
+  results: Array<{ check: string; status: CheckStatus; evidence: string | null; exception: { reason: string; owner: string; expires: string } | null }>;
 }
 
 export interface ComplianceResultsPage {

@@ -258,6 +258,10 @@ spec:
             */}}
             - name: SIGNATURE_DISCOVERY_ENABLED
               value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
+            {{- if (.Values.broker.compliance | default dict).exceptions }}
+            - name: COMPLIANCE_EXCEPTIONS_FILE
+              value: /etc/kguardian/compliance/exceptions.json
+            {{- end }}
             {{- $ciScans := .Values.broker.ciScans | default dict }}
             {{- if $ciScans.enabled }}
             - name: CI_SCANS_RETENTION_DAYS
@@ -544,12 +548,30 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.broker.leaderElection.enabled }}
+          {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+          {{- if or .Values.broker.leaderElection.enabled $exceptions }}
           volumeMounts:
+            {{- if .Values.broker.leaderElection.enabled }}
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            {{- end }}
+            {{- if $exceptions }}
+            {{- /* A directory, not a subPath: a subPath never sees an edit. */}}
+            - name: compliance-exceptions
+              mountPath: /etc/kguardian/compliance
+              readOnly: true
+            {{- end }}
           {{- end }}
+      {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+      {{- if or .Values.broker.leaderElection.enabled $exceptions }}
+      volumes:
+        {{- if $exceptions }}
+        - name: compliance-exceptions
+          configMap:
+            name: {{ include "kguardian.name" . }}-compliance-exceptions
+        {{- end }}
+      {{- end }}
       {{- if .Values.broker.leaderElection.enabled }}
       {{- /*
         The API credentials leader election needs, and only when it is on.
@@ -558,7 +580,6 @@ spec:
         the broker only when there is a Role for it to use, and a future
         container added to this pod does not inherit one by default.
       */}}
-      volumes:
         - name: kube-api-access
           projected:
             defaultMode: 0444

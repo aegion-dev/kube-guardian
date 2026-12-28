@@ -7,6 +7,7 @@ pub mod auth;
 mod background_index;
 pub mod ci_scans;
 pub mod compliance;
+pub mod compliance_exceptions;
 pub mod compliance_frameworks;
 mod compute;
 mod compute_api;

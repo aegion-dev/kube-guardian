@@ -1193,6 +1193,26 @@ assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set
 assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 
+# 12i. Compliance exceptions: a ConfigMap and its mount, only when there are any.
+EX=(--set 'broker.compliance.exceptions[0].namespace=monitoring' --set 'broker.compliance.exceptions[0].checks={hostPathVolumes}'
+  --set 'broker.compliance.exceptions[0].reason=host metrics' --set 'broker.compliance.exceptions[0].owner=platform')
+render "compliance-default-none" && assert_absent "compliance-default-none" "compliance-exceptions"
+for le in true false; do
+  render "compliance-exceptions-le-$le" "${EX[@]}" --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' \
+    --set broker.leaderElection.enabled=$le && {
+    br="$(workload Deployment kguardian-broker)"
+    [ "$(grep -c '^      volumes:' <<<"$br")" = 1 ] && [ "$(grep -c '^          volumeMounts:' <<<"$br")" = 1 ] || \
+      { echo "FAIL [compliance-exceptions-le-$le]: want one volumes and one volumeMounts"; fail=1; }
+    [ "$(grep -c 'name: compliance-exceptions' <<<"$br")" = 2 ] || { echo "FAIL [compliance-exceptions-le-$le]: not mounted"; fail=1; }
+    n="$(grep -c 'name: kube-api-access' <<<"$br" || true)"
+    [ "$n" = "$([ $le = true ] && echo 2 || echo 0)" ] || { echo "FAIL [compliance-exceptions-le-$le]: API token mounts: $n"; fail=1; }
+    assert_has "compliance-exceptions-le-$le" '2027-03-31'
+  }
+done
+assert_render_fails "compliance-exception-no-expiry" "expires" "${EX[@]}"
+assert_render_fails "compliance-exception-name-only" "kind" "${EX[@]}" \
+  --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' --set 'broker.compliance.exceptions[0].name=x'
+
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
 IT_ON=("${SC_ON[@]}" --set supplychain.brokerIngest.enabled=true --set supplychain.signatureDiscovery.enabled=true)
 render "image-trust-on" "${IT_ON[@]}" && {

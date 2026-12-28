@@ -31,6 +31,8 @@ framework's controls, --control the workloads behind one control.
 A control is "passing" only when every workload passed all of its checks.
 "unknown" means some evidence is missing, or older than a day; it is never a
 pass. Controls kguardian has no evidence for are listed as not assessed.
+"accepted" means every failure is covered by an exception from the chart's
+broker.compliance.exceptions; it is not a pass either.
 
 The report is evidence for an assessment. It has no score and is not a
 statement of compliance. Control titles are kguardian's own wording.
@@ -121,6 +123,17 @@ func complianceReport(framework, control, namespace, output string, out, errOut 
 }
 
 func warnIncomplete(rep *api.ComplianceReport, w io.Writer) {
+	if rep.ExceptionsError != nil {
+		_, _ = fmt.Fprintf(w, "warning: no exception was applied: %s\n", cell(*rep.ExceptionsError))
+	}
+	for _, e := range rep.Exceptions {
+		switch e.Status {
+		case "invalid":
+			_, _ = fmt.Fprintf(w, "warning: %s; it accepts nothing\n", cell(orDash(e.Problem)))
+		case "expired":
+			_, _ = fmt.Fprintf(w, "warning: the exception for %s owned by %s expired on %s\n", exceptionScope(e), cell(orDash(e.Owner)), cell(orDash(e.Expires)))
+		}
+	}
 	n := rep.Workloads
 	if n.Total == 0 {
 		_, _ = fmt.Fprintln(w, "warning: no running workloads found, so nothing was checked")
@@ -134,12 +147,19 @@ func warnIncomplete(rep *api.ComplianceReport, w io.Writer) {
 	}
 }
 
+func exceptionScope(e api.ComplianceException) string {
+	if e.Name == nil {
+		return cell(orDash(e.Namespace))
+	}
+	return cell(orDash(e.Namespace) + "/" + orDash(e.Kind) + "/" + *e.Name)
+}
+
 func complianceSummary(rep *api.ComplianceReport, out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tFRAMEWORK\tPASSING\tFAILING\tUNKNOWN\tNOT ASSESSED")
+	_, _ = fmt.Fprintln(w, "ID\tFRAMEWORK\tPASSING\tFAILING\tACCEPTED\tUNKNOWN\tNOT ASSESSED")
 	for _, f := range rep.Frameworks {
 		s := f.Summary
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\n", cell(f.ID), cell(f.Name), s.Passing, s.Failing, s.Unknown, s.NotAssessed)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\n", cell(f.ID), cell(f.Name), s.Passing, s.Failing, s.Accepted, s.Unknown, s.NotAssessed)
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -151,12 +171,12 @@ func complianceSummary(rep *api.ComplianceReport, out io.Writer) error {
 func complianceControls(rep *api.ComplianceReport, f api.ComplianceFramework, out io.Writer) error {
 	_, _ = fmt.Fprintf(out, "%s: %d workloads\n\n", cell(f.Name), rep.Workloads.Total)
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "CONTROL\tSTATUS\tPASS\tFAIL\tUNKNOWN\tTITLE")
+	_, _ = fmt.Fprintln(w, "CONTROL\tSTATUS\tPASS\tFAIL\tACCEPTED\tUNKNOWN\tTITLE")
 	for _, c := range f.Controls {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\n", cell(c.ID), cell(c.Status), c.Pass, c.Fail, c.Unknown, cell(c.Title))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%s\n", cell(c.ID), cell(c.Status), c.Pass, c.Fail, c.Accepted, c.Unknown, cell(c.Title))
 	}
 	for _, g := range f.NotAssessed {
-		_, _ = fmt.Fprintf(w, "%s\tnot assessed\t-\t-\t-\t%s\n", cell(g.ID), cell(g.Title))
+		_, _ = fmt.Fprintf(w, "%s\tnot assessed\t-\t-\t-\t-\t%s\n", cell(g.ID), cell(g.Title))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -198,7 +218,11 @@ func complianceWorkloads(f api.ComplianceFramework, c api.ComplianceControl, nam
 	_, _ = fmt.Fprintln(w, "WORKLOAD\tCHECK\tSTATUS\tEVIDENCE")
 	err := eachResult(f.ID, c.ID, namespace, func(r api.ComplianceResult) error {
 		for _, x := range r.Results {
-			_, _ = fmt.Fprintf(w, "%s/%s/%s\t%s\t%s\t%s\n", cell(r.Namespace), cell(r.Kind), cell(r.Name), cell(x.Check), cell(x.Status), cell(orDash(x.Evidence)))
+			ev := orDash(x.Evidence)
+			if e := x.Exception; e != nil {
+				ev += fmt.Sprintf(" (accepted by %s until %s: %s)", e.Owner, e.Expires, e.Reason)
+			}
+			_, _ = fmt.Fprintf(w, "%s/%s/%s\t%s\t%s\t%s\n", cell(r.Namespace), cell(r.Kind), cell(r.Name), cell(x.Check), cell(x.Status), cell(ev))
 		}
 		return nil
 	})
@@ -225,7 +249,7 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 		}
 		return w.Write(cols)
 	}
-	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at"); err != nil {
+	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at", "accepted_reason", "accepted_by", "accepted_until"); err != nil {
 		return err
 	}
 	for _, f := range rep.Frameworks {
@@ -235,7 +259,7 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 			controls, control = []api.ComplianceControl{*only}, only.ID
 		} else {
 			for _, g := range f.NotAssessed {
-				if err := row(f.Name, g.ID, g.Title, "not assessed", "", "", "", "", "", g.Reason, ""); err != nil {
+				if err := row(f.Name, g.ID, g.Title, "not assessed", "", "", "", "", "", g.Reason, "", "", "", ""); err != nil {
 					return err
 				}
 			}
@@ -253,7 +277,11 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 					if r.ComputedAt != nil {
 						at = *r.ComputedAt
 					}
-					if err := row(f.Name, c.ID, c.Title, c.Status, r.Namespace, r.Kind, r.Name, x.Check, x.Status, ev, at); err != nil {
+					var reason, by, until string
+					if e := x.Exception; e != nil {
+						reason, by, until = e.Reason, e.Owner, e.Expires
+					}
+					if err := row(f.Name, c.ID, c.Title, c.Status, r.Namespace, r.Kind, r.Name, x.Check, x.Status, ev, at, reason, by, until); err != nil {
 						return err
 					}
 				}

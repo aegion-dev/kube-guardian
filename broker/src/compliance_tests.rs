@@ -217,6 +217,7 @@ fn permissions() {
 #[test]
 fn a_control_passes_only_when_every_workload_does() {
     let t = |pass, fail, unknown| Tally {
+        accepted: 0,
         pass,
         fail,
         unknown,
@@ -305,7 +306,8 @@ fn live_database_compliance_report_counts_every_live_workload() {
     ))
     .unwrap();
     let now = Utc::now();
-    let r = report(&mut c, Some(ns), framework("cis"), now).unwrap();
+    let none = Exceptions::default();
+    let r = report(&mut c, Some(ns), framework("cis"), &none, now).unwrap();
     // `gone` has no live pod; `never` has no profile and still counts.
     assert_eq!(
         r["workloads"],
@@ -327,7 +329,7 @@ fn live_database_compliance_report_counts_every_live_workload() {
         (&json!("failing"), &json!(1), &json!(1), &json!(2))
     );
     assert_eq!(ctl("5.6.4")["status"], "unknown");
-    let cut = report_within(&mut c, Some(ns), None, now, 3).unwrap();
+    let cut = report_within(&mut c, Some(ns), None, &none, now, 3).unwrap();
     assert_eq!(cut["workloads"]["truncated"], true);
 
     let all = results(
@@ -338,6 +340,7 @@ fn live_database_compliance_report_counts_every_live_workload() {
         false,
         None,
         200,
+        &none,
         now,
     )
     .unwrap();
@@ -368,6 +371,7 @@ fn live_database_compliance_report_counts_every_live_workload() {
         false,
         None,
         1,
+        &none,
         now,
     )
     .unwrap();
@@ -381,6 +385,7 @@ fn live_database_compliance_report_counts_every_live_workload() {
         false,
         next,
         1,
+        &none,
         now,
     )
     .unwrap();
@@ -397,7 +402,18 @@ fn live_database_compliance_report_counts_every_live_workload() {
     .unwrap();
     let mut n = |status, as_one| {
         let two = ["privileged", "seLinux"];
-        let r = results(&mut c, Some(ns), &two, Some(status), as_one, None, 200, now).unwrap();
+        let r = results(
+            &mut c,
+            Some(ns),
+            &two,
+            Some(status),
+            as_one,
+            None,
+            200,
+            &none,
+            now,
+        )
+        .unwrap();
         let items = r["items"].as_array().unwrap();
         items.iter().filter(|i| i["name"] == "bad").count()
     };
@@ -405,4 +421,110 @@ fn live_database_compliance_report_counts_every_live_workload() {
         (n("unknown", false), n("unknown", true), n("fail", true)),
         (1, 0, 1)
     );
+
+    // An accepted failure is neither failing nor passing.
+    let ex = exceptions(json!([{
+        "namespace": ns, "kind": "Deployment", "name": "bad", "checks": ["privileged", "seLinux"],
+        "reason": "needed", "owner": "platform", "expires": "2999-01-01",
+    }]));
+    let r = report(&mut c, Some(ns), framework("cis"), &ex, now).unwrap();
+    let p = &r["frameworks"][0]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "5.2.2")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (&p["fail"], &p["accepted"], &p["pass"]),
+        (&json!(0), &json!(1), &json!(1))
+    );
+    assert_eq!(p["status"], "unknown");
+    // `seLinux` is unknown there, which no exception settles.
+    assert_eq!(r["exceptions"][0]["accepted"], 1);
+    let got = results(
+        &mut c,
+        Some(ns),
+        &["privileged"],
+        Some("accepted"),
+        true,
+        None,
+        200,
+        &ex,
+        now,
+    )
+    .unwrap();
+    assert_eq!(got["items"][0]["name"], "bad");
+    assert_eq!(
+        got["items"][0]["results"][0]["exception"]["owner"],
+        "platform"
+    );
+}
+
+fn exceptions(v: Value) -> Exceptions {
+    Exceptions::parse(v.to_string().as_bytes()).unwrap()
+}
+
+#[test]
+fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
+    let now = Utc::now();
+    let day = |d: i64| (now + Duration::days(d)).date_naive();
+    let one = |over: Value| {
+        let mut e = json!({
+            "namespace": "shop", "kind": "Deployment", "name": "web", "checks": ["privileged"],
+            "reason": "r", "owner": "o", "expires": day(0),
+        });
+        for (k, v) in over.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        exceptions(json!([e]))
+    };
+    let hit =
+        |ex: &Exceptions, ns, kind, name, check| ex.find((ns, kind, name), check, now).is_some();
+    let e = one(json!({}));
+    assert!(
+        hit(&e, "shop", "Deployment", "web", "privileged"),
+        "its last day counts"
+    );
+    assert!(!hit(&e, "shop", "Deployment", "web2", "privileged"));
+    assert!(!hit(&e, "shop", "DaemonSet", "web", "privileged"));
+    assert!(!hit(&e, "other", "Deployment", "web", "privileged"));
+    assert!(!hit(&e, "shop", "Deployment", "web", "hostPID"));
+    let e = one(json!({ "expires": day(-1) }));
+    assert!(!hit(&e, "shop", "Deployment", "web", "privileged"));
+    assert_eq!(e.listed(None, &[0], now)[0]["status"], "expired");
+    let e = one(json!({ "kind": null, "name": null }));
+    assert!(hit(&e, "shop", "Job", "any", "privileged"));
+    // Unusable entries are shown and accept nothing.
+    for bad in [
+        json!({ "owner": " " }),
+        json!({ "reason": "" }),
+        json!({ "namespace": "" }),
+        json!({ "expires": "soon" }),
+        json!({ "expires": null }),
+        json!({ "checks": [] }),
+        json!({ "checks": ["privilegd"] }),
+        json!({ "kind": null }),
+        json!({ "workload": "web" }),
+    ] {
+        let e = one(bad.clone());
+        assert!(!hit(&e, "shop", "Deployment", "web", "privileged"), "{bad}");
+        assert_eq!(
+            e.listed(Some("x"), &[0], now)[0]["status"],
+            "invalid",
+            "{bad}"
+        );
+    }
+    assert!(Exceptions::parse(b"{}").is_err());
+    assert_eq!(worst(["pass", "accepted"].into_iter()), "accepted");
+    assert_eq!(worst(["unknown", "accepted"].into_iter()), "unknown");
+    assert_eq!(worst(["accepted", "fail"].into_iter()), "fail");
+    let t = Tally {
+        pass: 1,
+        fail: 0,
+        accepted: 1,
+        unknown: 0,
+    };
+    assert_eq!(t.status(false), "accepted");
+    assert_eq!(t.status(true), "unknown");
 }
