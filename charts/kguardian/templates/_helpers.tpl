@@ -296,6 +296,21 @@ only scoped auth has.
 {{- end -}}
 
 {{/*
+Guard: the access log tells callers apart by their token.
+*/}}
+{{- define "kguardian.accessLogGuard" -}}
+{{- $log := .Values.broker.accessLog | default dict -}}
+{{- if $log.enabled -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin token reads it." -}}
+{{- end -}}
+{{- if and (hasKey $log "retentionDays") (lt ($log.retentionDays | int) 1) -}}
+{{- fail "broker.accessLog.retentionDays must be at least 1. To stop logging set broker.accessLog.enabled=false." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The rbac token as env var .name, for the Broker and the evaluator alike.
 optional: with the key missing both still start, the Broker refuses the
 posts and the evaluator logs it. The guard above has required scoped auth.

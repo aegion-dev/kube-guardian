@@ -428,6 +428,10 @@ async fn main() -> Result<(), std::io::Error> {
     // beside the read budget each rebuild takes a permit from.
     let profiles_cache = web::Data::new(SeccompProfilesCache::from_env());
 
+    let access_log = api::access_log::AccessLog::from_env(auth_config.enabled());
+    api::access_log::spawn(pool.clone(), access_log.clone());
+    let (last_log, last_pool) = (access_log.clone(), pool.clone());
+
     let listener = broker_listener()?;
     info!(addr = %listener.local_addr()?, "broker HTTP server starting");
     let server = HttpServer::new(move || {
@@ -445,6 +449,7 @@ async fn main() -> Result<(), std::io::Error> {
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(audit_client.clone()))
             .app_data(web::Data::new(auth_config.clone()))
+            .app_data(web::Data::new(access_log.clone()))
             .app_data(version_state.clone())
             .app_data(read_budget.clone())
             .app_data(profiles_cache.clone())
@@ -472,6 +477,7 @@ async fn main() -> Result<(), std::io::Error> {
         handle.stop(true).await;
     });
     let served = server.await;
+    last_log.flush_now(&last_pool).await;
     // A no-op after the signal path; covers the server stopping any other way.
     api::leader::shutdown().await;
     served
@@ -802,6 +808,7 @@ pub async fn metrics(
     body.push_str(&api::leader::render_metrics());
     // Atomic loads (alerts.rs).
     body.push_str(&api::render_alert_metrics());
+    body.push_str(&api::access_log::render_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
 

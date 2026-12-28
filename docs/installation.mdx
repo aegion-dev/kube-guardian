@@ -514,7 +514,7 @@ If SSO is on but the UI still shows local mode, check where `/oauth2/userinfo` i
 
 This gates the **UI route only**. The Broker API is a separate Service. To authenticate it too, turn on [scoped broker tokens](/api-reference/introduction#authentication) (`broker.auth.enabled`). The frontend's `/api` proxy then adds the `read` token on the server side and drops the SSO `Authorization` header before the request reaches the broker. SSO also doesn't cover the MCP endpoint above, which has its own bearer token.
 
-SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway.
+SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway. The names in the [access log](/cli/access-log) depend on this too.
 
 ### Restrict the UI's Host Names
 

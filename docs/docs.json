@@ -69,6 +69,7 @@
               "cli/compute-findings",
               "cli/profile",
               "cli/compliance",
+              "cli/access-log",
               "cli/images",
               "cli/vulns"
             ]

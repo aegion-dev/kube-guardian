@@ -1193,6 +1193,33 @@ assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set
 assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 
+# 12h. Access log: off by default, needs scoped auth; the user only with SSO.
+AL_ON=(--set broker.accessLog.enabled=true --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth)
+render "access-log-default-off" && {
+  assert_absent "access-log-default-off" "SSO_USER_HEADER"
+  grep -A1 'name: ACCESS_LOG_ENABLED' <<<"$OUT" | grep -q '"false"' || { echo "FAIL [access-log-default-off]: must be off"; fail=1; }
+  grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q '"365"' || { echo "FAIL [access-log-default-off]: old entries must still expire"; fail=1; }
+}
+render "access-log-on" "${AL_ON[@]}" --set broker.accessLog.retentionDays=1000000 --set frontend.sso.enabled=true \
+  --set frontend.sso.httpRouteName=r --set 'frontend.sso.hostnames[0]=kg.example.com' && {
+  grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q 'value: "1000000"' || \
+    { echo "FAIL [access-log-on]: retentionDays must reach the broker as a whole number"; fail=1; }
+  grep -A1 'name: SSO_USER_HEADER' <<<"$(workload Deployment kguardian-frontend)" | grep -q 'x-auth-request-email' || \
+    { echo "FAIL [access-log-on]: the frontend must know the user header"; fail=1; }
+}
+render "access-log-own-sso" "${AL_ON[@]}" --set frontend.sso.userHeader=x-forwarded-user && {
+  grep -A1 'name: SSO_USER_HEADER' <<<"$OUT" | grep -q 'x-forwarded-user' || \
+    { echo "FAIL [access-log-own-sso]: a header set for one's own proxy must reach the frontend"; fail=1; }
+}
+render "access-log-no-sso" "${AL_ON[@]}" && assert_absent "access-log-no-sso" "SSO_USER_HEADER"
+assert_render_fails "access-log-user-header" "must be one of frontend.sso.headersToBackend" "${AL_ON[@]}" \
+  --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set frontend.sso.userHeader=x-other
+assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.accessLog.enabled=true
+assert_render_fails "access-log-shared-auth" "broker.auth.mode=scoped" "${AL_ON[@]}" --set broker.auth.mode=shared
+for d in 0 -1; do
+  assert_render_fails "access-log-days" "at least 1" "${AL_ON[@]}" --set broker.accessLog.retentionDays=$d
+done
+
 # 12h. Compliance history: 0 (off) must reach the broker.
 for c in '400:broker.replicaCount=1' '0:broker.compliance.historyDays=0'; do
   render "compliance-history" --set "${c#*:}" && {
