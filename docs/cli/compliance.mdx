@@ -142,7 +142,7 @@ directories of installed packages, and files the container wrote after it starte
 secret that was deleted in a later layer of the image is not found either.
 
 Images scanned by an earlier version are scanned once more after the upgrade, a few at a
-time.
+time. If you set `nodeCatalog.epoch` yourself, raise it by one to start that.
 
 Until both are on, these controls are `unknown` unless a secret was found elsewhere.
 
