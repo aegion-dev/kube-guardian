@@ -86,6 +86,27 @@ changes covers them and Git keeps who changed what. The report lists them,
 with any that have expired or cannot be used, and the CSV names the reason,
 the owner and the date next to each accepted result.
 
+## See what changed
+
+```bash
+kubectl kguardian compliance history --framework cis
+kubectl kguardian compliance history --framework pci-dss -n payments --days 365 -o csv
+```
+
+The Broker records the report every hour and keeps the last one of each UTC
+day, for the cluster and for each namespace. `history` prints the days, then
+the controls that differ between the first and the last. The CSV has every
+control for every day, which answers "what did this look like on 1 March?".
+The UI charts the last 90 days on the **Compliance** page.
+
+- Only counts are kept, not which workloads failed.
+- A day without a record, because the Broker was down for instance, is left
+  out rather than filled in.
+- An upgrade can change what is checked. The CLI and the UI say when one
+  happened in the time shown.
+- History is kept for 400 days: set `broker.compliance.historyDays`, or 0 to
+  turn it off. Up to 500 namespaces are recorded.
+
 ## Export for an auditor
 
 ```bash

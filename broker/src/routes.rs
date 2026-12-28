@@ -85,6 +85,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_workloads)
         .service(crate::compliance::get_compliance)
         .service(crate::compliance::get_compliance_results)
+        .service(crate::compliance_history::get_compliance_history)
         .service(get_workload_profile)
         .service(get_workload_profile_versions)
         .service(get_workload_profile_version)

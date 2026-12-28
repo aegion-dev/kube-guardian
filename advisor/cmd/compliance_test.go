@@ -99,3 +99,43 @@ func TestComplianceExceptions(t *testing.T) {
 		t.Errorf("%v\n%s", err, out.String())
 	}
 }
+
+const complianceHistoryJSON = `{"name":"CIS","keptDays":400,"days":[
+{"day":"2026-12-01","brokerVersion":"1.20.0","workloads":{"total":3,"evaluated":3},"summary":{"failing":2},"controls":{"5.2.3":{"status":"failing","pass":1,"fail":2,"accepted":0,"unknown":0},"5.2.2":{"status":"failing","fail":1}}},
+{"day":"2026-12-28","brokerVersion":"1.21.0","workloads":{"total":3,"evaluated":3},"summary":{"passing":1,"failing":1},"controls":{"5.2.3":{"status":"passing","pass":3}}}],
+"changes":[{"id":"5.2.3","title":"Process namespace","from":{"status":"failing","fail":2},"to":{"status":"passing","fail":0}},{"id":"5.2.2","title":"Gone","from":{"status":"failing","fail":1},"to":null}]}`
+
+func TestComplianceHistory(t *testing.T) {
+	startFakeBroker(t, map[string]string{"/compliance/history": complianceHistoryJSON})
+	var out, errOut bytes.Buffer
+	if err := complianceHistory("cis", "", 90, "table", &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2026-12-01", "2 to 0", "1 to -"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+	if !strings.Contains(errOut.String(), "1.20.0 to 1.21.0") {
+		t.Errorf("upgrade not said: %q", errOut.String())
+	}
+	out.Reset()
+	if err := complianceHistory("cis", "", 90, "csv", &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := csv.NewReader(&out).ReadAll(); err != nil || len(rows) != 4 || rows[1][2] != "5.2.2" {
+		t.Errorf("%v %v", err, rows)
+	}
+}
+
+func TestComplianceHistoryEmptyAndOld(t *testing.T) {
+	startFakeBroker(t, map[string]string{"/compliance/history": `{"name":"CIS","keptDays":0,"days":[],"changes":[]}`})
+	var out, errOut bytes.Buffer
+	if err := complianceHistory("cis", "", 90, "table", &out, &errOut); err != nil || !strings.Contains(errOut.String(), "history is off") {
+		t.Errorf("%v %q", err, errOut.String())
+	}
+	startFakeBroker(t, map[string]string{})
+	if err := complianceHistory("cis", "", 90, "table", &out, &errOut); err == nil || !strings.Contains(err.Error(), "upgrade") {
+		t.Errorf("got %v", err)
+	}
+}

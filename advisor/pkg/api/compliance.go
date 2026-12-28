@@ -128,3 +128,54 @@ func setNonEmpty(q url.Values, k, v string) {
 		q.Set(k, v)
 	}
 }
+
+// ComplianceCount is one control on one day.
+type ComplianceCount struct {
+	Status   string `json:"status"`
+	Pass     int    `json:"pass"`
+	Fail     int    `json:"fail"`
+	Accepted int    `json:"accepted"`
+	Unknown  int    `json:"unknown"`
+}
+
+// ComplianceHistory is GET /compliance/history. A day nothing was recorded on
+// is absent.
+type ComplianceHistory struct {
+	Name     string `json:"name"`
+	KeptDays int    `json:"keptDays"`
+	Days     []struct {
+		Day           string `json:"day"`
+		BrokerVersion string `json:"brokerVersion"`
+		Workloads     struct {
+			Total     int  `json:"total"`
+			Evaluated int  `json:"evaluated"`
+			Truncated bool `json:"truncated"`
+		} `json:"workloads"`
+		Summary struct {
+			Passing  int `json:"passing"`
+			Failing  int `json:"failing"`
+			Accepted int `json:"accepted"`
+			Unknown  int `json:"unknown"`
+		} `json:"summary"`
+		Controls map[string]ComplianceCount `json:"controls"`
+	} `json:"days"`
+	Changes []struct {
+		ID    string           `json:"id"`
+		Title string           `json:"title"`
+		From  *ComplianceCount `json:"from"`
+		To    *ComplianceCount `json:"to"`
+	} `json:"changes"`
+}
+
+// GetComplianceHistory fetches the recorded days of one framework.
+func GetComplianceHistory(framework, namespace string, days int) (*ComplianceHistory, []byte, error) {
+	q := url.Values{}
+	q.Set("framework", framework)
+	setNonEmpty(q, "namespace", namespace)
+	q.Set("days", strconv.Itoa(days))
+	body, err := brokerGetBody("GetComplianceHistory", withQuery("/compliance/history", q))
+	if err != nil {
+		return nil, nil, err
+	}
+	return decodeInto[ComplianceHistory]("GetComplianceHistory", body)
+}

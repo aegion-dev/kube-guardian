@@ -9,6 +9,7 @@ pub mod ci_scans;
 pub mod compliance;
 pub mod compliance_exceptions;
 pub mod compliance_frameworks;
+pub mod compliance_history;
 mod compute;
 mod compute_api;
 mod compute_types;

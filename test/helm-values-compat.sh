@@ -1193,6 +1193,14 @@ assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set
 assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 
+# 12h. Compliance history: 0 (off) must reach the broker.
+for c in '400:broker.replicaCount=1' '0:broker.compliance.historyDays=0'; do
+  render "compliance-history" --set "${c#*:}" && {
+    grep -A1 'name: COMPLIANCE_HISTORY_DAYS' <<<"$OUT" | grep -q "value: \"${c%%:*}\"" || \
+      { echo "FAIL [compliance-history]: ${c#*:} must give ${c%%:*} days"; fail=1; }
+  }
+done
+
 # 12i. Compliance exceptions: a ConfigMap and its mount, only when there are any.
 EX=(--set 'broker.compliance.exceptions[0].namespace=monitoring' --set 'broker.compliance.exceptions[0].checks={hostPathVolumes}'
   --set 'broker.compliance.exceptions[0].reason=host metrics' --set 'broker.compliance.exceptions[0].owner=platform')

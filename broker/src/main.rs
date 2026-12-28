@@ -385,6 +385,7 @@ async fn main() -> Result<(), std::io::Error> {
     // GET /workloads read model and writes a profile version only when a
     // workload's content hash changes (workload_profile.rs).
     spawn_workload_profile_snapshotter(pool.clone());
+    api::compliance_history::spawn(pool.clone());
     // Slack/webhook messages for new findings; off unless configured (alerts.rs).
     api::spawn_alerts(pool.clone());
 

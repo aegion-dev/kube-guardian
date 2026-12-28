@@ -953,6 +953,10 @@ broker:
     retentionDays: 90
 
   compliance:
+    # -- Keep one summary of the compliance report per day, for the cluster
+    # and for each namespace, this many days. The default covers a yearly
+    # audit. 0 keeps none. Counts only, a few KB per namespace and day.
+    historyDays: 400
     # -- Failures of the compliance report you accept, each with a reason, an
     # owner and the last day it applies (UTC). They show as `accepted`, never
     # as passing, and count as failing again once expired. Leave out kind and

@@ -565,11 +565,11 @@ fn page(
 }
 
 #[derive(Default, Clone, Copy)]
-struct Tally {
-    pass: usize,
-    fail: usize,
-    accepted: usize,
-    unknown: usize,
+pub(crate) struct Tally {
+    pub pass: usize,
+    pub fail: usize,
+    pub accepted: usize,
+    pub unknown: usize,
 }
 
 impl Tally {
@@ -583,7 +583,7 @@ impl Tally {
     }
     /// `passing` only when every workload passed, and there is one;
     /// `accepted` when all that failed was.
-    fn status(&self, truncated: bool) -> &'static str {
+    pub fn status(&self, truncated: bool) -> &'static str {
         if self.fail > 0 {
             "failing"
         } else if self.unknown > 0 || self.pass + self.accepted == 0 || truncated {
@@ -621,6 +621,116 @@ pub fn report(
     report_within(conn, ns, only, ex, now, MAX_WORKLOADS)
 }
 
+/// Every running workload, in order, up to `max`. True when there were more.
+fn walk(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    max: usize,
+    mut each: impl FnMut(&Row),
+) -> Result<bool, DbError> {
+    let mut seen = 0;
+    let mut after: Option<RowKey> = None;
+    loop {
+        let rows = page(conn, ns, after.as_ref())?;
+        for r in &rows {
+            if seen == max {
+                return Ok(true);
+            }
+            seen += 1;
+            each(r);
+        }
+        match rows.last() {
+            Some(l) if rows.len() as i64 == PAGE => {
+                after = Some((l.ns.clone(), l.kind.clone(), l.name.clone()))
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// Status per check. `used[i]` counts what the i-th exception accepted.
+fn statuses(
+    r: &Row,
+    ex: &Exceptions,
+    now: DateTime<Utc>,
+    used: &mut [usize],
+) -> BTreeMap<&'static str, &'static str> {
+    CHECKS
+        .iter()
+        .map(|c| {
+            let (status, hit) = settle(r, c.0, &read_check(r, c.0, now), ex, now);
+            if let Some((i, _)) = hit {
+                used[i] += 1;
+            }
+            (c.0, status)
+        })
+        .collect()
+}
+
+/// The namespace check alone always has an answer.
+fn has_evidence(got: &BTreeMap<&str, &str>) -> bool {
+    got.iter()
+        .any(|(k, s)| *s != "unknown" && *k != "defaultNamespace")
+}
+
+fn count(chosen: &[&'static Framework], controls: &mut [Vec<Tally>], got: &BTreeMap<&str, &str>) {
+    for (f, tallies) in chosen.iter().zip(controls) {
+        for (control, t) in f.controls.iter().zip(tallies) {
+            t.add(worst(control.checks.iter().map(|c| got[c])));
+        }
+    }
+}
+
+/// Workloads per control of every framework, in the order of [`FRAMEWORKS`].
+pub(crate) struct Counts {
+    pub total: usize,
+    pub evaluated: usize,
+    pub truncated: bool,
+    pub controls: Vec<Vec<Tally>>,
+}
+
+/// The counts of the whole cluster and of each namespace, in one read.
+pub(crate) fn count_all(
+    conn: &mut PgConnection,
+    ex: &Exceptions,
+    now: DateTime<Utc>,
+) -> Result<(Counts, BTreeMap<String, Counts>), DbError> {
+    let all: Vec<&'static Framework> = FRAMEWORKS.iter().collect();
+    let empty = || Counts {
+        total: 0,
+        evaluated: 0,
+        truncated: false,
+        controls: all
+            .iter()
+            .map(|f| vec![Tally::default(); f.controls.len()])
+            .collect(),
+    };
+    let mut cluster = empty();
+    let mut by_ns: BTreeMap<String, Counts> = BTreeMap::new();
+    let mut last = String::new();
+    let mut used = vec![0; ex.len()];
+    let truncated = walk(conn, None, MAX_WORKLOADS, |r| {
+        let got = statuses(r, ex, now, &mut used);
+        let one = by_ns.entry(r.ns.clone()).or_insert_with(empty);
+        for c in [&mut cluster, one] {
+            c.total += 1;
+            c.evaluated += usize::from(has_evidence(&got));
+            count(&all, &mut c.controls, &got);
+        }
+        if last != r.ns {
+            last.clone_from(&r.ns);
+        }
+    })?;
+    if truncated {
+        // Rows come by namespace, so only the last one can be cut short.
+        cluster.truncated = true;
+        if let Some(c) = by_ns.get_mut(&last) {
+            c.truncated = true;
+        }
+    }
+    Ok((cluster, by_ns))
+}
+
 fn report_within(
     conn: &mut PgConnection,
     ns: Option<&str>,
@@ -640,53 +750,23 @@ fn report_within(
         .map(|f| vec![Tally::default(); f.controls.len()])
         .collect();
     let mut used = vec![0; ex.len()];
-    let (mut total, mut evaluated, mut truncated) = (0, 0, false);
+    let (mut total, mut evaluated) = (0, 0);
     let mut oldest: Option<NaiveDateTime> = None;
-    let mut after: Option<RowKey> = None;
-    'read: loop {
-        let rows = page(conn, ns, after.as_ref())?;
-        let full = rows.len() as i64 == PAGE;
-        for r in &rows {
-            if total == max {
-                truncated = true;
-                break 'read;
-            }
-            total += 1;
-            let got: BTreeMap<&str, &str> = CHECKS
-                .iter()
-                .map(|c| {
-                    let (status, hit) = settle(r, c.0, &read_check(r, c.0, now), ex, now);
-                    if let Some((i, _)) = hit {
-                        used[i] += 1;
-                    }
-                    (c.0, status)
-                })
-                .collect();
-            // The namespace check alone always has an answer.
-            if got
-                .iter()
-                .any(|(k, s)| *s != "unknown" && *k != "defaultNamespace")
-            {
-                evaluated += 1;
-                oldest = match (oldest, r.computed_at) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-            }
-            for (id, s) in &got {
-                checks.get_mut(id).expect("known check").add(s);
-            }
-            for (f, tallies) in chosen.iter().zip(&mut controls) {
-                for (control, t) in f.controls.iter().zip(tallies) {
-                    t.add(worst(control.checks.iter().map(|c| got[c])));
-                }
-            }
+    let truncated = walk(conn, ns, max, |r| {
+        total += 1;
+        let got = statuses(r, ex, now, &mut used);
+        if has_evidence(&got) {
+            evaluated += 1;
+            oldest = match (oldest, r.computed_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
         }
-        match rows.last() {
-            Some(l) if full => after = Some((l.ns.clone(), l.kind.clone(), l.name.clone())),
-            _ => break,
+        for (id, s) in &got {
+            checks.get_mut(id).expect("known check").add(s);
         }
-    }
+        count(&chosen, &mut controls, &got);
+    })?;
     let frameworks: Vec<Value> = chosen
         .iter()
         .zip(&controls)
@@ -835,7 +915,9 @@ fn bad(m: &str) -> HttpResponse {
     error(StatusCode::BAD_REQUEST, "bad_request", m)
 }
 
-fn find_framework(id: Option<String>) -> Result<Option<&'static Framework>, &'static str> {
+pub(crate) fn find_framework(
+    id: Option<String>,
+) -> Result<Option<&'static Framework>, &'static str> {
     match some(id) {
         None => Ok(None),
         Some(f) => framework(&f)

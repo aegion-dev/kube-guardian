@@ -5,7 +5,7 @@ import { ComplianceView } from './ComplianceView';
 import { replayVulnApi } from '../fixtures/vulns';
 import { answer } from '../fixtures/replay';
 import { complianceCsv } from '../utils/complianceCsv';
-import type { ComplianceControl, ComplianceReport, ComplianceResult } from '../types/compliance';
+import type { ComplianceControl, ComplianceHistory, ComplianceReport, ComplianceResult } from '../types/compliance';
 
 afterEach(cleanup);
 
@@ -93,5 +93,37 @@ describe('Compliance', () => {
     expect(csv).toHaveLength(1 + 1 + 3);
     expect(csv[1]).toContain('not assessed');
     expect(csv[4]).toContain(`"'=HYPERLINK(""x""),1"`);
+  });
+});
+
+describe('Compliance history', () => {
+  const day = (d: string, failing: number, unknown: number, brokerVersion = '1.21.0') => ({ day: d, brokerVersion, workloads: { total: 3, evaluated: 3, truncated: false }, summary: { failing, unknown, accepted: 0, passing: 1 } });
+  const history = (over: Partial<ComplianceHistory>): ComplianceHistory => ({ framework: 'cis', keptDays: 400, requestedDays: 90, today: '2026-12-28', days: [day('2026-12-25', 4, 1, '1.20.0'), day('2026-12-28', 2, 0)], changes: [{ id: '5.2.2', title: 'No privileged containers', from: { status: 'failing', pass: 1, fail: 2, accepted: 0, unknown: 0 }, to: { status: 'passing', pass: 3, fail: 0, accepted: 0, unknown: 0 } }], ...over });
+  const withHistory = (over: Partial<ComplianceHistory>) => show([answer('GET /compliance', report()), answer('GET /compliance/history?framework=cis&days=90', history(over))]);
+
+  test('draws recorded days only, and says what changed and that the Broker was upgraded', async () => {
+    withHistory({});
+    const box = within(await screen.findByRole('region', { name: 'History' }));
+    const days = box.getAllByTestId('day');
+    expect(days).toHaveLength(14);
+    expect(days.filter((d) => d.dataset.recorded === 'true')).toHaveLength(2);
+    expect(box.getByTestId('day-detail').textContent).toMatch(/2026-12-28: 2 failing, 0 unknown/);
+    fireEvent.keyDown(box.getByRole('slider'), { key: 'ArrowLeft' });
+    expect(box.getByTestId('day-detail').textContent).toBe('2026-12-27: nothing recorded.');
+    expect(box.getByText(/1 control changed since 2026-12-25/)).toBeTruthy();
+    expect(box.getByText('failing (2)')).toBeTruthy();
+    expect(box.getByText(/upgraded from 1.20.0 to 1.21.0/)).toBeTruthy();
+  });
+
+  test('off, one day, and a Broker without history', async () => {
+    withHistory({ keptDays: 0, days: [], changes: [] });
+    expect(await screen.findByText(/History is turned off/)).toBeTruthy();
+    cleanup();
+    withHistory({ days: [day('2026-12-28', 2, 0)], changes: [] });
+    expect(await screen.findByText(/Recorded since 2026-12-28/)).toBeTruthy();
+    cleanup();
+    show([answer('GET /compliance', report())]);
+    await screen.findAllByTestId('control-row');
+    expect(screen.queryByRole('region', { name: 'History' })).toBeNull();
   });
 });

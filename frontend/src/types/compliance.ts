@@ -68,3 +68,29 @@ export interface ComplianceResultsPage {
   items: ComplianceResult[];
   nextAfter: string | null;
 }
+
+export interface ComplianceCount {
+  status: ControlStatus;
+  pass: number;
+  fail: number;
+  accepted: number;
+  unknown: number;
+}
+
+/** Broker `/compliance/history`. A day nothing was recorded on is absent. */
+export interface ComplianceHistory {
+  framework: string;
+  /** 0 = history is off. */
+  keptDays: number;
+  requestedDays: number;
+  /** The Broker's UTC day. */
+  today: string;
+  days: Array<{
+    day: string;
+    brokerVersion: string;
+    workloads: { total: number; evaluated: number; truncated: boolean };
+    summary: Record<ControlStatus, number>;
+  }>;
+  /** Controls that differ between the first and the last day. */
+  changes: Array<{ id: string; title: string; from: ComplianceCount | null; to: ComplianceCount | null }>;
+}
