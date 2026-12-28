@@ -121,10 +121,12 @@ vulnerability, so `urgentVulnerabilities` warns about nearly everything.
 cluster or ran recently. A new one is unknown, and only `unscanned` says so. To know an
 image before it is deployed, scan it in CI with
 [`kguardian images scan --record`](/cli/images) and set `images.ciScans: true`. Anyone with the
-CI token can then cause a warning about any image, so it is off by default.
+CI token can then cause a warning about any image, so it is off by default. A CI scan can
+only add: an image that only CI has scanned still counts as `unscanned`.
 
 An image is recognised by its digest, or by its tag if it has no digest. When a tag has
-moved, the newest image kguardian has seen under it counts.
+moved, the newest image kguardian has seen under it counts, so a tag is a best effort and
+only a digest is certain.
 [Compliance exceptions](/cli/compliance) are for a workload that runs, and are not used here.
 
 ### What is left alone
@@ -140,5 +142,5 @@ up, also with `action: Deny`:
   problem.
 - Pods that a controller creates are not judged, so they start again after a node is drained.
   This includes Pods of operators and workflow engines, whose own resources are not judged
-  either. It also means `Deny` does not stop someone who sets a Pod's owner by hand to get
-  around it.
+  either. A service account that may create Pods can claim to be such a controller, so
+  `Deny` is a guard rail and not a barrier against one that wants to get around it.

@@ -103,10 +103,21 @@ refused "a bad debug container" patch pod t -n $NS --subresource=ephemeralcontai
   -p '{"spec":{"ephemeralContainers":[{"name":"shell","image":"nginx:1.27"}]}}'
 allowed "a good debug container" patch pod t -n $NS --subresource=ephemeralcontainers \
   -p '{"spec":{"ephemeralContainers":[{"name":"shell","image":"good:1"}]}}'
-# A Pod that a controller creates, as when a node is drained.
-object Pod hot:1 | jq '.metadata.name = "u" | .metadata.ownerReferences = [{apiVersion: "apps/v1",
-  kind: "ReplicaSet", name: "t-1", uid: "1", controller: true}]' |
-  kubectl create --dry-run=server -f - >"$LAST" 2>&1 || bad "Deny blocked a controller's Pod: $(head -c 600 "$LAST")"
+# A Pod that a controller creates, as when a node is drained, and the same from
+# someone who only says so.
+owned() {
+  object Pod hot:1 | jq --arg n "$1" '.metadata.name = $n | .metadata.ownerReferences = [{apiVersion: "apps/v1",
+    kind: "ReplicaSet", name: "t-1", uid: "1", controller: true}]'
+}
+SA=system:serviceaccount:kube-system:replicaset-controller
+owned u | kubectl create --as $SA --as-group system:masters -f - >"$LAST" 2>&1 || bad "Deny blocked a controller's Pod: $(head -c 600 "$LAST")"
+owned v | kubectl create --as alice --as-group system:masters --dry-run=server -f - >"$LAST" 2>&1 && bad "Deny allowed a made-up owner"
+says kguardian
+refused "a bad debug container in a controller's Pod" patch pod u -n $NS --subresource=ephemeralcontainers \
+  -p '{"spec":{"ephemeralContainers":[{"name":"shell","image":"nginx:1.27"}]}}'
+object Deployment hot:1 | jq '.metadata.name = "u" | .kind = "ReplicaSet"' | kubectl create --dry-run=server -f - >"$LAST" 2>&1 &&
+  bad "Deny allowed a ReplicaSet of its own"
+says kguardian
 
 # The list gone, with Deny: deployments go on.
 kubectl delete "${LIST[@]}" >/dev/null
@@ -121,6 +132,7 @@ kubectl get validatingadmissionpolicy -o json |
     | .status.typeChecking.expressionWarnings[]? | "\($n) \(.fieldRef): \(.warning)"' >"$WORK/types"
 [ -s "$WORK/types" ] && bad "type warnings: $(head -c 1000 "$WORK/types")"
 
+kubectl delete pod t u -n $NS --wait=false --grace-period=0 --force >/dev/null 2>&1 || true
 kubectl delete -f "$WORK/warn.yaml" --ignore-not-found >/dev/null
 kubectl delete namespace $NS kg-images-off --wait=false >/dev/null
 [ "$fail" = 0 ] || { echo "image admission policies FAILED on $VERSION"; exit 1; }

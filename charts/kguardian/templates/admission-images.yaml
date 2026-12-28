@@ -5,8 +5,8 @@ knows into a ConfigMap, which the policies read as their parameter. When
 kguardian is down, the last list stays in use.
 
 The list changes by itself, so what already runs is left alone: a Pod that a
-controller creates is not judged, and a change to a workload only for the
-images it adds. A vulnerability published overnight must not keep a drained
+controller creates is not judged, and a change to a workload or a Pod only for
+the images it adds. A vulnerability published overnight must not keep a drained
 node's Pods from starting elsewhere.
 */ -}}
 {{- if include "kguardian.admissionImagesEnabled" . -}}
@@ -42,11 +42,14 @@ node's Pods from starting elsewhere.
 {{- $core := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "CREATE") "resources" (list "pods") -}}
 {{- $podImage := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "UPDATE") "resources" (list "pods" "pods/ephemeralcontainers") -}}
 {{- $apps := dict "apiGroups" (list "apps") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "deployments" "statefulsets" "daemonsets") -}}
+{{- $sets := dict "apiGroups" (list "apps") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "replicasets") -}}
+{{- $rc := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "replicationcontrollers") -}}
 {{- $jobs := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "jobs") -}}
 {{- $cron := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "cronjobs") -}}
 {{- $shapes := list
-  (dict "name" "pods" "rules" (list $core $podImage) "spec" "object.spec")
+  (dict "name" "pods" "rules" (list $core $podImage) "spec" "object.spec" "owned" true)
   (dict "name" "workloads" "rules" (list $apps $jobs) "spec" "object.spec.template.spec")
+  (dict "name" "replicas" "rules" (list $sets $rc) "spec" "object.spec.template.spec" "owned" true)
   (dict "name" "cronjobs" "rules" (list $cron) "spec" "object.spec.jobTemplate.spec.template.spec")
 -}}
 {{- $name := printf "%s-%s" (include "kguardian.name" .) (.Release.Namespace) | trunc 200 | trimSuffix "-" }}
@@ -103,10 +106,14 @@ spec:
   matchConstraints:
     resourceRules:
       {{- toYaml $s.rules | nindent 6 }}
-  {{- if eq $s.name "pods" }}
+  {{- if $s.owned }}
   matchConditions:
+    # Created by a controller. Anyone can write an owner reference, so it counts
+    # only from a service account, a node or the control plane.
     - name: no-controller
-      expression: "!object.metadata.?ownerReferences.orValue([]).exists(o, o.?controller.orValue(false))"
+      expression: >-
+        request.operation != 'CREATE' || !request.userInfo.username.startsWith('system:')
+        || !object.metadata.?ownerReferences.orValue([]).exists(o, o.?controller.orValue(false))
   {{- end }}
   variables:
     - name: list
@@ -134,7 +141,8 @@ spec:
         .map(c, [c[0], c[1], c[1].contains('@') ? c[1].split('@')[1].replace(':', '.') :
           c[1].contains('/') && (c[1].split('/')[0].contains('.') || c[1].split('/')[0].contains(':') || c[1].split('/')[0] == 'localhost') ? c[1] :
           'docker.io/' + c[1]])
-        .map(c, c[2].startsWith('index.docker.io/') ? [c[0], c[1], c[2].replace('index.docker.io/', 'docker.io/', 1)] : c)
+        .map(c, c[1].contains('@') ? c : [c[0], c[1], c[2].replace(c[2].split('/')[0], c[2].split('/')[0].lowerAscii(), 1).replace(':443/', '/', 1)])
+        .map(c, c[2].startsWith('index.docker.io/') || c[2].startsWith('registry-1.docker.io/') ? [c[0], c[1], 'docker.io' + c[2].substring(c[2].indexOf('/'))] : c)
         .map(c, c[2].startsWith('docker.io/') && c[2].split('/').size() == 2 ? [c[0], c[1], c[2].replace('docker.io/', 'docker.io/library/', 1)] : c)
         .map(c, c[1].contains('@') || c[2].split('/')[c[2].split('/').size() - 1].contains(':') ? c : [c[0], c[1], c[2] + ':latest'])
         .map(c, [c[0], c[1], c[2].replace('/', '..').replace(':', '_.')])

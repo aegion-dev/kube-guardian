@@ -182,10 +182,17 @@ func (r *Runner) fetch(ctx context.Context) (*answer, error) {
 // Key is the ConfigMap key of a digest or of an image name spelled in full,
 // which must match what templates/admission-images.yaml computes. A key may
 // hold only letters, digits, '-', '_' and '.', and no image name has ".." or
-// "_." in it.
+// "_." in it. A host is the same in upper case and with the default port.
 func Key(ref string) string {
 	if strings.HasPrefix(ref, "sha256:") || strings.HasPrefix(ref, "sha512:") {
 		return strings.Replace(ref, ":", ".", 1)
+	}
+	if host, rest, ok := strings.Cut(ref, "/"); ok {
+		host = strings.TrimSuffix(strings.ToLower(host), ":443")
+		if host == "index.docker.io" || host == "registry-1.docker.io" {
+			host = "docker.io"
+		}
+		ref = host + "/" + rest
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(ref, "/", ".."), ":", "_.")
 }

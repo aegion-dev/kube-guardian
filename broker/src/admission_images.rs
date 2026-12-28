@@ -33,11 +33,12 @@ type DbPool = Pool<ConnectionManager<PgConnection>>;
 /// Images in the answer, the last seen first. The rest are reported as
 /// `truncated`: a ConfigMap holds 1 MiB.
 pub const MAX_IMAGES: i64 = 2000;
-/// Tags and vulnerability ids per image.
-const MAX_REFS: i64 = 8;
+/// Every tag the inventory keeps: one left out could not be recognised.
+const MAX_REFS: i64 = crate::image_inventory::MAX_TAGS_PER_IMAGE as i64;
+/// Vulnerability ids per image.
 const MAX_IDS: i64 = 3;
 /// One image at its caps.
-const ROW_COST_BYTES: u64 = 3 * 1024;
+const ROW_COST_BYTES: u64 = 9 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,8 +61,8 @@ pub struct Image {
     /// `docker.io/library/nginx:1.27`, spelled in full. A name too long for a
     /// ConfigMap key is left out.
     pub refs: Vec<String>,
-    /// Whether anything looked for vulnerabilities in it. When not, the counts
-    /// below say nothing.
+    /// Whether kguardian looked for vulnerabilities in it. When not, the counts
+    /// below are at most what a CI scan said.
     pub scanned: bool,
     /// Listed as exploited, or likely to be (EPSS).
     pub exploited: Vulnerabilities,
@@ -203,7 +204,8 @@ fn image(r: Row) -> Image {
     }
 }
 
-/// Adds CI scans: an image keeps the worse of the two answers.
+/// Adds CI scans: an image keeps the worse of the two answers. It does not
+/// become `scanned`, or the CI token could vouch for an image.
 fn merge(items: &mut Vec<Image>, ci: Vec<Image>) {
     let at: BTreeMap<String, usize> = items
         .iter()
@@ -212,11 +214,13 @@ fn merge(items: &mut Vec<Image>, ci: Vec<Image>) {
         .collect();
     for c in ci {
         let Some(&i) = at.get(&c.digest) else {
-            items.push(c);
+            items.push(Image {
+                scanned: false,
+                ..c
+            });
             continue;
         };
         let mine = &mut items[i];
-        mine.scanned = true;
         for (a, b) in [
             (&mut mine.exploited, c.exploited),
             (&mut mine.urgent, c.urgent),
@@ -242,18 +246,19 @@ pub fn load(
         .bind::<Bool, _>(t.unknown_exposure_as_exposed)
         .load(conn)?;
     let mut items: Vec<Image> = known.into_iter().map(image).collect();
+    items.retain(|i| is_valid_digest(&i.digest));
+    // About kguardian's own images: CI scans must not push any of them out.
+    let truncated = items.len() as i64 > max;
+    items.truncate(max as usize);
     if ci_scans {
         let rows: Vec<Row> = sql_query(CI_SQL)
-            .bind::<BigInt, _>(max + 1)
+            .bind::<BigInt, _>(crate::ci_scans::MAX_TOTAL)
             .bind::<Double, _>(t.epss_threshold)
             .bind::<Bool, _>(t.unknown_exposure_as_exposed)
             .bind::<BigInt, _>(MAX_IDS)
             .load(conn)?;
         merge(&mut items, rows.into_iter().map(image).collect());
     }
-    items.retain(|i| is_valid_digest(&i.digest));
-    let truncated = items.len() as i64 > max;
-    items.truncate(max as usize);
     Ok(Answer { items, truncated })
 }
 
@@ -267,7 +272,10 @@ pub async fn get_admission_images(
     query: web::Query<Query>,
 ) -> actix_web::Result<HttpResponse> {
     let _permit = match budget
-        .acquire(cost_kib(MAX_IMAGES + 1, ROW_COST_BYTES))
+        .acquire(cost_kib(
+            MAX_IMAGES + 1 + crate::ci_scans::MAX_TOTAL,
+            ROW_COST_BYTES,
+        ))
         .await
     {
         Ok(p) => p,

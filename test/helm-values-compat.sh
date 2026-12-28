@@ -2091,8 +2091,8 @@ assert_render_fails admission-action "action" "${AP[@]}" --set admissionPolicies
 AI=(--kube-version 1.34 --set admissionPolicies.images.enabled=true)
 render admission-images-off --kube-version 1.34 && assert_absent admission-images-off "admission-images"
 if render admission-images-on "${AI[@]}"; then
-  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 3 ] || { echo "FAIL [admission-images-on]: expected 3 policies"; fail=1; }
-  [ "$(grep -c 'parameterNotFoundAction: Allow' <<<"$OUT")" = 3 ] || { echo "FAIL [admission-images-on]: a missing list must be allowed"; fail=1; }
+  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: expected 4 policies"; fail=1; }
+  [ "$(grep -c 'parameterNotFoundAction: Allow' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: a missing list must be allowed"; fail=1; }
   assert_has admission-images-on 'validationActions: \["Warn","Audit"\]'
   assert_has admission-images-on 'kguardian exploitedVulnerabilities:'
   assert_absent admission-images-on 'kguardian u'

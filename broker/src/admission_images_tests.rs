@@ -53,7 +53,10 @@ fn a_ci_scan_adds_and_never_takes_away() {
         ],
     );
     assert_eq!(items[0], before, "a clean CI scan clears nothing");
-    assert!(items[1].scanned);
+    assert!(
+        !items[1].scanned && !items[2].scanned,
+        "CI vouches for none"
+    );
     assert_eq!(items[1].urgent, found(1, "CVE-B"));
     assert_eq!((items.len(), &items[2].digest), (3, &d(3)));
 }
@@ -160,7 +163,9 @@ fn live_images_are_judged_by_what_is_known_about_them() {
         assert_eq!(by(&a, &hot).exploited.count, 2, "CI cleared nothing");
 
         let a = load(c, true, &t, 3)?;
-        assert_eq!((a.items.len(), a.truncated), (3, true));
+        assert_eq!((a.items.len(), a.truncated), (5, true), "3 known, 2 more from CI");
+        let a = load(c, true, &t, 6)?;
+        assert!(!a.truncated, "CI scans take no room from known images");
         Ok(())
     });
 }
