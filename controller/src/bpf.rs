@@ -402,6 +402,24 @@ pub(crate) fn load_runtime_inventory(
 /// The kernel function the library probe attaches to.
 pub const RUNTIME_MMAP_SYMBOL: &str = "security_mmap_file";
 
+/// Empty a hash map. How many entries were deleted.
+///
+/// The walk goes from one key to the next, and from the start again when its
+/// key is gone: so a key is only deleted once the one after it is known. An
+/// LRU map can evict it even then; what was deleted so far is not met twice.
+fn delete_all<M: MapCore>(map: &M) -> usize {
+    // New entries come in while it runs.
+    let most = 4 * map.max_entries() as usize;
+    let mut keys = map.keys().take(most);
+    let mut deleted = 0;
+    let mut key = keys.next();
+    while let Some(k) = key {
+        key = keys.next();
+        deleted += usize::from(map.delete(&k).is_ok());
+    }
+    deleted
+}
+
 /// Delete `key` from `map` only while its value is still `expected`.
 /// True when something was deleted.
 fn compare_and_delete(map: &libbpf_rs::Map, key: &[u8], expected: &[u8]) -> bool {
@@ -1021,6 +1039,13 @@ pub fn ebpf_handle(
             }
             consecutive_poll_errors = 0;
 
+            // Flows were lost on their way to the Broker, and it is back. A
+            // flow is reported once, so all have to be forgotten here.
+            if crate::network::take_report_again() {
+                let forgotten = delete_all(&network_sk.maps.connections);
+                info!(forgotten, "flows are reported again when they next occur");
+            }
+
             // Runtime inventory: publish the kernel's drop count for the
             // coverage heartbeat (a few times a minute is plenty).
             // Capability counts: a snapshot of the kernel map.
@@ -1438,7 +1463,18 @@ pub(crate) mod tests {
         if !udpv6 {
             open.progs.trace_udpv6_send.set_autoload(false);
         }
-        open.load().expect("load network probe");
+        let network = open.load().expect("load network probe");
+        // Full, so that some are evicted before they are all deleted.
+        let seen = &network.maps.connections;
+        for i in 0..seen.max_entries() {
+            let mut key = [0u8; 48];
+            key[..4].copy_from_slice(&i.to_ne_bytes());
+            seen.update(&key, &[0u8; 24], MapFlags::ANY).unwrap();
+        }
+        let held = seen.keys().count();
+        assert!(held > 10_000, "{held}");
+        assert_eq!(delete_all(seen), held);
+        assert_eq!(seen.keys().count(), 0);
 
         let mut storage = MaybeUninit::uninit();
         let mut open = NetpolicyDropSkelBuilder::default()
