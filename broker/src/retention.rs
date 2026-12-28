@@ -238,6 +238,7 @@ pub fn spawn(pool: DbPool) {
                         run_pass(&pool, audit_days).await;
                     }
                     run_dead_pod_pass(&pool, dead_pod_days).await;
+                    run_orphan_syscalls_pass(&pool, dead_pod_days).await;
                 })
                 .await;
             cadence.wait(&pool).await;
@@ -1142,6 +1143,61 @@ fn run_dead_pod_batch(pool: &DbPool, days: u32, batch_size: i64) -> Result<usize
     .execute(&mut conn)
     .map_err(RetentionError::Diesel)?;
     Ok(deleted)
+}
+
+/// Deletes the system calls of pods whose `pod_details` row is gone: nothing
+/// can say whose they are any more. The timestamp is when the first ones
+/// arrived, so it only keeps rows that may be ahead of their pod's; it does
+/// not say that a pod is old. Workloads keep their own list
+/// (`workload_syscalls`).
+const ORPHAN_SYSCALLS_SQL: &str = "WITH orphans AS (\
+         SELECT s.pod_name FROM pod_syscalls s \
+         WHERE s.time_stamp < timezone('UTC', NOW()) - $1::interval \
+           AND NOT EXISTS (SELECT 1 FROM pod_details d WHERE d.pod_name = s.pod_name) \
+         LIMIT $2 \
+     ) \
+     DELETE FROM pod_syscalls WHERE pod_name IN (SELECT pod_name FROM orphans)";
+
+async fn run_orphan_syscalls_pass(pool: &DbPool, days: u32) {
+    let batch_size = retention_batch_size();
+    let mut rows = 0;
+    for _ in 0..MAX_BATCHES_PER_PASS {
+        if !crate::leader::still_leader("run_orphan_syscalls_pass") {
+            break;
+        }
+        let pool = pool.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<usize, RetentionError> {
+            let mut conn = pool.get().map_err(RetentionError::Pool)?;
+            sql_query(ORPHAN_SYSCALLS_SQL)
+                .bind::<diesel::sql_types::Text, _>(format!("{days} days"))
+                .bind::<diesel::sql_types::BigInt, _>(batch_size)
+                .execute(&mut conn)
+                .map_err(RetentionError::Diesel)
+        })
+        .await;
+        match result {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => rows += n,
+            Ok(Err(RetentionError::Pool(e))) => {
+                warn!(error = %e, rows, "pod_syscalls retention: could not get db conn");
+                return;
+            }
+            Ok(Err(RetentionError::Diesel(e))) => {
+                warn!(error = %e, rows, "pod_syscalls retention: DELETE failed");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, rows, "pod_syscalls retention task panicked");
+                return;
+            }
+        }
+    }
+    if rows > 0 {
+        info!(
+            rows,
+            "pod_syscalls retention pruned rows of pods that are gone"
+        );
+    }
 }
 
 /// One cleanup pass — issues batched DELETEs in a loop until the
@@ -4054,6 +4110,52 @@ mod tests {
             ["live-a", "live-b"].map(String::from),
             "one pass must clear every dead container, not one batch of them"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_database_syscalls_go_with_their_pod_and_never_before_it() {
+        use diesel::connection::SimpleConnection;
+        let mut conn = live_conn();
+        conn.batch_execute(
+            "DELETE FROM pod_syscalls WHERE pod_namespace = 'kgtest-orphans'; \
+             DELETE FROM pod_details WHERE pod_namespace = 'kgtest-orphans'; \
+             INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead) VALUES \
+               ('kgo-running', '10.9.0.1', 'kgtest-orphans', timezone('UTC', NOW()), 'n', false), \
+               ('kgo-dead', '10.9.0.2', 'kgtest-orphans', timezone('UTC', NOW()), 'n', true); \
+             INSERT INTO pod_syscalls (pod_name, pod_namespace, syscalls, arch, time_stamp) \
+             SELECT n, 'kgtest-orphans', 'read', 'x86_64', timezone('UTC', NOW()) - a::interval FROM (VALUES \
+               ('kgo-running', '90 days'), ('kgo-dead', '90 days'), ('kgo-new', '1 hour')) v(n, a); \
+             INSERT INTO pod_syscalls (pod_name, pod_namespace, syscalls, arch, time_stamp) \
+             SELECT 'kgo-gone-' || i, 'kgtest-orphans', 'read', 'x86_64', timezone('UTC', NOW()) - INTERVAL '8 days' \
+             FROM generate_series(1, 250) i;",
+        )
+        .expect("seed");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(url))
+            .expect("pool");
+        with_env("AUDIT_VERDICTS_RETENTION_BATCH_SIZE", Some("100"), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(run_orphan_syscalls_pass(&pool, 7));
+        });
+        use crate::schema::pod_syscalls::dsl;
+        let left: Vec<String> = dsl::pod_syscalls
+            .filter(dsl::pod_namespace.eq("kgtest-orphans"))
+            .select(dsl::pod_name)
+            .order(dsl::pod_name)
+            .load(&mut conn)
+            .unwrap();
+        assert_eq!(left, ["kgo-dead", "kgo-new", "kgo-running"]);
+        conn.batch_execute(
+            "DELETE FROM pod_syscalls WHERE pod_namespace = 'kgtest-orphans'; \
+             DELETE FROM pod_details WHERE pod_namespace = 'kgtest-orphans';",
+        )
+        .unwrap();
     }
 
     /// The fold sums each (container, bucket)'s histograms element-wise and
