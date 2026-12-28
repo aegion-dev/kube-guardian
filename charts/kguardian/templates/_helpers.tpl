@@ -1117,3 +1117,49 @@ is set.
 {{- $hosts | uniq | join "," -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Other clusters the UI shows (frontend.clusters): CLUSTERS lists them, and entry
+N's token and CA are in CLUSTER_N_TOKEN and CLUSTER_N_CA. The server checks the
+list again and does not start with a wrong one; failing here is earlier.
+*/}}
+{{- define "kguardian.frontendClustersEnv" -}}
+{{- $seen := list "primary" -}}
+{{- $out := list -}}
+{{- range $n, $c := .Values.frontend.clusters | default list -}}
+{{- $id := toString ($c.id | default "") -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $id) -}}
+{{- fail (printf "frontend.clusters[%d].id %q must be lower-case letters, digits and dashes, at most 63" $n $id) -}}
+{{- end -}}
+{{- if has $id $seen -}}
+{{- fail (printf "frontend.clusters[%d].id %q is taken (\"primary\" is the cluster the UI runs in)" $n $id) -}}
+{{- end -}}
+{{- $seen = append $seen $id -}}
+{{- $url := toString ($c.url | default "") -}}
+{{- $http := eq (toString $c.allowHttp) "true" -}}
+{{- if not (or (hasPrefix "https://" $url) (and $http (hasPrefix "http://" $url))) -}}
+{{- fail (printf "frontend.clusters[%d].url must start with https:// (or http:// with allowHttp: true, which sends the token unencrypted)" $n) -}}
+{{- end -}}
+{{- $out = append $out (dict "id" $id "name" (toString ($c.name | default $id)) "url" $url "allowHttp" $http) -}}
+{{- end -}}
+{{- if $out }}
+- name: CLUSTERS
+  value: {{ $out | toJson | quote }}
+{{- range $n, $c := .Values.frontend.clusters }}
+{{- if $c.existingSecret }}
+- name: CLUSTER_{{ $n }}_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $c.existingSecret | quote }}
+      key: {{ $c.tokenKey | default "token" | quote }}
+{{- if $c.caKey }}
+- name: CLUSTER_{{ $n }}_CA
+  valueFrom:
+    secretKeyRef:
+      name: {{ $c.existingSecret | quote }}
+      key: {{ $c.caKey | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}

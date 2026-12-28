@@ -44,6 +44,7 @@
               "guides/generating-network-policies",
               "guides/mcp-endpoint",
               "guides/alerts",
+              "guides/several-clusters",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges"
             ]

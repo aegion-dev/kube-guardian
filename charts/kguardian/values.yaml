@@ -1628,6 +1628,21 @@ frontend:
     # -- Automount API credentials for a service account
     automountServiceAccountToken: false
 
+  # -- Name of this cluster in the UI. Empty shows "Primary".
+  clusterName: ""
+  # -- Other clusters to show in this UI, each through its own Broker. The UI
+  # server needs to reach `url`, and presents that Broker's `read` token. See
+  # the guide "Several clusters in one UI".
+  clusters: []
+  #  - id: staging               # in links; lower-case letters, digits, dashes
+  #    name: Staging             # shown; defaults to the id
+  #    url: https://kguardian-broker.staging.example.com
+  #    existingSecret: kguardian-staging   # in this namespace
+  #    tokenKey: token           # key with the read token (default: token)
+  #    caKey: ca.crt             # key with the CA of the certificate; leave out
+  #                              # for a public one
+  #    allowHttp: false          # http sends the token unencrypted
+
   # -- Annotations to add to frontend pods
   podAnnotations: {}
 

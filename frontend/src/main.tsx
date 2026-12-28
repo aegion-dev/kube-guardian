@@ -8,6 +8,7 @@ import App from './App.tsx'
 import { ThemeProvider } from './contexts/ThemeContext.tsx'
 import { SettingsProvider } from './contexts/SettingsContext.tsx'
 import { ClusterProvider } from './contexts/ClusterContext.tsx'
+import { ClusterGate } from './components/ClusterGate.tsx'
 import { AuthProvider } from './contexts/AuthContext.tsx'
 
 interface ErrorBoundaryState {
@@ -61,7 +62,9 @@ createRoot(document.getElementById('root')!).render(
         <AuthProvider>
           <ClusterProvider>
             <SettingsProvider>
-              <App />
+              <ClusterGate>
+                <App />
+              </ClusterGate>
             </SettingsProvider>
           </ClusterProvider>
         </AuthProvider>

@@ -21,6 +21,7 @@ import { findingAction, policyTypeForFinding, type FindingKind } from './utils/f
 import { recommendedPolicyType } from './utils/cniPolicySupport';
 import type { PolicyType } from './hooks/policyEditor';
 import { useCluster } from './contexts/ClusterContext';
+import { LOCAL_CLUSTER } from './services/cluster';
 import { paramsForSelection } from './utils/mapSelection';
 import { CLUSTER_SCOPED_VIEWS, isAllNamespaces, resolveRoute, workloadParams, workloadsBackParams, type View } from './utils/routes';
 import { jumpTarget } from './utils/vulnView';
@@ -62,7 +63,9 @@ function App() {
   const { settings, updateSettings, toggleSetting } = useSettings();
   const toggleDaemonSetNodes = useCallback(() => toggleSetting('showDaemonSetNodes'), [toggleSetting]);
   const toggleContention = useCallback(() => toggleSetting('showContention'), [toggleSetting]);
-  const { activeCluster } = useCluster();
+  const { activeCluster, isMultiCluster } = useCluster();
+  // The assistant asks the Broker of the cluster it runs in, whatever the page shows.
+  const assistantHere = activeCluster.id === LOCAL_CLUSTER;
 
   // The whole location — view, namespace, selected workload — lives in the URL
   // hash so it's shareable and refreshable. Namespace is also remembered per
@@ -508,8 +511,8 @@ function App() {
       { id: 'view-seccomp', group: 'Views', label: 'Seccomp Profiles', icon: Lock, keywords: 'syscall publish enforce capture workloads', run: () => setView('workloads', { control: 'seccomp' }) },
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
-      { id: 'tool-ai', group: 'Tools', label: 'AI Assistant', icon: Bot, keywords: 'chat ask', run: () => setIsAIAssistantOpen(true) },
     ];
+    if (assistantHere) list.push({ id: 'tool-ai', group: 'Tools', label: 'AI Assistant', icon: Bot, keywords: 'chat ask', run: () => setIsAIAssistantOpen(true) });
     namespaces.forEach((ns) =>
       list.push({ id: `ns-${ns}`, group: 'Namespaces', label: ns, icon: Boxes, keywords: 'namespace switch', run: () => setNamespace(ns) }),
     );
@@ -532,7 +535,7 @@ function App() {
         );
     }
     return list;
-  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect]);
+  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere]);
 
   // ⌘K jumps from what was typed: a CVE id opens its drawer, a full digest
   // its image.
@@ -587,11 +590,11 @@ function App() {
       hint: 'Flows an AuditNetworkPolicy would deny',
       active: isAuditPanelOpen, onClick: () => setIsAuditPanelOpen(true),
     },
-    {
-      id: 'assistant', label: 'AI Assistant', icon: Bot, group: 'Tools',
+    ...(assistantHere ? [{
+      id: 'assistant', label: 'AI Assistant', icon: Bot, group: 'Tools' as const,
       hint: 'Ask about cluster traffic & policies',
       active: isAIAssistantOpen, onClick: () => setIsAIAssistantOpen(true),
-    },
+    }] : []),
   ];
 
   const cmdKey = useMemo(
@@ -671,6 +674,9 @@ function App() {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="text-sm font-semibold text-primary truncate">{sectionTitle}</h1>
+              {isMultiCluster && (
+                <span data-testid="header-cluster" title="Cluster" className="shrink-0 max-w-40 truncate rounded-md border border-hubble-border px-1.5 py-px text-[11px] text-secondary">{activeCluster.name}</span>
+              )}
               <div className="hidden @2xl/content:block shrink-0">
                 <ScopeChip
                   namespace={effectiveNamespace}
@@ -775,7 +781,7 @@ function App() {
               }
               onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
               onShowOnMap={(ns) => navigate('map', { ns, lens: 'vulns' })}
-              onAskAI={askAI}
+              onAskAI={assistantHere ? askAI : undefined}
             />
           </Suspense>
         ) : view === 'compliance' ? (

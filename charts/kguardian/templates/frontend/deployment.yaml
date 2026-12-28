@@ -76,6 +76,11 @@ spec:
             - name: ALLOWED_HOSTS
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.frontend.clusterName }}
+            - name: CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "kguardian.frontendClustersEnv" . | nindent 12 }}
             {{- if include "kguardian.llmBridgeEnabled" . }}
             - name: VITE_LLM_BRIDGE_URL
               value: "http://{{ .Values.llmBridge.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.llmBridge.service.port }}"
