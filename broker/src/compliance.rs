@@ -974,7 +974,7 @@ pub(crate) fn find_framework(
         None => Ok(None),
         Some(f) => framework(&f)
             .map(Some)
-            .ok_or("framework must be nsa-cisa, mitre-attack, cis, pci-dss or soc2"),
+            .ok_or("framework must be nsa-cisa, mitre-attack, cis, pci-dss, soc2, iso-27001, nist-800-53, nist-800-190, nist-800-171 or nist-csf"),
     }
 }
 

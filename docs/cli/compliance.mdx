@@ -1,13 +1,13 @@
 ---
 title: "compliance"
-description: "Report what kguardian's checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS and SOC 2"
+description: "Report what kguardian's checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST"
 icon: "clipboard-check"
 ---
 
 ## Synopsis
 
 Groups the checks kguardian already makes on every running workload by the
-controls of five frameworks. The same report is in the UI under
+controls of ten frameworks. The same report is in the UI under
 **Compliance**.
 
 ```bash
@@ -23,6 +23,18 @@ kubectl kguardian compliance --framework cis --control 5.2.2
 | `cis` | CIS Kubernetes Benchmark v1.12, section 5 (policies) |
 | `pci-dss` | PCI DSS v4.0 |
 | `soc2` | SOC 2 Trust Services Criteria, security |
+| `iso-27001` | ISO/IEC 27001:2022, Annex A |
+| `nist-800-53` | NIST SP 800-53 Rev. 5, which FedRAMP builds on |
+| `nist-800-190` | NIST SP 800-190, Application Container Security Guide |
+| `nist-800-171` | NIST SP 800-171 Rev. 2, the requirements of CMMC Level 2 |
+| `nist-csf` | NIST Cybersecurity Framework 2.0 |
+
+A framework is listed only when kguardian's checks are real evidence for its
+controls. HIPAA is not, because kguardian does not know which workloads hold
+health data. Neither is the DISA Kubernetes STIG, which is mostly about control
+plane and node settings, nor NIS2, DORA and GDPR, which are mostly about
+governance. If your auditor accepts a mapping from one of those to NIST SP
+800-53 or ISO 27001, export that framework instead.
 
 <Warning>
 The report is evidence for an assessment. It is not an assessment, a
@@ -156,7 +168,8 @@ kubectl kguardian compliance history --framework pci-dss -n payments --days 365 
 The Broker records the report every hour and keeps the last one of each UTC
 day, for the cluster and for each namespace. `history` prints the days, then
 the controls that differ between the first and the last. The CSV has every
-control for every day, which answers "what did this look like on 1 March?".
+control for every day, a framework only from the day your Broker first had it,
+which answers "what did this look like on 1 March?".
 The UI charts the last 90 days on the **Compliance** page.
 
 - Only counts are kept, not which workloads failed.

@@ -41,7 +41,7 @@ Examples:
 			return err
 		}
 		if complianceHistoryFramework == "" {
-			return errors.New("--framework is required: nsa-cisa, mitre-attack, cis, pci-dss or soc2")
+			return errors.New("--framework is required: nsa-cisa, mitre-attack, cis, pci-dss, soc2, iso-27001, nist-800-53, nist-800-190, nist-800-171 or nist-csf")
 		}
 		if complianceHistoryDays < 1 {
 			return errors.New("--days must be at least 1")
@@ -57,7 +57,7 @@ Examples:
 
 func init() {
 	complianceCmd.AddCommand(complianceHistoryCmd)
-	complianceHistoryCmd.Flags().StringVar(&complianceHistoryFramework, "framework", "", "The framework: nsa-cisa, mitre-attack, cis, pci-dss or soc2")
+	complianceHistoryCmd.Flags().StringVar(&complianceHistoryFramework, "framework", "", "The framework: nsa-cisa, mitre-attack, cis, pci-dss, soc2, iso-27001, nist-800-53, nist-800-190, nist-800-171 or nist-csf")
 	complianceHistoryCmd.Flags().IntVar(&complianceHistoryDays, "days", 90, "How many days back to show")
 	complianceHistoryCmd.Flags().StringVarP(&complianceHistoryOutput, "output", "o", "table", "Output format: table, json, yaml or csv")
 }

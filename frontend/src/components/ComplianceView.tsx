@@ -18,7 +18,7 @@ const STATUS: Record<ControlStatus, { label: string; cls: string }> = {
   passing: { label: 'Passing', cls: 'text-hubble-success border-hubble-success/40' },
 };
 const RANK: Record<ControlStatus, number> = { failing: 0, unknown: 1, accepted: 2, passing: 3 };
-const TAB_LABEL: Record<string, string> = { 'nsa-cisa': 'NSA/CISA', 'mitre-attack': 'MITRE ATT&CK', cis: 'CIS', 'pci-dss': 'PCI DSS', soc2: 'SOC 2' };
+const TAB_LABEL: Record<string, string> = { 'nsa-cisa': 'NSA/CISA', 'mitre-attack': 'MITRE ATT&CK', cis: 'CIS', 'pci-dss': 'PCI DSS', soc2: 'SOC 2', 'iso-27001': 'ISO 27001', 'nist-800-53': 'NIST 800-53', 'nist-800-190': 'NIST 800-190', 'nist-800-171': 'NIST 800-171', 'nist-csf': 'NIST CSF' };
 
 interface Props {
   namespace: string;
