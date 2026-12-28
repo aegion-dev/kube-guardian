@@ -1,0 +1,70 @@
+---
+title: "nodes"
+description: "Check how the kubelets and the control plane are configured"
+icon: "server"
+---
+
+## Synopsis
+
+```bash
+kubectl kguardian nodes [--check kubeletFiles] [-o table|json|yaml|csv]
+```
+
+The checks are off by default. Turn them on in the chart:
+
+```yaml
+controller:
+  nodeChecks:
+    enabled: true
+```
+
+The Controller then looks at each node every half hour. It reads the arguments
+of the running kubelet, API server, controller manager, scheduler and etcd, and
+the config files they name, so it sees what they run with. It works on Talos
+and other systems without a shell, and needs no extra permission.
+
+Only a result and a reason leave the node, never a value. Anyone who can read
+the Broker can see the results, so turn on Broker authentication first.
+
+## What is checked
+
+| Component | Check | Passes when |
+|---|---|---|
+| kubelet | `kubeletAnonymousAuth` | Requests without credentials are refused |
+| | `kubeletAuthorization` | The API server is asked whether a request is allowed |
+| | `kubeletReadOnlyPort` | The unauthenticated port is off |
+| | `kubeletClientCA` | A CA is set to check client certificates |
+| | `kubeletFiles` | Only root can change its config file and kubeconfig, or read the kubeconfig |
+| API server | `apiServerAnonymousAuth` | Requests without credentials are refused |
+| | `apiServerAuthorization` | RBAC and Node authorization are used, and `AlwaysAllow` is not |
+| | `apiServerAuditLog` | An audit policy and somewhere to send the log are set |
+| | `apiServerEncryption` | Never, see below |
+| | `apiServerNodeRestriction` | The `NodeRestriction` admission plugin is on |
+| | `apiServerKubeletCA` | A CA is set to check kubelet certificates |
+| Controller manager | `controllerManagerServiceAccounts` | Each controller uses its own ServiceAccount |
+| | `controllerManagerBindAddress` | It listens on the node itself only |
+| Scheduler | `schedulerBindAddress` | It listens on the node itself only |
+| etcd | `etcdClientAuth` | Clients need a certificate |
+| | `etcdPeerAuth` | Other members need a certificate |
+
+`apiServerEncryption` fails when no encryption config is set. When one is set it
+is `unknown`, because the file holds the encryption keys and kguardian does not
+open it.
+
+A setting that is not given counts as its Kubernetes default. Two defaults fail
+here on many clusters: the API server accepts anonymous requests, which kubeadm
+relies on for its health checks, and it does not check kubelet certificates.
+
+## Reading the result
+
+- `passing`: every node the check applies to passed.
+- `failing`: at least one node failed. `--check` names them.
+- `unknown`: a node has not reported for two hours, or a setting could not be
+  read. A config file that changed after its process started is also unknown,
+  since the process may still run with the old one.
+- `not seen`: no node runs that component as a process of its own. The provider
+  runs a managed control plane, as on EKS, GKE and AKS. k3s and MicroK8s run
+  everything in one program, which is not read.
+
+A node that has not reported for a day is taken to be gone and is no longer
+listed.

@@ -26,6 +26,7 @@ mod maintenance;
 mod netpol;
 pub mod netpolicy_inventory;
 pub mod node_catalog;
+pub mod node_checks;
 mod node_status;
 mod peer;
 mod pod_security;

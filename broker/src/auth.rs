@@ -148,6 +148,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/pod/syscalls", INGEST),
     rule("POST", "/svc/spec", INGEST),
     rule("POST", "/node/facts", INGEST),
+    rule("POST", "/node/checks", INGEST),
     rule("POST", "/pod/compute/batch", INGEST),
     rule("POST", "/pod/compute/history/batch", INGEST),
     rule("POST", "/seccomp/node-status", INGEST),
@@ -216,6 +217,7 @@ pub const ROUTES: &[RouteRule] = &[
     // Workload security profile (#1533 P0-5).
     rule("GET", "/workloads", READ),
     rule("GET", "/compliance", READ),
+    rule("GET", "/node/checks", READ),
     rule("GET", "/compliance/results", READ),
     rule("GET", "/compliance/history", READ),
     rule("GET", "/workloads/{namespace}/{kind}/{name}/profile", READ),

@@ -260,7 +260,7 @@ pub enum Drift {
     Unknown(String),
 }
 
-fn openat2_in_root(root: RawFd, path: &CStr, flags: u64) -> io::Result<OwnedFd> {
+pub(crate) fn openat2_in_root(root: RawFd, path: &CStr, flags: u64) -> io::Result<OwnedFd> {
     // SAFETY: open_how is plain data; zero is a valid value for each field.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = flags | libc::O_CLOEXEC as u64;
