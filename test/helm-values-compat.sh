@@ -1423,6 +1423,24 @@ render "runtime-inventory-capabilities-false-string" --set-string controller.run
   [ "$(env_value RUNTIME_INVENTORY_CAPABILITIES)" = '"false"' ] || \
     { echo "FAIL [runtime-inventory-capabilities-false-string]: capabilities=\"false\" must render \"false\""; fail=1; }
 }
+# Other clusters in the UI. A wrong entry would show one cluster under the name
+# of another, or send its token in the clear.
+render clusters-none && assert_absent clusters-none CLUSTERS
+render clusters-two --set 'frontend.clusters[0].id=staging,frontend.clusters[0].url=https://b.example,frontend.clusters[0].existingSecret=s0,frontend.clusters[0].caKey=ca.crt' \
+  --set 'frontend.clusters[1].id=lab,frontend.clusters[1].name=The lab,frontend.clusters[1].url=http://b.lab,frontend.clusters[1].allowHttp=true' && {
+  for want in 'name: CLUSTER_0_TOKEN' 'name: CLUSTER_0_CA' '\"name\":\"The lab\"'; do
+    grep -qF -- "$want" <<<"$OUT" || { echo "FAIL [clusters-two]: no $want"; fail=1; }
+  done
+  ! grep -q 'CLUSTER_1_' <<<"$OUT" || { echo "FAIL [clusters-two]: a Secret for the one without"; fail=1; }
+}
+assert_render_fails clusters-http "frontend.clusters.0..url must start with https://" \
+  --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=http://b'
+assert_render_fails clusters-bad-id "frontend.clusters.0..id .*A/b.* must be" \
+  --set 'frontend.clusters[0].id=A/b,frontend.clusters[0].url=https://b'
+assert_render_fails clusters-ca-alone "caKey is a key in existingSecret, which is not set" \
+  --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=https://b,frontend.clusters[0].caKey=ca.crt'
+assert_render_fails clusters-taken "is taken" \
+  --set 'frontend.clusters[0].id=primary,frontend.clusters[0].url=https://b'
 # The exec guard can refuse programs: off unless asked for, and a typo must not
 # pass as either.
 render exec-guard-off && assert_absent exec-guard-off EXEC_GUARD

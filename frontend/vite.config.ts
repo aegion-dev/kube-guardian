@@ -1,6 +1,9 @@
 import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'fs'
+import {
+  clusterList, clusterPrefix, clustersFromEnv, onlyData, onlySentHeaders, type RemoteCluster,
+} from './clusters.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -141,6 +144,85 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
         const ok = brokerProxyDecision(req.method, req.url).allow
         applyBrokerAuth(proxyReq, ok ? authHeader : undefined)
       })
+    },
+  }
+}
+
+/** The proxy to one other cluster's Broker, with that cluster's own token. */
+function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
+  const prefix = clusterPrefix(c.id)
+  const strip = (url: string | undefined) => (url ?? '').slice(prefix.length) || '/'
+  return {
+    target: c.url,
+    changeOrigin: true,
+    // The certificate is always checked. The CA goes here: one inside `ssl`
+    // is overwritten.
+    ca: c.ca,
+    secure: true,
+    timeout: 30_000,
+    proxyTimeout: 30_000,
+    rewrite: strip,
+    bypass: (req, res) => {
+      const refused = refuseDisallowed({ method: req.method, url: strip(req.url) }, res)
+      // Any answer but undefined ends the request here.
+      if (refused !== undefined) return refused === false ? false : (req.url ?? '/')
+      applyUser(req.headers, env)
+      onlySentHeaders(req.headers, c.token)
+      return undefined
+    },
+    configure: (proxy) => {
+      proxy.on('proxyReq', (proxyReq, _req, res) => {
+        // Nothing asks for another protocol. Without this the request hangs.
+        proxyReq.on('upgrade', (_answer, socket) => {
+          socket.destroy()
+          if (!res.headersSent) res.statusCode = 502
+          res.end()
+        })
+      })
+      proxy.on('proxyRes', (proxyRes) => {
+        onlyData(proxyRes.headers)
+        // Node throws on a status it cannot send, which ends the server.
+        const status = proxyRes.statusCode ?? 0
+        if (status < 200 || status > 599) proxyRes.statusCode = 502
+        proxyRes.statusMessage = ''
+      })
+    },
+  }
+}
+
+export function clusterProxies(env: NodeJS.ProcessEnv = process.env): Record<string, ProxyOptions> {
+  return Object.fromEntries(clustersFromEnv(env).map((c) => [`${clusterPrefix(c.id)}/`, clusterProxy(c, env)]))
+}
+
+/**
+ * Answers /clusters.json, and 404 for a cluster that is not set up: vite would
+ * send the app's page for it, with status 200.
+ */
+export function clusterRoutes(env: NodeJS.ProcessEnv = process.env) {
+  const list = clusterList(clustersFromEnv(env), env)
+  const known = list.map((c) => `${clusterPrefix(c.id)}/`)
+  return (req: MiddlewareRequest, res: BypassResponse, next: () => void): void => {
+    const path = (req.url ?? '').split('?')[0]
+    if (path !== '/clusters.json' && (!path.startsWith('/clusters/') || known.slice(1).some((k) => path.startsWith(k)))) {
+      return next()
+    }
+    const found = path === '/clusters.json'
+    res.statusCode = found ? 200 : 404
+    res.setHeader('Content-Type', found ? 'application/json' : 'text/plain')
+    res.setHeader('Cache-Control', 'no-store')
+    res.end(found ? JSON.stringify(list) : 'no such cluster')
+  }
+}
+
+function clusterRoutesPlugin(): Plugin {
+  const routes = clusterRoutes()
+  return {
+    name: 'kguardian:clusters',
+    configureServer(server) {
+      server.middlewares.use(routes)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(routes)
     },
   }
 }
@@ -367,7 +449,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), allowedHostsWarning(), noSsoUserinfoPlugin()],
+  plugins: [react(), allowedHostsWarning(), noSsoUserinfoPlugin(), clusterRoutesPlugin()],
 
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
@@ -378,6 +460,7 @@ export default defineConfig({
     allowedHosts,
     proxy: {
       '/api': brokerProxy(),
+      ...clusterProxies(),
       '/llm-api': llmProxy(),
     },
   },
@@ -431,6 +514,7 @@ export default defineConfig({
     headers: SECURITY_HEADERS,
     proxy: {
       '/api': brokerProxy(),
+      ...clusterProxies(),
       '/llm-api': llmProxy(),
     },
   },

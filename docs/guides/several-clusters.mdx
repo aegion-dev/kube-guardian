@@ -1,0 +1,57 @@
+---
+title: "Several clusters in one UI"
+description: "Show other clusters in the UI of one kguardian, each from its own Broker"
+---
+
+Each cluster runs its own kguardian and keeps its own data. One of them can also show the
+others: its UI server fetches what you look at from the Broker of the cluster you chose.
+Nothing is copied, and data of two clusters is never mixed.
+
+## In each cluster you want to add
+
+1. Turn on [authentication](/api-reference/introduction#authentication) with separate tokens per scope, if it is not on yet.
+   The UI only needs the `read` token.
+2. Make the Broker Service reachable from the cluster with the UI, over https: an ingress, a
+   gateway or a private load balancer. Let only that cluster reach it. The Broker answers at
+   the root of the host name, or at a path your ingress takes off again.
+
+## In the cluster with the UI
+
+Create a Secret in kguardian's namespace with the other cluster's `read` token. Add the
+certificate authority if the Broker's certificate is not from a public one:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-staging \
+  --from-file=token=./staging-read-token --from-file=ca.crt=./staging-ca.crt
+```
+
+Then list the cluster:
+
+```yaml
+frontend:
+  clusterName: Production
+  clusters:
+    - id: staging
+      name: Staging
+      url: https://kguardian-broker.staging.example.com
+      existingSecret: kguardian-staging
+      caKey: ca.crt
+```
+
+The cluster selector at the top left now offers both. The address of the page names the
+cluster (`?cluster=staging`), so a link you share opens the same one. After you replace a
+token in a Secret, restart the frontend.
+
+**Clusters** in the menu shows all of them side by side: version, nodes, workloads at risk,
+findings, and each compliance framework per cluster.
+
+## Good to know
+
+- Whoever can open the UI sees every cluster in the list. There is no separate permission per
+  cluster.
+- With [SSO](/installation#gate-the-ui-behind-sso) the signed-in user's name is sent along, for the other Broker's
+  access log. Their session cookie is not.
+- The AI assistant only reads the cluster it runs in, so it is not offered on the others.
+- What another cluster sends is only ever treated as data. A Broker someone took over can lie
+  about its own cluster. It cannot run anything in your browser or read the other clusters.
+- A cluster that cannot be reached shows errors, not empty lists.

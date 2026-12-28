@@ -368,6 +368,8 @@ The following table lists the configurable parameters of the kguardian chart and
 | frontend.autoscaling.minReplicas | int | `1` | Minimum number of frontend replicas |
 | frontend.autoscaling.targetCPUUtilizationPercentage | int | `80` | Target CPU utilization percentage for autoscaling |
 | frontend.brokerAuth.allowSharedToken | bool | `false` | With broker.auth.mode=shared the single token also grants ingest, so by default the frontend gets NO token in shared mode and the UI gets 401s. Set true to hand it the shared token anyway (the /api proxy only forwards GET/HEAD and the seccomp export POST). Ignored in scoped mode, where the frontend always gets the read token. |
+| frontend.clusterName | string | `""` | Name of this cluster in the UI. Empty shows "Primary". |
+| frontend.clusters | list | `[]` | Other clusters to show in this UI, each through its own Broker. The UI server needs to reach `url`, and presents that Broker's `read` token. See the guide "Several clusters in one UI". |
 | frontend.container.port | int | `5173` | Frontend container port (serve) |
 | frontend.fullnameOverride | string | `""` | Override the full name of the frontend resources |
 | frontend.image.pullPolicy | string | `"IfNotPresent"` | Frontend image pull policy |

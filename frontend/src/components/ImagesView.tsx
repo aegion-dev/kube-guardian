@@ -41,7 +41,8 @@ interface ImagesViewProps {
   onParamsChange: (patch: Record<string, string | undefined>) => void;
   onOpenWorkload: (ns: string, kind: string, name: string) => void;
   onShowOnMap: (ns: string) => void;
-  onAskAI: (prompt: string) => void;
+  /** Absent where the assistant cannot answer: on another cluster. */
+  onAskAI?: (prompt: string) => void;
   refreshTick?: number;
   api?: VulnApi;
   profileApi?: ProfileApi;
