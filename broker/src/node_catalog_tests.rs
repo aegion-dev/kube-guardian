@@ -1370,6 +1370,18 @@ fn live_database_skips_retry_caps_and_backoff_follow_the_database_clock() {
     let wait = (r.next_attempt_at.unwrap() - Utc::now()).num_seconds();
     assert!((3500..=3600).contains(&wait), "{wait}");
     assert_eq!(grant(&mut conn, "n2", 1, &[d(1)]), None, "backing off");
+    // A higher epoch does not wait, once: it failed under this one then.
+    let g = grant(&mut conn, "n2", 2, &[d(1)]).expect("a new epoch");
+    let oom = Action::Release("oom".into(), classify("oom").unwrap());
+    let held = DEFAULT_MAX_HOLD_SECS;
+    update_claim(&mut conn, &d(1), &token(&g), "n2", &oom, held).unwrap();
+    assert_eq!(grant(&mut conn, "n2", 2, &[d(1)]), None, "backing off");
+    assert_eq!(
+        grant(&mut conn, "n2", 1, &[d(1)]),
+        None,
+        "an older node too"
+    );
+    exec(&mut conn, "UPDATE node_catalog_claims SET failures = 1");
     exec(
         &mut conn,
         "UPDATE node_catalog_claims SET next_attempt_at = now() - interval '1 second'",

@@ -28,8 +28,8 @@
 //! the first claimable one ([`GRANT_SQL`]) with `FOR UPDATE SKIP LOCKED`,
 //! so concurrent claimers never wait on each other and never share a
 //! digest. A digest is claimable when it is pending, failed with its
-//! backoff elapsed, claimed with an expired lease, or done under an older
-//! catalog epoch; and only by a node whose epoch is at least the row's,
+//! backoff elapsed, claimed with an expired lease, or done or failed under
+//! an older catalog epoch; and only by a node whose epoch is at least the row's,
 //! that is not in the row's `skipped_nodes` (24 h), and on which the
 //! inventory sees a live pod running it (`kg_digest_runs_on_node`, in the
 //! migration). `NODE_CATALOG_GRANTS=false` stops every grant at once;
@@ -735,19 +735,22 @@ ON CONFLICT DO NOTHING";
 /// epoch and never uploads moves nothing, and after a rollback the older
 /// cataloger still takes every row that is not done. A done row is
 /// claimable again under a higher epoch, or when its node SBOM is gone
-/// (the supply-chain GC removed it while the image was away).
+/// (the supply-chain GC removed it while the image was away). A failed row
+/// does not wait out its backoff under a higher epoch than it failed under:
+/// what made it fail may be what changed.
 pub(crate) const GRANT_SQL: &str = "\
 UPDATE node_catalog_claims c SET state = 'claimed', node = $2, claim_token = gen_random_uuid(), \
     lease_expires_at = now() + make_interval(secs => $5), attempts = c.attempts + 1, \
     grant_epoch = $3, claimed_at = now(), updated_at = now() \
 FROM ( \
     SELECT inventory_digest, CASE state WHEN 'pending' THEN 'pending' \
-        WHEN 'failed' THEN 'backoff_elapsed' WHEN 'claimed' THEN 'lease_expired' \
+        WHEN 'failed' THEN CASE WHEN next_attempt_at <= now() THEN 'backoff_elapsed' ELSE 'epoch' END \
+        WHEN 'claimed' THEN 'lease_expired' \
         ELSE CASE WHEN epoch < $3 THEN 'epoch' ELSE 'sbom_missing' END END AS why \
     FROM node_catalog_claims n \
     WHERE inventory_digest = ANY($1) \
       AND ( state = 'pending' \
-         OR (state = 'failed'  AND next_attempt_at <= now()) \
+         OR (state = 'failed'  AND (next_attempt_at <= now() OR COALESCE(grant_epoch, epoch) < $3)) \
          OR (state = 'claimed' AND lease_expires_at <= now()) \
          OR (state = 'done'    AND (epoch < $3 \
              OR (reason IS DISTINCT FROM 'no_packages_found' AND NOT EXISTS ( \
