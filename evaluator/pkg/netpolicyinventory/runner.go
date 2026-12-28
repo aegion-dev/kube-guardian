@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -43,12 +45,19 @@ type Post struct {
 	Groups    []Group `json:"groups"`
 }
 
-// API groups of policy engines that are not evaluated.
-var otherEngines = map[string]string{
-	"crd.projectcalico.org":    "Calico policies",
-	"projectcalico.org":        "Calico policies",
-	"crd.antrea.io":            "Antrea policies",
-	"policy.networking.k8s.io": "AdminNetworkPolicies",
+// otherEngines are the policies that are not evaluated, by API group. Their
+// other kinds do not count: the AWS CNI keeps its copy of every NetworkPolicy
+// in its own group.
+var otherEngines = map[string]struct {
+	name      string
+	resources []string
+}{
+	"crd.projectcalico.org":    {"Calico policies", []string{"networkpolicies", "globalnetworkpolicies"}},
+	"projectcalico.org":        {"Calico policies", []string{"networkpolicies", "globalnetworkpolicies"}},
+	"crd.antrea.io":            {"Antrea policies", []string{"networkpolicies", "clusternetworkpolicies"}},
+	"policy.networking.k8s.io": {"cluster-wide admin policies", []string{"adminnetworkpolicies", "baselineadminnetworkpolicies", "clusternetworkpolicies"}},
+	"networking.k8s.aws":       {"AWS policies", []string{"clusternetworkpolicies", "applicationnetworkpolicies"}},
+	"k8s.ovn.org":              {"OVN egress firewalls", []string{"egressfirewalls"}},
 }
 
 var ciliumPolicies = []schema.GroupVersionResource{
@@ -104,17 +113,24 @@ func (r *Runner) Pass(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	sent := 0
+	var failed error
 	for _, p := range e.posts(r.Pods()) {
 		body, err := encode(p, maxBody)
 		if err != nil {
 			return sent, err
 		}
-		if err := r.post(ctx, body); err != nil {
+		err = r.post(ctx, body)
+		if errors.Is(err, errRefused) {
+			// One namespace's trouble does not hold up the rest.
+			failed = fmt.Errorf("namespace %s: %w", p.Namespace, err)
+			continue
+		}
+		if err != nil {
 			return sent, err
 		}
 		sent++
 	}
-	return sent, nil
+	return sent, failed
 }
 
 func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
@@ -124,12 +140,10 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 		return nil, fmt.Errorf("reading the API groups: %w", err)
 	}
 	cilium := false
-	seen := map[string]bool{}
 	for _, g := range groups.Groups {
 		cilium = cilium || g.Name == "cilium.io"
-		if n := otherEngines[g.Name]; n != "" && !seen[n] {
-			seen[n] = true
-			e.unread = append(e.unread, n)
+		if o, ok := otherEngines[g.Name]; ok && !slices.Contains(e.unread, o.name) && r.inUse(ctx, g, o.resources) {
+			e.unread = append(e.unread, o.name)
 		}
 	}
 	sort.Strings(e.unread)
@@ -168,6 +182,28 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 		}
 	}
 	return e, nil
+}
+
+// inUse reports whether any of the resources exists in the group, or might:
+// what cannot be listed counts.
+func (r *Runner) inUse(ctx context.Context, g metav1.APIGroup, resources []string) bool {
+	for _, v := range g.Versions {
+		l, err := r.Client.Discovery().ServerResourcesForGroupVersion(v.GroupVersion)
+		if err != nil {
+			return true
+		}
+		for _, res := range l.APIResources {
+			if !slices.Contains(resources, res.Name) {
+				continue
+			}
+			gvr := schema.GroupVersionResource{Group: g.Name, Version: v.Version, Resource: res.Name}
+			found, err := r.Dynamic.Resource(gvr).List(ctx, metav1.ListOptions{Limit: 1})
+			if err != nil || len(found.Items) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // posts groups pods by namespace and by equal coverage, in a stable order so
@@ -245,5 +281,11 @@ func (r *Runner) post(ctx context.Context, body []byte) error {
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("broker returned %d for /network/policies: check the rbac key of the broker auth Secret", resp.StatusCode)
 	}
-	return fmt.Errorf("broker returned %d for /network/policies", resp.StatusCode)
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return fmt.Errorf("broker returned 503 for /network/policies: it needs scoped auth")
+	}
+	return fmt.Errorf("%w with %d", errRefused, resp.StatusCode)
 }
+
+// errRefused is an answer about one post, not about the broker as a whole.
+var errRefused = errors.New("broker refused the post")

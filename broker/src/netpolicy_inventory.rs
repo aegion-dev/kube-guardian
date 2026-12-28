@@ -151,10 +151,10 @@ pub async fn add_network_policies(
 pub struct Read {
     /// Groups that hold at least one of its live pods.
     pub groups: Vec<Group>,
-    /// How many live pods it has, reported on or not.
-    pub live: usize,
+    /// Whether every live pod was reported on.
+    pub complete: bool,
     pub updated_at: NaiveDateTime,
-    /// Whether the nodes' CNIs enforce policies: `enforced`, `unenforced`,
+    /// Whether the CNI enforces policies on the nodes its pods run on: `enforced`, `unenforced`,
     /// `mixed` or `unknown`.
     pub enforcement: String,
 }
@@ -194,12 +194,24 @@ pub fn read(
         #[diesel(sql_type = Nullable<Text>)]
         policy_enforcement: Option<String>,
     }
-    let nodes: Vec<E> =
-        sql_query("SELECT DISTINCT policy_enforcement FROM node_facts").load(conn)?;
+    // A pod is protected by its own node, so only those count. A node nothing
+    // is recorded about gives NULL, which is unknown.
+    let nodes: Vec<E> = sql_query(
+        "SELECT DISTINCT f.policy_enforcement FROM pod_details p \
+         LEFT JOIN node_facts f ON f.node_name = p.node_name \
+         WHERE p.pod_namespace = $1 AND p.pod_name = ANY($2) AND NOT p.is_dead",
+    )
+    .bind::<Text, _>(ns)
+    .bind::<Array<Text>, _>(live_pods)
+    .load(conn)?;
     let nodes: Vec<Option<String>> = nodes.into_iter().map(|e| e.policy_enforcement).collect();
+    let groups: Vec<Group> = serde_json::from_value(row.groups)?;
+    let reported: usize = groups.iter().map(|g| g.pods.len()).sum();
     Ok(Some(Read {
-        groups: serde_json::from_value(row.groups)?,
-        live: live_pods.len(),
+        groups,
+        // The caller reads at most PODS_MAX pods: at the limit there may be more.
+        complete: reported == live_pods.len()
+            && (live_pods.len() as i64) < crate::workload_profile::PODS_MAX,
         updated_at: row.updated_at,
         enforcement: crate::version_check::aggregate_policy_enforcement(&nodes),
     }))
@@ -219,10 +231,10 @@ pub struct View {
 
 /// One direction over the workload's pods: the weakest pod decides, and one
 /// not reported on is unknown.
-fn merge<'a>(sides: impl Iterator<Item = &'a Side>, missing: usize) -> Side {
+fn merge<'a>(sides: impl Iterator<Item = &'a Side>, complete: bool) -> Side {
     let sides: Vec<&Side> = sides.collect();
     let any = |s: State| sides.iter().any(|x| x.state == s);
-    let unreported = missing > 0 && !any(State::Open);
+    let unreported = !complete && !any(State::Open);
     let state = if any(State::Open) {
         State::Open
     } else if any(State::Unknown) || unreported || sides.is_empty() {
@@ -234,7 +246,7 @@ fn merge<'a>(sides: impl Iterator<Item = &'a Side>, missing: usize) -> Side {
         state,
         policies: vec![],
         reason: if unreported {
-            format!("{missing} of its running pods not reported on yet")
+            "not all of its running pods have been reported on yet".into()
         } else {
             String::new()
         },
@@ -254,7 +266,6 @@ fn merge<'a>(sides: impl Iterator<Item = &'a Side>, missing: usize) -> Side {
 pub fn view(r: &Read, now: DateTime<Utc>) -> View {
     let at = r.updated_at.and_utc();
     let pods: usize = r.groups.iter().map(|g| g.pods.len()).sum();
-    let missing = r.live.saturating_sub(pods);
     let (ingress, egress) = if (now - at).num_seconds() > STALE_SECS {
         let s = Side {
             state: State::Unknown,
@@ -264,8 +275,8 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> View {
         (s.clone(), s)
     } else {
         (
-            merge(r.groups.iter().map(|g| &g.ingress), missing),
-            merge(r.groups.iter().map(|g| &g.egress), missing),
+            merge(r.groups.iter().map(|g| &g.ingress), r.complete),
+            merge(r.groups.iter().map(|g| &g.egress), r.complete),
         )
     };
     View {
@@ -307,7 +318,7 @@ mod tests {
                     egress: side(*s, "NetworkPolicy/a"),
                 })
                 .collect(),
-            live: states.len().max(1),
+            complete: !states.is_empty(),
             updated_at: (Utc::now() - chrono::Duration::seconds(age)).naive_utc(),
             enforcement: "enforced".into(),
         }
@@ -343,11 +354,14 @@ mod tests {
         assert_eq!(v.pods, 2);
         // A rollout: one live pod nobody reported on yet.
         let mut r = read_of(&[Restricted], 0);
-        r.live = 2;
+        r.complete = false;
         let v = view(&r, now).ingress;
         assert_eq!(
             (v.state, v.reason.as_str()),
-            (Unknown, "1 of its running pods not reported on yet")
+            (
+                Unknown,
+                "not all of its running pods have been reported on yet"
+            )
         );
         r.groups[0].ingress.state = Open;
         assert_eq!(view(&r, now).ingress.state, Open);

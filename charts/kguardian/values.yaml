@@ -2339,10 +2339,10 @@ evaluator:
   networkPolicyInventory:
     # -- Report which workloads an applied network policy restricts, for the
     # compliance report and the workload profile. Reads NetworkPolicies and
-    # Cilium policies; on a cluster with Calico, Antrea or
-    # AdminNetworkPolicies, a workload no NetworkPolicy covers is `unknown`,
-    # because those are not read. Adds `list` on the two Cilium kinds to the
-    # evaluator's ClusterRole. Off by default. Requires
+    # Cilium policies. While the cluster has Calico, Antrea, AWS or
+    # AdminNetworkPolicy policies, or OVN egress firewalls, every workload is
+    # `unknown`, because those are not read and can override the rest. Adds
+    # `list` on these kinds to the evaluator's ClusterRole. Off by default. Requires
     # broker.auth.enabled=true in scoped mode, with an `rbac` key
     # (broker.auth.keys.rbac) in the auth Secret: both evaluator inventories
     # use that token.

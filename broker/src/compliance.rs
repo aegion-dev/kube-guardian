@@ -424,7 +424,7 @@ fn network_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
                         Fail("a policy selects it, but the CNI does not enforce policies".into())
                     }
                     _ => Unknown(
-                        "a policy selects it, but not every node's CNI is known to enforce policies"
+                        "a policy selects it, but the CNI is not known to enforce policies on every node it runs on"
                             .into(),
                     ),
                 },

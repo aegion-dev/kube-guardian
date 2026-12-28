@@ -7505,6 +7505,31 @@ mod live_tests {
             assert_eq!(word, want, "{cni}");
             assert_eq!(got["networkEgress"], Outcome::Fail("why".into()));
         }
+        // Only the nodes its pods run on count, and one with no facts is unknown.
+        for (facts, want) in [
+            ("", "unknown"),
+            (
+                "('kgtest-np-a', 'enforced'), ('kgtest-np-b', 'unenforced')",
+                "enforced",
+            ),
+        ] {
+            conn.batch_execute(&format!(
+                "UPDATE pod_details SET node_name = 'kgtest-np-a' WHERE pod_namespace = '{ns}'; \
+                 DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';"
+            ))
+            .unwrap();
+            if !facts.is_empty() {
+                conn.batch_execute(&format!(
+                    "INSERT INTO node_facts (node_name, provider, distro, cni, ip_family, node_os, time_stamp, policy_enforcement) \
+                     SELECT n, 'x', 'x', 'x', 'ipv4', 'x', timezone('UTC', NOW()), e FROM (VALUES {facts}) v(n, e);"
+                ))
+                .unwrap();
+            }
+            let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+            assert_eq!(read.enforcement, want);
+        }
+        conn.batch_execute("DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';")
+            .unwrap();
         // It is not part of what a revision records.
         s.policies = None;
         assert_eq!(build(&k, &s, Utc::now()).content_hash, p.content_hash);

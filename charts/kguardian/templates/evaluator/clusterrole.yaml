@@ -63,6 +63,23 @@ rules:
   - apiGroups: [cilium.io]
     resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies]
     verbs: [list]
+  # Other engines' policies are not evaluated, only looked for: while one
+  # exists, no workload's coverage is certain.
+  - apiGroups: [crd.projectcalico.org, projectcalico.org]
+    resources: [networkpolicies, globalnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [crd.antrea.io]
+    resources: [networkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [adminnetworkpolicies, baselineadminnetworkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.k8s.aws]
+    resources: [clusternetworkpolicies, applicationnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [k8s.ovn.org]
+    resources: [egressfirewalls]
+    verbs: [list]
   {{- end }}
   # Emit Kubernetes Events on the AuditNetworkPolicy when a flow would
   # be denied (post-MVP — RBAC pre-granted so it's ready when the

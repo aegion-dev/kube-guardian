@@ -28,7 +28,7 @@ function Applied({ v }: { v: AppliedPolicies }) {
       })}
       {restricted && v.cniEnforcement !== 'enforced' && (
         <Fact label="Enforcement">
-          <span className="text-severity-high">{v.cniEnforcement === 'unenforced' ? 'The CNI does not enforce network policies, so these have no effect.' : "Not every node's CNI is known to enforce network policies."}</span>
+          <span className="text-severity-high">{v.cniEnforcement === 'unenforced' ? 'The CNI does not enforce network policies, so these have no effect.' : 'The CNI is not known to enforce network policies on every node it runs on.'}</span>
         </Fact>
       )}
       <Fact label="Reported"><span title={formatTimestamp(v.reportedAt)}>{formatAgo(v.reportedAt)}</span></Fact>
