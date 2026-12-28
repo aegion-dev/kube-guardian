@@ -66,12 +66,24 @@ fn calico(pod: &Pod) -> &'static str {
             .find(|e| e.name == name)
             .map(|e| e.value.as_deref().unwrap_or_default())
     };
+    // Set at all, or possibly set from an object that is not read here. The
+    // one Calico's own manifests load holds the API server's address.
     let etcd = ["FELIX_ETCDADDR", "FELIX_ETCDENDPOINTS"]
         .iter()
-        .any(|k| env(k).is_some_and(|v| !v.is_empty()));
+        .any(|k| env(k).is_some());
+    let unread = pod
+        .spec
+        .iter()
+        .flat_map(|s| &s.containers)
+        .flat_map(|c| c.env_from.iter().flatten())
+        .any(|f| {
+            f.config_map_ref.as_ref().map(|c| c.name.as_str())
+                != Some("kubernetes-services-endpoint")
+        });
     let kubernetes = env("DATASTORE_TYPE") == Some("kubernetes")
         && matches!(env("FELIX_DATASTORETYPE"), None | Some("kubernetes"))
-        && !etcd;
+        && !etcd
+        && !unread;
     if ready(pod) && kubernetes {
         ENFORCED
     } else {
@@ -339,6 +351,45 @@ mod tests {
                 want
             );
         }
+    }
+
+    #[test]
+    fn calico_settings_that_are_not_read_are_unknown() {
+        let base = agent(
+            "calico-node",
+            "True",
+            json!([{ "name": "DATASTORE_TYPE", "value": "kubernetes" }]),
+        );
+        let ask = |container: Value| {
+            let mut v = serde_json::to_value(&base).unwrap();
+            for (k, x) in container.as_object().unwrap() {
+                v["spec"]["containers"][0][k] = x.clone();
+            }
+            resolve(
+                UNKNOWN,
+                "calico",
+                &[serde_json::from_value(v).unwrap()],
+                at(),
+            )
+            .0
+        };
+        let own = json!([{ "configMapRef": { "name": "kubernetes-services-endpoint", "optional": true } }]);
+        assert_eq!(ask(json!({ "envFrom": own })), ENFORCED);
+        assert_eq!(
+            ask(json!({ "envFrom": [{ "configMapRef": { "name": "felix" } }] })),
+            UNKNOWN
+        );
+        assert_eq!(
+            ask(json!({ "envFrom": [{ "secretRef": { "name": "felix" } }] })),
+            UNKNOWN
+        );
+        assert_eq!(
+            ask(json!({ "env": [
+                { "name": "DATASTORE_TYPE", "value": "kubernetes" },
+                { "name": "FELIX_ETCDENDPOINTS", "valueFrom": { "configMapKeyRef": { "name": "c", "key": "k" } } }
+            ] })),
+            UNKNOWN
+        );
     }
 
     /// Cilium or Calico on top of a CNI that does not enforce.
