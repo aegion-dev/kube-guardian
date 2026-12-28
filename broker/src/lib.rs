@@ -15,6 +15,7 @@ pub mod compliance_nodes;
 mod compute;
 mod compute_api;
 mod compute_types;
+pub mod config_secrets;
 mod error;
 mod get;
 mod image_inventory;

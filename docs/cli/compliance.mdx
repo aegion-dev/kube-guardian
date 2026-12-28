@@ -95,7 +95,8 @@ file that holds the keys. Exceptions do not cover node checks.
 ## Secrets in plain text
 
 The Controller looks at the environment variables, commands and arguments of
-running workloads. Two things count:
+running workloads, and the evaluator at their ConfigMaps if you
+[turn that on](#configmaps). Two things count:
 
 - A value in the format of a known credential: private keys, AWS access keys,
   Google API keys, tokens of GitHub, GitLab, Slack and Stripe, signed tokens, and
@@ -104,13 +105,33 @@ running workloads. Two things count:
   `DB_PASSWORD`. References to another variable, paths and names of Secrets do not
   count.
 
-Only the name of the setting leaves the node, never the value. The finding is on
+Only the name of the setting is reported, never the value. The finding is on
 the workload's profile, and it fails IA-5(7) in NIST 800-53, 8.6.2 in PCI DSS,
 3.5.10 in NIST 800-171 and CC6.1 in SOC 2.
 
 If the value is not really a secret, accept it as an
 [exception](#accept-a-failure). A value that is a secret under a harmless name and in no
-known format is not found. Images, ConfigMaps and source code are not searched.
+known format is not found. Images and source code are not searched.
+
+### ConfigMaps
+
+```yaml
+evaluator:
+  configMapSecrets:
+    enabled: true
+```
+
+The evaluator then reads the ConfigMaps that running pods mount or take variables
+from. Its ClusterRole gets `get` on ConfigMaps but not `list`, so it only reads the ones
+a pod names. It needs scoped Broker auth with an `rbac` key in the auth Secret, the same
+key the RBAC inventory uses.
+
+Whole configuration files are searched line by line: YAML, JSON, TOML, INI, properties,
+shell and simple XML. A finding names the ConfigMap, the key and the setting, such as
+`ConfigMap app: db.password in app.yaml`. Comments and templates like `${DB_PASSWORD}`
+do not count, and binary data is not searched.
+
+Until it is on, these controls are `unknown` unless a secret was found in the settings.
 
 CIS 5.4.1 is stricter: it fails when a Secret is given to a container as an
 environment variable, since those end up in crash dumps and child processes.

@@ -1249,8 +1249,9 @@ broker:
     # catalog is read only when nodeCatalog.enabled, and optional (without
     # it the node catalog idles); rbac is read only when
     # evaluator.rbacInventory.enabled or
-    # evaluator.networkPolicyInventory.enabled, and optional (without it
-    # both inventories are refused); ci is read only when broker.ciScans.enabled, and
+    # evaluator.networkPolicyInventory.enabled or
+    # evaluator.configMapSecrets.enabled, and optional (without it
+    # all three are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist.
     keys:
       read: read
@@ -2379,11 +2380,23 @@ evaluator:
     # `unknown`, because those are not read and can override the rest. Adds
     # `list` on these kinds to the evaluator's ClusterRole. Off by default. Requires
     # broker.auth.enabled=true in scoped mode, with an `rbac` key
-    # (broker.auth.keys.rbac) in the auth Secret: both evaluator inventories
-    # use that token.
+    # (broker.auth.keys.rbac) in the auth Secret: the evaluator's inventories
+    # share that token.
     enabled: false
     # -- How often policies are listed and reported (Go duration, 30s to 15m).
     interval: 5m
+
+  configMapSecrets:
+    # -- Look for passwords, keys and tokens in the ConfigMaps that running
+    # pods use. Only the names of the ConfigMap, the key and the setting are
+    # reported, never a value. Adds `get` on ConfigMaps to the evaluator's
+    # ClusterRole; it reads them by the name a pod gives and cannot list
+    # them. Off by default. Requires broker.auth.enabled=true in scoped
+    # mode, with an `rbac` key (broker.auth.keys.rbac) in the auth Secret:
+    # the evaluator's inventories share that token.
+    enabled: false
+    # -- How often they are read and reported (Go duration, 30s to 15m).
+    interval: 10m
 
   applicationSecurityProfiles:
     # -- Report each workload's security profile (#1533) as an

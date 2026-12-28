@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/appprofile"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
@@ -94,6 +95,10 @@ func run() error {
 	}
 
 	if err := startNetworkPolicyInventory(ctx, cfg, dynClient, st, log); err != nil {
+		return err
+	}
+
+	if err := startConfigMapSecrets(ctx, cfg, st, log); err != nil {
 		return err
 	}
 
@@ -242,6 +247,46 @@ func startNetworkPolicyInventory(ctx context.Context, cfg *rest.Config, dyn dyna
 	}
 	go r.Run(ctx)
 	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("network policy inventory enabled")
+	return nil
+}
+
+// startConfigMapSecrets reports where the ConfigMaps of running pods hold
+// secrets, when CONFIGMAP_SECRETS_ENABLED=true (set by the chart's
+// evaluator.configMapSecrets.enabled, which also grants get on ConfigMaps).
+func startConfigMapSecrets(ctx context.Context, cfg *rest.Config, st *store.Store, log *logrus.Logger) error {
+	if !envBool("CONFIGMAP_SECRETS_ENABLED") {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("CONFIGMAP_SECRETS_ENABLED=true requires BROKER_URL")
+	}
+	interval, err := envDuration("CONFIGMAP_SECRETS_INTERVAL", 10*time.Minute, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if interval > configsecrets.MaxInterval {
+		return fmt.Errorf("CONFIGMAP_SECRETS_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
+			interval, configsecrets.MaxInterval)
+	}
+	// They are read one by one, which the default limit of 5 a second makes slow.
+	cfg = rest.CopyConfig(cfg)
+	cfg.QPS, cfg.Burst = 20, 40
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	r := &configsecrets.Runner{
+		Client:    kc,
+		Pods:      st.RunningPods,
+		BrokerURL: brokerURL,
+		Token:     strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Interval:  interval,
+		Log:       log,
+		HTTP:      &http.Client{Timeout: 30 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("ConfigMap secrets check enabled")
 	return nil
 }
 

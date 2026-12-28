@@ -226,7 +226,7 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
-{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
@@ -255,6 +255,25 @@ Network policy inventory in the evaluator: "true" or "". Same uses.
 */}}
 {{- define "kguardian.netpolInventoryEnabled" -}}
 {{- if and .Values.evaluator.enabled (.Values.evaluator.networkPolicyInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Search for secrets in ConfigMaps by the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.configMapSecretsEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.configMapSecrets | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the findings say where passwords are, and on an open broker any pod
+could read them or report itself clean.
+*/}}
+{{- define "kguardian.configMapSecretsAuthGuard" -}}
+{{- if include "kguardian.configMapSecretsEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.configMapSecrets.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the findings say where passwords are, and any pod could report a workload as clean. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
