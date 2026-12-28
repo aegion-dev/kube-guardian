@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, X } from 'lucide-react';
+import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, X } from 'lucide-react';
 import NetworkGraph from './components/NetworkGraph';
 import { RisksRoute } from './components/RisksView';
 import { ScopeChip } from './components/ScopeChip';
@@ -39,6 +39,7 @@ const PolicyBuilderModal = lazyRetry(() =>
 const WorkloadsView = lazyRetry(() => import('./components/WorkloadsView'));
 const WorkloadView = lazyRetry(() => import('./components/WorkloadView'));
 const ImagesView = lazyRetry(() => import('./components/ImagesView'));
+const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
 import { GraphSkeleton } from './components/ui/Skeleton';
@@ -107,7 +108,7 @@ function App() {
       // single-workload page has nothing to show in another namespace, so it
       // falls back to the Workloads list narrowed to the new one.
       if (view === 'workload') navigate('workloads', { ns, scope: 'ns' });
-      else navigate(view, { ns, scope: CLUSTER_SCOPED_VIEWS.has(view) ? 'ns' : undefined, control: loc.params.control, lens: view === 'map' ? loc.params.lens : undefined, tab: view === 'images' ? loc.params.tab : undefined });
+      else navigate(view, { ns, scope: CLUSTER_SCOPED_VIEWS.has(view) ? 'ns' : undefined, control: loc.params.control, lens: view === 'map' ? loc.params.lens : undefined, tab: view === 'images' || view === 'compliance' ? loc.params.tab : undefined });
     },
     [navigate, view, activeCluster.id, loc.params.control, loc.params.lens, loc.params.tab],
   );
@@ -191,7 +192,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && (view !== 'images' || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -503,6 +504,7 @@ function App() {
       { id: 'view-risks', group: 'Views', label: 'Risks', icon: TriangleAlert, keywords: 'findings signals triage posture', run: () => setView('risks') },
       { id: 'view-workloads', group: 'Views', label: 'Workloads', icon: Layers, keywords: 'coverage controls network seccomp', run: () => setView('workloads') },
       { id: 'view-images', group: 'Views', label: 'Images', icon: Package, keywords: 'vulnerabilities cve sbom digest supply chain', run: () => setView('images') },
+      { id: 'view-compliance', group: 'Views', label: 'Compliance', icon: ClipboardCheck, keywords: 'cis nsa cisa mitre attack pci dss soc2 audit report framework', run: () => setView('compliance') },
       { id: 'view-seccomp', group: 'Views', label: 'Seccomp Profiles', icon: Lock, keywords: 'syscall publish enforce capture workloads', run: () => setView('workloads', { control: 'seccomp' }) },
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
@@ -571,6 +573,11 @@ function App() {
       active: view === 'images', onClick: () => setView('images'),
     },
     {
+      id: 'compliance', label: 'Compliance', icon: ClipboardCheck, group: 'Views',
+      hint: 'Evidence by framework control: CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2',
+      active: view === 'compliance', onClick: () => setView('compliance'),
+    },
+    {
       id: 'policy', label: 'Policy Builder', icon: FileCode, group: 'Tools',
       hint: 'Generate a NetworkPolicy or Seccomp profile for a workload',
       active: isPolicyBuilderOpen, onClick: openPolicyBuilder,
@@ -592,7 +599,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -769,6 +776,17 @@ function App() {
               onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
               onShowOnMap={(ns) => navigate('map', { ns, lens: 'vulns' })}
               onAskAI={askAI}
+            />
+          </Suspense>
+        ) : view === 'compliance' ? (
+          <Suspense fallback={null}>
+            <ComplianceView
+              refreshTick={refreshTick}
+              namespace={effectiveNamespace}
+              allNamespaces={allNamespaces}
+              framework={loc.params.tab}
+              onFrameworkChange={(tab) => navigate('compliance', { ...loc.params, tab }, { replace: true })}
+              onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
             />
           </Suspense>
         ) : view === 'risks' ? (

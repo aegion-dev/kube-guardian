@@ -3777,11 +3777,12 @@ fn store_with_head(
         sql_query(
             "INSERT INTO workload_profile_latest \
              (cluster_id, pod_namespace, workload_kind, workload_name, revision, content_hash, \
-              posture_status, summary, computed_at, last_changed_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, timezone('UTC', NOW()), timezone('UTC', NOW())) \
+              posture_status, summary, compliance, computed_at, last_changed_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, timezone('UTC', NOW()), timezone('UTC', NOW())) \
              ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name) DO UPDATE SET \
                revision = EXCLUDED.revision, content_hash = EXCLUDED.content_hash, \
                posture_status = EXCLUDED.posture_status, summary = EXCLUDED.summary, \
+               compliance = EXCLUDED.compliance, \
                computed_at = EXCLUDED.computed_at, \
                last_changed_at = CASE WHEN workload_profile_latest.content_hash = EXCLUDED.content_hash \
                                       THEN workload_profile_latest.last_changed_at \
@@ -3796,6 +3797,7 @@ fn store_with_head(
         .bind::<Text, _>(&p.content_hash)
         .bind::<Text, _>(&p.posture.head.status)
         .bind::<Jsonb, _>(list_summary(p))
+        .bind::<Jsonb, _>(crate::compliance::stored(p))
         .execute(conn)?;
         Ok(if changed {
             SnapshotOutcome::NewVersion(revision)
@@ -3835,6 +3837,7 @@ macro_rules! alive_sql {
         )
     };
 }
+pub(crate) use alive_sql;
 
 /// Workloads with any source data, minus `$3..$5` (visited this tick):
 /// those with alive pods first, then by last attempt (never attempted
@@ -4152,7 +4155,7 @@ fn empty_to_none(s: Option<String>) -> Option<String> {
 }
 
 /// Parse `after` (`ns/kind/name`).
-fn parse_after(s: &str) -> Option<(String, String, String)> {
+pub(crate) fn parse_after(s: &str) -> Option<(String, String, String)> {
     let mut it = s.splitn(3, '/');
     let (a, b, c) = (it.next()?, it.next()?, it.next()?);
     ([a, b, c].iter().all(|x| valid_segment(x))).then(|| (a.into(), b.into(), c.into()))

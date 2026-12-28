@@ -2,6 +2,7 @@ import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
+import type { CheckStatus, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
 
@@ -229,6 +230,16 @@ export class VulnApi {
     return this.json<CiScanDetail>(`/ci/scans/${id}`, {}, false, signal);
   }
 
+  /** `GET /compliance`: framework controls over the running workloads. */
+  getCompliance(q: { namespace?: string } = {}): Promise<ComplianceReport> {
+    return this.json<ComplianceReport>('/compliance', q, NO_COMPLIANCE);
+  }
+
+  /** `GET /compliance/results`: the workloads behind a framework or one of its controls. */
+  listComplianceResults(q: { framework: string; control?: string; namespace?: string; status?: CheckStatus; after?: string; limit?: number }): Promise<ComplianceResultsPage> {
+    return this.json<ComplianceResultsPage>('/compliance/results', q, NO_COMPLIANCE);
+  }
+
   /** `GET /attestations/policy`: an audit-mode admission policy (YAML) from the signers verified on running images. */
   admissionPolicy(q: { format?: AdmissionFormat; namespace?: string } = {}, signal?: AbortSignal): Promise<string> {
     return this.read('/attestations/policy', { format: q.format, mode: 'audit', namespace: q.namespace }, NO_SIGNATURES, 'application/yaml', signal);
@@ -240,6 +251,7 @@ export class VulnApi {
   }
 }
 
+const NO_COMPLIANCE = 'This Broker has no compliance report. Upgrade the Broker.';
 const NO_SIGNATURES = 'This Broker does not serve signature results. Upgrade the Broker to a release with signature discovery.';
 
 export const vulnApi = new VulnApi();

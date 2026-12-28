@@ -83,6 +83,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_image_runtime)
         // Workload security profile (#1533 P0-5): list, detail, versions, diff.
         .service(get_workloads)
+        .service(crate::compliance::get_compliance)
+        .service(crate::compliance::get_compliance_results)
         .service(get_workload_profile)
         .service(get_workload_profile_versions)
         .service(get_workload_profile_version)

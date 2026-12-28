@@ -1,0 +1,912 @@
+//! Compliance report: what the workload profiles are evidence for, per
+//! framework control ([`crate::compliance_frameworks`]).
+//!
+//! Every check is evaluated once, when a workload's profile is stored, and
+//! kept in `workload_profile_latest.compliance`. The report only counts. A
+//! check is `pass` only on complete evidence; what was not reported, was cut
+//! short, or is older than [`STALE_HOURS`] is `unknown`, never `pass`.
+//!
+//! The report is evidence for an assessment, not its result: it has no score
+//! and never calls anything compliant.
+
+use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
+use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::read_budget::{cost_kib, ReadBudget};
+use crate::workload_profile::{alive_sql, error, utc, Profile};
+use actix_web::http::StatusCode;
+use actix_web::{get, web, HttpResponse, Responder};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use diesel::prelude::*;
+use diesel::r2d2::{ConnectionManager, Pool};
+use diesel::sql_query;
+use diesel::sql_types::{BigInt, Jsonb, Nullable, Text, Timestamp};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+type DbPool = Pool<ConnectionManager<PgConnection>>;
+type DbError = Box<dyn std::error::Error + Send + Sync>;
+
+pub const STALE_HOURS: i64 = 24;
+/// Workloads one report reads; more sets `truncated`.
+const MAX_WORKLOADS: usize = 20_000;
+const PAGE: i64 = 200;
+/// Worst-case bytes of one row: every check failing with full evidence.
+const ROW_COST_BYTES: u64 = 16 * 1024;
+const EVIDENCE_CHARS: usize = 160;
+const RESULTS_DEFAULT_LIMIT: i64 = 100;
+const RESULTS_MAX_LIMIT: i64 = 200;
+
+/// `(id, what passing means)`: the 18 Pod Security Standards checks
+/// (pod_security.rs), then the rest.
+pub const CHECKS: [(&str, &str); 40] = [
+    ("hostProcess", "No Windows HostProcess container"),
+    (
+        "hostNamespaces",
+        "No node network, process or IPC namespace is shared",
+    ),
+    ("privileged", "No privileged container"),
+    (
+        "capabilitiesBaseline",
+        "No capability beyond the baseline set is added",
+    ),
+    ("hostPathVolumes", "No hostPath volume"),
+    ("hostPorts", "No host port"),
+    (
+        "hostProbesLifecycle",
+        "No probe or lifecycle hook names a host",
+    ),
+    ("appArmor", "AppArmor is not turned off"),
+    ("seLinux", "No custom SELinux type, user or role"),
+    ("procMount", "/proc keeps its default masking"),
+    ("seccompBaseline", "seccomp is not turned off"),
+    ("sysctls", "Only safe sysctls are set"),
+    (
+        "volumeTypes",
+        "Only the volume types the restricted level allows",
+    ),
+    (
+        "privilegeEscalation",
+        "Every container sets allowPrivilegeEscalation: false",
+    ),
+    ("runAsNonRoot", "Every container must run as non-root"),
+    ("runAsUser", "No container sets user 0"),
+    ("seccompRestricted", "Every container has a seccomp profile"),
+    (
+        "capabilitiesRestricted",
+        "Every container drops all capabilities",
+    ),
+    ("hostNetwork", "The node's network is not shared"),
+    ("hostPID", "The node's process namespace is not shared"),
+    ("hostIPC", "The node's IPC namespace is not shared"),
+    ("netRaw", "Every container drops NET_RAW"),
+    (
+        "readOnlyRootFilesystem",
+        "Every container's root file system is read-only",
+    ),
+    (
+        "tokenAutomount",
+        "The ServiceAccount token is not mounted automatically",
+    ),
+    (
+        "defaultServiceAccount",
+        "The default ServiceAccount is not used",
+    ),
+    (
+        "defaultNamespace",
+        "The workload is not in the default namespace",
+    ),
+    ("memoryLimit", "Every running container has a memory limit"),
+    (
+        "rbacClusterAdmin",
+        "The ServiceAccount is not cluster-admin",
+    ),
+    (
+        "rbacWildcards",
+        "The ServiceAccount has no wildcard permissions",
+    ),
+    (
+        "rbacSecrets",
+        "The ServiceAccount cannot read every Secret in scope",
+    ),
+    (
+        "rbacCreatePods",
+        "The ServiceAccount cannot create or change workloads",
+    ),
+    (
+        "rbacEscalate",
+        "The ServiceAccount cannot give itself more access",
+    ),
+    ("rbacExec", "The ServiceAccount cannot run commands in pods"),
+    (
+        "rbacNodeProxy",
+        "The ServiceAccount cannot use the node or pod proxy",
+    ),
+    (
+        "rbacCertificates",
+        "The ServiceAccount cannot approve certificates",
+    ),
+    ("rbacTokens", "The ServiceAccount cannot create tokens"),
+    (
+        "urgentVulnerabilities",
+        "No running image has a P0 or P1 vulnerability",
+    ),
+    (
+        "imageSignatures",
+        "Every running image has a verified signature",
+    ),
+    ("runtimeThreats", "No known malware or attack tool has run"),
+    (
+        "unshippedPrograms",
+        "No program ran that was not in the image",
+    ),
+];
+
+/// Findings of rbac_analysis.rs behind each `rbac*` check.
+const RBAC: [(&str, &[&str]); 9] = [
+    ("rbacClusterAdmin", &["rbac.superuser"]),
+    (
+        "rbacWildcards",
+        &[
+            "rbac.superuser",
+            "rbac.wildcardAll",
+            "rbac.wildcardVerbs",
+            "rbac.wildcardResources",
+        ],
+    ),
+    ("rbacSecrets", &["rbac.superuser", "rbac.secretsAccess"]),
+    ("rbacCreatePods", &["rbac.superuser", "rbac.workloadWrite"]),
+    (
+        "rbacEscalate",
+        &[
+            "rbac.superuser",
+            "rbac.privilegeEscalationVerb",
+            "rbac.impersonate",
+            "rbac.rbacWrite",
+        ],
+    ),
+    (
+        "rbacExec",
+        &["rbac.superuser", "rbac.podExec", "rbac.ephemeralContainers"],
+    ),
+    ("rbacNodeProxy", &["rbac.superuser", "rbac.proxy"]),
+    ("rbacCertificates", &["rbac.superuser", "rbac.csrApprove"]),
+    ("rbacTokens", &["rbac.superuser", "rbac.tokenCreate"]),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Pass,
+    Fail(String),
+    Unknown(String),
+}
+use Outcome::{Fail, Pass, Unknown};
+
+impl Outcome {
+    fn status(&self) -> &'static str {
+        match self {
+            Pass => "pass",
+            Fail(_) => "fail",
+            Unknown(_) => "unknown",
+        }
+    }
+    fn text(&self) -> Option<&str> {
+        match self {
+            Pass => None,
+            Fail(s) | Unknown(s) => Some(s),
+        }
+    }
+}
+
+fn clip(s: String) -> String {
+    if s.chars().count() <= EVIDENCE_CHARS {
+        return s;
+    }
+    s.chars().take(EVIDENCE_CHARS - 1).chain(['…']).collect()
+}
+
+/// `fails` non-empty = fail; else pass, unless `gap` says what is missing.
+fn decide(fails: Vec<String>, gap: Option<&str>) -> Outcome {
+    if !fails.is_empty() {
+        return Fail(clip(fails.join(", ")));
+    }
+    gap.map_or(Pass, |g| Unknown(clip(g.to_string())))
+}
+
+/// Every check of [`CHECKS`] for one workload.
+pub fn evaluate(p: &Profile) -> BTreeMap<&'static str, Outcome> {
+    let mut out = BTreeMap::new();
+    pod_checks(p, &mut out);
+    rbac_checks(p, &mut out);
+    image_and_runtime_checks(p, &mut out);
+    out
+}
+
+fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
+    let a = &p.dimensions.pod_security.analysis;
+    // What keeps "no container fails" from meaning "every container passes".
+    let gap = if a.containers.is_empty() {
+        Some("no container of this workload was reported")
+    } else {
+        match a.unreported_containers {
+            Some(0) => None,
+            Some(_) => Some("some containers of the pod were not reported"),
+            None => Some("the number of containers in the pod is not known"),
+        }
+    };
+    let pod_gap = if a.containers.is_empty() || !a.pod.known {
+        Some("the pod's settings were not reported")
+    } else {
+        None
+    };
+    for (check, _) in crate::pod_security::ALL_CHECKS {
+        let mut fails: Vec<String> = Vec::new();
+        if a.pod.failing.iter().any(|f| f.check == check) {
+            fails.push("pod spec".into());
+        }
+        fails.extend(
+            a.containers
+                .iter()
+                .filter(|c| c.failing.iter().any(|f| f.check == check))
+                .map(|c| format!("container {}", c.name)),
+        );
+        let gap = if a.unevaluated_checks.contains(&check) {
+            Some("the controller did not report this setting")
+        } else {
+            gap
+        };
+        out.insert(check, decide(fails, gap));
+    }
+    for (check, v) in [
+        ("hostNetwork", a.pod.host_network),
+        ("hostPID", a.pod.host_pid),
+        ("hostIPC", a.pod.host_ipc),
+    ] {
+        let fails = if v == Some(true) {
+            vec![format!("{check}: true")]
+        } else {
+            vec![]
+        };
+        out.insert(check, decide(fails, pod_gap));
+    }
+    let has = |l: &Option<Vec<String>>, caps: &[&str]| {
+        l.iter()
+            .flatten()
+            .any(|x| caps.contains(&x.trim_start_matches("CAP_").to_ascii_uppercase().as_str()))
+    };
+    let named = |f: &dyn Fn(&crate::pod_security::SecurityContextView) -> bool| -> Vec<String> {
+        a.containers
+            .iter()
+            .filter(|c| f(&c.security_context))
+            .map(|c| format!("container {}", c.name))
+            .collect()
+    };
+    out.insert(
+        "netRaw",
+        decide(
+            named(&|s| {
+                s.privileged == Some(true)
+                    || has(&s.capabilities_add, &["ALL", "NET_RAW"])
+                    || !has(&s.capabilities_drop, &["ALL", "NET_RAW"])
+            }),
+            gap,
+        ),
+    );
+    out.insert(
+        "readOnlyRootFilesystem",
+        decide(named(&|s| s.read_only_root_filesystem != Some(true)), gap),
+    );
+    out.insert(
+        "tokenAutomount",
+        match (pod_gap, a.pod.automount_service_account_token) {
+            (Some(g), _) => Unknown(g.into()),
+            (None, Some(false)) => Pass,
+            (None, Some(true)) => Fail("automountServiceAccountToken: true".into()),
+            (None, None) => Unknown(
+                "not set on the pod, and the ServiceAccount's own setting is not visible".into(),
+            ),
+        },
+    );
+    out.insert(
+        "defaultServiceAccount",
+        match a.pod.service_account_name.as_deref().map(str::trim) {
+            Some("default") => Fail("serviceAccountName: default".into()),
+            Some(s) if !s.is_empty() => Pass,
+            _ => Unknown("the pod's ServiceAccount is not known".into()),
+        },
+    );
+    out.insert(
+        "defaultNamespace",
+        if p.workload.namespace == "default" {
+            Fail("namespace: default".into())
+        } else {
+            Pass
+        },
+    );
+    // Compute samples cover running containers only, and may miss some.
+    let compute = &p.dimensions.compute;
+    let sampled = |n: &str| compute.containers.iter().any(|c| c.container == n);
+    let missing = a
+        .containers
+        .iter()
+        .any(|c| c.kind == "regular" && !sampled(&c.name));
+    let mut unlimited: Vec<String> = compute
+        .containers
+        .iter()
+        .filter(|c| c.mem_limit_bytes.is_none())
+        .map(|c| format!("container {}", c.container))
+        .collect();
+    unlimited.sort();
+    unlimited.dedup();
+    out.insert(
+        "memoryLimit",
+        decide(
+            unlimited,
+            if compute.containers.is_empty() {
+                Some("no compute samples")
+            } else if missing || compute.truncated {
+                Some("not every container has compute samples")
+            } else {
+                gap
+            },
+        ),
+    );
+}
+
+fn rbac_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
+    let d = &p.dimensions.rbac;
+    let Some(a) = &d.analysis else {
+        for (check, _) in RBAC {
+            out.insert(
+                check,
+                Unknown("permissions of the ServiceAccount were not reported".into()),
+            );
+        }
+        return;
+    };
+    // Truncated or stale: a missing grant is not proof of no grant.
+    let incomplete = (d.env.coverage.level != "full")
+        .then_some("the ServiceAccount's permissions were cut short or not reported recently");
+    // `get` on `*` is reported once, as a wildcard: it may well include the
+    // Secrets, exec or tokens the narrower checks look for.
+    let wildcard = a
+        .findings
+        .iter()
+        .any(|f| f.id.starts_with("rbac.wildcard"))
+        .then_some("a wildcard permission may include this");
+    for (check, ids) in RBAC {
+        let mut fails: Vec<String> = a
+            .findings
+            .iter()
+            .filter(|f| ids.contains(&f.id.as_str()))
+            // A namespace's own admin is a wildcard, not cluster-admin.
+            .filter(|f| check != "rbacClusterAdmin" || f.cluster_wide)
+            .map(|f| format!("{} via {}", f.role, f.binding))
+            .collect();
+        fails.sort();
+        fails.dedup();
+        let narrower = !matches!(check, "rbacClusterAdmin" | "rbacWildcards");
+        out.insert(
+            check,
+            decide(fails, incomplete.or(wildcard.filter(|_| narrower))),
+        );
+    }
+}
+
+fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
+    let images = &p.dimensions.images;
+    let vulns = images.vulnerabilities.as_ref();
+    let counts = vulns.and_then(|v| v.counts.as_ref());
+    let urgent = counts.filter(|c| c.p0 + c.p1 > 0);
+    out.insert(
+        "urgentVulnerabilities",
+        decide(
+            urgent
+                .map(|c| format!("{} P0, {} P1", c.p0, c.p1))
+                .into_iter()
+                .collect(),
+            (images.truncated || counts.is_none() || vulns.is_none_or(|v| v.status != "complete"))
+                .then_some("not every running image has a current scan"),
+        ),
+    );
+    let signed = p.readiness.iter().find(|r| r.id == "imageSigned");
+    let signed_all = images.supply_chain.as_ref().is_some_and(|s| !s.truncated);
+    out.insert(
+        "imageSignatures",
+        match signed.map(|r| (r.ok, r.message.clone())) {
+            Some((Some(false), m)) => Fail(clip(m)),
+            Some((Some(true), _)) if signed_all => Pass,
+            Some((None, m)) => Unknown(clip(m)),
+            _ => Unknown("not every running image was checked".into()),
+        },
+    );
+    let mut threats: Vec<String> = p
+        .findings
+        .iter()
+        .filter(|f| f.id.starts_with("runtime.malware") || f.id.starts_with("runtime.attackTool"))
+        .map(|f| f.title.clone())
+        .collect();
+    threats.dedup();
+    let blind = "program starts were not recorded for the whole workload";
+    out.insert(
+        "runtimeThreats",
+        decide(threats, (!p.detections.evaluated).then_some(blind)),
+    );
+    const UNSHIPPED: &str = "unshippedExecutable";
+    out.insert(
+        "unshippedPrograms",
+        decide(
+            p.drift
+                .items
+                .iter()
+                .filter(|i| i.kind == UNSHIPPED)
+                .map(|i| {
+                    let name = i.finding_id.rsplit('/').next().unwrap_or_default();
+                    format!("container {name}")
+                })
+                .collect(),
+            (!p.drift.evaluated.contains(&UNSHIPPED)).then_some(blind),
+        ),
+    );
+}
+
+/// The stored form: passes by name, the others with their evidence.
+pub fn stored(p: &Profile) -> Value {
+    let (mut pass, mut fail, mut unknown) = (Vec::new(), Map::new(), Map::new());
+    for (id, o) in evaluate(p) {
+        match o {
+            Pass => pass.push(id),
+            Fail(e) => {
+                fail.insert(id.into(), e.into());
+            }
+            Unknown(e) => {
+                unknown.insert(id.into(), e.into());
+            }
+        }
+    }
+    json!({ "pass": pass, "fail": fail, "unknown": unknown })
+}
+
+/// One check of a stored row. Anything the row does not say is unknown.
+fn read_check(r: &Row, id: &str, now: DateTime<Utc>) -> Outcome {
+    let Some(v) = &r.compliance else {
+        return Unknown("not evaluated yet".into());
+    };
+    if r.computed_at
+        .is_none_or(|t| now - utc(t) > Duration::hours(STALE_HOURS))
+    {
+        return Unknown(format!("not evaluated in the last {STALE_HOURS} hours"));
+    }
+    if let Some(e) = v["fail"].get(id) {
+        return Fail(e.as_str().unwrap_or_default().into());
+    }
+    if v["pass"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x == id))
+    {
+        return Pass;
+    }
+    Unknown(
+        v["unknown"][id]
+            .as_str()
+            .unwrap_or("not evaluated yet")
+            .into(),
+    )
+}
+
+#[derive(Debug, Clone, QueryableByName)]
+struct Row {
+    #[diesel(sql_type = Text)]
+    ns: String,
+    #[diesel(sql_type = Text)]
+    kind: String,
+    #[diesel(sql_type = Text)]
+    name: String,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    compliance: Option<Value>,
+    #[diesel(sql_type = Nullable<Timestamp>)]
+    computed_at: Option<NaiveDateTime>,
+}
+
+/// Workloads with a live pod, whether or not a profile was ever stored: one
+/// that is missing from the report would read as fine.
+const ROWS_SQL: &str = concat!(
+    "WITH k AS ( \
+        SELECT pod_namespace AS ns, workload_kind AS kind, workload_name AS name \
+          FROM workload_profile_latest WHERE cluster_id = $1 \
+        UNION SELECT pod_namespace, workload_kind, workload_name \
+          FROM workload_profile_failures WHERE cluster_id = $1 \
+        UNION SELECT pod_namespace, workload_kind, workload_name FROM pod_details \
+          WHERE NOT is_dead AND pod_namespace IS NOT NULL AND workload_kind IS NOT NULL \
+            AND workload_name IS NOT NULL \
+    ) \
+    SELECT k.ns, k.kind, k.name, l.compliance, l.computed_at FROM k \
+    LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.ns \
+         AND l.workload_kind = k.kind AND l.workload_name = k.name \
+    WHERE ($2::text IS NULL OR k.ns = $2) \
+      AND ($3::text IS NULL OR (k.ns, k.kind, k.name) > ($3, $4, $5)) \
+      AND ",
+    alive_sql!("k.ns", "k.kind", "k.name"),
+    " ORDER BY k.ns, k.kind, k.name LIMIT $6"
+);
+
+type RowKey = (String, String, String);
+
+fn page(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    after: Option<&RowKey>,
+) -> QueryResult<Vec<Row>> {
+    sql_query(ROWS_SQL)
+        .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+        .bind::<Nullable<Text>, _>(ns)
+        .bind::<Nullable<Text>, _>(after.map(|a| a.0.as_str()))
+        .bind::<Nullable<Text>, _>(after.map(|a| a.1.as_str()))
+        .bind::<Nullable<Text>, _>(after.map(|a| a.2.as_str()))
+        .bind::<BigInt, _>(PAGE)
+        .load(conn)
+}
+
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    pass: usize,
+    fail: usize,
+    unknown: usize,
+}
+
+impl Tally {
+    fn add(&mut self, status: &str) {
+        match status {
+            "pass" => self.pass += 1,
+            "fail" => self.fail += 1,
+            _ => self.unknown += 1,
+        }
+    }
+    /// `passing` only when every workload passed, and there is one.
+    fn status(&self, truncated: bool) -> &'static str {
+        if self.fail > 0 {
+            "failing"
+        } else if self.unknown > 0 || self.pass == 0 || truncated {
+            "unknown"
+        } else {
+            "passing"
+        }
+    }
+}
+
+/// Worst of a control's checks for one workload.
+fn worst<'a>(statuses: impl Iterator<Item = &'a str>) -> &'static str {
+    let mut out = "pass";
+    for s in statuses {
+        match s {
+            "fail" => return "fail",
+            "pass" => {}
+            _ => out = "unknown",
+        }
+    }
+    out
+}
+
+pub fn report(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    only: Option<&'static Framework>,
+    now: DateTime<Utc>,
+) -> Result<Value, DbError> {
+    report_within(conn, ns, only, now, MAX_WORKLOADS)
+}
+
+fn report_within(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    only: Option<&'static Framework>,
+    now: DateTime<Utc>,
+    max: usize,
+) -> Result<Value, DbError> {
+    let chosen: Vec<&'static Framework> = match only {
+        Some(f) => vec![f],
+        None => FRAMEWORKS.iter().collect(),
+    };
+    let mut checks: BTreeMap<&str, Tally> =
+        CHECKS.iter().map(|c| (c.0, Tally::default())).collect();
+    let mut controls: Vec<Vec<Tally>> = chosen
+        .iter()
+        .map(|f| vec![Tally::default(); f.controls.len()])
+        .collect();
+    let (mut total, mut evaluated, mut truncated) = (0, 0, false);
+    let mut oldest: Option<NaiveDateTime> = None;
+    let mut after: Option<RowKey> = None;
+    'read: loop {
+        let rows = page(conn, ns, after.as_ref())?;
+        let full = rows.len() as i64 == PAGE;
+        for r in &rows {
+            if total == max {
+                truncated = true;
+                break 'read;
+            }
+            total += 1;
+            let got: BTreeMap<&str, &str> = CHECKS
+                .iter()
+                .map(|c| (c.0, read_check(r, c.0, now).status()))
+                .collect();
+            // The namespace check alone always has an answer.
+            if got
+                .iter()
+                .any(|(k, s)| *s != "unknown" && *k != "defaultNamespace")
+            {
+                evaluated += 1;
+                oldest = match (oldest, r.computed_at) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            for (id, s) in &got {
+                checks.get_mut(id).expect("known check").add(s);
+            }
+            for (f, tallies) in chosen.iter().zip(&mut controls) {
+                for (control, t) in f.controls.iter().zip(tallies) {
+                    t.add(worst(control.checks.iter().map(|c| got[c])));
+                }
+            }
+        }
+        match rows.last() {
+            Some(l) if full => after = Some((l.ns.clone(), l.kind.clone(), l.name.clone())),
+            _ => break,
+        }
+    }
+    let frameworks: Vec<Value> = chosen
+        .iter()
+        .zip(&controls)
+        .map(|(f, tallies)| {
+            let mut summary = BTreeMap::from([("passing", 0), ("failing", 0), ("unknown", 0)]);
+            let list: Vec<Value> = f
+                .controls
+                .iter()
+                .zip(tallies)
+                .map(|(c, t)| {
+                    let status = t.status(truncated);
+                    *summary.entry(status).or_insert(0) += 1;
+                    json!({
+                        "id": c.id, "title": c.title, "note": c.note, "checks": c.checks,
+                        "status": status, "pass": t.pass, "fail": t.fail, "unknown": t.unknown,
+                    })
+                })
+                .collect();
+            json!({
+                "id": f.id, "name": f.name, "reference": f.reference,
+                "summary": {
+                    "passing": summary["passing"], "failing": summary["failing"],
+                    "unknown": summary["unknown"], "notAssessed": f.gaps.len(),
+                },
+                "controls": list,
+                "notAssessed": f.gaps.iter().map(|g| json!({
+                    "id": g.id, "title": g.title, "reason": g.reason,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "generatedAt": now,
+        "clusterId": DEFAULT_CLUSTER_ID,
+        "namespace": ns,
+        "disclaimer": DISCLAIMER,
+        "workloads": { "total": total, "evaluated": evaluated, "truncated": truncated },
+        "oldestEvidenceAt": oldest.map(utc),
+        "checks": CHECKS.iter().map(|(id, title)| {
+            let t = checks[id];
+            json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "unknown": t.unknown })
+        }).collect::<Vec<_>>(),
+        "frameworks": frameworks,
+    }))
+}
+
+pub const DISCLAIMER: &str =
+    "Evidence kguardian collected for these controls, in kguardian's own wording. \
+It is not an assessment, a certification or a statement of compliance with any framework.";
+
+/// Results per workload for `checks`, only those with `status` (any when
+/// `None`). `as_one`: the checks are one control, so `status` is the
+/// workload's for the control and the list matches the report's count.
+#[allow(clippy::too_many_arguments)]
+fn results(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    checks: &[&str],
+    status: Option<&str>,
+    as_one: bool,
+    mut after: Option<RowKey>,
+    limit: usize,
+    now: DateTime<Utc>,
+) -> Result<Value, DbError> {
+    let mut items = Vec::new();
+    let mut next = None;
+    'read: loop {
+        let rows = page(conn, ns, after.as_ref())?;
+        let full = rows.len() as i64 == PAGE;
+        for r in rows {
+            let all: Vec<(&&str, Outcome)> =
+                checks.iter().map(|c| (c, read_check(&r, c, now))).collect();
+            let whole = worst(all.iter().map(|(_, o)| o.status()));
+            let counted = !as_one || status.is_none_or(|s| s == whole);
+            let found: Vec<Value> = all
+                .into_iter()
+                .filter(|_| counted)
+                .filter(|(_, o)| status.is_none_or(|s| s == o.status()))
+                .map(|(c, o)| json!({ "check": c, "status": o.status(), "evidence": o.text() }))
+                .collect();
+            if !found.is_empty() {
+                if items.len() == limit {
+                    next = after.take();
+                    break 'read;
+                }
+                items.push(json!({
+                    "namespace": r.ns, "kind": r.kind, "name": r.name,
+                    "computedAt": r.computed_at.map(utc), "results": found,
+                }));
+            }
+            after = Some((r.ns, r.kind, r.name));
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(json!({ "items": items, "nextAfter": next.map(|(a, b, c)| format!("{a}/{b}/{c}")) }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReportQuery {
+    namespace: Option<String>,
+    framework: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResultsQuery {
+    namespace: Option<String>,
+    framework: Option<String>,
+    /// A control of `framework`.
+    control: Option<String>,
+    check: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+    after: Option<String>,
+}
+
+fn some(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn bad(m: &str) -> HttpResponse {
+    error(StatusCode::BAD_REQUEST, "bad_request", m)
+}
+
+fn find_framework(id: Option<String>) -> Result<Option<&'static Framework>, &'static str> {
+    match some(id) {
+        None => Ok(None),
+        Some(f) => framework(&f)
+            .map(Some)
+            .ok_or("framework must be nsa-cisa, mitre-attack, cis, pci-dss or soc2"),
+    }
+}
+
+#[get(
+    "/compliance",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn get_compliance(
+    pool: web::Data<DbPool>,
+    budget: web::Data<ReadBudget>,
+    query: web::Query<ReportQuery>,
+) -> actix_web::Result<impl Responder> {
+    let q = query.into_inner();
+    let only = match find_framework(q.framework) {
+        Ok(f) => f,
+        Err(m) => return Ok(bad(m)),
+    };
+    let ns = some(q.namespace);
+    let _permit = match budget.acquire(cost_kib(PAGE, ROW_COST_BYTES)).await {
+        Ok(p) => p,
+        Err(shed) => return Ok(shed.into_response()),
+    };
+    let v = web::block(move || {
+        let mut conn = pool.get()?;
+        report(&mut conn, ns.as_deref(), only, Utc::now())
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(v))
+}
+
+/// The checks a results query asks for: one check, a control's, a
+/// framework's, or all of them.
+fn wanted(
+    q: &ResultsQuery,
+    f: Option<&'static Framework>,
+) -> Result<Vec<&'static str>, &'static str> {
+    if let Some(c) = some(q.check.clone()) {
+        return CHECKS
+            .iter()
+            .find(|x| x.0 == c)
+            .map(|x| vec![x.0])
+            .ok_or("no such check");
+    }
+    match (f, some(q.control.clone())) {
+        (None, Some(_)) => Err("control needs a framework"),
+        (Some(f), Some(c)) => f
+            .controls
+            .iter()
+            .find(|x| x.id == c)
+            .map(|x| x.checks.to_vec())
+            .ok_or("the framework has no such control, or kguardian does not assess it"),
+        (Some(f), None) => Ok(CHECKS
+            .iter()
+            .map(|x| x.0)
+            .filter(|c| f.controls.iter().any(|x| x.checks.contains(c)))
+            .collect()),
+        (None, None) => Ok(CHECKS.iter().map(|x| x.0).collect()),
+    }
+}
+
+#[get(
+    "/compliance/results",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn get_compliance_results(
+    pool: web::Data<DbPool>,
+    budget: web::Data<ReadBudget>,
+    query: web::Query<ResultsQuery>,
+) -> actix_web::Result<impl Responder> {
+    let q = query.into_inner();
+    let f = match find_framework(q.framework.clone()) {
+        Ok(f) => f,
+        Err(m) => return Ok(bad(m)),
+    };
+    let checks = match wanted(&q, f) {
+        Ok(c) => c,
+        Err(m) => return Ok(bad(m)),
+    };
+    let status = some(q.status);
+    if status
+        .as_deref()
+        .is_some_and(|s| !["pass", "fail", "unknown"].contains(&s))
+    {
+        return Ok(bad("status must be pass, fail or unknown"));
+    }
+    let after = match some(q.after) {
+        None => None,
+        Some(a) => match crate::workload_profile::parse_after(&a) {
+            Some(k) => Some(k),
+            None => return Ok(bad("after must be the nextAfter value of a previous page")),
+        },
+    };
+    let as_one = q.check.is_none() && q.control.is_some();
+    let ns = some(q.namespace);
+    let limit = q
+        .limit
+        .unwrap_or(RESULTS_DEFAULT_LIMIT)
+        .clamp(1, RESULTS_MAX_LIMIT) as usize;
+    // One page read and one page of answers at a time.
+    let _permit = match budget.acquire(cost_kib(2 * PAGE, ROW_COST_BYTES)).await {
+        Ok(p) => p,
+        Err(shed) => return Ok(shed.into_response()),
+    };
+    let v = web::block(move || {
+        let mut conn = pool.get()?;
+        results(
+            &mut conn,
+            ns.as_deref(),
+            &checks,
+            status.as_deref(),
+            as_one,
+            after,
+            limit,
+            Utc::now(),
+        )
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(v))
+}
+
+#[cfg(test)]
+#[path = "compliance_tests.rs"]
+mod tests;

@@ -1,0 +1,66 @@
+---
+title: "compliance"
+description: "Report what kguardian's checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS and SOC 2"
+icon: "clipboard-check"
+---
+
+## Synopsis
+
+Groups the checks kguardian already makes on every running workload by the
+controls of five frameworks. The same report is in the UI under
+**Compliance**.
+
+```bash
+kubectl kguardian compliance [-n namespace] [-o table|json|yaml|csv]
+kubectl kguardian compliance --framework cis
+kubectl kguardian compliance --framework cis --control 5.2.2
+```
+
+| `--framework` | Covers |
+|---|---|
+| `nsa-cisa` | NSA/CISA Kubernetes Hardening Guidance v1.2 |
+| `mitre-attack` | MITRE ATT&CK for Containers |
+| `cis` | CIS Kubernetes Benchmark v1.12, section 5 (policies) |
+| `pci-dss` | PCI DSS v4.0 |
+| `soc2` | SOC 2 Trust Services Criteria, security |
+
+<Warning>
+The report is evidence for an assessment. It is not an assessment, a
+certification or a statement of compliance, and it has no score. Control
+numbers are the frameworks' own; titles are kguardian's wording, not the
+framework's text. Which checks count for a control is kguardian's reading of
+it, so agree it with your auditor.
+</Warning>
+
+## Reading a control
+
+| Status | Means |
+|---|---|
+| `passing` | Every running workload passed every check behind the control |
+| `failing` | At least one workload failed a check |
+| `unknown` | None failed, but evidence is missing for at least one |
+| `not assessed` | kguardian has no evidence for this control at all |
+
+`unknown` is never a pass. A workload counts as unknown when its profile was
+never computed or is more than 24 hours old, when the controller did not
+report a setting, or when a source is off: image scanning, signature
+discovery, runtime capture or the [RBAC inventory](/cli/profile). The CLI
+warns when workloads have no current evidence.
+
+Controls list what they leave out. Permission checks, for example, cover the
+ServiceAccounts of running workloads, not users and groups. kguardian does not
+read the NetworkPolicies applied in the cluster or the control plane's
+configuration, so those controls are listed as not assessed.
+
+## Export for an auditor
+
+```bash
+kubectl kguardian compliance --framework pci-dss -n payments -o csv > pci-evidence.csv
+```
+
+One row per control, workload and check, with what failed or why it is
+unknown, and when it was checked. Controls that are not assessed are in the
+file too. Use `-n` to keep it to the namespaces in scope. **Export CSV** in
+the UI writes the same rows.
+
+The command exits 0 whatever the report says.
