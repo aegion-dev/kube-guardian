@@ -160,6 +160,7 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 			break
 		}
 	}
+	e.cilium = cilium
 	if !cilium {
 		return e, nil
 	}
@@ -274,17 +275,14 @@ func (r *Runner) post(ctx context.Context, body []byte) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		return nil
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("broker returned %d for /network/policies: check the rbac key of the broker auth Secret", resp.StatusCode)
 	}
-	if resp.StatusCode == http.StatusServiceUnavailable {
-		return fmt.Errorf("broker returned 503 for /network/policies: it needs scoped auth")
-	}
-	return fmt.Errorf("%w with %d", errRefused, resp.StatusCode)
+	return fmt.Errorf("%w with %d: %s", errRefused, resp.StatusCode, answer)
 }
 
 // errRefused is an answer about one post, not about the broker as a whole.

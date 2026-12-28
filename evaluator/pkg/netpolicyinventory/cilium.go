@@ -3,6 +3,8 @@ package netpolicyinventory
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,7 +62,8 @@ func fromCilium(u *unstructured.Unstructured, nsLabels func(string) map[string]s
 		rejected = rejected || (c.Type == "Valid" && c.Status == "False")
 	}
 	for _, s := range specs {
-		rejected = rejected || (ns != "" && s.NodeSelector != nil)
+		rules := slices.Concat(s.Ingress, s.IngressDeny, s.Egress, s.EgressDeny)
+		rejected = rejected || (ns != "" && s.NodeSelector != nil) || len(rules) == 0 || slices.ContainsFunc(rules, twoPeerKinds)
 	}
 	var out []policy
 	for _, s := range specs {
@@ -92,75 +95,126 @@ func fromCilium(u *unstructured.Unstructured, nsLabels func(string) map[string]s
 	return out
 }
 
+var ciliumPeers = []string{"Endpoints", "Entities", "CIDR", "CIDRSet", "Groups", "Nodes", "Services", "FQDNs"}
+
+// twoPeerKinds: Cilium rejects a rule that names its peers in two ways.
+func twoPeerKinds(rule map[string]json.RawMessage) bool {
+	n := 0
+	for _, k := range ciliumPeers {
+		if filled(rule["from"+k]) || filled(rule["to"+k]) {
+			n++
+		}
+	}
+	return n > 1
+}
+
 // ciliumEffect: a direction is denied by default once it has a rule of any
 // kind, unless enableDefaultDeny turns that off. The flag does nothing without
-// a rule. An empty rule matches no peer and so allows nothing.
-func ciliumEffect(deny *bool, allow, denied []map[string]json.RawMessage, dir string, clusterwide bool) effect {
+// a rule.
+func ciliumEffect(deny *bool, rules, denied []map[string]json.RawMessage, dir string, clusterwide bool) effect {
 	e := effect{
-		restricts: len(allow)+len(denied) > 0 && (deny == nil || *deny),
+		restricts: len(rules)+len(denied) > 0 && (deny == nil || *deny),
 		denies:    len(denied) > 0,
 	}
-	var cidrs []string
-	for _, rule := range allow {
-		// Cilium rejects a rule that names peers in two ways.
-		kinds := 0
-		for _, k := range []string{"Endpoints", "Entities", "CIDR", "CIDRSet", "Groups", "Nodes", "Services", "FQDNs"} {
-			if filled(rule[dir+k]) {
-				kinds++
-			}
-		}
-		if kinds > 1 || filled(rule[dir+"Requires"]) {
-			return effect{unclear: true}
-		}
-		every, err := ciliumEveryPort(rule)
+	for _, rule := range rules {
+		a, err := ciliumAllow(rule, dir, clusterwide)
 		if err != nil {
 			return effect{unclear: true}
 		}
-		if !every {
-			continue
-		}
-		var peers struct {
-			endpoints []metav1.LabelSelector
-			entities  []string
-			cidr      []string
-			cidrSet   []struct {
-				CIDR   string   `json:"cidr"`
-				Except []string `json:"except"`
-			}
-			fqdns []struct {
-				MatchPattern string `json:"matchPattern"`
-			}
-		}
-		for k, v := range map[string]any{
-			"Endpoints": &peers.endpoints, "Entities": &peers.entities, "CIDR": &peers.cidr,
-			"CIDRSet": &peers.cidrSet, "FQDNs": &peers.fqdns,
-		} {
-			if raw := rule[dir+k]; filled(raw) && json.Unmarshal(raw, v) != nil {
-				return effect{unclear: true}
-			}
-		}
-		for _, x := range peers.entities {
-			e.all = e.all || x == "all"
-			e.cluster = e.cluster || x == "cluster"
-			e.world = e.world || x == "world"
-		}
-		for _, x := range peers.endpoints {
-			// {} is the policy's own namespace, or every pod if clusterwide.
-			e.cluster = e.cluster || (clusterwide && len(x.MatchLabels)+len(x.MatchExpressions) == 0)
-		}
-		for _, x := range peers.fqdns {
-			e.world = e.world || strings.Trim(x.MatchPattern, "*") == "" && x.MatchPattern != ""
-		}
-		cidrs = append(cidrs, peers.cidr...)
-		for _, x := range peers.cidrSet {
-			if len(x.Except) == 0 {
-				cidrs = append(cidrs, x.CIDR)
+		e.allows = append(e.allows, a)
+	}
+	return e
+}
+
+// Entities that are a part of the cluster, or nothing.
+var narrowEntities = []string{"host", "remote-node", "kube-apiserver", "ingress", "health", "init", "unmanaged", "none"}
+
+func ciliumAllow(rule map[string]json.RawMessage, dir string, clusterwide bool) (allow, error) {
+	var a allow
+	if filled(rule[dir+"Requires"]) {
+		return a, errors.New("requires is not evaluated")
+	}
+	var err error
+	if a.ports, err = ciliumPorts(rule); err != nil {
+		return a, err
+	}
+	var endpoints []metav1.LabelSelector
+	var entities, cidrs []string
+	var sets []struct {
+		CIDR   string   `json:"cidr"`
+		Except []string `json:"except"`
+	}
+	var names []struct {
+		MatchPattern string `json:"matchPattern"`
+	}
+	for k, v := range map[string]any{"Endpoints": &endpoints, "Entities": &entities, "CIDR": &cidrs, "CIDRSet": &sets, "FQDNs": &names} {
+		if raw := rule[dir+k]; filled(raw) {
+			if err := json.Unmarshal(raw, v); err != nil {
+				return a, err
 			}
 		}
 	}
-	// To Cilium an any-address CIDR is the world, not the cluster's own pods.
-	e.world = e.world || everyAddress(cidrs)
-	return e
+	// A rule with ports and no peers is for every peer. An empty rule, or an
+	// empty list of peers, is for none.
+	named := slices.ContainsFunc(ciliumPeers, func(k string) bool {
+		raw, ok := rule[dir+k]
+		return ok && string(raw) != "null"
+	})
+	if !named && filled(rule["toPorts"]) {
+		a.cluster, a.world = yes, yes
+	}
+	for _, x := range entities {
+		switch {
+		case x == "all":
+			a.cluster, a.world = yes, yes
+		case x == "cluster":
+			a.cluster = yes
+		case x == "world":
+			a.world = yes
+		case x == "world-ipv4":
+			cidrs = append(cidrs, "0.0.0.0/0")
+		case x == "world-ipv6":
+			cidrs = append(cidrs, "::/0")
+		case !slices.Contains(narrowEntities, x):
+			return a, errors.New("unknown entity")
+		}
+	}
+	for _, x := range endpoints {
+		if everyPod(x, clusterwide) {
+			a.cluster = max(a.cluster, maybe) // not the nodes
+		}
+	}
+	for _, x := range names {
+		if x.MatchPattern != "" && strings.Trim(x.MatchPattern, "*") == "" {
+			a.world = max(a.world, maybe) // any name, but only by name
+		}
+	}
+	for _, x := range sets {
+		if len(x.Except) == 0 {
+			cidrs = append(cidrs, x.CIDR)
+		}
+	}
+	for _, c := range cidrs {
+		if p, ok := prefix(c); ok {
+			a.blocks = append(a.blocks, p)
+		}
+	}
+	return a, nil
+}
+
+// everyPod: {} is every pod in a clusterwide policy and the policy's own
+// namespace otherwise; "the namespace label exists" is every pod in both.
+func everyPod(s metav1.LabelSelector, clusterwide bool) bool {
+	if len(s.MatchLabels) > 0 {
+		return false
+	}
+	for _, e := range s.MatchExpressions {
+		key := strings.TrimPrefix(strings.TrimPrefix(e.Key, "k8s:"), "any:")
+		if key != ciliumNamespace || e.Operator != metav1.LabelSelectorOpExists {
+			return false
+		}
+	}
+	return clusterwide || len(s.MatchExpressions) > 0
 }
 
 // filled reports a list or object that is there and not empty.
@@ -172,22 +226,23 @@ func filled(raw json.RawMessage) bool {
 	return true
 }
 
-// ciliumEveryPort reports a rule not narrowed by port, ICMP type or
-// authentication. An error when that cannot be told.
-func ciliumEveryPort(rule map[string]json.RawMessage) (bool, error) {
+// ciliumPorts is what a rule allows in full: nothing when it is narrowed by
+// ICMP type, authentication, layer 7 rules or TLS names. An error when that
+// cannot be told.
+func ciliumPorts(rule map[string]json.RawMessage) ([]span, error) {
 	var auth struct {
 		Mode string `json:"mode"`
 	}
 	if raw := rule["authentication"]; filled(raw) {
 		if err := json.Unmarshal(raw, &auth); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
 	if filled(rule["icmps"]) || (auth.Mode != "" && auth.Mode != "disabled") {
-		return false, nil
+		return nil, nil
 	}
 	if !filled(rule["toPorts"]) {
-		return true, nil
+		return everyPort(), nil
 	}
 	var to []struct {
 		Ports []struct {
@@ -195,26 +250,39 @@ func ciliumEveryPort(rule map[string]json.RawMessage) (bool, error) {
 			EndPort  int    `json:"endPort"`
 			Protocol string `json:"protocol"`
 		} `json:"ports"`
-		Rules json.RawMessage `json:"rules"`
+		Rules       json.RawMessage `json:"rules"`
+		ServerNames json.RawMessage `json:"serverNames"`
 	}
 	if err := json.Unmarshal(rule["toPorts"], &to); err != nil {
-		return false, err
+		return nil, err
 	}
-	whole := map[string]bool{}
+	var out []span
 	for _, t := range to {
 		if len(t.Ports) == 0 {
-			return false, errors.New("toPorts without ports")
+			return nil, errors.New("toPorts without ports")
 		}
-		if filled(t.Rules) {
-			continue // narrowed further at layer 7
+		if filled(t.Rules) || filled(t.ServerNames) {
+			continue
 		}
 		for _, p := range t.Ports {
-			if p.Port == "0" || (p.Port == "1" && p.EndPort >= 65535) {
-				whole[strings.ToUpper(p.Protocol)] = true
+			n, err := strconv.Atoi(p.Port)
+			if err != nil {
+				continue // a named port
+			}
+			protos := []corev1.Protocol{corev1.Protocol(strings.ToUpper(p.Protocol))}
+			if protos[0] == "" || protos[0] == "ANY" {
+				protos = []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP}
+			}
+			for _, proto := range protos {
+				s := span{proto, n, max(n, p.EndPort)}
+				if n == 0 {
+					s = span{proto, 1, maxPort}
+				}
+				out = append(out, s)
 			}
 		}
 	}
-	return whole[""] || whole["ANY"] || (whole["TCP"] && whole["UDP"]), nil
+	return out, nil
 }
 
 const (
@@ -235,7 +303,7 @@ func derived(key string) bool {
 // list can be configured, so such a selector is unknown rather than no match.
 func ignored(key string) bool {
 	for _, p := range []string{
-		"kubernetes.io", "k8s.io", "statefulset.kubernetes.io/pod-name", "apps.kubernetes.io/pod-index",
+		"kubernetes.io", "k8s.io", "topology.kubernetes.io", "statefulset.kubernetes.io/pod-name", "apps.kubernetes.io/pod-index",
 		"batch.kubernetes.io/job-completion-index", "batch.kubernetes.io/controller-uid",
 		"pod-template-generation", "pod-template-hash", "controller-revision-hash", "controller-uid",
 		"annotation", "etcd_node",
@@ -273,7 +341,13 @@ func ciliumSelector(in *metav1.LabelSelector, ns string) (labels.Selector, bool)
 		out.MatchLabels[key(k)] = v
 	}
 	if ns != "" {
-		// Cilium puts the policy's own namespace over whatever it names.
+		// Cilium puts the policy's own namespace over the "k8s:" spelling.
+		// Any other stays a second condition, which another namespace fails.
+		for _, k := range []string{ciliumNamespace, "any:" + ciliumNamespace} {
+			if v, found := in.MatchLabels[k]; found && v != ns {
+				return labels.Nothing(), ok
+			}
+		}
 		out.MatchLabels[ciliumNamespace] = ns
 	}
 	for _, e := range in.MatchExpressions {

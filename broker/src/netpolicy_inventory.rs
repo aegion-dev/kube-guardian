@@ -157,6 +157,8 @@ pub struct Read {
     /// Whether the CNI enforces policies on the nodes its pods run on: `enforced`, `unenforced`,
     /// `mixed` or `unknown`.
     pub enforcement: String,
+    /// Whether every one of those nodes runs Cilium, or is not known not to.
+    pub cilium: bool,
 }
 
 pub fn read(
@@ -193,17 +195,22 @@ pub fn read(
     struct E {
         #[diesel(sql_type = Nullable<Text>)]
         policy_enforcement: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        cni: Option<String>,
     }
     // A pod is protected by its own node, so only those count. A node nothing
     // is recorded about gives NULL, which is unknown.
     let nodes: Vec<E> = sql_query(
-        "SELECT DISTINCT f.policy_enforcement FROM pod_details p \
+        "SELECT DISTINCT f.policy_enforcement, f.cni FROM pod_details p \
          LEFT JOIN node_facts f ON f.node_name = p.node_name \
          WHERE p.pod_namespace = $1 AND p.pod_name = ANY($2) AND NOT p.is_dead",
     )
     .bind::<Text, _>(ns)
     .bind::<Array<Text>, _>(live_pods)
     .load(conn)?;
+    let cilium = nodes
+        .iter()
+        .all(|n| matches!(n.cni.as_deref(), None | Some("cilium" | "unknown")));
     let nodes: Vec<Option<String>> = nodes.into_iter().map(|e| e.policy_enforcement).collect();
     let groups: Vec<Group> = serde_json::from_value(row.groups)?;
     let reported: usize = groups.iter().map(|g| g.pods.len()).sum();
@@ -214,6 +221,7 @@ pub fn read(
             && (live_pods.len() as i64) < crate::workload_profile::PODS_MAX,
         updated_at: row.updated_at,
         enforcement: crate::version_check::aggregate_policy_enforcement(&nodes),
+        cilium,
     }))
 }
 
@@ -266,6 +274,17 @@ fn merge<'a>(sides: impl Iterator<Item = &'a Side>, complete: bool) -> Side {
 pub fn view(r: &Read, now: DateTime<Utc>) -> View {
     let at = r.updated_at.and_utc();
     let pods: usize = r.groups.iter().map(|g| g.pods.len()).sum();
+    // Policies Cilium left behind do nothing under another CNI.
+    let settle = |s: Side| {
+        if r.cilium || !s.policies.iter().any(|p| p.starts_with("Cilium")) {
+            return s;
+        }
+        Side {
+            state: State::Unknown,
+            reason: "Cilium policies select it, but Cilium is not the CNI on its nodes".into(),
+            ..s
+        }
+    };
     let (ingress, egress) = if (now - at).num_seconds() > STALE_SECS {
         let s = Side {
             state: State::Unknown,
@@ -275,8 +294,8 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> View {
         (s.clone(), s)
     } else {
         (
-            merge(r.groups.iter().map(|g| &g.ingress), r.complete),
-            merge(r.groups.iter().map(|g| &g.egress), r.complete),
+            settle(merge(r.groups.iter().map(|g| &g.ingress), r.complete)),
+            settle(merge(r.groups.iter().map(|g| &g.egress), r.complete)),
         )
     };
     View {
@@ -321,6 +340,7 @@ mod tests {
             complete: !states.is_empty(),
             updated_at: (Utc::now() - chrono::Duration::seconds(age)).naive_utc(),
             enforcement: "enforced".into(),
+            cilium: true,
         }
     }
 
@@ -352,6 +372,11 @@ mod tests {
         let v = view(&read_of(&[Restricted, Restricted], 0), now);
         assert_eq!(v.egress.policies, ["NetworkPolicy/a"]);
         assert_eq!(v.pods, 2);
+        let mut r = read_of(&[Restricted], 0);
+        r.cilium = false;
+        assert_eq!(view(&r, now).ingress.state, Restricted);
+        r.groups[0].ingress = side(Restricted, "CiliumNetworkPolicy/left-behind");
+        assert_eq!(view(&r, now).ingress.state, Unknown);
         // A rollout: one live pod nobody reported on yet.
         let mut r = read_of(&[Restricted], 0);
         r.complete = false;

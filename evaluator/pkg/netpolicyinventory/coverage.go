@@ -7,7 +7,6 @@
 package netpolicyinventory
 
 import (
-	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 const (
@@ -47,12 +47,12 @@ type effect struct {
 	restricts bool
 	// denies: an explicit deny rule, which wins over any allow.
 	denies bool
-	// all, cluster and world: everything, everything in the cluster, or
-	// everything outside it is allowed on every port.
-	all, cluster, world bool
+	allows []allow
 	// unclear: the policy could not be read.
 	unclear bool
 }
+
+func (e effect) none() bool { return !e.restricts && !e.denies && !e.unclear && len(e.allows) == 0 }
 
 // policy is one applied policy of any kind.
 type policy struct {
@@ -61,6 +61,8 @@ type policy struct {
 	selects   func(*corev1.Pod) (match, ok bool)
 	ingress   effect
 	egress    effect
+	// ciliumDiffers: Cilium does not see a label its selector uses.
+	ciliumDiffers bool
 }
 
 // Evaluator holds the policies of one pass.
@@ -68,6 +70,8 @@ type Evaluator struct {
 	policies []policy
 	// unread names policy engines whose policies are not evaluated.
 	unread []string
+	// cilium: Cilium is installed, and may be what applies NetworkPolicies.
+	cilium bool
 }
 
 func (e *Evaluator) sides(pod *corev1.Pod) (ingress, egress Side) {
@@ -81,15 +85,15 @@ func (e *Evaluator) sides(pod *corev1.Pod) (ingress, egress Side) {
 func (e *Evaluator) side(pod *corev1.Pod, dir func(policy) effect) Side {
 	s := Side{State: Open, Policies: []string{}, Reason: "no policy selects it"}
 	var sum effect
-	var maybe []string
+	var unsure []string
 	for _, p := range e.policies {
 		eff := dir(p)
-		if eff == (effect{}) || (p.namespace != "" && p.namespace != pod.Namespace) {
+		if eff.none() || (p.namespace != "" && p.namespace != pod.Namespace) {
 			continue
 		}
 		match, ok := p.selects(pod)
-		if !ok || (match && eff.unclear) {
-			maybe = append(maybe, p.name)
+		if !ok || (match && eff.unclear) || (e.cilium && p.ciliumDiffers) {
+			unsure = append(unsure, p.name)
 			continue
 		}
 		if !match {
@@ -98,24 +102,39 @@ func (e *Evaluator) side(pod *corev1.Pod, dir func(policy) effect) Side {
 		s.Policies = append(s.Policies, p.name)
 		sum.restricts = sum.restricts || eff.restricts
 		sum.denies = sum.denies || eff.denies
-		sum.all = sum.all || eff.all
-		sum.cluster = sum.cluster || eff.cluster
-		sum.world = sum.world || eff.world
+		for _, a := range eff.allows {
+			if a.podBlocks && e.cilium {
+				// To Cilium an address range never includes the cluster's pods.
+				a.podBlocks = false
+				if v4, v6 := families(pod); everyAddress(a.blocks, v4, v6) != no {
+					a.cluster = max(a.cluster, maybe)
+				}
+			}
+			sum.allows = append(sum.allows, a)
+		}
 	}
-	open := sum.all || (sum.cluster && sum.world)
+	open := yes // nothing is denied by default
+	if sum.restricts {
+		v4, v6 := families(pod)
+		open = everything(sum.allows, v4, v6)
+	}
 	switch {
 	case len(e.unread) > 0:
 		// Another engine's policies can allow or deny before these are looked
 		// at, so nothing is certain.
 		s.State, s.Reason = Unknown, "the cluster also has policies that are not read: "+strings.Join(e.unread, ", ")
-	case len(maybe) > 0:
-		s.State, s.Policies, s.Reason = Unknown, append(s.Policies, maybe...), "a policy could not be evaluated"
-	case sum.denies && (open || !sum.restricts):
-		s.State, s.Reason = Unknown, "everything is allowed except what deny rules block, and those are not judged"
-	case open:
-		s.Reason = "the policies that select it allow everything"
-	case sum.restricts:
+	case len(unsure) > 0:
+		s.State, s.Policies, s.Reason = Unknown, append(s.Policies, unsure...), "a policy could not be evaluated"
+	case sum.denies && open != no:
+		s.State, s.Reason = Unknown, "everything may be allowed except what deny rules block, and those are not judged"
+	case open == maybe:
+		s.State, s.Reason = Unknown, "the policies that select it may allow everything"
+	case open == no:
 		s.State, s.Reason = Restricted, ""
+	case sum.restricts:
+		s.Reason = "the policies that select it allow everything"
+	case len(s.Policies) > 0:
+		s.Reason = "the policies that select it do not deny by default"
 	}
 	sort.Strings(s.Policies)
 	s.Policies = slices.Compact(s.Policies)
@@ -125,84 +144,64 @@ func (e *Evaluator) side(pod *corev1.Pod, dir func(policy) effect) Side {
 	return s
 }
 
-// everyAddress reports whether the CIDRs together cover every IPv4 or every
-// IPv6 address: 0.0.0.0/0, or for example 0.0.0.0/1 with 128.0.0.0/1.
-func everyAddress(cidrs []string) bool {
-	var set []netip.Prefix
-	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			set = append(set, p.Masked())
-		} else if a, err := netip.ParseAddr(c); err == nil {
-			set = append(set, netip.PrefixFrom(a, a.BitLen()))
+// npAllow is one rule of a NetworkPolicy.
+func npAllow(peers []networkingv1.NetworkPolicyPeer, ports []networkingv1.NetworkPolicyPort) allow {
+	a := allow{podBlocks: true}
+	if len(peers) == 0 {
+		a.cluster, a.world = yes, yes
+	}
+	empty := func(s *metav1.LabelSelector) bool { return len(s.MatchLabels)+len(s.MatchExpressions) == 0 }
+	for _, p := range peers {
+		if p.IPBlock != nil && len(p.IPBlock.Except) == 0 {
+			if b, ok := prefix(p.IPBlock.CIDR); ok {
+				a.blocks = append(a.blocks, b)
+			}
+		}
+		if p.NamespaceSelector != nil && empty(p.NamespaceSelector) && (p.PodSelector == nil || empty(p.PodSelector)) {
+			a.cluster = max(a.cluster, maybe) // every pod, but not the nodes
 		}
 	}
-	return covers(set, netip.PrefixFrom(netip.IPv4Unspecified(), 0)) ||
-		covers(set, netip.PrefixFrom(netip.IPv6Unspecified(), 0))
-}
-
-func covers(set []netip.Prefix, p netip.Prefix) bool {
-	// Only prefixes inside p, or around it, can help to cover it.
-	var near []netip.Prefix
-	for _, s := range set {
-		if s.Bits() <= p.Bits() && s.Contains(p.Addr()) {
-			return true
-		}
-		if s.Overlaps(p) {
-			near = append(near, s)
-		}
+	if len(ports) == 0 {
+		a.ports = everyPort()
 	}
-	if len(near) < 2 {
-		return false
-	}
-	low := netip.PrefixFrom(p.Addr(), p.Bits()+1)
-	b := p.Addr().AsSlice()
-	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
-	hi, _ := netip.AddrFromSlice(b)
-	return covers(near, low) && covers(near, netip.PrefixFrom(hi, p.Bits()+1))
-}
-
-// everyPort reports whether the ports cover all of TCP and all of UDP. None
-// listed means every port.
-func everyPort(ports []networkingv1.NetworkPolicyPort) bool {
-	whole := map[corev1.Protocol]bool{}
 	for _, p := range ports {
 		proto := corev1.ProtocolTCP
 		if p.Protocol != nil {
 			proto = *p.Protocol
 		}
-		if p.Port == nil || (p.Port.StrVal == "" && p.Port.IntVal <= 1 && p.EndPort != nil && *p.EndPort >= 65535) {
-			whole[proto] = true
+		switch {
+		case p.Port == nil:
+			a.ports = append(a.ports, whole(proto)...)
+		case p.Port.Type == intstr.Int:
+			s := span{proto, int(p.Port.IntVal), int(p.Port.IntVal)}
+			if p.EndPort != nil {
+				s.to = int(*p.EndPort)
+			}
+			a.ports = append(a.ports, s)
 		}
 	}
-	return len(ports) == 0 || (whole[corev1.ProtocolTCP] && whole[corev1.ProtocolUDP])
+	return a
 }
 
 func fromNetworkPolicy(np *networkingv1.NetworkPolicy) policy {
-	var cidrs [2][]string
-	add := func(e *effect, dir int, peers []networkingv1.NetworkPolicyPeer, ports []networkingv1.NetworkPolicyPort) {
-		if !everyPort(ports) {
-			return
-		}
-		e.all = e.all || len(peers) == 0
-		for _, p := range peers {
-			if p.IPBlock != nil && len(p.IPBlock.Except) == 0 {
-				cidrs[dir] = append(cidrs[dir], p.IPBlock.CIDR)
-			}
-		}
-		e.all = e.all || everyAddress(cidrs[dir])
-	}
 	p := policy{name: "NetworkPolicy/" + np.Name, namespace: np.Namespace}
 	if policycoverage.GovernsDirection(np, policycoverage.Ingress) {
 		p.ingress.restricts = true
 		for _, r := range np.Spec.Ingress {
-			add(&p.ingress, 0, r.From, r.Ports)
+			p.ingress.allows = append(p.ingress.allows, npAllow(r.From, r.Ports))
 		}
 	}
 	if policycoverage.GovernsDirection(np, policycoverage.Egress) {
 		p.egress.restricts = true
 		for _, r := range np.Spec.Egress {
-			add(&p.egress, 1, r.To, r.Ports)
+			p.egress.allows = append(p.egress.allows, npAllow(r.To, r.Ports))
 		}
+	}
+	for k := range np.Spec.PodSelector.MatchLabels {
+		p.ciliumDiffers = p.ciliumDiffers || ignored(k)
+	}
+	for _, e := range np.Spec.PodSelector.MatchExpressions {
+		p.ciliumDiffers = p.ciliumDiffers || ignored(e.Key)
 	}
 	sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
 	p.selects = func(pod *corev1.Pod) (bool, bool) {

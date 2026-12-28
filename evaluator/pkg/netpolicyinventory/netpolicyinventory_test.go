@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"reflect"
 	"strings"
@@ -27,7 +28,8 @@ import (
 )
 
 func pod(ns, name string, labels map[string]string) *corev1.Pod {
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels}, Spec: corev1.PodSpec{ServiceAccountName: "web"}}
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels}, Spec: corev1.PodSpec{ServiceAccountName: "web"},
+		Status: corev1.PodStatus{PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}}}}
 }
 
 func nsLabels(ns string) map[string]string {
@@ -67,19 +69,26 @@ func TestKubernetesPolicies(t *testing.T) {
 		policies []string
 		want     string
 	}{
-		"none":                        {nil, "open/open"},
-		"default deny both":           {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
-		"types default to ingress":    {[]string{"  podSelector: {}"}, "restricted/open"},
-		"other pods":                  {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
-		"allow all":                   {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"allow all addresses":         {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
-		"all addresses on one port":   {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
-		"deny undone by an allow all": {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"egress rules without a type": {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
-		"all addresses but some":      {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
-		"all addresses in halves":     {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
-		"all of TCP and UDP":          {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
-		"all of TCP":                  {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
+		"none":                              {nil, "open/open"},
+		"default deny both":                 {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
+		"types default to ingress":          {[]string{"  podSelector: {}"}, "restricted/open"},
+		"other pods":                        {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
+		"allow all":                         {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"allow all addresses":               {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
+		"all addresses on one port":         {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
+		"deny undone by an allow all":       {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"egress rules without a type":       {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
+		"all addresses but some":            {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
+		"all addresses in halves":           {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"TCP and UDP in two rules":          {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}, {ports: [{protocol: UDP}]}]"}, "open/open"},
+		"ports in halves":                   {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32767}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "open/open"},
+		"ports with a gap":                  {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32766}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "restricted/open"},
+		"addresses in halves, two policies": {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}]", "  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"halves on different ports":         {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}], ports: [{port: 80}]}]"}, "restricted/open"},
+		"the other address family":          {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: '::/0'}}]}]"}, "unknown/open"},
+		"every namespace":                   {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}]}]"}, "restricted/open"},
+		"all of TCP and UDP":                {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
+		"all of TCP":                        {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
 	} {
 		e := &Evaluator{}
 		for _, y := range c.policies {
@@ -105,8 +114,8 @@ func TestCiliumPolicies(t *testing.T) {
 	for name, tc := range map[string]struct{ kind, y, want string }{
 		"rule":                             {c, "spec: {endpointSelector: {matchLabels: {app: web}}, ingress: [{fromEndpoints: [{}]}]}", "restricted/open"},
 		"empty rule denies":                {c, "spec: {endpointSelector: {}, ingress: [{}], egress: [{}]}", "restricted/restricted"},
-		"no rules do nothing":              {c, "spec: {endpointSelector: {}}", "open/open"},
-		"empty list does nothing":          {c, "spec: {endpointSelector: {}, ingress: []}", "open/open"},
+		"no rules is rejected":             {c, "spec: {endpointSelector: {}}", "unknown/unknown"},
+		"empty list is rejected":           {c, "spec: {endpointSelector: {}, ingress: []}", "unknown/unknown"},
 		"default deny off":                 {c, "spec: {endpointSelector: {}, enableDefaultDeny: {ingress: false}, ingress: [{fromEntities: [cluster]}]}", "open/open"},
 		"entity all":                       {c, "spec: {endpointSelector: {}, egress: [{toEntities: [all]}]}", "open/open"},
 		"entity all on a port":             {c, "spec: {endpointSelector: {}, egress: [{toEntities: [all], toPorts: [{ports: [{port: '53'}]}]}]}", "open/restricted"},
@@ -126,21 +135,33 @@ func TestCiliumPolicies(t *testing.T) {
 		"cluster and any address":          {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidr: 0.0.0.0/0}]}]}", "open/open"},
 		"cluster and most addresses":       {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster]}, {fromCIDRSet: [{cidr: 0.0.0.0/0, except: [10.0.0.0/8]}]}]}", "restricted/open"},
 		"any address is not the cluster":   {c, "spec: {endpointSelector: {}, ingress: [{fromCIDR: [0.0.0.0/0]}]}", "restricted/open"},
-		"clusterwide, every pod and world": {cw, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{}]}, {fromEntities: [world]}]}", "open/open"},
+		"clusterwide, every pod and world": {cw, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{}]}, {fromEntities: [world]}]}", "unknown/open"},
 		"all, empty port list":             {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], toPorts: [], icmps: []}]}", "open/open"},
 		"all, port 0":                      {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], toPorts: [{ports: [{port: '0', protocol: ANY}]}]}]}", "open/open"},
 		"all, port 0 with HTTP rules":      {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], toPorts: [{ports: [{port: '0', protocol: ANY}], rules: {http: [{method: GET}]}}]}]}", "restricted/open"},
 		"all, authentication off":          {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], authentication: {mode: disabled}}]}", "open/open"},
 		"all, authentication on":           {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], authentication: {mode: required}}]}", "restricted/open"},
-		"every name":                       {c, "spec: {endpointSelector: {}, egress: [{toEntities: [cluster]}, {toFQDNs: [{matchPattern: '*'}]}]}", "open/open"},
+		"every name":                       {c, "spec: {endpointSelector: {}, egress: [{toEntities: [cluster]}, {toFQDNs: [{matchPattern: '*'}]}]}", "open/unknown"},
 		"label Cilium ignores":             {c, "spec: {endpointSelector: {matchLabels: {statefulset.kubernetes.io/pod-name: web-1}}, ingress: [{}]}", "unknown/open"},
-		"two kinds of peer in a rule":      {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster], fromCIDR: [10.0.0.0/8]}]}", "unknown/open"},
+		"two kinds of peer in a rule":      {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster], fromCIDR: [10.0.0.0/8]}]}", "unknown/unknown"},
 		"rejected by Cilium":               {c, "spec: {endpointSelector: {}, ingress: [{}]}\nstatus: {conditions: [{type: Valid, status: 'False'}]}", "unknown/unknown"},
 		"rejected, other pods":             {c, "spec: {endpointSelector: {matchLabels: {app: db}}, ingress: [{}]}\nstatus: {conditions: [{type: Valid, status: 'False'}]}", "open/open"},
 		"nodes in a namespaced policy":     {c, "specs: [{nodeSelector: {}, ingress: [{}]}, {endpointSelector: {}, ingress: [{}]}]", "unknown/unknown"},
 		"allow all, deny some":             {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all]}], ingressDeny: [{fromEntities: [world]}]}", "unknown/open"},
 		"deny only, default deny off":      {c, "spec: {endpointSelector: {}, enableDefaultDeny: {ingress: false}, ingressDeny: [{fromEntities: [all]}]}", "unknown/open"},
 		"another namespace is overridden":  {c, "spec: {endpointSelector: {matchLabels: {'k8s:io.kubernetes.pod.namespace': other}}, ingress: [{}]}", "restricted/open"},
+		"ports without peers":              {c, "spec: {endpointSelector: {}, ingress: [{toPorts: [{ports: [{port: '1', endPort: 65535}]}]}]}", "open/open"},
+		"one port without peers":           {c, "spec: {endpointSelector: {}, ingress: [{toPorts: [{ports: [{port: '80'}]}]}]}", "restricted/open"},
+		"ports with an empty peer list":    {c, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [], toPorts: [{ports: [{port: '0'}]}]}]}", "restricted/open"},
+		"all on TCP and on UDP":            {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [all], toPorts: [{ports: [{port: '0', protocol: TCP}]}]}, {fromEntities: [all], toPorts: [{ports: [{port: '0', protocol: UDP}]}]}]}", "open/open"},
+		"TLS names":                        {c, "spec: {endpointSelector: {}, egress: [{toEntities: [all], toPorts: [{ports: [{port: '1', endPort: 65535}], serverNames: [a.com]}]}]}", "open/restricted"},
+		"cluster and world by family":      {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster, world-ipv4]}]}", "open/open"},
+		"cluster and the other family":     {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [cluster, world-ipv6]}]}", "unknown/open"},
+		"an unknown entity":                {c, "spec: {endpointSelector: {}, ingress: [{fromEntities: [galaxy]}]}", "unknown/open"},
+		"every pod by label, and world":    {c, "spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{matchExpressions: [{key: 'k8s:io.kubernetes.pod.namespace', operator: Exists}]}]}, {fromEntities: [world]}]}", "unknown/open"},
+		"one bad spec rejects them all":    {c, "specs: [{endpointSelector: {}, ingress: []}, {endpointSelector: {}, ingress: [{}]}]", "unknown/unknown"},
+		"another namespace, unprefixed":    {c, "spec: {endpointSelector: {matchLabels: {io.kubernetes.pod.namespace: other}}, ingress: [{}]}", "open/open"},
+		"zone label":                       {c, "spec: {endpointSelector: {matchLabels: {topology.kubernetes.io/zone: a}}, ingress: [{}]}", "unknown/open"},
 		"reserved labels":                  {cw, "spec: {endpointSelector: {matchLabels: {'reserved:ingress': ''}}, ingress: [{}]}", "open/open"},
 		"not reserved":                     {cw, "spec: {endpointSelector: {matchExpressions: [{key: 'reserved:ingress', operator: DoesNotExist}]}, ingress: [{}]}", "restricted/open"},
 	} {
@@ -205,15 +226,43 @@ func TestPoliciesAddUp(t *testing.T) {
 
 func TestEveryAddress(t *testing.T) {
 	for _, c := range []struct {
-		cidrs string
-		want  bool
+		cidrs          string
+		v4, v6, either level
 	}{
-		{"", false}, {"0.0.0.0/0", true}, {"10.0.0.0/0", true}, {"::/0", true}, {"0.0.0.0/1", false},
-		{"0.0.0.0/1 128.0.0.0/1", true}, {"0.0.0.0/2 64.0.0.0/2 128.0.0.0/1", true}, {"0.0.0.0/2 128.0.0.0/1", false},
-		{"0.0.0.0/1 8000::/1", false}, {"::/1 8000::/1", true}, {"nonsense", false}, {"10.0.0.1", false},
+		{"", no, no, no}, {"0.0.0.0/0", yes, maybe, maybe}, {"10.0.0.0/0", yes, maybe, maybe}, {"::/0", maybe, yes, maybe},
+		{"0.0.0.0/1", no, no, no}, {"0.0.0.0/1 128.0.0.0/1", yes, maybe, maybe}, {"0.0.0.0/2 64.0.0.0/2 128.0.0.0/1", yes, maybe, maybe},
+		{"0.0.0.0/2 128.0.0.0/1", no, no, no}, {"0.0.0.0/1 8000::/1", no, no, no}, {"0.0.0.0/0 ::/1 8000::/1", yes, yes, yes},
+		{"nonsense", no, no, no}, {"10.0.0.1", no, no, no},
 	} {
-		if got := everyAddress(strings.Fields(c.cidrs)); got != c.want {
-			t.Errorf("%q: %v", c.cidrs, got)
+		var set []netip.Prefix
+		for _, f := range strings.Fields(c.cidrs) {
+			if p, ok := prefix(f); ok {
+				set = append(set, p)
+			}
+		}
+		if a, b, d := everyAddress(set, true, false), everyAddress(set, false, true), everyAddress(set, true, true); a != c.v4 || b != c.v6 || d != c.either {
+			t.Errorf("%q: %v %v %v", c.cidrs, a, b, d)
+		}
+	}
+	if everyAddress([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, false, false) != maybe {
+		t.Error("a pod without an address yet is a maybe")
+	}
+}
+
+// Cilium does not count pods as part of an address range, and does not see
+// every label.
+func TestNetworkPoliciesOnCilium(t *testing.T) {
+	web := pod("shop", "web-1", map[string]string{"app": "web", "pod-template-hash": "x"})
+	for y, want := range map[string][2]string{
+		"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]": {"open/open", "unknown/open"},
+		"  podSelector: {}\n  ingress: [{}]":                                     {"open/open", "open/open"},
+		"  podSelector: {matchLabels: {pod-template-hash: x}}":                   {"restricted/open", "unknown/open"},
+		"  podSelector: {matchLabels: {app: web}}":                               {"restricted/open", "restricted/open"},
+	} {
+		for i, cilium := range []bool{false, true} {
+			if got := states(&Evaluator{cilium: cilium, policies: []policy{np(t, y)}}, web); got != want[i] {
+				t.Errorf("cilium %v, %s: got %s, want %s", cilium, y, got, want[i])
+			}
 		}
 	}
 }
