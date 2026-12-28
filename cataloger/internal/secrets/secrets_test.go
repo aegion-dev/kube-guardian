@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -88,6 +89,33 @@ func TestEveryKindOnALineIsFound(t *testing.T) {
 	got := in(t, "/app/a.json", `{"a":"AKIA{A1B2C3D4:16}","b":"ghp_{A1b2C3d4:36}"}`)
 	if !slices.Equal(got, []string{"AWS access key", "GitHub token"}) {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestATokenInCodeCountsWhenItWasIssued(t *testing.T) {
+	for claims, want := range map[string]bool{
+		`{"iss":"supabase","role":"service_role","exp":4102444800}`: true,
+		`{"iss":"kubernetes/serviceaccount","sub":"system:x"}`:      true,
+		`{"role":"admin","exp":4102444800}`:                         true,
+		`{"iss":"joe","exp":1300819380}`:                            false,
+		`{"sub":"1234567890","name":"John Doe","iat":1516239022}`:   false,
+	} {
+		token := "eyJhbGciOiJIUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + "." + strings.Repeat("Ab3_", 8)
+		if got := in(t, "/app/client.js", "const key = '"+token+"'\n"); (len(got) == 1) != want {
+			t.Errorf("%s: got %q", claims, got)
+		}
+	}
+}
+
+func TestAnOrdinaryWordCanBeAPassword(t *testing.T) {
+	for p, text := range map[string]string{
+		"/app/config.yaml":       "db: postgres://shop:password@db/x\n",
+		"/app/.env":              "DB=postgres://user:password@db/x\n",
+		"/root/.git-credentials": "https://user:password@git.internal\n",
+	} {
+		if got := in(t, p, text); !slices.Contains(got, "password in a URL") {
+			t.Errorf("%s: got %q", p, got)
+		}
 	}
 }
 

@@ -11,11 +11,14 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -71,7 +74,7 @@ var (
 	keyData   = regexp.MustCompile(`^\s*(?:[A-Za-z0-9+/=]{40,}|(?:Version|Comment): .*)\s*$`)
 	keyInline = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\\+[rn]|\s)*[A-Za-z0-9+/=]{40,}`)
 
-	urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`)
+	urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://([^\s/:@]*):([^\s/@]+)@`)
 	setting     = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[:=]\s*["']?([^"'\s#]+)`)
 	npmAuth     = regexp.MustCompile(`:_(?:authToken|auth|password)\s*=\s*["']?([^"'\s]+)`)
 	netrc       = regexp.MustCompile(`\bpassword\s+(\S+)`)
@@ -168,11 +171,36 @@ func namedSecret(name, v string) bool {
 	return len(v) >= 8 && strings.Trim(v, "0123456789") != "" && !aName.MatchString(v)
 }
 
-// What documentation writes in place of a password: "https://user:password@host".
-var placeholders = map[string]bool{"password": true, "passwd": true, "pass": true, "pwd": true, "secret": true, "token": true}
+// What documentation writes in place of a login: "https://user:password@host".
+var (
+	sampleUsers     = map[string]bool{"user": true, "username": true, "usr": true, "name": true, "login": true}
+	samplePasswords = map[string]bool{"password": true, "passwd": true, "pass": true, "pwd": true, "secret": true, "token": true}
+)
 
-// isCode reports whether a file is the text of a program. Signed tokens expire
-// and are issued at run time, so there they are examples.
+// issued reports whether a signed token was made to be used: it is still valid,
+// or never expires and says who issued it. The examples in the code of
+// libraries are neither.
+func issued(token string) bool {
+	_, rest, _ := strings.Cut(token, ".")
+	payload, _, _ := strings.Cut(rest, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Exp *float64 `json:"exp"`
+		Iss any      `json:"iss"`
+	}
+	if json.Unmarshal(raw, &claims) != nil {
+		return false
+	}
+	if claims.Exp != nil {
+		return *claims.Exp > float64(time.Now().Unix())
+	}
+	return claims.Iss != nil
+}
+
+// isCode reports whether a file is the text of a program.
 func isCode(base string) bool {
 	switch strings.ToLower(path.Ext(base)) {
 	case ".py", ".pyi", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".php", ".rb", ".go", ".rs", ".java", ".cs", ".pl", ".pm", ".lua":
@@ -182,16 +210,19 @@ func isCode(base string) bool {
 }
 
 // known returns every kind of known credential in a line.
-func known(line string, among []format) []string {
+func known(line string, among []format, code, credentials bool) []string {
 	var out []string
 	for _, f := range among {
-		if slices.ContainsFunc(f.re.FindAllString(line, -1), func(m string) bool { return !strings.HasSuffix(m, "EXAMPLE") }) {
+		if slices.ContainsFunc(f.re.FindAllString(line, -1), func(m string) bool {
+			return !strings.HasSuffix(m, "EXAMPLE") && (f.what != tokenKind || !code || issued(m))
+		}) {
 			out = append(out, f.what)
 		}
 	}
 	if strings.Contains(line, "://") {
 		for _, m := range urlPassword.FindAllStringSubmatch(line, -1) {
-			if !isReference(m[1]) && !placeholders[strings.ToLower(m[1])] {
+			sample := !credentials && sampleUsers[strings.ToLower(m[1])] && samplePasswords[strings.ToLower(m[2])]
+			if !isReference(m[2]) && !sample {
 				return append(out, urlKind)
 			}
 		}
@@ -218,9 +249,6 @@ func In(p string, r io.Reader) ([]string, error) {
 	}
 	var among []format
 	for _, f := range formats {
-		if f.what == tokenKind && isCode(path.Base(p)) {
-			continue
-		}
 		if slices.ContainsFunc(f.hints, func(h string) bool { return bytes.Contains(text, []byte(h)) }) {
 			among = append(among, f)
 		}
@@ -229,6 +257,7 @@ func In(p string, r io.Reader) ([]string, error) {
 	urls := bytes.Contains(text, []byte("://"))
 	credentials := holdsCredentials(p)
 	base := path.Base(p)
+	code := isCode(base)
 	special := base == ".npmrc" || base == ".netrc" || base == "_netrc" ||
 		strings.HasSuffix(p, "/.docker/config.json") || base == ".dockerconfigjson"
 	if len(among) == 0 && !keys && !urls && !credentials && !special {
@@ -259,7 +288,7 @@ func In(p string, r io.Reader) ([]string, error) {
 		}
 		// A URL with a password is common in the text of programs, so there it
 		// has to be a file of settings.
-		for _, what := range known(line, among) {
+		for _, what := range known(line, among, code, credentials || base == ".git-credentials") {
 			if what != urlKind || credentials || base == ".git-credentials" || isConfig(base) {
 				found[what] = true
 			}
