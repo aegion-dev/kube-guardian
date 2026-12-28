@@ -1,0 +1,164 @@
+# The settings admissionPolicies can refuse, as CEL. Rendered by
+# templates/admission-policies.yaml and tested against a real API server by
+# test/admission-policies.sh.
+#
+# A check has the id it has in the compliance report and judges like it
+# (broker/src/pod_security.rs, compliance.rs): change both together.
+#   level      baseline checks are the chart's default list
+#   message    what to do
+#   pod        true when the pod itself fails
+#   container  true when container `c` fails; the message then names it
+hostProcess:
+  level: baseline
+  message: windowsOptions.hostProcess must not be true
+  pod: variables.spec.?securityContext.?windowsOptions.?hostProcess.orValue(false)
+  container: c.?securityContext.?windowsOptions.?hostProcess.orValue(false)
+hostNamespaces:
+  level: baseline
+  message: hostNetwork, hostPID and hostIPC must not be true
+  pod: variables.spec.?hostNetwork.orValue(false) || variables.spec.?hostPID.orValue(false) || variables.spec.?hostIPC.orValue(false)
+privileged:
+  level: baseline
+  message: privileged must not be true
+  container: c.?securityContext.?privileged.orValue(false)
+capabilitiesBaseline:
+  level: baseline
+  message: capabilities.add has a capability beyond the baseline set
+  container: >-
+    c.?securityContext.?capabilities.?add.orValue([]).exists(x, !(x in
+    ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
+    'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']))
+hostPathVolumes:
+  level: baseline
+  message: hostPath volumes are not allowed
+  pod: variables.spec.?volumes.orValue([]).exists(v, has(v.hostPath))
+hostPorts:
+  level: baseline
+  message: hostPort must not be set
+  # On the node's network every port is a host port. The API server fills them
+  # in on the pod only, so say it on what creates the pod too.
+  container: c.?ports.orValue([]).exists(p, p.?hostPort.orValue(0) != 0 || variables.spec.?hostNetwork.orValue(false))
+hostProbesLifecycle:
+  level: baseline
+  message: probes and lifecycle hooks must not name a host
+  container: >-
+    [c.?livenessProbe.?httpGet.?host, c.?livenessProbe.?tcpSocket.?host,
+    c.?readinessProbe.?httpGet.?host, c.?readinessProbe.?tcpSocket.?host,
+    c.?startupProbe.?httpGet.?host, c.?startupProbe.?tcpSocket.?host,
+    c.?lifecycle.?postStart.?httpGet.?host, c.?lifecycle.?postStart.?tcpSocket.?host,
+    c.?lifecycle.?preStop.?httpGet.?host, c.?lifecycle.?preStop.?tcpSocket.?host].exists(h, h.orValue('') != '')
+appArmor:
+  level: baseline
+  message: AppArmor must be unset, RuntimeDefault or Localhost
+  pod: >-
+    !(variables.spec.?securityContext.?appArmorProfile.?type.orValue('RuntimeDefault') in ['RuntimeDefault', 'Localhost'])
+  container: >-
+    c.?securityContext.?appArmorProfile.?type.hasValue()
+    ? !(c.securityContext.appArmorProfile.type in ['RuntimeDefault', 'Localhost'])
+    : !(variables.annotations[?('container.apparmor.security.beta.kubernetes.io/' + c.name)]
+      .orValue('runtime/default').matches('^(runtime/default|localhost/.*)$'))
+seLinux:
+  level: baseline
+  message: seLinuxOptions may only set a container type, no user or role
+  pod: >-
+    !(variables.spec.?securityContext.?seLinuxOptions.?type.orValue('') in
+    ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])
+    || variables.spec.?securityContext.?seLinuxOptions.?user.orValue('') != ''
+    || variables.spec.?securityContext.?seLinuxOptions.?role.orValue('') != ''
+  container: >-
+    !(c.?securityContext.?seLinuxOptions.?type.orValue('') in
+    ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])
+    || c.?securityContext.?seLinuxOptions.?user.orValue('') != ''
+    || c.?securityContext.?seLinuxOptions.?role.orValue('') != ''
+procMount:
+  level: baseline
+  message: procMount must be Default
+  container: "!(c.?securityContext.?procMount.orValue('') in ['', 'Default'])"
+seccompBaseline:
+  level: baseline
+  message: seccompProfile.type must not be Unconfined
+  pod: variables.spec.?securityContext.?seccompProfile.?type.orValue('') == 'Unconfined'
+  container: c.?securityContext.?seccompProfile.?type.orValue('') == 'Unconfined'
+sysctls:
+  level: baseline
+  message: a sysctl is not in the safe set
+  pod: >-
+    variables.spec.?securityContext.?sysctls.orValue([]).exists(s, !(s.name in
+    ['kernel.shm_rmid_forced', 'net.ipv4.ip_local_port_range',
+    'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.tcp_syncookies',
+    'net.ipv4.ping_group_range', 'net.ipv4.ip_local_reserved_ports',
+    'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout',
+    'net.ipv4.tcp_keepalive_intvl', 'net.ipv4.tcp_keepalive_probes']))
+volumeTypes:
+  level: restricted
+  message: a volume type is not allowed by the restricted level
+  # Named by what is refused: older API servers do not know every allowed type.
+  pod: >-
+    variables.spec.?volumes.orValue([]).exists(v, has(v.hostPath) || has(v.nfs) || has(v.iscsi)
+    || has(v.glusterfs) || has(v.rbd) || has(v.flexVolume) || has(v.cinder) || has(v.cephfs)
+    || has(v.flocker) || has(v.fc) || has(v.azureFile) || has(v.azureDisk) || has(v.vsphereVolume)
+    || has(v.quobyte) || has(v.photonPersistentDisk) || has(v.portworxVolume) || has(v.scaleIO)
+    || has(v.storageos) || has(v.gcePersistentDisk) || has(v.awsElasticBlockStore) || has(v.gitRepo))
+privilegeEscalation:
+  level: restricted
+  message: "allowPrivilegeEscalation must be false"
+  container: c.?securityContext.?allowPrivilegeEscalation.orValue(true)
+runAsNonRoot:
+  level: restricted
+  message: runAsNonRoot must be true
+  pod: "!variables.spec.?securityContext.?runAsNonRoot.orValue(true)"
+  container: "!c.?securityContext.?runAsNonRoot.orValue(variables.spec.?securityContext.?runAsNonRoot.orValue(false))"
+runAsUser:
+  level: restricted
+  message: runAsUser must not be 0
+  pod: variables.spec.?securityContext.?runAsUser.orValue(1) == 0
+  container: c.?securityContext.?runAsUser.orValue(1) == 0
+seccompRestricted:
+  level: restricted
+  message: seccompProfile.type must be RuntimeDefault or Localhost
+  container: >-
+    !(c.?securityContext.?seccompProfile.?type.orValue(variables.spec.?securityContext.?seccompProfile.?type.orValue(''))
+    in ['RuntimeDefault', 'Localhost'])
+capabilitiesRestricted:
+  level: restricted
+  message: capabilities must drop ALL and may only add NET_BIND_SERVICE
+  container: >-
+    !('ALL' in c.?securityContext.?capabilities.?drop.orValue([]))
+    || c.?securityContext.?capabilities.?add.orValue([]).exists(x, x != 'NET_BIND_SERVICE')
+hostNetwork:
+  message: hostNetwork must not be true
+  pod: variables.spec.?hostNetwork.orValue(false)
+hostPID:
+  message: hostPID must not be true
+  pod: variables.spec.?hostPID.orValue(false)
+hostIPC:
+  message: hostIPC must not be true
+  pod: variables.spec.?hostIPC.orValue(false)
+netRaw:
+  message: capabilities must drop NET_RAW or ALL
+  container: >-
+    c.?securityContext.?privileged.orValue(false)
+    || c.?securityContext.?capabilities.?add.orValue([]).exists(x, x.upperAscii() in ['ALL', 'NET_RAW', 'CAP_ALL', 'CAP_NET_RAW'])
+    || !c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x.upperAscii() in ['ALL', 'NET_RAW', 'CAP_ALL', 'CAP_NET_RAW'])
+readOnlyRootFilesystem:
+  message: readOnlyRootFilesystem must be true
+  container: "!c.?securityContext.?readOnlyRootFilesystem.orValue(false)"
+secretsInEnv:
+  message: Secrets must be mounted as files, not given as environment variables
+  container: >-
+    c.?env.orValue([]).exists(e, e.?valueFrom.?secretKeyRef.hasValue())
+    || c.?envFrom.orValue([]).exists(e, has(e.secretRef))
+tokenAutomount:
+  message: automountServiceAccountToken must be false on the pod
+  pod: variables.spec.?automountServiceAccountToken.orValue(true)
+defaultServiceAccount:
+  message: serviceAccountName must name an account other than default
+  pod: variables.spec.?serviceAccountName.orValue('') in ['', 'default']
+defaultNamespace:
+  message: nothing may run in the default namespace
+  pod: request.namespace == 'default'
+memoryLimit:
+  message: a memory limit must be set
+  # Init containers end; the report only samples running ones.
+  mainContainersOnly: true
+  container: "!c.?resources.?limits[?'memory'].hasValue() && !variables.podMemoryLimit"

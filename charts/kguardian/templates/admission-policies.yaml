@@ -1,0 +1,126 @@
+{{- /*
+Settings of new workloads, judged by the API server itself with
+ValidatingAdmissionPolicy: there is no webhook, so kguardian being down
+cannot stop a deployment. The checks are in files/admission-checks.yaml.
+*/ -}}
+{{- $a := .Values.admissionPolicies | default dict -}}
+{{- if $a.enabled -}}
+{{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version -}}
+{{- fail (printf "admissionPolicies.enabled=true needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy), this is %s" .Capabilities.KubeVersion.Version) -}}
+{{- end -}}
+{{- $all := .Files.Get "files/admission-checks.yaml" | fromYaml -}}
+{{- $action := $a.action | default "Warn" -}}
+{{- $actions := dict "Audit" (list "Audit") "Warn" (list "Warn" "Audit") "Deny" (list "Deny" "Audit") -}}
+{{- if not (hasKey $actions $action) -}}
+{{- fail (printf "admissionPolicies.action must be Audit, Warn or Deny, got %q" (toString $action)) -}}
+{{- end -}}
+{{- $checks := $a.checks | default list -}}
+{{- if not $checks -}}
+{{- range $id := keys $all | sortAlpha -}}
+{{- if eq ((get $all $id).level | default "") "baseline" -}}{{- $checks = append $checks $id -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $id := $checks -}}
+{{- if not (hasKey $all $id) -}}
+{{- fail (printf "admissionPolicies.checks: unknown check %q. Available: %s" (toString $id) (keys $all | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- end -}}
+{{- $excluded := concat (list (include "kguardian.namespace" . | trim)) ($a.excludedNamespaces | default list) | uniq -}}
+{{- $selector := deepCopy ($a.namespaceSelector | default dict) -}}
+{{- $exprs := append ($selector.matchExpressions | default list) (dict "key" "kubernetes.io/metadata.name" "operator" "NotIn" "values" $excluded) -}}
+{{- $_ := set $selector "matchExpressions" $exprs -}}
+{{- $core := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "CREATE") "resources" (list "pods") -}}
+{{- $apps := dict "apiGroups" (list "apps") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "deployments" "statefulsets" "daemonsets") -}}
+{{- $jobs := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "jobs") -}}
+{{- $cron := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "cronjobs") -}}
+{{- $shapes := list
+  (dict "name" "pods" "rules" (list $core) "template" "object")
+  (dict "name" "workloads" "rules" (list $apps $jobs) "template" "object.spec.template")
+  (dict "name" "cronjobs" "rules" (list $cron) "template" "object.spec.jobTemplate.spec.template")
+-}}
+{{- /* A debug container can be judged only by checks about a container. It
+cannot have a memory limit. */ -}}
+{{- $debugChecks := list -}}
+{{- range $id := $checks -}}
+{{- if and (get $all $id).container (not (get $all $id).mainContainersOnly) -}}{{- $debugChecks = append $debugChecks $id -}}{{- end -}}
+{{- end -}}
+{{- if $debugChecks -}}
+{{- $debug := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "UPDATE") "resources" (list "pods/ephemeralcontainers") -}}
+{{- $shapes = append $shapes (dict "name" "debug" "rules" (list $debug) "template" "object" "debug" true) -}}
+{{- end -}}
+{{- $name := printf "%s-%s" (include "kguardian.name" .) (.Release.Namespace) | trunc 200 | trimSuffix "-" -}}
+{{- range $s := $shapes }}
+{{- $checks := ternary $debugChecks $checks ($s.debug | default false) }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-{{ $s.name }}
+  labels:
+    {{- include "kguardian.labels" $ | nindent 4 }}
+spec:
+  # An expression that fails is handled by the binding's action, like a
+  # check that fails: with Warn it never blocks.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      {{- toYaml $s.rules | nindent 6 }}
+  {{- if hasPrefix "object.spec" $s.template }}
+  # A change that leaves the pods as they are, such as a new label or a
+  # replica count, is not judged: what already runs can still be managed.
+  matchConditions:
+    - name: pods-change
+      expression: request.operation != 'UPDATE' || {{ $s.template }} != {{ $s.template | replace "object." "oldObject." }}
+  {{- end }}
+  variables:
+    - name: spec
+      expression: {{ $s.template }}.spec
+    - name: annotations
+      expression: {{ $s.template }}.?metadata.?annotations.orValue({})
+    - name: containers
+      {{- if $s.debug }}
+      # The added ones only: a pod that fails a check can still be debugged.
+      expression: object.spec.?ephemeralContainers.orValue([]).filter(c, !oldObject.spec.?ephemeralContainers.orValue([]).exists(o, o.name == c.name))
+      {{- else }}
+      expression: variables.spec.containers + variables.spec.?initContainers.orValue([])
+      {{- end }}
+    {{- if has "memoryLimit" $checks }}
+    - name: podMemoryLimit
+      expression: variables.spec.?resources.?limits[?'memory'].hasValue()
+    {{- end }}
+    # Per check, the containers that fail it.
+    {{- range $id := $checks | uniq }}
+    {{- $c := get $all $id }}
+    {{- with $c.container }}
+    - name: {{ $id }}
+      expression: {{ printf "variables.%s.filter(c, %s).map(c, c.name)" (ternary "spec.containers" "containers" ($c.mainContainersOnly | default false)) . | quote }}
+    {{- end }}
+    {{- end }}
+  validations:
+    {{- range $id := $checks | uniq }}
+    {{- $c := get $all $id }}
+    {{- $text := printf "kguardian %s: %s" $id $c.message }}
+    {{- $ok := list }}
+    {{- with ternary "" $c.pod ($s.debug | default false) }}{{ $ok = append $ok (printf "!(%s)" .) }}{{ end }}
+    {{- if $c.container }}{{ $ok = append $ok (printf "variables.%s.size() == 0" $id) }}{{ end }}
+    - expression: {{ join " && " $ok | quote }}
+      message: {{ $text | quote }}
+      {{- if $c.container }}
+      messageExpression: {{ printf "'%s' + (variables.%s.size() == 0 ? '' : ' (container ' + variables.%s.join(', ') + ')')" $text $id $id | quote }}
+      {{- end }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-{{ $s.name }}
+  labels:
+    {{- include "kguardian.labels" $ | nindent 4 }}
+spec:
+  policyName: {{ $name }}-{{ $s.name }}
+  validationActions: {{ get $actions $action | toJson }}
+  matchResources:
+    namespaceSelector:
+      {{- toYaml $selector | nindent 6 }}
+{{- end }}
+{{- end }}

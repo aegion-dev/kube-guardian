@@ -1,0 +1,84 @@
+---
+title: "Admission policies"
+description: "Warn about or refuse workloads with unsafe settings when they are applied"
+---
+
+The compliance report tells you about workloads that already run. Admission policies
+apply the same checks to a workload at the moment someone applies it.
+
+```yaml
+admissionPolicies:
+  enabled: true
+```
+
+With only this, whoever applies a workload that breaks the baseline level of the Pod
+Security Standards sees a warning, and nothing is blocked:
+
+```
+$ kubectl apply -f debug.yaml
+Warning: Validation failed for ValidatingAdmissionPolicy 'kguardian-kguardian-workloads' ...:
+kguardian privileged: privileged must not be true (container shell)
+deployment.apps/debug created
+```
+
+The API server does the checking itself with
+[ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/),
+which needs Kubernetes 1.30 or later. There is no webhook, so deployments keep working
+when kguardian is down.
+
+## Choose the checks
+
+```yaml
+admissionPolicies:
+  enabled: true
+  checks:
+    - privileged
+    - hostNamespaces
+    - hostPathVolumes
+    - runAsNonRoot
+    - memoryLimit
+```
+
+The names are the check ids of the [compliance report](/cli/compliance). These can be used:
+the 18 Pod Security Standards checks, and `hostNetwork`, `hostPID`, `hostIPC`, `netRaw`,
+`readOnlyRootFilesystem`, `secretsInEnv`, `tokenAutomount`, `defaultServiceAccount`,
+`defaultNamespace` and `memoryLimit`. Checks about images, network policies, permissions
+and runtime behaviour need more than the workload's settings and are only in the report.
+
+Two checks are stricter than the report. `tokenAutomount` fails when the pod leaves the
+setting out, which the report calls `unknown`. `memoryLimit` fails on a Deployment that
+relies on a LimitRange for its limit, which the report counts as having one.
+
+## Refuse instead of warn
+
+First look at who would be affected. The compliance report lists the running workloads
+that fail each check. Those keep running, but a restarted Pod or a change to one would be
+refused. Then:
+
+```yaml
+admissionPolicies:
+  enabled: true
+  action: Deny
+```
+
+`Deny` also applies to the Pods that a controller creates. If a running Deployment fails a
+check, its Pods are refused the next time they are created, for example when a node is
+drained. Start with one namespace:
+
+```yaml
+admissionPolicies:
+  enabled: true
+  action: Deny
+  namespaceSelector:
+    matchLabels:
+      kguardian.dev/admission: enforce
+```
+
+Changing a label or the number of replicas of a failing workload is always allowed.
+
+`excludedNamespaces` holds `kube-system`, `kube-public` and `kube-node-lease` by default, and
+kguardian's own namespace is always left alone, since its Controller has to be privileged.
+A container added with `kubectl debug` is checked by itself, so a Pod that fails a check can
+still be debugged.
+
+`action: Audit` neither warns nor blocks. It only writes to the API server's audit log.
