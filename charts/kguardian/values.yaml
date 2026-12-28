@@ -2449,6 +2449,28 @@ admissionPolicies:
   # -- Only namespaces that match this label selector. Empty is all of them.
   namespaceSelector: {}
 
+  # Images kguardian has found something in. The same namespaces apply, but this
+  # does not need admissionPolicies.enabled.
+  images:
+    # -- Judge the images of new workloads, and the images a change adds. Needs
+    # the evaluator, which copies what kguardian knows into a ConfigMap; the API
+    # server looks images up there, so an outage cannot stop a deployment. Pods
+    # that a controller creates are not judged.
+    enabled: false
+    # -- `Audit`, `Warn` or `Deny`, as above.
+    action: Warn
+    # -- What to look for: `exploitedVulnerabilities` (known or likely to be
+    # exploited), `urgentVulnerabilities` (also every critical or high one),
+    # `imageSecrets`, and `unscanned` (an image kguardian knows nothing about,
+    # which is every new one). Empty is the first and `imageSecrets`.
+    checks: []
+    # -- Also use what CI pipelines reported (broker.ciScans), which is how an
+    # image can be known before it runs. Whoever holds the CI token can then
+    # cause a warning, or with `Deny` a refusal, for any image.
+    ciScans: false
+    # -- How often the list is brought up to date (Go duration, at least 30s).
+    interval: 5m
+
 supplychain:
   # -- Deploy the supply-chain component (#1533). It reads vulnerability and
   # SBOM data about the images your workloads run and reports it; it never

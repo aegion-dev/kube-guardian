@@ -11,7 +11,18 @@
         "action": { "enum": ["Audit", "Warn", "Deny"] },
         "checks": { "type": "array", "items": { "type": "string" } },
         "excludedNamespaces": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "namespaceSelector": { "type": "object" }
+        "namespaceSelector": { "type": "object" },
+        "images": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "action": { "enum": ["Audit", "Warn", "Deny"] },
+            "checks": { "type": "array", "items": { "type": "string" } },
+            "ciScans": { "type": "boolean" },
+            "interval": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" }
+          }
+        }
       }
     },
     "broker": {

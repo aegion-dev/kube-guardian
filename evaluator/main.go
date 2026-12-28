@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/admissionimages"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/appprofile"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
@@ -99,6 +100,10 @@ func run() error {
 	}
 
 	if err := startConfigMapSecrets(ctx, cfg, st, log); err != nil {
+		return err
+	}
+
+	if err := startAdmissionImages(ctx, cfg, log); err != nil {
 		return err
 	}
 
@@ -287,6 +292,43 @@ func startConfigMapSecrets(ctx context.Context, cfg *rest.Config, st *store.Stor
 	}
 	go r.Run(ctx)
 	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("ConfigMap secrets check enabled")
+	return nil
+}
+
+// startAdmissionImages keeps the list of images the API server warns about, when
+// ADMISSION_IMAGES_CONFIGMAP names its ConfigMap (set by the chart's
+// admissionPolicies.images.enabled).
+func startAdmissionImages(ctx context.Context, cfg *rest.Config, log *logrus.Logger) error {
+	name := strings.TrimSpace(os.Getenv("ADMISSION_IMAGES_CONFIGMAP"))
+	if name == "" {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	namespace := strings.TrimSpace(os.Getenv("ADMISSION_IMAGES_NAMESPACE"))
+	if brokerURL == "" || namespace == "" {
+		return fmt.Errorf("ADMISSION_IMAGES_CONFIGMAP requires BROKER_URL and ADMISSION_IMAGES_NAMESPACE")
+	}
+	interval, err := envDuration("ADMISSION_IMAGES_INTERVAL", 5*time.Minute, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	r := &admissionimages.Runner{
+		Client:    kc,
+		Namespace: namespace,
+		Name:      name,
+		BrokerURL: brokerURL,
+		Token:     strings.TrimSpace(os.Getenv("BROKER_AUTH_TOKEN")),
+		CIScans:   envBool("ADMISSION_IMAGES_CI_SCANS"),
+		Interval:  interval,
+		Log:       log,
+		HTTP:      &http.Client{Timeout: 60 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("configmap", namespace+"/"+name).Info("admission image list enabled")
 	return nil
 }
 

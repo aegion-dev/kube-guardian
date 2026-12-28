@@ -42,8 +42,9 @@ admissionPolicies:
 The names are the check ids of the [compliance report](/cli/compliance). These can be used:
 the 18 Pod Security Standards checks, and `hostNetwork`, `hostPID`, `hostIPC`, `netRaw`,
 `readOnlyRootFilesystem`, `secretsInEnv`, `tokenAutomount`, `defaultServiceAccount`,
-`defaultNamespace` and `memoryLimit`. Checks about images, network policies, permissions
-and runtime behaviour need more than the workload's settings and are only in the report.
+`defaultNamespace` and `memoryLimit`. Checks about network policies, permissions and
+runtime behaviour need more than the workload's settings and are only in the report. For
+images, see [below](#images-with-known-problems).
 
 Two checks are stricter than the report. `tokenAutomount` fails when the pod leaves the
 setting out, which the report calls `unknown`. `memoryLimit` fails on a Deployment that
@@ -82,3 +83,62 @@ A container added with `kubectl debug` is checked by itself, so a Pod that fails
 still be debugged.
 
 `action: Audit` neither warns nor blocks. It only writes to the API server's audit log.
+
+## Images with known problems
+
+kguardian can also warn when a workload uses an image it has already found something in:
+
+```yaml
+admissionPolicies:
+  images:
+    enabled: true
+```
+
+```
+$ kubectl set image deployment/shop web=ghcr.io/example/shop:2.1
+Warning: Validation failed for ValidatingAdmissionPolicy 'kguardian-kguardian-images-workloads' ...:
+kguardian exploitedVulnerabilities: known or likely to be exploited:
+image ghcr.io/example/shop:2.1 (container web): CVE-2021-44228
+```
+
+This works without `admissionPolicies.enabled`, and uses the same `excludedNamespaces` and
+`namespaceSelector`. It needs the evaluator (`evaluator.enabled`), and what it can say
+depends on what is turned on: vulnerabilities come from the
+supply chain component (`supplychain.enabled`), secrets from the
+[node catalog](/reference/node-catalog).
+
+| Check | Warns about |
+|---|---|
+| `exploitedVulnerabilities` | A vulnerability on CISA's list of exploited ones, or with a high probability of being exploited (EPSS, 0.10 or more by default) |
+| `imageSecrets` | A private key, token or password in the image's files |
+| `urgentVulnerabilities` | The first group, and every critical or high vulnerability |
+| `unscanned` | An image kguardian has not scanned |
+
+The first two are used when `images.checks` is empty. Most images have a critical or high
+vulnerability, so `urgentVulnerabilities` warns about nearly everything.
+
+**No warning does not mean the image is fine.** kguardian knows the images that run in the
+cluster or ran recently. A new one is unknown, and only `unscanned` says so. To know an
+image before it is deployed, scan it in CI with
+[`kguardian images scan --record`](/cli/images) and set `images.ciScans: true`. Anyone with the
+CI token can then cause a warning about any image, so it is off by default.
+
+An image is recognised by its digest, or by its tag if it has no digest. When a tag has
+moved, the newest image kguardian has seen under it counts.
+[Compliance exceptions](/cli/compliance) are for a workload that runs, and are not used here.
+
+### What is left alone
+
+The evaluator writes what kguardian knows into the ConfigMap `kguardian-admission-images`
+every five minutes, and the API server looks images up there. If kguardian is down, the last
+list stays in use. If the ConfigMap is gone, nothing is judged.
+
+This list changes without anyone touching the workload, so what already runs is never held
+up, also with `action: Deny`:
+
+- Only the images a change adds are judged. You can still edit a workload whose image has a
+  problem.
+- Pods that a controller creates are not judged, so they start again after a node is drained.
+  This includes Pods of operators and workflow engines, whose own resources are not judged
+  either. It also means `Deny` does not stop someone who sets a Pod's owner by hand to get
+  around it.

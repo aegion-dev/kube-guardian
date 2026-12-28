@@ -258,6 +258,20 @@ Network policy inventory in the evaluator: "true" or "". Same uses.
 {{- end -}}
 
 {{/*
+Image admission policies, whose list the evaluator keeps: "true" or "".
+*/}}
+{{- define "kguardian.admissionImagesEnabled" -}}
+{{- if ((.Values.admissionPolicies | default dict).images | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The ConfigMap the evaluator keeps for the image admission policies.
+*/}}
+{{- define "kguardian.admissionImagesConfigMap" -}}
+{{- printf "%s-admission-images" (include "kguardian.name" .) -}}
+{{- end -}}
+
+{{/*
 Search for secrets in ConfigMaps by the evaluator: "true" or "". Same uses.
 */}}
 {{- define "kguardian.configMapSecretsEnabled" -}}

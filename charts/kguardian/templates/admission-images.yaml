@@ -1,0 +1,183 @@
+{{- /*
+Images kguardian knows something bad about, judged by the API server itself
+like the settings in admission-policies.yaml. The evaluator writes what it
+knows into a ConfigMap, which the policies read as their parameter. When
+kguardian is down, the last list stays in use.
+
+The list changes by itself, so what already runs is left alone: a Pod that a
+controller creates is not judged, and a change to a workload only for the
+images it adds. A vulnerability published overnight must not keep a drained
+node's Pods from starting elsewhere.
+*/ -}}
+{{- if include "kguardian.admissionImagesEnabled" . -}}
+{{- $a := .Values.admissionPolicies -}}
+{{- $i := $a.images -}}
+{{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version -}}
+{{- fail (printf "admissionPolicies.images.enabled=true needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy), this is %s" .Capabilities.KubeVersion.Version) -}}
+{{- end -}}
+{{- if not .Values.evaluator.enabled -}}
+{{- fail "admissionPolicies.images.enabled=true requires evaluator.enabled=true: the evaluator keeps the list of images" -}}
+{{- end -}}
+{{- $all := dict
+  "exploitedVulnerabilities" "known or likely to be exploited"
+  "urgentVulnerabilities" "urgent vulnerabilities"
+  "imageSecrets" "secrets in its files"
+  "unscanned" "kguardian has not scanned it"
+-}}
+{{- $checks := $i.checks | default (list "exploitedVulnerabilities" "imageSecrets") | uniq -}}
+{{- range $id := $checks -}}
+{{- if not (hasKey $all $id) -}}
+{{- fail (printf "admissionPolicies.images.checks: unknown check %q. Available: %s" (toString $id) (keys $all | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- end -}}
+{{- $action := $i.action | default "Warn" -}}
+{{- $actions := dict "Audit" (list "Audit") "Warn" (list "Warn" "Audit") "Deny" (list "Deny" "Audit") -}}
+{{- if not (hasKey $actions $action) -}}
+{{- fail (printf "admissionPolicies.images.action must be Audit, Warn or Deny, got %q" (toString $action)) -}}
+{{- end -}}
+{{- $excluded := concat (list (include "kguardian.namespace" . | trim)) ($a.excludedNamespaces | default list) | uniq -}}
+{{- $selector := deepCopy ($a.namespaceSelector | default dict) -}}
+{{- $exprs := append ($selector.matchExpressions | default list) (dict "key" "kubernetes.io/metadata.name" "operator" "NotIn" "values" $excluded) -}}
+{{- $_ := set $selector "matchExpressions" $exprs -}}
+{{- $core := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "CREATE") "resources" (list "pods") -}}
+{{- $podImage := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "UPDATE") "resources" (list "pods" "pods/ephemeralcontainers") -}}
+{{- $apps := dict "apiGroups" (list "apps") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "deployments" "statefulsets" "daemonsets") -}}
+{{- $jobs := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "jobs") -}}
+{{- $cron := dict "apiGroups" (list "batch") "apiVersions" (list "v1") "operations" (list "CREATE" "UPDATE") "resources" (list "cronjobs") -}}
+{{- $shapes := list
+  (dict "name" "pods" "rules" (list $core $podImage) "spec" "object.spec")
+  (dict "name" "workloads" "rules" (list $apps $jobs) "spec" "object.spec.template.spec")
+  (dict "name" "cronjobs" "rules" (list $cron) "spec" "object.spec.jobTemplate.spec.template.spec")
+-}}
+{{- $name := printf "%s-%s" (include "kguardian.name" .) (.Release.Namespace) | trunc 200 | trimSuffix "-" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kguardian.admissionImagesConfigMap" . }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+# The evaluator fills in the data.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kguardian.admissionImagesConfigMap" . }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ include "kguardian.admissionImagesConfigMap" . | quote }}]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kguardian.admissionImagesConfigMap" . }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kguardian.admissionImagesConfigMap" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ default "evaluator" .Values.evaluator.serviceAccount.name }}
+    namespace: {{ include "kguardian.namespace" . }}
+{{- range $s := $shapes }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-images-{{ $s.name }}
+  labels:
+    {{- include "kguardian.labels" $ | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      {{- toYaml $s.rules | nindent 6 }}
+  {{- if eq $s.name "pods" }}
+  matchConditions:
+    - name: no-controller
+      expression: "!object.metadata.?ownerReferences.orValue([]).exists(o, o.?controller.orValue(false))"
+  {{- end }}
+  variables:
+    - name: list
+      expression: params.?data.orValue({})
+    - name: containers
+      expression: >-
+        {{ $s.spec }}.containers.map(c, [c.name, c.?image.orValue('')])
+        + {{ $s.spec }}.?initContainers.orValue([]).map(c, [c.name, c.?image.orValue('')])
+        + {{ $s.spec }}.?ephemeralContainers.orValue([]).map(c, [c.name, c.?image.orValue('')])
+    # The images that were already there, on a change.
+    {{- $old := $s.spec | replace "object." "oldObject." }}
+    - name: before
+      expression: >-
+        request.operation != 'UPDATE' ? [] :
+        {{ $old }}.containers.map(c, c.?image.orValue(''))
+        + {{ $old }}.?initContainers.orValue([]).map(c, c.?image.orValue(''))
+        + {{ $old }}.?ephemeralContainers.orValue([]).map(c, c.?image.orValue(''))
+    # [container, image, key in the list]. The key is the digest when there is
+    # one, else the name in full: nginx is docker.io/library/nginx:latest.
+    # evaluator/pkg/admissionimages computes the same.
+    - name: images
+      expression: >-
+        variables.containers.filter(c, c[1] != '' && !(c[1] in variables.before))
+        .map(c, [string(c[0]), string(c[1])])
+        .map(c, [c[0], c[1], c[1].contains('@') ? c[1].split('@')[1].replace(':', '.') :
+          c[1].contains('/') && (c[1].split('/')[0].contains('.') || c[1].split('/')[0].contains(':') || c[1].split('/')[0] == 'localhost') ? c[1] :
+          'docker.io/' + c[1]])
+        .map(c, c[2].startsWith('index.docker.io/') ? [c[0], c[1], c[2].replace('index.docker.io/', 'docker.io/', 1)] : c)
+        .map(c, c[2].startsWith('docker.io/') && c[2].split('/').size() == 2 ? [c[0], c[1], c[2].replace('docker.io/', 'docker.io/library/', 1)] : c)
+        .map(c, c[1].contains('@') || c[2].split('/')[c[2].split('/').size() - 1].contains(':') ? c : [c[0], c[1], c[2] + ':latest'])
+        .map(c, [c[0], c[1], c[2].replace('/', '..').replace(':', '_.')])
+    # Per check, what to say about each image that fails it.
+    {{- range $id := $checks }}
+    - name: {{ $id }}
+      {{- if eq $id "unscanned" }}
+      # An image the list does not have is unknown to kguardian, unless the list
+      # has not been written yet or has no room for all.
+      expression: >-
+        variables.images.filter(c, c[2] in variables.list ? variables.list[c[2]].split('\n').exists(l, l == 'unscanned') : 'complete' in variables.list)
+        .map(c, 'image ' + c[1] + ' (container ' + c[0] + ')')
+      {{- else }}
+      expression: >-
+        variables.images.filter(c, c[2] in variables.list)
+        .map(c, variables.list[c[2]].split('\n').filter(l, l.startsWith('{{ $id }}: '))
+          .map(l, 'image ' + c[1] + ' (container ' + c[0] + '): ' + l.substring({{ add (len $id) 2 }})))
+        .filter(m, m.size() > 0).map(m, m[0])
+      {{- end }}
+    {{- end }}
+  validations:
+    {{- range $id := $checks }}
+    - expression: variables.{{ $id }}.size() == 0
+      message: {{ printf "kguardian %s: an image has a known problem: %s" $id (get $all $id) | quote }}
+      messageExpression: {{ printf "'kguardian %s: %s: ' + variables.%s.join('; ')" $id (get $all $id) $id | quote }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-images-{{ $s.name }}
+  labels:
+    {{- include "kguardian.labels" $ | nindent 4 }}
+spec:
+  policyName: {{ $name }}-images-{{ $s.name }}
+  paramRef:
+    name: {{ include "kguardian.admissionImagesConfigMap" $ }}
+    namespace: {{ include "kguardian.namespace" $ }}
+    # Without the list there is nothing to say.
+    parameterNotFoundAction: Allow
+  validationActions: {{ get $actions $action | toJson }}
+  matchResources:
+    namespaceSelector:
+      {{- toYaml $selector | nindent 6 }}
+{{- end }}
+{{- end }}

@@ -1,6 +1,7 @@
 pub mod access_log;
 mod add;
 pub mod admission;
+pub mod admission_images;
 mod alerts;
 mod attestation;
 mod audit;

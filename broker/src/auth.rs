@@ -270,6 +270,8 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/attestations/policy", READ),
     // ImageTrustPolicy results, from the evaluator (#1533).
     rule("GET", "/image-trust", READ),
+    // What the image admission policies warn about; the evaluator reads it.
+    rule("GET", "/admission/images", READ),
     // Node catalog (docs/design/node-catalog.md). Claims and uploads take
     // the catalog token, which nothing else carries; the reports are reads.
     rule("POST", "/catalog/claims", CATALOG),
