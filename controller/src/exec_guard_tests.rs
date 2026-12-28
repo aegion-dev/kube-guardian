@@ -57,6 +57,60 @@ fn a_pod_is_listed_changed_and_forgotten() {
     assert!(reg.pods.is_empty());
 }
 
+/// The annotation of a static pod is anyone's to write, and any 28-bit
+/// generation is easy to reach with it.
+#[test]
+fn a_pod_cannot_touch_another_ones_guard() {
+    let c = Config::from_values(Some("block"), None);
+    let claims = |hash: &str, asked| {
+        let mut p = pod("evil", "u2", asked);
+        let a = p.metadata.annotations.get_or_insert_default();
+        a.insert("kubernetes.io/config.mirror".into(), hash.into());
+        p
+    };
+    const HASH: &str = "0123456789abcdef0123456789abcdef";
+    let g = pod_flags::generation_for_uid(Some(HASH));
+    let victim = pod("shop", HASH, None);
+    let mut reg = Registry::default();
+    note(&mut reg, &c, &victim, true);
+    for asked in [Some("off"), Some("audit")] {
+        note(&mut reg, &c, &claims(HASH, asked), true);
+        assert_eq!(
+            (reg.pods[&g].mode, reg.pods[&g].pod.namespace.as_str()),
+            (Mode::Block, "shop")
+        );
+    }
+    // Nor by being first.
+    let mut reg = Registry::default();
+    note(&mut reg, &c, &claims(HASH, Some("audit")), true);
+    assert_eq!(reg.pods[&g].mode, Mode::Audit, "a static pod's own");
+    note(&mut reg, &c, &victim, true);
+    note(&mut reg, &c, &claims(HASH, Some("audit")), true);
+    assert_eq!(reg.pods[&g].mode, Mode::Block);
+    // And a UID is no config hash.
+    let uid = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
+    assert_eq!(
+        crate::pod_watcher::static_pod_alias_generation(&claims(uid, None)),
+        0
+    );
+}
+
+#[test]
+fn a_pod_newer_than_the_list_stays_guarded() {
+    let (mut reg, c) = (
+        Registry::default(),
+        Config::from_values(Some("block"), None),
+    );
+    note(&mut reg, &c, &pod("a", "old", None), true);
+    note(&mut reg, &c, &pod("a", "live", None), true);
+    let listed_at = Instant::now();
+    note(&mut reg, &c, &pod("a", "new", None), true);
+    retain(&mut reg, &["live".to_string()].into(), listed_at);
+    let mut left: Vec<&str> = reg.pods.values().map(|p| p.pod.uid.as_str()).collect();
+    left.sort();
+    assert_eq!(left, ["live", "new"]);
+}
+
 // ---- On the running kernel, in the ebpf-kernels CI job -------------------
 
 const UID_BLOCK: &str = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
@@ -159,15 +213,21 @@ fn list(loaded: &Loaded, uid: &str, mode: Mode) {
     .unwrap();
 }
 
-/// A copy of /bin/true in a memfd, run by its descriptor, from a shell: the
-/// first program of a process from outside the pod is the runtime's.
-fn run_memfd(cg: &Cgroup) -> std::io::Result<bool> {
+/// A copy of /bin/true in a memfd, and the path to run it by.
+fn memfd() -> (std::fs::File, String) {
     use std::os::fd::{AsRawFd, FromRawFd};
     let fd = unsafe { libc::memfd_create(c"kg-guard".as_ptr(), 0) };
     let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
     std::io::Write::write_all(&mut f, &std::fs::read("/bin/true").unwrap()).unwrap();
-    let sh = format!("/proc/self/fd/{}; exit $?", f.as_raw_fd());
-    cg.run(&["/bin/sh", "-c", &sh], &[])
+    let path = format!("/proc/self/fd/{}", f.as_raw_fd());
+    (f, path)
+}
+
+/// Run from a shell, as the first program of a process from outside the pod is
+/// the runtime's.
+fn run_memfd(cg: &Cgroup) -> std::io::Result<bool> {
+    let (_f, path) = memfd();
+    cg.run(&["/bin/sh", "-c", &format!("{path}; exit $?")], &[])
 }
 
 #[test]
@@ -282,6 +342,26 @@ fn a_program_the_image_did_not_ship_is_refused() {
             check(cg.run(&[path], &[]), path, origin, "");
         }
         check(run_memfd(cg), "/memfd:kg-guard", "memfd", "sh");
+        // The first of a pid namespace, whose parent is outside the pod: with a
+        // parent that orphans are given to it is the container's own.
+        let orphan = std::thread::scope(|t| {
+            let run = || {
+                unsafe {
+                    assert_eq!(libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1), 0);
+                    assert_eq!(libc::unshare(libc::CLONE_NEWPID), 0);
+                }
+                let (f, path) = memfd();
+                let ran = cg.run(&[&path], &[]);
+                unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 0) };
+                drop(f);
+                ran
+            };
+            t.spawn(run).join().unwrap()
+        });
+        check(orphan, "/memfd:kg-guard", "memfd", "");
+        // The runtime starts itself like this. Counted until now, had it been judged.
+        let (_f, path) = memfd();
+        assert!(cg.run(&[&path], &[]).unwrap());
         // On a tmpfs the container mounts in a user namespace it makes.
         let own = at("own");
         let sh = format!(

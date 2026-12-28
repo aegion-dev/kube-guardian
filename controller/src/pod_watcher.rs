@@ -803,7 +803,7 @@ async fn resync_pods(
                 crate::early_capture::retain_known_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
-                crate::exec_guard::retain_pods(&live);
+                crate::exec_guard::retain_pods(&live, listed_at);
                 crate::catalog::feed::retain_pods(&live);
                 // Pods deleted between resyncs never reach the terminal
                 // branch (the watch decodes deletions away): retire
@@ -1625,12 +1625,15 @@ pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
 /// A static pod's cgroup path carries its config hash, not the mirror
 /// pod's UID. Returns the generation of that hash (which the probe maps to
 /// the registered generation), or 0 for any other pod.
+///
+/// Anyone who can create a pod can write this annotation, also with a value
+/// that gives another pod's generation: a pod's own UID always comes first.
 pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
     pod.metadata
         .annotations
         .as_ref()
         .and_then(|a| a.get("kubernetes.io/config.mirror"))
-        .filter(|h| !h.is_empty() && Some(h.as_str()) != pod.metadata.uid.as_deref())
+        .filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|h| pod_flags::generation_for_uid(Some(h)))
         .unwrap_or(0)
 }

@@ -132,6 +132,9 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
 struct Guarded {
     pod: PodRuntime,
     mode: Mode,
+    /// Under the generation of its own UID.
+    own: bool,
+    noted: Instant,
 }
 
 /// The pods to judge by generation, and the kernel's copy once it is loaded.
@@ -142,14 +145,29 @@ struct Registry {
 }
 
 impl Registry {
-    fn set(&mut self, generation: u32, pod: PodRuntime, mode: Mode) {
-        let before = self.pods.insert(generation, Guarded { pod, mode });
+    /// `own`: the generation is of the pod's UID. Any other comes from an
+    /// annotation, and may not take the place of another pod.
+    fn set(&mut self, generation: u32, pod: PodRuntime, mode: Mode, own: bool) {
+        let taken = |b: &Guarded| b.pod.uid != pod.uid && (b.own || !own);
+        if self.pods.get(&generation).is_some_and(taken) {
+            return;
+        }
+        let guarded = Guarded {
+            pod,
+            mode,
+            own,
+            noted: Instant::now(),
+        };
+        let before = self.pods.insert(generation, guarded);
         if before.map(|b| b.mode) != Some(mode) {
             self.write(generation, mode);
         }
     }
 
-    fn remove(&mut self, generation: u32) {
+    fn remove(&mut self, generation: u32, uid: &str) {
+        if self.pods.get(&generation).is_none_or(|p| p.pod.uid != uid) {
+            return;
+        }
         if self.pods.remove(&generation).is_some() {
             if let Some(map) = &self.kernel {
                 let _ = map.delete(&generation.to_ne_bytes());
@@ -196,29 +214,33 @@ fn note(reg: &mut Registry, config: &Config, pod: &Pod, tracked: bool) {
         return;
     };
     let mode = config.mode_of(pod, tracked);
-    for g in crate::runtime_inventory::generations(pod, &rt.uid) {
+    let gens = crate::runtime_inventory::generations(pod, &rt.uid);
+    for (i, g) in gens.into_iter().enumerate() {
         if mode == Mode::Off {
-            reg.remove(g);
+            reg.remove(g, &rt.uid);
         } else {
-            reg.set(g, rt.clone(), mode);
+            reg.set(g, rt.clone(), mode, i == 0);
         }
     }
 }
 
-/// Forget the pods that are not in `live` (UIDs of a resync LIST).
-pub fn retain_pods(live: &HashSet<String>) {
-    if CONFIG.mode == Mode::Off {
-        return;
+/// Forget the pods that are not in `live`, the UIDs of a LIST from
+/// `listed_at`. A pod noted since then can be newer than the list.
+pub fn retain_pods(live: &HashSet<String>, listed_at: Instant) {
+    if CONFIG.mode != Mode::Off {
+        retain(&mut registry(), live, listed_at);
     }
-    let mut reg = registry();
-    let gone: Vec<u32> = reg
+}
+
+fn retain(reg: &mut Registry, live: &HashSet<String>, listed_at: Instant) {
+    let gone: Vec<(u32, String)> = reg
         .pods
         .iter()
-        .filter(|(_, p)| !live.contains(&p.pod.uid))
-        .map(|(g, _)| *g)
+        .filter(|(_, p)| !live.contains(&p.pod.uid) && p.noted < listed_at)
+        .map(|(g, p)| (*g, p.pod.uid.clone()))
         .collect();
-    for g in gone {
-        reg.remove(g);
+    for (g, uid) in gone {
+        reg.remove(g, &uid);
     }
 }
 

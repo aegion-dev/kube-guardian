@@ -164,11 +164,13 @@ static __always_inline __u32 not_shipped(struct file *file, struct inode *inode)
 
 // True when the container runtime starts its own sealed copy, a file without
 // a name, inside the pod's cgroup. That is before the container's command, so
-// its parent is outside every pod and it has not exec'd anything else yet:
-//  - never, unless it is a hostPID container's process that outlived its
-//    parent (see is_runtime_setup);
-//  - or once, and what it runs is its parent's own executable (runc 1.1
-//    starts itself again from a memfd).
+// its parent is outside every pod and it has not exec'd anything yet, or only
+// its parent's own executable (runc 1.1 starts itself again from a memfd).
+//
+// Never with a parent that orphans are given to: a container's process can
+// outlive its own parent and then have one outside the pod as well, in the
+// host's pid namespace or as the first of a pid namespace it made. That is
+// also true of a runtime in the foreground (`runc run`), which no kubelet uses.
 // Only asked for files without a name: with crun the exec of the container's
 // command is also the first one.
 static __always_inline bool runtime_starts_itself(void)
@@ -184,10 +186,10 @@ static __always_inline bool runtime_starts_itself(void)
     // Unsure: allow.
     if (owner == KG_OWNER_UNKNOWN)
         return true;
-    if (owner & KG_CG_POD)
+    if ((owner & KG_CG_POD) || parent_is_a_reaper(parent))
         return false;
     if (execs == 0)
-        return BPF_CORE_READ(task, thread_pid, level) > 0 || !parent_is_a_reaper(parent);
+        return true;
     struct inode *exe = BPF_CORE_READ(task, mm, exe_file, f_inode);
     return exe && exe == BPF_CORE_READ(parent, mm, exe_file, f_inode);
 }

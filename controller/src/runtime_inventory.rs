@@ -441,6 +441,8 @@ struct Registry {
 static REGISTRY: std::sync::LazyLock<std::sync::RwLock<Registry>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The pod's own generation, then a static pod's second one. The second is
+/// only the pod's to use while no other pod has it.
 pub(crate) fn generations(pod: &Pod, uid: &str) -> Vec<u32> {
     let mut gens = vec![pod_flags::generation_for_uid(Some(uid))];
     let alias = crate::pod_watcher::static_pod_alias_generation(pod);
@@ -458,7 +460,10 @@ pub fn note_pod(pod: &Pod, workload: Option<(&str, &str)>) {
     };
     let gens = generations(pod, &rt.uid);
     if let Ok(mut reg) = REGISTRY.write() {
-        for g in gens {
+        for (i, g) in gens.into_iter().enumerate() {
+            if i > 0 && reg.by_gen.get(&g).is_some_and(|p| p.uid != rt.uid) {
+                continue;
+            }
             reg.ignored.remove(&g);
             reg.by_gen.insert(g, rt.clone());
         }
@@ -473,6 +478,9 @@ pub fn ignore_pod(pod: &Pod) {
     let gens = generations(pod, &uid);
     if let Ok(mut reg) = REGISTRY.write() {
         for g in gens {
+            if reg.by_gen.get(&g).is_some_and(|p| p.uid != uid) {
+                continue;
+            }
             reg.by_gen.remove(&g);
             reg.ignored.insert(g, uid.clone());
         }
