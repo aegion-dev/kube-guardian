@@ -37,7 +37,7 @@ var formats = []format{
 	{regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`), "GitHub token", []string{"gh"}},
 	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`), "GitLab token", []string{"glpat-"}},
 	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), "Slack token", []string{"xox"}},
-	{regexp.MustCompile(`https://hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+`), "Slack webhook", []string{"hooks.slack.com"}},
+	{regexp.MustCompile(`/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}`), "Slack webhook", []string{"hooks.slack.com"}},
 	{regexp.MustCompile(`\b[sr]k_live_[A-Za-z0-9]{16,}`), "Stripe key", []string{"k_live_"}},
 	{regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`), "Google API key", []string{"AIza"}},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}`), "signed token", []string{"eyJ"}},
