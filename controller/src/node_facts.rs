@@ -1,5 +1,5 @@
 //! Environment facts about the node this controller runs on, derived
-//! from its own Node object and reported to the broker once at startup.
+//! from its own Node object and reported to the broker at startup and every half hour.
 //!
 //! The broker aggregates one row per node and folds the result into the
 //! anonymous daily telemetry check-in (contract v2 — see
@@ -15,9 +15,11 @@ use k8s_openapi::api::core::v1::{Node, Pod};
 use kube::{api::ListParams, Api, Client};
 use serde::Serialize;
 use std::path::Path;
+use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::compute_sampler::{parse_meminfo_total_bytes, parse_proc_stat};
+use crate::policy_enforcement;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NodeFacts {
@@ -46,6 +48,8 @@ pub struct NodeFacts {
     /// in force when it is inert is the worst answer available, so
     /// `unknown` is reported wherever it cannot be established.
     pub policy_enforcement: String,
+    /// What enforces policies when they are `enforced`.
+    pub policy_agent: Option<&'static str>,
     /// Static compute facts (design D10), read from the node itself
     /// rather than the Node object. `None` when the source could not be
     /// read; an older broker ignores the fields.
@@ -324,9 +328,8 @@ fn aws_policy_enforcement(pod: &Pod) -> &'static str {
 /// implementation at all, so a policy applied on it is inert by
 /// construction. Cilium and Calico both ship enforcement on by default
 /// but can be deployed with it disabled, and nothing on the Node says
-/// which — claiming `enforced` for them would be a guess dressed as a
-/// fact, so they report `unknown` until someone probes their agents the
-/// way [`cni_agent_facts`] probes VPC CNI's.
+/// which, so they are `unknown` here. `policy_enforcement` settles them
+/// from the agent on the node.
 fn annotated_cni_enforcement(cni: &str) -> &'static str {
     match cni {
         "flannel" => "unenforced",
@@ -405,18 +408,25 @@ pub fn derive_facts(node_name: &str, node: &Node, agent_pods: &[Pod]) -> NodeFac
     let provider = provider_from_id(provider_id);
     let agent = cni_agent_facts(agent_pods);
     let annotated = cni(node);
+    let distro = distro(node, provider);
     let (cni_name, enforcement) = match agent {
         Some(a) => (a.cni, a.policy_enforcement),
+        // k3s and RKE2 can run flannel with a policy controller of their own
+        // inside the node process, and nothing shows whether it is on.
+        None if annotated == "flannel" && matches!(distro, "k3s" | "rke2") => {
+            (annotated, policy_enforcement::UNKNOWN)
+        }
         None => (annotated, annotated_cni_enforcement(annotated)),
     };
     NodeFacts {
         node_name: node_name.to_string(),
         provider: provider.to_string(),
-        distro: distro(node, provider).to_string(),
+        distro: distro.to_string(),
         cni: cni_name.to_string(),
         ip_family: ip_family(node).to_string(),
         node_os: node_os(node).to_string(),
         policy_enforcement: enforcement.to_string(),
+        policy_agent: None,
         cpu_cores: None,
         memory_bytes: None,
         kernel_version: None,
@@ -425,9 +435,21 @@ pub fn derive_facts(node_name: &str, node: &Node, agent_pods: &[Pod]) -> NodeFac
     }
 }
 
+/// Report this node's facts now and every half hour: whether policies are
+/// enforced can change without this controller restarting, and the broker
+/// stops trusting an answer after two hours.
+pub async fn keep_reporting_node_facts(node_name: String, broker_url: String) {
+    loop {
+        report_node_facts(node_name.clone(), broker_url.clone()).await;
+        tokio::time::sleep(REPORT_INTERVAL).await;
+    }
+}
+
+const REPORT_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
 /// Fetch this node's object, derive facts, and POST them to the broker.
-/// Fire-and-forget: every failure path logs and returns.
-pub async fn report_node_facts(node_name: String, broker_url: String) {
+/// Every failure path logs and returns.
+async fn report_node_facts(node_name: String, broker_url: String) {
     let client = match Client::try_default().await {
         Ok(c) => c,
         Err(e) => {
@@ -446,9 +468,13 @@ pub async fn report_node_facts(node_name: String, broker_url: String) {
         let pods: Api<Pod> = Api::all(client);
         let params = ListParams::default()
             .fields(&format!("spec.nodeName={}", node_name))
-            .labels("k8s-app=aws-node");
+            .labels(policy_enforcement::AGENT_SELECTOR);
         match pods.list(&params).await {
-            Ok(list) => list.items,
+            Ok(list) => list
+                .items
+                .into_iter()
+                .filter(policy_enforcement::is_agent)
+                .collect(),
             Err(e) => {
                 debug!(error = %e, "could not list CNI agent pods; CNI facts fall back to Node annotations");
                 Vec::new()
@@ -474,10 +500,18 @@ pub async fn report_node_facts(node_name: String, broker_url: String) {
     // whether or not the sampler is enabled: cgroup version and PSI
     // availability are what tell the UI *why* a node has no gauges.
     let compute_cfg = crate::compute_config::ComputeConfig::from_env();
-    let facts = derive_facts(&node_name, &node, &agent_pods).with_static(static_compute_facts(
+    let mut facts = derive_facts(&node_name, &node, &agent_pods).with_static(static_compute_facts(
         &compute_cfg.host_proc,
         &compute_cfg.cgroup_root,
     ));
+    let (enforcement, by) = policy_enforcement::resolve(
+        &facts.policy_enforcement,
+        &facts.cni,
+        &agent_pods,
+        &compute_cfg.host_proc,
+    );
+    facts.policy_enforcement = enforcement.to_string();
+    facts.policy_agent = by;
     debug!(?facts, "derived node environment facts");
     let url = format!("{}/node/facts", broker_url.trim_end_matches('/'));
     // The shared client: it carries the request/connect ceilings and the
@@ -799,6 +833,27 @@ mod tests {
             ),
             ("baremetal", "k3s", "calico", "ubuntu")
         );
+    }
+
+    /// k3s enforces policies itself, on top of its default flannel.
+    #[test]
+    fn flannel_is_unenforced_except_where_k3s_may_enforce() {
+        let flannel = [("flannel.alpha.coreos.com/backend-type", "vxlan")];
+        for (kubelet, want) in [("v1.34.1", "unenforced"), ("v1.34.1+k3s1", "unknown")] {
+            let n = node(
+                None,
+                &[],
+                &flannel,
+                kubelet,
+                "Ubuntu 24.04",
+                &["10.42.0.0/24"],
+            );
+            assert_eq!(
+                derive_facts("n1", &n, &[]).policy_enforcement,
+                want,
+                "{kubelet}"
+            );
+        }
     }
 
     #[test]

@@ -7461,7 +7461,7 @@ mod live_tests {
         };
         let good = json!({ "namespace": ns, "groups": [
             { "pods": ["someone-else"], "ingress": side("open"), "egress": side("open") },
-            { "pods": [pod], "ingress": side("restricted"), "egress": side("open") },
+            { "pods": [pod], "ingress": side("restricted"), "egress": side("open"), "ciliumEndpoint": true },
         ]});
         let refused =
             actix_web::test::try_call_service(&app, send(good.clone(), "wrong-token-0123456789"))
@@ -7528,11 +7528,80 @@ mod live_tests {
             let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
             assert_eq!(read.enforcement, want);
         }
+        // Nor does an old answer count.
+        conn.batch_execute(
+            "UPDATE node_facts SET time_stamp = timezone('UTC', NOW()) - interval '3 hours' \
+             WHERE node_name LIKE 'kgtest-np-%';",
+        )
+        .unwrap();
+        let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+        assert_eq!(read.enforcement, "unknown");
         conn.batch_execute("DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';")
             .unwrap();
         // It is not part of what a revision records.
         s.policies = None;
         assert_eq!(build(&k, &s, Utc::now()).content_hash, p.content_hash);
+    }
+
+    /// A node's facts are what it last reported, nothing kept from before.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_network_policy_node_facts_are_replaced() {
+        let mut conn = live_conn();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(
+                    crate::auth::AuthConfig::from_lookup(|_| None).unwrap(),
+                ))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::add_node_facts),
+        )
+        .await;
+        #[derive(QueryableByName, Debug, PartialEq)]
+        struct F {
+            #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+            policy_enforcement: Option<String>,
+            #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+            policy_agent: Option<String>,
+        }
+        for (enforcement, agent) in [
+            (Some("enforced"), Some("cilium")),
+            (Some("unknown"), None),
+            (None, None), // an older controller
+        ] {
+            let req = actix_web::test::TestRequest::post()
+                .uri("/node/facts")
+                .set_json(json!({
+                    "node_name": "kgtest-np-facts", "provider": "x", "distro": "x", "cni": "x",
+                    "ip_family": "ipv4", "node_os": "x",
+                    "policy_enforcement": enforcement, "policy_agent": agent
+                }))
+                .to_request();
+            assert!(actix_web::test::call_service(&app, req)
+                .await
+                .status()
+                .is_success());
+            let got: F = sql_query(
+                "SELECT policy_enforcement, policy_agent FROM node_facts \
+                 WHERE node_name = 'kgtest-np-facts'",
+            )
+            .get_result(&mut conn)
+            .unwrap();
+            let want = F {
+                policy_enforcement: enforcement.map(String::from),
+                policy_agent: agent.map(String::from),
+            };
+            assert_eq!(got, want);
+        }
+        conn.batch_execute("DELETE FROM node_facts WHERE node_name = 'kgtest-np-facts'")
+            .unwrap();
     }
 
     /// Two snapshotters storing the same workload at once (an old leader's

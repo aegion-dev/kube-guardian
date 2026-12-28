@@ -1493,7 +1493,7 @@ mod tests {
 }
 
 /// Upsert one node's coarse environment facts (see NodeFact). Called by
-/// the controller once per start; the telemetry check-in aggregates the
+/// the controller at startup and every half hour; the telemetry check-in aggregates the
 /// table. Light validation only — the version service re-whitelists
 /// every value before anything is recorded upstream.
 #[post(
@@ -1525,10 +1525,10 @@ pub async fn add_node_facts(
     // above only because it is an Option; the read path clamps it to a
     // whitelist regardless, but rejecting junk at ingest keeps the
     // stored row honest.
-    if fact
-        .policy_enforcement
-        .as_ref()
-        .is_some_and(|v| v.len() > 253)
+    if [&fact.policy_enforcement, &fact.policy_agent]
+        .into_iter()
+        .flatten()
+        .any(|v| v.len() > 253)
     {
         return Ok(HttpResponse::BadRequest().body("field too long"));
     }

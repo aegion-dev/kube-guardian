@@ -73,6 +73,8 @@ type Evaluator struct {
 	unread []string
 	// cilium: Cilium is installed, and may be what applies NetworkPolicies.
 	cilium bool
+	// managed are the pods Cilium manages, as namespace/name.
+	managed map[string]bool
 	// seen keeps answers: pods selected by the same policies share one.
 	seen map[string]level
 }

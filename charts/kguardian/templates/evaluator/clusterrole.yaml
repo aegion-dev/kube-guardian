@@ -63,6 +63,10 @@ rules:
   - apiGroups: [cilium.io]
     resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies]
     verbs: [list]
+  # Which pods Cilium manages: its policies do not reach the others.
+  - apiGroups: [cilium.io]
+    resources: [ciliumendpoints]
+    verbs: [list]
   # Other engines' policies are not evaluated, only looked for: while one
   # exists, no workload's coverage is certain.
   - apiGroups: [crd.projectcalico.org, projectcalico.org]
@@ -76,6 +80,9 @@ rules:
     verbs: [list]
   - apiGroups: [networking.k8s.aws]
     resources: [clusternetworkpolicies, applicationnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.gke.io]
+    resources: [fqdnnetworkpolicies]
     verbs: [list]
   - apiGroups: [k8s.ovn.org]
     resources: [egressfirewalls]
