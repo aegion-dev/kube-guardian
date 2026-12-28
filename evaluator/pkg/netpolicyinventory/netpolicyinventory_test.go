@@ -359,6 +359,28 @@ func TestHugePoliciesAreBounded(t *testing.T) {
 	}
 }
 
+// Small to write, large once the exceptions are taken out.
+func TestExpandedPoliciesAreBounded(t *testing.T) {
+	for _, n := range []int{20, 100, 240, 480} { // around and past the bound
+		allows := []allow{{ports: everyPort()}, {}}
+		var except []string
+		for i := range n {
+			c := fmt.Sprintf("%x:%x::1/128", i*131, i)
+			except = append(except, c)
+			allows[1].add(c, nil)
+			allows[1].ports = append(allows[1].ports, span{"TCP", i*100%maxPort + 1, maxPort})
+		}
+		allows[0].add("::/0", except)
+		start := time.Now()
+		got := everything(allows[:], false, true, false)
+		if took := time.Since(start); took > time.Second || got == yes {
+			t.Errorf("%d: %v in %s", n, got, took)
+		} else {
+			t.Logf("%d: %v in %s", n, got, took)
+		}
+	}
+}
+
 func groupList(c *fake.Clientset, names ...string) {
 	d := c.Discovery().(*fakediscovery.FakeDiscovery)
 	for _, n := range names {

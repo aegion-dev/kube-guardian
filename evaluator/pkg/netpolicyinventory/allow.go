@@ -29,6 +29,10 @@ const maxPort = 65535
 // bound of ranges, exceptions and ports in all the answer is maybe.
 const maxSize = 1000
 
+// maxWork bounds what is left after that: one exception can split a range
+// into 128, and all of them are looked at again for every range of ports.
+const maxWork = 100_000
+
 func whole(protos ...corev1.Protocol) []span {
 	var out []span
 	for _, p := range protos {
@@ -119,12 +123,18 @@ func everything(allows []allow, v4, v6, cilium bool) level {
 		return maybe
 	}
 	rules := make([]peers, len(allows))
+	ports, ranges := 2, 0
 	for i, a := range allows {
 		rules[i] = peers{cluster: a.cluster, world: a.world, podBlocks: a.podBlocks}
 		for _, b := range a.blocks {
 			rules[i].blocks = append(rules[i].blocks, without(b.Prefix, b.except)...)
 			rules[i].uncut = append(rules[i].uncut, b.Prefix)
 		}
+		ports += 2 * len(a.ports)
+		ranges += len(rules[i].blocks)
+	}
+	if ports*ranges > maxWork {
+		return maybe
 	}
 	result := yes
 	for _, proto := range []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP} {
