@@ -20,6 +20,10 @@ const Version = 1
 const (
 	OpScan = "scan"
 	OpPing = "ping"
+	// OpSignatures hands over a file with the signatures that OpMalware
+	// compares a container's files with.
+	OpSignatures = "signatures"
+	OpMalware    = "malware"
 )
 
 // Profiles.
@@ -58,6 +62,9 @@ const (
 	// ReasonWorkerUnavailable: the worker started but its environment
 	// does not let it scan (it answers pings with this and refuses scans).
 	ReasonWorkerUnavailable = "worker_unavailable"
+	// ReasonNoSignatures: OpMalware before OpSignatures, or after a restart
+	// of the worker.
+	ReasonNoSignatures = "no_signatures"
 
 	// ReasonTooManyFiles is only ever a retry_reason: the os_only retry
 	// indexes up to the budget instead of failing.
@@ -162,6 +169,9 @@ type Request struct {
 	Submounts               []string `json:"submounts,omitempty"`
 	Profile                 string   `json:"profile,omitempty"`
 	Budgets                 Budgets  `json:"budgets"`
+	// ChangedOnly: only files that changed after the container started
+	// (OpMalware).
+	ChangedOnly bool `json:"changed_only,omitempty"`
 }
 
 var scanIDRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -188,9 +198,9 @@ func (r *Request) Validate() error {
 		return badRequest("scan_id must be 1..128 of [A-Za-z0-9._:-]")
 	}
 	switch r.Op {
-	case OpPing:
+	case OpPing, OpSignatures:
 		return nil
-	case OpScan:
+	case OpScan, OpMalware:
 	default:
 		return badRequest("unknown op %q", r.Op)
 	}
@@ -303,7 +313,56 @@ type Response struct {
 	Components      []Component `json:"components"`
 	// Secrets is absent when the image was not searched.
 	Secrets *Secrets `json:"secrets,omitempty"`
+	// Malware is the answer to OpMalware.
+	Malware *Malware `json:"malware,omitempty"`
 }
+
+// MaxMalware is how many files Malware lists.
+const MaxMalware = 50
+
+// Malware are the files that a signature of known malware matches.
+type Malware struct {
+	// Signatures names the version they were compared with.
+	Signatures string        `json:"signatures"`
+	Found      []MalwareFile `json:"found"`
+	// More is how many further files were left out of Found.
+	More int `json:"more,omitempty"`
+	// Compared is how many files were read for it.
+	Compared int64 `json:"compared"`
+	// Unread is how many should have been and were not. Complete is false
+	// then, and when not every directory was looked at: an empty Found does
+	// not mean that there is none.
+	Unread   int64 `json:"unread"`
+	Complete bool  `json:"complete"`
+}
+
+// MalwareFile is a file and the name of the signature.
+type MalwareFile struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	// Added: the file changed after the container started, so it is not the
+	// image's.
+	Added bool `json:"added"`
+}
+
+var malwareNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$`)
+var signaturesRe = regexp.MustCompile(`^[a-z0-9 ,]{1,64}$`)
+
+// Valid checks a child's answer. A name is a signature's, never free text.
+func (m *Malware) Valid() bool {
+	if len(m.Found) > MaxMalware || m.More < 0 || m.Compared < 0 || m.Unread < 0 || !signaturesRe.MatchString(m.Signatures) {
+		return false
+	}
+	for _, f := range m.Found {
+		if !ValidSamplePath(f.Path) || !malwareNameRe.MatchString(f.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidMalwareName says whether a signature's name can be reported.
+func ValidMalwareName(s string) bool { return malwareNameRe.MatchString(s) }
 
 // MaxSecrets is how many files Secrets lists.
 const MaxSecrets = 50
