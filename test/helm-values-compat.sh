@@ -1423,6 +1423,16 @@ render "runtime-inventory-capabilities-false-string" --set-string controller.run
   [ "$(env_value RUNTIME_INVENTORY_CAPABILITIES)" = '"false"' ] || \
     { echo "FAIL [runtime-inventory-capabilities-false-string]: capabilities=\"false\" must render \"false\""; fail=1; }
 }
+# The exec guard can refuse programs: off unless asked for, and a typo must not
+# pass as either.
+render exec-guard-off && assert_absent exec-guard-off EXEC_GUARD
+render exec-guard-off-bool --set controller.execGuard.mode=false && assert_absent exec-guard-off-bool EXEC_GUARD
+render exec-guard-on --set controller.execGuard.mode=audit --set 'controller.execGuard.namespaces={a,b}' && {
+  [ "$(env_value EXEC_GUARD) $(env_value EXEC_GUARD_NAMESPACES)" = '"audit" "a,b"' ] || \
+    { echo "FAIL [exec-guard-on]: EXEC_GUARD or EXEC_GUARD_NAMESPACES"; fail=1; }
+}
+assert_render_fails exec-guard-bad-mode "controller.execGuard.mode must be one of off, audit, block" \
+  --set controller.execGuard.mode=enforce
 assert_render_fails "runtime-inventory-bad-mode" "controller.runtimeInventory.mode must be one of off, exec, full" \
   --set controller.runtimeInventory.mode=on
 

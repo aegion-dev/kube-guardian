@@ -441,7 +441,7 @@ struct Registry {
 static REGISTRY: std::sync::LazyLock<std::sync::RwLock<Registry>> =
     std::sync::LazyLock::new(Default::default);
 
-fn generations(pod: &Pod, uid: &str) -> Vec<u32> {
+pub(crate) fn generations(pod: &Pod, uid: &str) -> Vec<u32> {
     let mut gens = vec![pod_flags::generation_for_uid(Some(uid))];
     let alias = crate::pod_watcher::static_pod_alias_generation(pod);
     if alias != 0 {

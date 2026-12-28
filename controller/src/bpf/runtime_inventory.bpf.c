@@ -25,51 +25,7 @@
 // Preemptible fentry program: parse state must be task-local (pod_owner.h).
 #define KG_OWNER_TASK_STORAGE 1
 #include "pod_owner.h"
-
-#define KG_RT_EXEC 1
-#define KG_RT_LIB 2
-
-#define KG_PROT_EXEC 0x4
-
-#define KG_OVERLAYFS_MAGIC 0x794c7630
-#define KG_UPPER_UNKNOWN 0
-#define KG_UPPER_NO 1
-#define KG_UPPER_YES 2
-
-// Path buffer: components are written leaf first, each NUL-terminated,
-// starting at offsets below KG_PATH_OFF_MAX; a name is read with at most
-// KG_PATH_NAME_MAX bytes, so every write stays inside the buffer.
-#define KG_PATH_OFF_MAX 1024
-#define KG_PATH_NAME_MAX 256
-#define KG_PATH_BUF (KG_PATH_OFF_MAX + KG_PATH_NAME_MAX)
-#define KG_PATH_DEPTH 48
-#define KG_CONTAINER_NAME 128
-
-// Keep in sync with RuntimeEventData in controller/src/runtime_inventory.rs.
-struct runtime_event
-{
-    __u64 cgroup_id;
-    __u64 ino;
-    __u32 dev;
-    __u32 generation;
-    __u32 kind;
-    __u32 ncomp;
-    __u32 complete;
-    __u32 pid;
-    // Where the file lives, for drift (a binary the image did not ship):
-    // the superblock magic, the link count (0 = deleted, or a memfd) and,
-    // on overlayfs, whether the file is in the container's writable upper
-    // layer (KG_UPPER_*).
-    __u32 fs_magic;
-    __u32 nlink;
-    __u32 upper;
-    // Bytes of `path` in use.
-    __u32 path_len;
-    // kernfs name of the cgroup directly below the pod-level one: the
-    // container's (cri-containerd-<id>.scope, or the bare id).
-    char container[KG_CONTAINER_NAME];
-    char path[KG_PATH_BUF];
-};
+#include "container_file.h"
 
 struct
 {
@@ -109,6 +65,10 @@ struct
     __type(value, struct runtime_event);
 } runtime_scratch SEC(".maps");
 
+#define KG_FILE_EVENT runtime_event
+#define KG_FILE_SCRATCH runtime_scratch
+#include "file_path.h"
+
 struct runtime_seen_key
 {
     __u64 cgroup_id;
@@ -138,151 +98,6 @@ struct
     __type(key, struct runtime_seen_key);
     __type(value, u8);
 } runtime_seen SEC(".maps");
-
-// struct mount is internal to fs/, but in BTF on every supported kernel.
-// Only the fields read here.
-struct mount___kg
-{
-    struct mount___kg *mnt_parent;
-    struct dentry *mnt_mountpoint;
-    struct vfsmount mnt;
-} __attribute__((preserve_access_index));
-
-static __always_inline struct mount___kg *real_mount(struct vfsmount *vfsmnt)
-{
-    return (struct mount___kg *)((void *)vfsmnt -
-                                 bpf_core_field_offset(struct mount___kg, mnt));
-}
-
-// The walk's position. Its counters (bytes used, components, done) live
-// in the event, a map value, not here: a pre-6.7 verifier checks the
-// callback as if it ran once, and would treat stack-held counters as the
-// constants of that iteration and drop the bounds check on them as dead
-// code (see pod_owner.h).
-struct kg_path_ctx
-{
-    struct dentry *d;
-    struct mount___kg *mnt;
-};
-
-// One path component per call: append d's name, or cross to the parent
-// mount at a mount root, or stop at the mount namespace root (a mount
-// that is its own parent: the container's rootfs after pivot_root).
-static long kg_path_step(__u64 i, void *vctx)
-{
-    struct kg_path_ctx *c = vctx;
-    __u32 key = 0;
-    struct runtime_event *ev =
-        bpf_task_storage_get(&runtime_scratch, bpf_get_current_task_btf(), 0, 0);
-    if (!ev)
-        return 1;
-    // Copy out of the (local, non-kernel) context struct before any CO-RE
-    // read: BPF_CORE_READ(c->mnt, ...) would record a relocation against
-    // kg_path_ctx itself, which no kernel BTF has.
-    struct dentry *d = c->d;
-    struct mount___kg *m = c->mnt;
-    struct dentry *parent = BPF_CORE_READ(d, d_parent);
-    struct dentry *mnt_root = BPF_CORE_READ(m, mnt.mnt_root);
-
-    if (d == mnt_root)
-    {
-        struct mount___kg *up = BPF_CORE_READ(m, mnt_parent);
-        if (up == m || !up)
-        {
-            ev->complete = 1;
-            return 1;
-        }
-        c->d = BPF_CORE_READ(m, mnt_mountpoint);
-        c->mnt = up;
-        return 0;
-    }
-    // A dentry that is its own parent and not a mount root: a filesystem
-    // root with nothing above it ("/"), or a pseudo file such as a memfd
-    // ("memfd:<name>" on the kernel's internal shmem mount). The pseudo
-    // file's name is the whole path; a real root adds nothing.
-    bool top = d == parent;
-
-    __u32 off = ev->path_len;
-    if (off >= KG_PATH_OFF_MAX)
-        return 1;
-    off &= KG_PATH_OFF_MAX - 1;
-    const unsigned char *name = BPF_CORE_READ(d, d_name.name);
-    long n = bpf_probe_read_kernel_str(&ev->path[off], KG_PATH_NAME_MAX, name);
-    if (n <= 0)
-        return 1;
-    if (top)
-    {
-        if (ev->path[off] != '/')
-        {
-            ev->path_len = off + (__u32)n;
-            ev->ncomp++;
-        }
-        ev->complete = 1;
-        return 1;
-    }
-    ev->path_len = off + (__u32)n;
-    ev->ncomp++;
-    c->d = parent;
-    return 0;
-}
-
-// overlayfs's inode (fs/overlayfs/ovl_entry.h). overlay is usually a
-// module, so the type may only be in module BTF, or absent when overlay is
-// not loaded; bpf_core_type_exists keeps the read dead code then.
-// __upperdentry is set once the file exists in the upper (writable) layer:
-// created there, or copied up by a write or metadata change.
-struct ovl_inode___kg
-{
-    struct inode vfs_inode;
-    struct dentry *__upperdentry;
-} __attribute__((preserve_access_index));
-
-static __always_inline __u32 overlay_upper(struct inode *inode)
-{
-    if (!bpf_core_type_exists(struct ovl_inode___kg))
-        return KG_UPPER_UNKNOWN;
-    struct ovl_inode___kg *oi = (struct ovl_inode___kg *)((void *)inode -
-        bpf_core_field_offset(struct ovl_inode___kg, vfs_inode));
-    struct dentry *upper = BPF_CORE_READ(oi, __upperdentry);
-    return upper ? KG_UPPER_YES : KG_UPPER_NO;
-}
-
-// Fill ev->container with the kernfs name of the cgroup below the pod's.
-// Test hook (VM tests only; never set in production): make the container
-// lookup fail as an "unknown" parse would, to exercise the lost-event path.
-volatile bool kg_test_container_unknown = false;
-
-// Fill ev->container with the kernfs name of the cgroup below the pod's.
-// False when it could not be worked out (a parse that could not run, or
-// no container cgroup under the pod): the caller must treat the event as
-// lost, not send it without a container.
-static __always_inline bool container_cgroup_name(char *out)
-{
-    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-    struct kernfs_node *kn = BPF_CORE_READ(task, cgroups, dfl_cgrp, kn);
-    struct kernfs_node *below = 0;
-    out[0] = 0;
-    if (kg_test_container_unknown)
-        return false;
-    for (int lvl = 0; lvl < KG_CG_LEVELS; lvl++)
-    {
-        if (!kn)
-            return false;
-        __u32 g = kg_name_generation((__u64)BPF_CORE_READ(kn, name));
-        if (g == KG_OWNER_UNKNOWN)
-            return false;
-        if (g & KG_CG_POD)
-        {
-            if (!below)
-                return false;
-            return bpf_probe_read_kernel_str(out, KG_CONTAINER_NAME,
-                                             BPF_CORE_READ(below, name)) > 1;
-        }
-        below = kn;
-        kn = kn_parent(kn);
-    }
-    return false;
-}
 
 static __always_inline int report_file(struct file *file, __u32 kind)
 {
@@ -346,15 +161,7 @@ static __always_inline int report_file(struct file *file, __u32 kind)
         return 0;
     }
 
-    struct vfsmount *vfsmnt = BPF_CORE_READ(file, f_path.mnt);
-    struct kg_path_ctx c = {
-        .d = BPF_CORE_READ(file, f_path.dentry),
-        .mnt = real_mount(vfsmnt),
-    };
-    ev->path_len = 0;
-    ev->ncomp = 0;
-    ev->complete = 0;
-    bpf_loop(KG_PATH_DEPTH, kg_path_step, &c, 0);
+    kg_file_path(ev, file);
 
     if (bpf_ringbuf_output(&runtime_events, ev, sizeof(*ev), 0) != 0)
     {

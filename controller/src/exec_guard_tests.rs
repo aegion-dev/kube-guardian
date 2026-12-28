@@ -1,0 +1,405 @@
+use super::*;
+use crate::models::pod_flags;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use std::path::Path;
+
+fn pod(ns: &str, uid: &str, asked: Option<&str>) -> Pod {
+    Pod {
+        metadata: ObjectMeta {
+            name: Some("web".into()),
+            namespace: Some(ns.into()),
+            uid: Some(uid.into()),
+            annotations: asked.map(|a| [(ANNOTATION.to_string(), a.to_string())].into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_mode_of_a_pod() {
+    let config = |mode, ns| Config::from_values(Some(mode), Some(ns));
+    let of = |c: &Config, ns: &str, asked, tracked| c.mode_of(&pod(ns, "u", asked), tracked);
+
+    let c = config("block", "");
+    assert_eq!(of(&c, "a", None, true), Mode::Block);
+    assert_eq!(of(&c, "a", Some("audit"), true), Mode::Audit);
+    assert_eq!(of(&c, "a", Some("off"), true), Mode::Off);
+    assert_eq!(of(&c, "a", Some("nonsense"), true), Mode::Block);
+    assert_eq!(of(&c, "a", Some("block"), false), Mode::Off, "excluded");
+
+    let c = config("audit", " a, b ,");
+    assert_eq!(c.namespaces, ["a", "b"]);
+    assert_eq!(of(&c, "b", None, true), Mode::Audit);
+    assert_eq!(of(&c, "c", None, true), Mode::Off);
+    assert_eq!(of(&c, "c", Some("block"), true), Mode::Block);
+
+    // Off loads nothing, so an annotation cannot turn it on.
+    assert_eq!(of(&config("off", ""), "a", Some("block"), true), Mode::Off);
+    for mode in [None, Some(""), Some("enforce"), Some("true")] {
+        assert_eq!(Config::from_values(mode, None).mode, Mode::Off, "{mode:?}");
+    }
+    assert_eq!(config(" Block ", "").mode, Mode::Block);
+}
+
+#[test]
+fn a_pod_is_listed_changed_and_forgotten() {
+    let (mut reg, c) = (
+        Registry::default(),
+        Config::from_values(Some("audit"), None),
+    );
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    note(&mut reg, &c, &pod("a", "u1", None), true);
+    assert_eq!(reg.pods[&g].mode, Mode::Audit);
+    note(&mut reg, &c, &pod("a", "u1", Some("block")), true);
+    assert_eq!(reg.pods[&g].mode, Mode::Block);
+    note(&mut reg, &c, &pod("a", "u1", Some("off")), true);
+    assert!(reg.pods.is_empty());
+}
+
+// ---- On the running kernel, in the ebpf-kernels CI job -------------------
+
+const UID_BLOCK: &str = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
+const UID_AUDIT: &str = "2b0c4a52-6f0e-4b0c-9a51-0123456789ab";
+const UID_OTHER: &str = "3b0c4a52-6f0e-4b0c-9a51-0123456789ab";
+const CID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+fn mount(src: &str, dst: &Path, fs: &str, opts: &str) {
+    let c = |s: &str| std::ffi::CString::new(s).unwrap();
+    let rc = unsafe {
+        libc::mount(
+            c(src).as_ptr(),
+            c(dst.to_str().unwrap()).as_ptr(),
+            c(fs).as_ptr(),
+            0,
+            c(opts).as_ptr().cast(),
+        )
+    };
+    let e = std::io::Error::last_os_error();
+    assert_eq!(rc, 0, "mount {fs} on {}: {e}", dst.display());
+}
+
+fn unmount(p: &Path) {
+    let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+    unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
+}
+
+/// A pod-shaped cgroup with one container, removed on drop.
+struct Cgroup(std::path::PathBuf);
+
+impl Cgroup {
+    fn new(uid: &str) -> Self {
+        let dir = Path::new("/sys/fs/cgroup/kubepods/besteffort")
+            .join(format!("pod{uid}"))
+            .join(CID);
+        std::fs::create_dir_all(&dir).unwrap();
+        Cgroup(dir)
+    }
+
+    /// Start `argv` in the container. The error is what execve() said.
+    fn run(&self, argv: &[&str], env: &[(&str, &str)]) -> std::io::Result<bool> {
+        use std::os::unix::process::CommandExt;
+        let procs = self.0.join("cgroup.procs");
+        let mut c = std::process::Command::new(argv[0]);
+        c.args(&argv[1..])
+            .envs(env.iter().copied())
+            .stderr(std::process::Stdio::null());
+        unsafe {
+            c.pre_exec(move || std::fs::write(&procs, std::process::id().to_string()));
+        }
+        c.status().map(|s| s.success())
+    }
+}
+
+impl Drop for Cgroup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+        let _ = std::fs::remove_dir(self.0.parent().unwrap());
+    }
+}
+
+struct Watch<'a> {
+    rb: libbpf_rs::RingBuffer<'a>,
+    got: std::sync::Arc<Mutex<Vec<GuardEventData>>>,
+}
+
+impl<'a> Watch<'a> {
+    fn new(loaded: &Loaded<'a>) -> Self {
+        let got = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&got);
+        let mut rb = RingBufferBuilder::new();
+        rb.add(&loaded.skel.maps.guard_events, move |d: &[u8]| {
+            sink.lock().unwrap().push(GuardEventData::read(d).unwrap());
+            0
+        })
+        .unwrap();
+        let rb = rb.build().unwrap();
+        Watch { rb, got }
+    }
+
+    fn take(&self) -> Vec<(u32, Sighting)> {
+        for _ in 0..3 {
+            self.rb.poll(Duration::from_millis(50)).unwrap();
+        }
+        let all = std::mem::take(&mut *self.got.lock().unwrap());
+        all.iter()
+            .map(|e| (e.file.generation, e.sighting()))
+            .collect()
+    }
+}
+
+fn list(loaded: &Loaded, uid: &str, mode: Mode) {
+    let map = MapHandle::try_from(&loaded.skel.maps.guard_modes).unwrap();
+    let g = pod_flags::generation_for_uid(Some(uid));
+    map.update(
+        &g.to_ne_bytes(),
+        &mode.in_kernel().to_ne_bytes(),
+        MapFlags::ANY,
+    )
+    .unwrap();
+}
+
+/// A copy of /bin/true in a memfd, run by its descriptor, from a shell: the
+/// first program of a process from outside the pod is the runtime's.
+fn run_memfd(cg: &Cgroup) -> std::io::Result<bool> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let fd = unsafe { libc::memfd_create(c"kg-guard".as_ptr(), 0) };
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    std::io::Write::write_all(&mut f, &std::fs::read("/bin/true").unwrap()).unwrap();
+    let sh = format!("/proc/self/fd/{}; exit $?", f.as_raw_fd());
+    cg.run(&["/bin/sh", "-c", &sh], &[])
+}
+
+#[test]
+#[ignore = "needs root, cgroup v2, overlayfs and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
+fn a_program_the_image_did_not_ship_is_refused() {
+    let base = Path::new("/mnt/kg-guard");
+    std::fs::create_dir_all(base).unwrap();
+    mount("none", base, "tmpfs", "");
+    for d in [
+        "lower", "upper", "work", "merged", "shm", "dev", "volume", "own",
+    ] {
+        std::fs::create_dir(base.join(d)).unwrap();
+    }
+    let ldd = std::process::Command::new("ldd")
+        .arg("/bin/true")
+        .output()
+        .unwrap();
+    let ldd = String::from_utf8_lossy(&ldd.stdout).into_owned();
+    let lib = |part: &str| {
+        let l = ldd
+            .split_whitespace()
+            .find(|w| w.starts_with('/') && w.contains(part));
+        l.unwrap_or_else(|| panic!("no {part}: {ldd}")).to_string()
+    };
+    let (loader, libc) = (lib("/ld-"), lib("libc.so"));
+    let loader_name = Path::new(&loader).file_name().unwrap().to_str().unwrap();
+    std::fs::copy("/bin/true", base.join("lower/shipped")).unwrap();
+    std::fs::copy("/bin/true", base.join("lower/chowned")).unwrap();
+    std::fs::copy(&loader, base.join("lower").join(loader_name)).unwrap();
+    let merged = base.join("merged");
+    mount(
+        "overlay",
+        &merged,
+        "overlay",
+        "lowerdir=/mnt/kg-guard/lower,upperdir=/mnt/kg-guard/upper,workdir=/mnt/kg-guard/work",
+    );
+    mount("shm", &base.join("shm"), "tmpfs", "");
+    mount("none", &base.join("dev"), "tmpfs", "");
+    mount("none", &base.join("volume"), "tmpfs", "");
+
+    // What a container then does.
+    for d in ["merged", "shm", "dev", "volume"] {
+        std::fs::copy("/bin/true", base.join(d).join("dropped")).unwrap();
+    }
+    std::fs::copy(&libc, merged.join("unpacked.so")).unwrap();
+    let script = merged.join("script");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::os::unix::fs::chown(merged.join("chowned"), Some(1), None).unwrap();
+    let at = |p: &str| base.join(p).to_str().unwrap().to_string();
+    let its_loader = at(&format!("merged/{loader_name}"));
+
+    let mut storage = MaybeUninit::uninit();
+    let loaded = load(&mut storage).expect("load");
+    let watch = Watch::new(&loaded);
+    list(&loaded, UID_BLOCK, Mode::Block);
+    list(&loaded, UID_AUDIT, Mode::Audit);
+    let (block, audit, other) = (
+        Cgroup::new(UID_BLOCK),
+        Cgroup::new(UID_AUDIT),
+        Cgroup::new(UID_OTHER),
+    );
+
+    let judged = [
+        (at("merged/dropped"), "writableLayer"),
+        (at("merged/script"), "writableLayer"),
+        (at("merged/chowned"), "writableLayer"),
+        (at("shm/dropped"), "dev"),
+        (at("dev/dropped"), "dev"),
+    ];
+    let fine = [
+        vec![at("merged/shipped")],
+        vec![at("volume/dropped")],
+        vec![its_loader.clone(), at("merged/shipped")],
+        vec!["/bin/sh".into(), at("merged/script")],
+    ];
+
+    for (cg, uid, blocked) in [(&block, UID_BLOCK, true), (&audit, UID_AUDIT, false)] {
+        let g = pod_flags::generation_for_uid(Some(uid));
+        for argv in &fine {
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            assert!(cg.run(&argv, &[]).unwrap(), "{argv:?}");
+        }
+        // A library that is unpacked and loaded by an ordinary program.
+        assert!(cg
+            .run(&["/bin/true"], &[("LD_PRELOAD", &at("merged/unpacked.so"))])
+            .unwrap());
+        assert_eq!(watch.take(), [], "nothing to report");
+
+        let check = |ran: std::io::Result<bool>, path: &str, origin: &str, by: &str| {
+            match ran {
+                Ok(ok) if !by.is_empty() => assert_eq!(ok, !blocked, "{path}"),
+                Ok(ok) => assert!(ok && !blocked, "{path} ran"),
+                Err(e) => assert!(
+                    blocked && e.raw_os_error() == Some(libc::EPERM),
+                    "{path}: {e}"
+                ),
+            }
+            let got = watch.take();
+            assert_eq!(got.len(), 1, "{path}: {got:?}");
+            let (generation, s) = &got[0];
+            eprintln!("{s:?}");
+            assert_eq!(*generation, g);
+            assert_eq!(s.container.as_deref(), Some(CID));
+            assert!(s.path.ends_with(path), "{path}: {s:?}");
+            assert_eq!(
+                (s.origin, s.blocked, s.by_loader, s.count),
+                (origin, blocked, by == "loader", 1)
+            );
+        };
+        for (path, origin) in &judged {
+            check(cg.run(&[path], &[]), path, origin, "");
+        }
+        check(run_memfd(cg), "/memfd:kg-guard", "memfd", "sh");
+        // On a tmpfs the container mounts in a user namespace it makes.
+        let own = at("own");
+        let sh = format!(
+            "mount -t tmpfs none {own} && cp /bin/true {own}/x || exit 0; {own}/x; exit $?"
+        );
+        let ran = cg.run(&["/usr/bin/unshare", "-Urm", "/bin/sh", "-c", &sh], &[]);
+        check(ran, "/own/x", "ownMount", "sh");
+        // Its second name, as the first is still being counted.
+        std::fs::hard_link(at("merged/dropped"), at("merged/dropped2")).unwrap();
+        let second = at("merged/dropped2");
+        check(
+            cg.run(&[&its_loader, &second], &[]),
+            &second,
+            "writableLayer",
+            "loader",
+        );
+        std::fs::remove_file(second).unwrap();
+
+        // Tried again at once: counted, not reported one by one.
+        for _ in 0..20 {
+            let _ = cg.run(&[&judged[0].0], &[]);
+        }
+        assert_eq!(watch.take(), [], "within ten seconds");
+    }
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(block.run(&[&judged[0].0], &[]).is_err());
+    assert_eq!(watch.take()[0].1.count, 21, "the twenty before are in it");
+
+    for (path, _) in &judged {
+        assert!(
+            other.run(&[path], &[]).unwrap(),
+            "{path} in a pod not listed"
+        );
+        assert!(std::process::Command::new(path).status().unwrap().success());
+    }
+    assert_eq!(watch.take(), []);
+    assert_eq!(stats(&loaded.skel), [0, 0]);
+
+    // Without the Controller nothing is refused.
+    drop(watch);
+    drop(loaded);
+    assert!(block.run(&[&judged[0].0], &[]).unwrap());
+
+    for d in ["merged", "shm", "dev", "volume", ""] {
+        unmount(&base.join(d));
+    }
+}
+
+/// A guarded pod still starts, and `exec` into it still works, with real
+/// runtimes: they start themselves from a memfd or a sealed copy inside the
+/// pod's cgroup. What was dropped into the container is refused there too.
+#[test]
+#[ignore = "needs root, cgroup v2, overlayfs, a BTF-enabled kernel and KG_RUNC/KG_CRUN; run by the ebpf-kernels CI job"]
+fn real_runtimes_still_start_guarded_containers() {
+    let mut rt = crate::bpf::tests::RealRuntimes::new();
+    let ov = rt.base.join("ov");
+    for d in ["upper", "work", "merged"] {
+        std::fs::create_dir_all(ov.join(d)).unwrap();
+    }
+    let dir = |d: &str| ov.join(d).to_str().unwrap().to_string();
+    let image = std::mem::replace(&mut rt.rootfs, ov.join("merged"));
+    mount(
+        "overlay",
+        &rt.rootfs,
+        "overlay",
+        &format!(
+            "lowerdir={},upperdir={},workdir={}",
+            image.display(),
+            dir("upper"),
+            dir("work")
+        ),
+    );
+    std::fs::copy(image.join("kg-workload"), rt.rootfs.join("dropped")).unwrap();
+
+    // Together with the inventory, which is on the same kernel functions.
+    let mut storage = MaybeUninit::uninit();
+    let inventory = crate::bpf::load_runtime_inventory(&mut storage, true, true);
+    let inventory = inventory.expect("runtime inventory");
+    assert!(inventory.2.libs);
+    let mut storage = MaybeUninit::uninit();
+    let loaded = load(&mut storage).expect("load");
+    let watch = Watch::new(&loaded);
+    list(&loaded, UID_BLOCK, Mode::Block);
+    let pod = format!("/kubepods/besteffort/pod{UID_BLOCK}");
+    let names: Vec<&'static str> = rt.runtimes.iter().map(|r| r.0).collect();
+    for (i, name) in names.into_iter().enumerate() {
+        let cid = |n: u32| format!("{i}{n}{}", &CID[2..]);
+        rt.cgroup(&pod, &cid(1));
+        let b = rt.bundle(&format!("{name}-work"), &pod, &cid(1), "work");
+        rt.run_container(name, &format!("g-{name}-work"), &b);
+        rt.cgroup(&pod, &cid(2));
+        let b = rt.bundle(&format!("{name}-fg"), &pod, &cid(2), "work");
+        rt.run_foreground(name, &format!("g-{name}-fg"), &b);
+        eprintln!("{name}: container started and ran");
+        assert_eq!(watch.take(), [], "{name}: {}", rt.log(name));
+
+        rt.cgroup(&pod, &cid(3));
+        let b = rt.bundle(&format!("{name}-held"), &pod, &cid(3), "hold");
+        let id = format!("g-{name}-held");
+        rt.run(name, &["create", "--bundle", b.to_str().unwrap(), &id]);
+        rt.run(name, &["start", &id]);
+        rt.run(name, &["exec", &id, "/kg-workload", "--list"]);
+        assert_eq!(watch.take(), [], "{name} exec: {}", rt.log(name));
+        let st = rt
+            .command(name, &["exec", &id, "/dropped", "--list"])
+            .status()
+            .unwrap();
+        assert!(!st.success(), "{name}: the dropped program ran");
+        let got = watch.take();
+        assert_eq!(got.len(), 1, "{name}: {got:?}");
+        assert_eq!(
+            (got[0].1.path.as_str(), got[0].1.blocked),
+            ("/dropped", true)
+        );
+        eprintln!("{name}: {:?}", got[0].1);
+        rt.run(name, &["delete", "--force", &id]);
+    }
+    drop(watch);
+    drop(loaded);
+    unmount(&rt.rootfs);
+}

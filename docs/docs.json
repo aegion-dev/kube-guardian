@@ -70,6 +70,7 @@
               "cli/profile",
               "cli/compliance",
               "concepts/admission-policies",
+              "concepts/exec-guard",
               "cli/nodes",
               "cli/access-log",
               "cli/images",

@@ -803,6 +803,7 @@ async fn resync_pods(
                 crate::early_capture::retain_known_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
+                crate::exec_guard::retain_pods(&live);
                 crate::catalog::feed::retain_pods(&live);
                 // Pods deleted between resyncs never reach the terminal
                 // branch (the watch decodes deletions away): retire
@@ -926,6 +927,11 @@ async fn process_pod(
         }
         return Processed::default();
     }
+    // Before anything that waits: the pod's first program may be next.
+    crate::exec_guard::note_pod(
+        pod,
+        should_process_pod(&pod.metadata.namespace, excluded_namespaces),
+    );
     // Startup capture needs to know the pod long before it is Ready (and
     // registered): a known pod's pending cgroups wait longer, and its
     // container ids tell app containers from the sandbox. Only pods in

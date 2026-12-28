@@ -1,0 +1,98 @@
+---
+title: "Exec guard"
+description: "Report or refuse programs that a container's image did not ship"
+---
+
+Most containers only ever run what is in their image. When one starts a program that was
+written after it started, that is usually an attacker's download, or something that should
+have been part of the image. The exec guard reports such a program, or refuses to start it.
+
+It is off by default. Start with `audit`:
+
+```yaml
+controller:
+  execGuard:
+    mode: audit
+```
+
+Each program it would refuse becomes a warning in the log of the Controller on that node:
+
+```
+WARN exec guard: would block a program the image did not ship namespace="shop" pod="web-7d9f"
+container="web" path="/tmp/.x/miner" origin="writableLayer" process="sh" by_loader=false count=1
+```
+
+`count` is how often it was tried since the last report. The first try is reported at once,
+and after that at most one report comes every ten seconds for each program.
+
+## Block
+
+Leave `audit` on until every workload has done all it normally does: a full day at least,
+and a backup, a restart and a scheduled job where it has them. Then block where the log
+stayed empty:
+
+```yaml
+controller:
+  execGuard:
+    mode: block
+    namespaces: [shop, payments]
+```
+
+The program then fails to start with `Operation not permitted`. Nothing that already runs
+is stopped.
+
+You can also choose per pod with an annotation in the pod template. It takes `off`, `audit`
+or `block` and wins over the settings above, also in a namespace that `namespaces` leaves
+out. To try blocking on one workload, leave the mode at `audit` and annotate that workload:
+
+```yaml
+metadata:
+  annotations:
+    kguardian.dev/exec-guard: block
+```
+
+Whoever may create or change a pod can set this annotation, and so can turn the guard off
+for it.
+
+## What counts as not shipped
+
+| Origin in the log | The program |
+|---|---|
+| `writableLayer` | was written after the container was created, or is a file of the image that was changed |
+| `memfd` | exists only in memory |
+| `deleted` | was deleted before it was started |
+| `dev` | is in `/dev` or `/dev/shm` |
+| `ownMount` | is on a filesystem the container mounted itself, in a user namespace it made |
+
+A script that is started by its own path counts as a program. So does a program handed to
+the dynamic loader, as in `/lib64/ld-linux-x86-64.so.2 /tmp/x`, which is shown with
+`by_loader=true`.
+
+Some images trip over this without being attacked:
+
+- An entrypoint that installs packages, or downloads a tool, when the container starts.
+- An entrypoint that runs `chown -R` or `chmod -R` over the application's directory. The
+  kernel then copies each file to the writable layer, and there is no telling what else
+  changed in it.
+- Programs that unpack a helper and run it. Libraries that are unpacked and loaded, as many
+  Java programs do, are not affected.
+
+Better than `off` is to move these steps into the image build.
+
+## What it does not catch
+
+- Programs on volumes, such as an `emptyDir` on `/tmp`. Init containers often put programs
+  there on purpose.
+- Code that an interpreter of the image reads: `sh script.sh`, `python x.py`, or a library
+  named in `LD_PRELOAD`.
+- A privileged container, or one that may load eBPF programs. It can remove the guard.
+- What a pod started before the Controller did, and pods in `controller.excludedNamespaces`.
+
+The guard only exists while the Controller runs. During an upgrade, or if it crashes,
+everything is allowed again until it is back.
+
+## Requirements
+
+Linux 5.17 or later with BTF, and on arm64 Linux 6.0 or later. It is tested on 6.1, 6.6,
+6.12 and 6.18. The kernel does not need `bpf` in its list of security modules. On a node where the guard cannot be loaded the
+Controller logs `exec guard not available on this node` and carries on without it.
