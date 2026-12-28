@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -66,6 +67,7 @@ func TestFound(t *testing.T) {
 		{"/app/key", "-----BEGIN RSA {PRIVATE KEY:11}-----\nVersion: GnuPG v2\n\nabc", "private key"},
 		{"/app/key", "-----BEGIN PGP {PRIVATE KEY:11} BLOCK-----\n\n{lQVYBG12:64}\n", "private key"},
 		{"/app/account.json", `{"type":"service_account","private_key":"-----BEGIN {PRIVATE KEY:11}-----\n{MIIabc12:64}\n"}`, "private key"},
+		{"/app/session.json", `{"value": "eyJ{hbGciOiJ:12}.eyJ{hIjoiYiJ9:12}.{jiMyrsmD:24}"}`, "signed token"},
 		{"/app/keys.txt", "AKIAIOSFODNN7EXAMPLE AKIA{A1B2C3D4:16}\n", "AWS access key"},
 		{"/app/bundle.json", `{"a":"` + strings.Repeat("x ", 100_000) + `","k":"AKIA{A1B2C3D4:16}"}`, "AWS access key"},
 		{"/app/.env", "A=1\nexport DB_PASSWORD='abc'\n", "password or token"},
@@ -90,6 +92,33 @@ func TestEveryKindOnALineIsFound(t *testing.T) {
 	}
 }
 
+func TestATokenInCodeCountsWhenItWasIssued(t *testing.T) {
+	for claims, want := range map[string]bool{
+		`{"iss":"supabase","role":"service_role","exp":4102444800}`: true,
+		`{"iss":"kubernetes/serviceaccount","sub":"system:x"}`:      true,
+		`{"role":"admin","exp":4102444800}`:                         true,
+		`{"iss":"joe","exp":1300819380}`:                            false,
+		`{"sub":"1234567890","name":"John Doe","iat":1516239022}`:   false,
+	} {
+		token := "eyJhbGciOiJIUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + "." + strings.Repeat("Ab3_", 8)
+		if got := in(t, "/app/client.js", "const key = '"+token+"'\n"); (len(got) == 1) != want {
+			t.Errorf("%s: got %q", claims, got)
+		}
+	}
+}
+
+func TestAnOrdinaryWordCanBeAPassword(t *testing.T) {
+	for p, text := range map[string]string{
+		"/app/config.yaml":       "db: postgres://shop:password@db/x\n",
+		"/app/.env":              "DB=postgres://user:password@db/x\n",
+		"/root/.git-credentials": "https://user:password@git.internal\n",
+	} {
+		if got := in(t, p, text); !slices.Contains(got, "password in a URL") {
+			t.Errorf("%s: got %q", p, got)
+		}
+	}
+}
+
 func TestNotFound(t *testing.T) {
 	for _, c := range []struct{ p, text string }{
 		{"/app/pem.js", "const h = '-----BEGIN {PRIVATE KEY:11}-----';\nconst b = '{MIIabc12:64}'\n"},
@@ -104,6 +133,9 @@ func TestNotFound(t *testing.T) {
 		{"/app/.env", "DB_PASSWORD=\nDB_PASSWORD=${X}\nTOKEN_TTL=Abcdefg12\nTLS_SECRET=web-tls\n"},
 		{"/app/.env", "API_KEY=xxxxxxxxxxxx\nDB_PASSWORD=<yours>\n"},
 		{"/root/.npmrc", "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n"},
+		// From the images of a real cluster.
+		{"/app/api.json", `{"description": "Open https://username:password@endpoint/ in a browser."}` + "\n"},
+		{"/app/libs/jose/jwt.py", "    >>> token = 'eyJ{hbGciOiJ:12}.eyJ{hIjoiYiJ9:12}.{jiMyrsmD:24}'\n"},
 	} {
 		if got := in(t, c.p, c.text); len(got) != 0 {
 			t.Errorf("%s %q: got %q", c.p, c.text, got)
@@ -115,7 +147,8 @@ func TestWanted(t *testing.T) {
 	for p, want := range map[string]bool{
 		"/app/.env": true, "/root/.npmrc": true, "/etc/ssh/ssh_host_rsa_key": true, "/srv/key.pem": true,
 		"/etc/ssl/private/server.key": true, "/usr/local/lib/app/settings.json": true,
-		"/usr/share/doc/x/key.pem": false, "/app/node_modules/a/key.pem": false, "/app/tests/key.pem": false,
+		"/usr/share/doc/x/key.pem": false, "/app/node_modules/a/key.pem": false,
+		"/cache/Crypto/SelfTest/test_pss.py": false, "/app/libs/jose-3.5.0.dist-info/METADATA": false, "/app/tests/key.pem": false,
 		"/app/.env.example": false, "/app/config.sample.yaml": false, "/app/README.md": false,
 		"/etc/ssl/certs/ca.pem": false, "/etc/ssl/private/ssl-cert-snakeoil.key": false,
 	} {
