@@ -21,7 +21,7 @@ test('a refused and a reported program', () => {
   render(<ExecGuardPanel guard={guard({ programs: [program, { ...program, path: '/dev/y', origin: 'dev', blocked: false, byLoader: true, count: 1 }], programsTotal: 2 })} />);
   const [a, b] = screen.getAllByRole('listitem').map((li) => li.textContent);
   expect(a).toMatch(/^Refused\/tmp\/xcontainer webwritten after the container was created, started by sh, at least 5 times, last /);
-  expect(b).toMatch(/^Ran\/dev\/ycontainer webin \/dev, started by sh through the dynamic loader, once, last /);
+  expect(b).toMatch(/^Ran\/dev\/ycontainer webin \/dev, or another file every container is given, started by sh through the dynamic loader, once, last /);
   expect(screen.queryByTestId('exec-guard-more')).toBeNull();
 });
 
