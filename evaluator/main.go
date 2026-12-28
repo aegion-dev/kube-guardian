@@ -20,6 +20,7 @@ import (
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/podlocations"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/server"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/status"
@@ -100,6 +101,10 @@ func run() error {
 	}
 
 	if err := startConfigMapSecrets(ctx, cfg, st, log); err != nil {
+		return err
+	}
+
+	if err := startPodLocations(ctx, st, log); err != nil {
 		return err
 	}
 
@@ -292,6 +297,28 @@ func startConfigMapSecrets(ctx context.Context, cfg *rest.Config, st *store.Stor
 	}
 	go r.Run(ctx)
 	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("ConfigMap secrets check enabled")
+	return nil
+}
+
+// startPodLocations tells the broker which node every pod runs on, when
+// POD_LOCATIONS_ENABLED=true (set by the chart's broker.auth.nodeIdentity).
+func startPodLocations(ctx context.Context, st *store.Store, log *logrus.Logger) error {
+	if !envBool("POD_LOCATIONS_ENABLED") {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("POD_LOCATIONS_ENABLED=true requires BROKER_URL")
+	}
+	r := &podlocations.Runner{
+		Pods:      st.RunningPods,
+		BrokerURL: brokerURL,
+		Token:     strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Log:       log,
+		HTTP:      &http.Client{Timeout: 20 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("broker", brokerURL).Info("pod locations enabled")
 	return nil
 }
 

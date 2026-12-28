@@ -1,0 +1,203 @@
+use super::*;
+use std::io::{Read, Write};
+
+const AGENTS: &str = "system:serviceaccount:kguardian:controller";
+
+fn answer(account: &str, audience: &str, node: Option<&str>) -> Value {
+    let mut v = json!({"status": {"authenticated": true, "audiences": [audience],
+        "user": {"username": account, "extra": {}}}});
+    if let Some(n) = node {
+        v["status"]["user"]["extra"][NODE_NAME] = json!([n]);
+    }
+    v
+}
+
+#[test]
+fn only_an_agents_token_for_the_broker_names_a_node() {
+    let is = |v: &Value| identity(v, AGENTS);
+    let bad = Identity::Not(Verdict::BadToken);
+    assert_eq!(
+        is(&answer(AGENTS, AUDIENCE, Some("n1"))),
+        Identity::Node("n1".into())
+    );
+    assert_eq!(
+        is(&answer(AGENTS, AUDIENCE, None)),
+        Identity::Not(Verdict::NoNode)
+    );
+    // Another workload's token, or one made for the API server.
+    let other = "system:serviceaccount:shop:web";
+    assert_eq!(is(&answer(other, AUDIENCE, Some("n1"))), bad);
+    let api = "https://kubernetes.default.svc";
+    assert_eq!(is(&answer(AGENTS, api, Some("n1"))), bad);
+    let mut no = answer(AGENTS, AUDIENCE, Some("n1"));
+    no["status"]["authenticated"] = json!(false);
+    assert_eq!(is(&no), bad);
+    assert_eq!(is(&json!({})), bad);
+}
+
+/// Answers each connection with the next of `answers` and sends what it got.
+fn api(answers: Vec<(u16, String)>) -> (String, std::sync::mpsc::Receiver<String>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut c, _) = l.accept().unwrap();
+            let (mut got, mut buf) = (String::new(), [0u8; 4096]);
+            while !got.contains("audiences") || !got.ends_with('}') {
+                let n = c.read(&mut buf).unwrap();
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            let _ = write!(
+                c,
+                "HTTP/1.1 {status} x\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tx.send(got);
+        }
+    });
+    (url, rx)
+}
+
+#[tokio::test]
+async fn kubernetes_is_asked_once_per_token_and_a_failure_is_not_an_answer() {
+    let own = std::env::temp_dir().join(format!("kg-node-identity-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&own, "broker-token\n").unwrap();
+    let ok = answer(AGENTS, AUDIENCE, Some("n1")).to_string();
+    let (url, got) = api(vec![(201, ok), (403, "{}".into())]);
+    let r = Reviewer {
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        url,
+        token: own.clone(),
+        account: AGENTS.into(),
+        known: Mutex::default(),
+        hasher: Default::default(),
+    };
+    for _ in 0..3 {
+        assert_eq!(r.identify("agent-token").await, Identity::Node("n1".into()));
+    }
+    let sent = got.recv().unwrap();
+    assert!(sent
+        .to_lowercase()
+        .contains("authorization: bearer broker-token\r\n"));
+    assert!(sent.contains("agent-token") && sent.contains(AUDIENCE));
+    assert_eq!(
+        r.identify("second").await,
+        Identity::Not(Verdict::Unavailable)
+    );
+    let long = "x".repeat(MAX_TOKEN + 1);
+    assert_eq!(r.identify(&long).await, Identity::Not(Verdict::BadToken));
+    std::fs::remove_file(own).unwrap();
+}
+
+#[test]
+fn every_verdict_has_its_own_counter() {
+    for (i, (v, _)) in Verdict::ALL.iter().enumerate() {
+        assert_eq!(*v as usize, i);
+    }
+}
+
+#[test]
+fn one_node_cannot_fill_the_log() {
+    assert!(worth_logging("log-a"));
+    assert!(!worth_logging("log-a"));
+    assert!(worth_logging("log-b"));
+}
+
+#[actix_web::test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
+    let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+    let pool: DbPool = Pool::builder()
+        .max_size(2)
+        .build(ConnectionManager::<PgConnection>::new(url))
+        .unwrap();
+    let mut conn = pool.get().unwrap();
+    use diesel_migrations::MigrationHarness;
+    const SHIPPED: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("./db/migrations");
+    conn.run_pending_migrations(SHIPPED).expect("migrations");
+    let run = |c: &mut PgConnection, sql: &str| sql_query(sql).execute(c).unwrap();
+    run(&mut conn, "TRUNCATE pod_locations");
+    let say = |c: &mut PgConnection, node: &str, pods: &[&str]| {
+        let pods = pods.iter().map(|p| p.to_string()).collect();
+        let nodes = BTreeMap::from([(node.to_string(), pods)]);
+        store(c, &Locations { nodes }).unwrap()
+    };
+    let data = web::Data::new(pool.clone());
+    let about = |pods: &[&str]| {
+        About::pods(
+            pods.iter()
+                .map(|p| p.split_once('/').unwrap())
+                .map(|(a, b)| (Some(a), Some(b))),
+        )
+    };
+    // Before the evaluator has said anything, nothing is wrong and nothing is right.
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/web"])).await.0,
+        Verdict::Unlocated
+    );
+
+    assert_eq!(
+        say(&mut conn, "n1", &["shop/web", "shop/db", "nonsense", "/x"]),
+        2
+    );
+    say(&mut conn, "n2", &["bank/web"]);
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/web", "shop/db"])).await.0,
+        Verdict::Own
+    );
+    // The same name in another namespace is another pod.
+    let (v, which) = judge(&data, "n1", &about(&["shop/web", "bank/web"])).await;
+    assert_eq!((v, which.as_str()), (Verdict::Other, "pod bank/web"));
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/web", "shop/new"]))
+            .await
+            .0,
+        Verdict::Unlocated
+    );
+    let nameless = About::pods([(None, Some("web"))].into_iter());
+    assert_eq!(judge(&data, "n1", &nameless).await.0, Verdict::Unlocated);
+    assert_eq!(
+        judge(&data, "n1", &About::node("n2")).await.0,
+        Verdict::Other
+    );
+    assert_eq!(judge(&data, "n1", &About::node("n1")).await.0, Verdict::Own);
+    // A claim to a pod elsewhere, under the agent's own node name.
+    let claim = about(&["bank/web"]).and_node("n1");
+    assert_eq!(judge(&data, "n1", &claim).await.0, Verdict::Other);
+
+    // It moves: both nodes may still write about it.
+    say(&mut conn, "n2", &["shop/web"]);
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/web"])).await.0,
+        Verdict::Own
+    );
+    assert_eq!(
+        judge(&data, "n2", &about(&["shop/web"])).await.0,
+        Verdict::Own
+    );
+    // Said again at once: nothing to write.
+    assert_eq!(say(&mut conn, "n2", &["shop/web"]), 0);
+
+    // The evaluator stops: old locations do not make anyone wrong.
+    run(
+        &mut conn,
+        "UPDATE pod_locations SET seen_at = seen_at - INTERVAL '30 minutes'",
+    );
+    assert_eq!(
+        judge(&data, "n1", &about(&["bank/web"])).await.0,
+        Verdict::Unlocated
+    );
+    // It is back, and what it no longer sees goes in time.
+    run(
+        &mut conn,
+        "UPDATE pod_locations SET seen_at = seen_at - INTERVAL '60 minutes'",
+    );
+    say(&mut conn, "n1", &["shop/db"]);
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/db"])).await.0,
+        Verdict::Own
+    );
+    assert_eq!(run(&mut conn, "DELETE FROM pod_locations"), 1);
+}

@@ -2,6 +2,7 @@
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
 {{- /*
   Multi-replica guardrail. The evaluator's status aggregator keeps
   per-policy counters in process memory and writes back to the CRD's
@@ -127,6 +128,12 @@ spec:
             - name: CONFIGMAP_SECRETS_INTERVAL
               value: {{ .Values.evaluator.configMapSecrets.interval | default "10m" | quote }}
             {{- end }}
+            {{- $niOn := include "kguardian.nodeIdentityEnabled" . }}
+            {{- if $niOn }}
+            # Node identity: tells the broker which node every pod runs on.
+            - name: POD_LOCATIONS_ENABLED
+              value: "true"
+            {{- end }}
             {{- $aiOn := include "kguardian.admissionImagesEnabled" . }}
             {{- if $aiOn }}
             {{- $ai := .Values.admissionPolicies.images }}
@@ -142,10 +149,10 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
-            {{- if or $rbacOn $netpolOn $cmOn }}
+            {{- if or $rbacOn $netpolOn $cmOn $niOn }}
             {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $cmOn $aiOn }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $cmOn $niOn $aiOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}

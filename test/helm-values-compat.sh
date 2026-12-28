@@ -1306,6 +1306,39 @@ render "configmap-secrets-on" "${CM_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enab
 assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" "${CM_ON[@]}"
 assert_render_fails "configmap-secrets-shared" "broker.auth.mode=scoped" "${CM_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
+# Node identity: off by default, and the pieces only work together.
+NI_ON=(--set broker.auth.nodeIdentity.enabled=true)
+render "node-identity-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "node-identity-default-off" "tokenreviews"
+  assert_absent "node-identity-default-off" "NODE_IDENTITY\|POD_LOCATIONS\|BROKER_NODE_TOKEN_FILE\|broker-node-token"
+}
+for le in true false; do
+  render "node-identity-on le=$le" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set nodeCatalog.enabled=true \
+    --set broker.networkPolicy.enabled=true --set broker.leaderElection.enabled=$le && {
+    br="$(workload Deployment kguardian-broker)"
+    grep -A1 'name: NODE_IDENTITY_ACCOUNT' <<<"$br" | grep -q 'system:serviceaccount:[a-z0-9-]*:controller"' || \
+      { echo "FAIL [node-identity-on le=$le]: broker not told whose tokens to accept"; fail=1; }
+    [ "$(grep -c 'name: kube-api-access$' <<<"$br")" = 2 ] && grep -q 'name: BROKER_TOKEN_RBAC$' <<<"$br" || \
+      { echo "FAIL [node-identity-on le=$le]: broker needs API credentials and the rbac token"; fail=1; }
+    grep -A1 'resources: \[tokenreviews\]' <<<"$OUT" | grep -q 'verbs: \[create\]$' || \
+      { echo "FAIL [node-identity-on le=$le]: want create only"; fail=1; }
+    ds="$(workload DaemonSet kguardian-controller)"
+    [ "$(grep -c 'name: broker-node-token$' <<<"$ds")" = 2 ] && grep -q 'audience: kguardian-broker$' <<<"$ds" || \
+      { echo "FAIL [node-identity-on le=$le]: one volume and one mount, for the broker alone"; fail=1; }
+    ! sed -n '/name: cataloger$/,/^      volumes:/p' <<<"$ds" | grep -q broker-node-token || \
+      { echo "FAIL [node-identity-on le=$le]: the worker must not hold the token"; fail=1; }
+    ev="$(workload Deployment kguardian-evaluator)"
+    grep -A1 'name: POD_LOCATIONS_ENABLED' <<<"$ev" | grep -q 'value: "true"' && \
+      [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [node-identity-on le=$le]: evaluator needs the switch, one token and one URL"; fail=1; }
+    workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+      { echo "FAIL [node-identity-on le=$le]: broker policy must admit the evaluator"; fail=1; }
+  }
+done
+assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" "${NI_ON[@]}" --set evaluator.enabled=true
+assert_render_fails "node-identity-shared" "broker.auth.mode=scoped" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.mode=shared
+assert_render_fails "node-identity-no-evaluator" "requires evaluator.enabled=true" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=false
+
 assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.

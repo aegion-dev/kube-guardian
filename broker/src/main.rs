@@ -348,6 +348,7 @@ async fn main() -> Result<(), std::io::Error> {
     }
     // Node catalog: its writes answer 503 until BROKER_TOKEN_CATALOG is set.
     api::node_catalog::record_auth(&auth_config);
+    api::node_identity::init().unwrap_or_else(|e| panic!("cannot check agents' nodes: {e}"));
     if audit_client.enabled() {
         info!(url = %audit_client.base_url(), "audit evaluator integration enabled");
     } else {
@@ -811,6 +812,7 @@ pub async fn metrics(
     body.push_str(&api::access_log::render_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
+    body.push_str(&api::node_identity::render_metrics());
 
     HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4; charset=utf-8")

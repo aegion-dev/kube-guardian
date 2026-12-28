@@ -1,4 +1,5 @@
 use crate::ip::{canonical_ip, canonicalise_opt};
+use crate::node_identity::{About, Agent};
 use crate::{schema, AuditClient, PodDetail, PodInputSyscalls, PodSyscalls, PodTraffic, SvcDetail};
 use actix_web::{post, web, Error, HttpResponse};
 use diesel::pg::PgConnection;
@@ -18,8 +19,15 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 pub async fn add_pods_batch(
     pool: web::Data<DbPool>,
     audit: web::Data<AuditClient>,
+    agent: Agent,
     form: web::Json<Vec<PodTraffic>>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods(
+            form.iter()
+                .map(|e| (e.pod_namespace.as_deref(), e.pod_name.as_deref())),
+        )
+    });
     let received = form.len();
     debug!("Received batch of {} network traffic events", received);
 
@@ -249,6 +257,7 @@ impl PodTraffic {
 )]
 pub async fn add_pod_details(
     pool: web::Data<DbPool>,
+    agent: Agent,
     body: web::Json<crate::image_inventory::PodSpecIngest>,
 ) -> Result<HttpResponse, Error> {
     let crate::image_inventory::PodSpecIngest {
@@ -256,6 +265,10 @@ pub async fn add_pod_details(
         containers,
         pod_security,
     } = body.into_inner();
+    agent.check(&pool, || {
+        About::pods([(pod.pod_namespace.as_deref(), Some(pod.pod_name.as_str()))].into_iter())
+            .and_node(&pod.node_name)
+    });
     // Image inventory comes from the typed `containers` / `pod_security`
     // fields, never from `pod_obj` — so it is extracted here, before
     // `upsert_pod_details` compacts the manifest, and cannot be lost to
@@ -748,8 +761,15 @@ impl PodInputSyscalls {
 )]
 pub async fn add_pods_syscalls(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<Vec<PodInputSyscalls>>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods(
+            form.iter()
+                .map(|p| (Some(p.pod_namespace.as_str()), Some(p.pod_name.as_str()))),
+        )
+    });
     debug!("processing /pod/syscalls batch");
     web::block(move || {
         let mut conn = pool.get()?;
@@ -1502,12 +1522,14 @@ mod tests {
 )]
 pub async fn add_node_facts(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<crate::NodeFact>,
 ) -> Result<HttpResponse, Error> {
     let fact = form.into_inner();
     if fact.node_name.trim().is_empty() {
         return Ok(HttpResponse::BadRequest().body("node_name must not be empty"));
     }
+    agent.check(&pool, || About::node(&fact.node_name));
     // Enum fields are short fixed strings; anything oversized is junk
     // (the broker API is in-cluster but unauthenticated by default).
     let fields = [

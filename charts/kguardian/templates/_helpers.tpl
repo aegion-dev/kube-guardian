@@ -226,7 +226,7 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
-{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
@@ -269,6 +269,28 @@ The ConfigMap the evaluator keeps for the image admission policies.
 */}}
 {{- define "kguardian.admissionImagesConfigMap" -}}
 {{- printf "%s-admission-images" (include "kguardian.name" .) -}}
+{{- end -}}
+
+{{/*
+Counting agent writes by the node they come from: "true" or "". Used by the
+broker, the controller and the evaluator, so they cannot disagree.
+*/}}
+{{- define "kguardian.nodeIdentityEnabled" -}}
+{{- if (.Values.broker.auth.nodeIdentity | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the evaluator says where pods run, and on an open broker any pod could.
+*/}}
+{{- define "kguardian.nodeIdentityGuard" -}}
+{{- if include "kguardian.nodeIdentityEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.auth.nodeIdentity.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any pod could tell the broker where pods run. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- if not .Values.evaluator.enabled -}}
+{{- fail "broker.auth.nodeIdentity.enabled=true requires evaluator.enabled=true: the evaluator tells the broker which node each pod runs on." -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

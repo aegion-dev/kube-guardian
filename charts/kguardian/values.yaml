@@ -1265,8 +1265,9 @@ broker:
     # it the node catalog idles); rbac is read only when
     # evaluator.rbacInventory.enabled or
     # evaluator.networkPolicyInventory.enabled or
-    # evaluator.configMapSecrets.enabled, and optional (without it
-    # all three are refused); ci is read only when broker.ciScans.enabled, and
+    # evaluator.configMapSecrets.enabled or
+    # broker.auth.nodeIdentity.enabled, and optional (without it
+    # all four are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist.
     keys:
       read: read
@@ -1278,6 +1279,16 @@ broker:
       ci: ci
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
+    nodeIdentity:
+      # -- Count what the node agents write by whether it is about their own
+      # node, in the metric kguardian_agent_writes_total. Every agent holds the
+      # same ingest token, so without this one compromised node could write
+      # about pods on any other and nothing would show it. Nothing is refused.
+      # Each agent proves its node with a token the kubelet issues, and the
+      # evaluator tells the broker where pods run. Needs mode=scoped, an rbac
+      # key in the Secret, evaluator.enabled and Kubernetes 1.30 or newer. Lets
+      # the broker create TokenReviews, which is how it checks a token.
+      enabled: false
 
   # -- Ingress NetworkPolicy for the broker. Unless broker.auth is enabled
   # the broker HTTP API is unauthenticated, so this restricts which in-cluster sources may reach

@@ -3,6 +3,7 @@
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
 {{- include "kguardian.ciScansAuthGuard" . }}
 {{- include "kguardian.accessLogGuard" . }}
 ---
@@ -528,6 +529,14 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
             {{- end }}
+            {{- if include "kguardian.nodeIdentityEnabled" . }}
+            # Counts agent writes by whether they are about the agent's own
+            # node. The API server checks the agents' tokens (TokenReview).
+            - name: NODE_IDENTITY_ACCOUNT
+              value: "system:serviceaccount:{{ include "kguardian.namespace" . }}:{{ default "controller" .Values.controller.serviceAccount.name }}"
+            - name: NODE_IDENTITY_API_DIR
+              value: /var/run/secrets/kubernetes.io/serviceaccount
+            {{- end }}
           {{- with .Values.broker.startupProbe }}
           startupProbe:
             {{- toYaml . | nindent 12 }}
@@ -561,9 +570,9 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
-          {{- if or .Values.broker.leaderElection.enabled $exceptions }}
+          {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
           volumeMounts:
-            {{- if .Values.broker.leaderElection.enabled }}
+            {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
@@ -576,7 +585,7 @@ spec:
             {{- end }}
           {{- end }}
       {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
-      {{- if or .Values.broker.leaderElection.enabled $exceptions }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
       volumes:
         {{- if $exceptions }}
         - name: compliance-exceptions
@@ -584,12 +593,13 @@ spec:
             name: {{ include "kguardian.name" . }}-compliance-exceptions
         {{- end }}
       {{- end }}
-      {{- if .Values.broker.leaderElection.enabled }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
       {{- /*
-        The API credentials leader election needs, and only when it is on.
+        The API credentials leader election and node identity need, and only
+        when one of them is on.
         The pod keeps automountServiceAccountToken: false and mounts the
         same projected token automount would, explicitly: a token exists in
-        the broker only when there is a Role for it to use, and a future
+        the broker only when there is a role for it to use, and a future
         container added to this pod does not inherit one by default.
       */}}
         - name: kube-api-access

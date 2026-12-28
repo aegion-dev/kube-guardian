@@ -285,6 +285,7 @@ pub const ROUTES: &[RouteRule] = &[
     // The evaluator's other inventories, with the same token.
     rule("POST", "/network/policies", RBAC),
     rule("POST", "/config/secrets", RBAC),
+    rule("POST", "/pod/locations", RBAC),
     // Image scans from CI (#1896).
     rule("POST", "/ci/scans", CI),
     rule("GET", "/ci/scans", READ),

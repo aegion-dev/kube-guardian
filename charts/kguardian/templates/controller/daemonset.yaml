@@ -225,7 +225,17 @@ spec:
               fieldRef:
                 fieldPath: metadata.uid
           {{- end }}
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          # Tells the broker which node this is; good for nothing else.
+          - name: BROKER_NODE_TOKEN_FILE
+            value: /var/run/secrets/kguardian/broker/token
+          {{- end }}
           volumeMounts:
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          - name: broker-node-token
+            mountPath: /var/run/secrets/kguardian/broker
+            readOnly: true
+          {{- end }}
           {{- if .Values.seccomp.distribute }}
           - name: seccomp-profiles
             mountPath: {{ .Values.seccomp.kubeletRoot }}/seccomp
@@ -357,6 +367,18 @@ spec:
       priorityClassName: {{ . | quote }}
       {{- end }}
       volumes:
+      {{- if include "kguardian.nodeIdentityEnabled" . }}
+      # A token for the broker alone, which the kubelet binds to this pod and
+      # so to this node, and replaces before it expires.
+      - name: broker-node-token
+        projected:
+          defaultMode: 0400
+          sources:
+          - serviceAccountToken:
+              path: token
+              audience: kguardian-broker
+              expirationSeconds: 3600
+      {{- end }}
       - name: bpffs
         hostPath:
           path: /sys/fs/bpf
