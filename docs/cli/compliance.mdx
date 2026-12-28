@@ -92,6 +92,9 @@ could not be compared. That is always so on Talos, whose kernel cannot be compar
 Encryption of Secrets at rest is never `passing`: kguardian does not open the
 file that holds the keys. Exceptions do not cover node checks.
 
+To stop new workloads that would fail a check, see
+[admission policies](/concepts/admission-policies).
+
 ## Secrets in plain text
 
 The Controller looks at the environment variables, commands and arguments of

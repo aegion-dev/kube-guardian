@@ -3,6 +3,17 @@
   "$comment": "Partial schema: it constrains only the keys listed here and leaves every other value unchecked (no additionalProperties at the top level). Extend it block by block.",
   "type": "object",
   "properties": {
+    "admissionPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "action": { "enum": ["Audit", "Warn", "Deny"] },
+        "checks": { "type": "array", "items": { "type": "string" } },
+        "excludedNamespaces": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "namespaceSelector": { "type": "object" }
+      }
+    },
     "broker": {
       "type": "object",
       "properties": {

@@ -62,6 +62,12 @@ jobs:
         if: steps.list-changed.outputs.changed == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
 
+      # Judges good and bad workloads with the chart's admissionPolicies on
+      # the kind cluster's API server, then removes the policies again.
+      - name: Admission policies
+        if: steps.list-changed.outputs.changed == 'true'
+        run: ./test/admission-policies.sh
+
       # A chart bump PR typically references images whose release builds
       # are still running — release-please cuts the tag minutes before
       # the bump PR opens, and the multi-arch Rust builds take 50-80

@@ -2427,6 +2427,27 @@ evaluator:
     # (401/403) makes status unknown at once, regardless of this window.
     staleAfter: ""
 
+# Check the settings of new workloads when they are applied. The API server
+# does this itself with ValidatingAdmissionPolicy (Kubernetes 1.30 or later):
+# there is no webhook, so a kguardian outage cannot stop a deployment.
+admissionPolicies:
+  # -- Create the policies and their bindings.
+  enabled: false
+  # -- `Audit` only writes to the API server's audit log, `Warn` also shows a
+  # warning to whoever applies the workload, `Deny` refuses it.
+  action: Warn
+  # -- Checks to apply, by their id in the compliance report. Empty applies the
+  # baseline level of the Pod Security Standards. The report shows which running
+  # workloads fail a check: look there before you set `Deny`.
+  checks: []
+  # -- Namespaces that are left alone. kguardian's own is always one of them.
+  excludedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  # -- Only namespaces that match this label selector. Empty is all of them.
+  namespaceSelector: {}
+
 supplychain:
   # -- Deploy the supply-chain component (#1533). It reads vulnerability and
   # SBOM data about the images your workloads run and reports it; it never
