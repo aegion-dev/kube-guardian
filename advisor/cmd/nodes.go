@@ -91,7 +91,7 @@ func nodeChecks(check, output string, out, errOut io.Writer) error {
 		}
 		return fmt.Errorf("there is no check named %q", check)
 	}
-	_, _ = fmt.Fprintf(out, "%d nodes\n\n", len(r.Nodes))
+	_, _ = fmt.Fprintf(out, "Nodes: %d\n\n", len(r.Nodes))
 	_, _ = fmt.Fprintln(w, "COMPONENT\tCHECK\tSTATUS\tPASS\tFAIL\tUNKNOWN\tTITLE")
 	for _, c := range r.Checks {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\n", cell(c.Component), cell(c.ID), nodeStatus(c.Status), c.Pass, c.Fail, c.Unknown, cell(c.Title))

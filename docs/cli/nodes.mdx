@@ -34,7 +34,7 @@ the Broker can see the results, so turn on Broker authentication first.
 | | `kubeletAuthorization` | The API server is asked whether a request is allowed |
 | | `kubeletReadOnlyPort` | The unauthenticated port is off |
 | | `kubeletClientCA` | A CA is set to check client certificates |
-| | `kubeletFiles` | Only root can change its config file and kubeconfig, or read the kubeconfig |
+| | `kubeletFiles` | Only root can change its config files and kubeconfig, or read the kubeconfig |
 | API server | `apiServerAnonymousAuth` | Requests without credentials are refused |
 | | `apiServerAuthorization` | RBAC and Node authorization are used, and `AlwaysAllow` is not |
 | | `apiServerAuditLog` | An audit policy and somewhere to send the log are set |
@@ -64,7 +64,8 @@ relies on for its health checks, and it does not check kubelet certificates.
   since the process may still run with the old one.
 - `not seen`: no node runs that component as a process of its own. The provider
   runs a managed control plane, as on EKS, GKE and AKS. k3s and MicroK8s run
-  everything in one program, which is not read.
+  everything in one program, which is not read. A control plane that runs in
+  ordinary pods is not read either: any pod can call itself the API server.
 
 A node that has not reported for a day is taken to be gone and is no longer
 listed.

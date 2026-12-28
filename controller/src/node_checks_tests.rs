@@ -53,7 +53,12 @@ impl Node {
     }
 
     fn pod(&self, pid: u32, cmd: &str) {
-        self.process(pid, cmd, "0::/kubepods/burstable/podx/y", "net:[1]");
+        self.process(
+            pid,
+            cmd,
+            &format!("0::/kubepods/burstable/pod{HASH}/y"),
+            "net:[1]",
+        );
     }
 
     fn status(&self, id: &str) -> &'static str {
@@ -64,6 +69,7 @@ impl Node {
     }
 }
 
+const HASH: &str = "5d314cd07333bdb000f8f308d97957e9";
 const STRICT: &str = "apiVersion: kubelet.config.k8s.io/v1beta1\nauthentication:\n  anonymous: {enabled: false}\n  x509: {clientCAFile: /ca.crt}\nauthorization: {mode: Webhook}\nreadOnlyPort: 0\n";
 const KUBELET_SETTINGS: [&str; 4] = [
     "kubeletAnonymousAuth",
@@ -179,37 +185,47 @@ fn kubelet_drop_ins_are_merged_in_order() {
 #[test]
 fn kubelet_files_are_for_root_only() {
     let n = Node::new("files");
-    // The test may not run as root, whose files these must be.
-    // SAFETY: getuid has no preconditions.
-    let good = if unsafe { libc::getuid() } == 0 {
-        "pass"
-    } else {
-        "fail"
-    };
     n.kubelet("");
     assert_eq!(n.status("kubeletFiles"), "unknown");
     n.kubelet("--kubeconfig=/kc --config=/k.yaml");
     assert_eq!(n.status("kubeletFiles"), "unknown");
     n.file(10, "/kc", "", 0o600);
     n.file(10, "/k.yaml", STRICT, 0o644);
-    assert_eq!(n.status("kubeletFiles"), good);
+    assert_eq!(n.status("kubeletFiles"), "pass");
     n.file(10, "/kc", "", 0o640);
     assert_eq!(n.status("kubeletFiles"), "fail");
     n.file(10, "/kc", "", 0o600);
     n.file(10, "/k.yaml", STRICT, 0o664);
+    assert_eq!(n.status("kubeletFiles"), "fail");
+    // Drop-in files and their folder count as well.
+    n.kubelet("--config=/k.yaml --config-dir=/k.d");
+    n.file(10, "/k.yaml", STRICT, 0o600);
+    assert_ne!(n.status("kubeletFiles"), "pass", "no folder");
+    n.file(10, "/k.d/a.conf", "{}", 0o600);
+    let mode = |path: &str, m: u32| {
+        let f = n.0.join("10/root").join(path);
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode("k.d", 0o755);
+    assert_eq!(n.status("kubeletFiles"), "pass");
+    mode("k.d", 0o777);
+    assert_eq!(n.status("kubeletFiles"), "fail");
+    mode("k.d", 0o755);
+    mode("k.d/a.conf", 0o666);
     assert_eq!(n.status("kubeletFiles"), "fail");
 }
 
 #[test]
 fn only_the_nodes_own_components_count() {
     let n = Node::new("own");
+    let api = "/bin/kube-apiserver --anonymous-auth=false";
     // A virtual cluster's, on a pod network.
-    n.process(
-        30,
-        "/bin/kube-apiserver --anonymous-auth=false",
-        "0::/kubepods/podv/y",
-        "net:[7]",
-    );
+    n.process(30, api, &format!("0::/kubepods/pod{HASH}/y"), "net:[7]");
+    assert_eq!(n.status("apiServerAnonymousAuth"), "-");
+    // Pods made through the API, on the node's network.
+    for (i, cgroup) in API_PODS.iter().enumerate() {
+        n.process(40 + i as u32, api, cgroup, "net:[1]");
+    }
     assert_eq!(n.status("apiServerAnonymousAuth"), "-");
     n.pod(31, "/bin/kube-apiserver --anonymous-auth=true");
     assert_eq!(n.status("apiServerAnonymousAuth"), "fail");
@@ -324,6 +340,52 @@ fn the_other_components() {
     n.pod(20, "etcd");
     std::fs::write(n.0.join("20/environ"), "A=b\0ETCD_CLIENT_CERT_AUTH=true\0").unwrap();
     assert_eq!(statuses(&n, ids(ETCD)), ["unknown", "fail"]);
+}
+
+const API_PODS: [&str; 3] = [
+    "0::/kubepods/burstable/pod40982834-8afb-4e4c-a7f7-e0c14216d3c3/x",
+    "0::/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod40982834_8afb_4e4c_a7f7_e0c14216d3c3.slice/x",
+    "11:cpu:/kubepods/pod40982834-8afb-4e4c-a7f7-e0c14216d3c3/x\n0::/x",
+];
+
+#[test]
+fn a_static_pod_is_told_apart_by_its_uid() {
+    for c in API_PODS {
+        assert_eq!(owner(c), Some(Owner::Pod), "{c}");
+    }
+    for c in [
+        format!("0::/kubepods/burstable/pod{HASH}/x"),
+        format!("0::/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod{HASH}.slice/x"),
+        format!("0::/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-pod{HASH}.slice/x"),
+    ] {
+        assert_eq!(owner(&c), Some(Owner::StaticPod), "{c}");
+    }
+    assert_eq!(owner("0::/podruntime/etcd"), Some(Owner::Host));
+    // A name inside the pod's own cgroup does not count.
+    let nested = format!("{}/kubepods/pod{HASH}", API_PODS[0]);
+    assert_eq!(owner(&nested), Some(Owner::Pod));
+    for c in ["", "0::/../podx/y", "0::/kubepods/other"] {
+        assert_eq!(owner(c), None, "{c}");
+    }
+}
+
+#[test]
+fn oversized_and_odd_files_are_not_read() {
+    let n = Node::new("bounds");
+    let ask = |text: &str| {
+        n.file(10, "/k.yaml", text, 0o600);
+        n.status("kubeletClientCA")
+    };
+    n.kubelet("--config=/k.yaml");
+    assert_eq!(ask(&format!("{STRICT}url: http://h/?a=1&b=2*3\n")), "pass");
+    assert_eq!(ask(&format!("{STRICT}#{}", "x".repeat(70_000))), "unknown");
+    assert_eq!(ask(&format!("a: &a [1]\nb: [*a,*a]\n{STRICT}")), "unknown");
+    std::fs::remove_file(n.0.join("10/root/k.yaml")).unwrap();
+    std::fs::create_dir(n.0.join("10/root/k.yaml")).unwrap();
+    assert_eq!(n.status("kubeletClientCA"), "unknown");
+    // Arguments too long to be a component's.
+    n.pod(20, &format!("kube-scheduler --x={}", "y".repeat(300_000)));
+    assert_eq!(n.status("schedulerBindAddress"), "-");
 }
 
 /// What leaves the node must not depend on any value found there.

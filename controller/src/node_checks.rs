@@ -32,7 +32,9 @@ pub const ETCD: &str = "etcd";
 const COMPONENTS: [&str; 5] = [KUBELET, API_SERVER, CONTROLLER_MANAGER, SCHEDULER, ETCD];
 
 /// Kubernetes config files are a few KiB.
-const MAX_FILE: u64 = 1024 * 1024;
+const MAX_FILE: u64 = 64 * 1024;
+/// A process's arguments or environment.
+const MAX_PROC: u64 = 256 * 1024;
 const MAX_DROP_INS: usize = 100;
 const REPORT_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
@@ -140,23 +142,46 @@ const UNREADABLE: Unread = "its config file could not be read";
 const CHANGED: Unread =
     "its config file changed after it started, so what it runs with is not known";
 
+/// At most `max` bytes of a file. An error when there is more.
+fn read_bounded(file: File, max: u64) -> io::Result<Vec<u8>> {
+    let mut out = vec![];
+    file.take(max + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(out)
+}
+
+/// Whether YAML text may use anchors, which can make a small file huge once
+/// parsed. Kubernetes config files have no use for them.
+fn has_anchors(text: &str) -> bool {
+    let b = text.as_bytes();
+    (0..b.len()).any(|i| {
+        matches!(b[i], b'&' | b'*')
+            && (i == 0 || b[i - 1].is_ascii_whitespace() || b"[{,:".contains(&b[i - 1]))
+            && b.get(i + 1).is_some_and(|n| !n.is_ascii_whitespace())
+    })
+}
+
+/// Opens what a handle that cannot be read or written refers to.
+fn reopen(handle: &File) -> io::Result<File> {
+    File::open(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+}
+
 impl Process {
-    fn open(&self, path: &str) -> io::Result<File> {
+    /// A handle to look at, not to read: opening a device can have effects.
+    /// Links stay inside the process's root.
+    fn look(&self, path: &str) -> io::Result<File> {
         let c = CString::new(path).map_err(|_| io::ErrorKind::InvalidInput)?;
-        // Never blocks on a FIFO, and links stay inside the process's root.
-        let fd = openat2_in_root(
-            self.root.as_raw_fd(),
-            &c,
-            (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY) as u64,
-        )?;
+        let fd = openat2_in_root(self.root.as_raw_fd(), &c, libc::O_PATH as u64)?;
         Ok(File::from(fd))
     }
 
     /// A YAML or JSON config file, if it is the one the process started with.
     fn config(&self, path: &str) -> Result<Value, Unread> {
-        let file = self.open(path).map_err(|_| UNREADABLE)?;
-        let meta = file.metadata().map_err(|_| UNREADABLE)?;
-        if !meta.is_file() || meta.len() > MAX_FILE {
+        let handle = self.look(path).map_err(|_| UNREADABLE)?;
+        let meta = handle.metadata().map_err(|_| UNREADABLE)?;
+        if !meta.is_file() {
             return Err(UNREADABLE);
         }
         // Two seconds for the clock ticks the start time is counted in.
@@ -164,18 +189,50 @@ impl Process {
         if written > self.started.saturating_add(2_000_000_000) {
             return Err(CHANGED);
         }
-        let mut text = String::new();
-        file.take(MAX_FILE)
-            .read_to_string(&mut text)
+        let raw = reopen(&handle)
+            .and_then(|f| read_bounded(f, MAX_FILE))
             .map_err(|_| UNREADABLE)?;
+        let text = String::from_utf8(raw).map_err(|_| UNREADABLE)?;
+        if has_anchors(&text) {
+            return Err(UNREADABLE);
+        }
         let value: Value = serde_norway::from_str(&text).map_err(|_| UNREADABLE)?;
         value.is_object().then_some(value).ok_or(UNREADABLE)
     }
 }
 
-/// The one process of this name on the host's own network, outside of pods
-/// for the kubelet. A virtual cluster's API server runs in a pod with a
-/// network of its own, and is not this cluster's.
+#[derive(Debug, PartialEq)]
+enum Owner {
+    /// Not in a pod.
+    Host,
+    /// A pod the kubelet runs from its own manifests.
+    StaticPod,
+    Pod,
+}
+
+/// Who runs a process, by its cgroup. A static pod's UID is a hash the kubelet
+/// makes; every other pod's is a UUID the API server picks, so no pod can pass
+/// for a static one. `None` when it cannot be told.
+fn owner(cgroup: &str) -> Option<Owner> {
+    // Relative paths: seen from another cgroup namespace.
+    if cgroup.trim().is_empty() || cgroup.contains("/..") {
+        return None;
+    }
+    let Some((_, path)) = cgroup.split_once("kubepods") else {
+        return Some(Owner::Host);
+    };
+    // `/burstable/pod<uid>/…`, or `-burstable-pod<uid>.slice/…` from systemd.
+    let uid = path
+        .split(['/', '-', '.'])
+        .find_map(|p| p.strip_prefix("pod"))?;
+    let hash = uid.len() == 32 && uid.bytes().all(|b| b.is_ascii_hexdigit());
+    // A UUID is cut at its first dash here, or has underscores.
+    Some(if hash { Owner::StaticPod } else { Owner::Pod })
+}
+
+/// The one process of this name that belongs to the node: on its network, and
+/// not in a pod someone created through the API. That leaves out a virtual
+/// cluster's API server, and a pod that only calls itself one.
 fn find(host_proc: &Path, name: &str) -> Result<Option<Process>, Unread> {
     const MANY: Unread = "more than one process of this name runs on the node's network";
     let host_net = std::fs::read_link(host_proc.join("1/ns/net"))
@@ -188,23 +245,26 @@ fn find(host_proc: &Path, name: &str) -> Result<Option<Process>, Unread> {
             continue;
         };
         let dir = e.path();
-        let Ok(raw) = std::fs::read(dir.join("cmdline")) else {
+        if !std::fs::read_link(dir.join("ns/net")).is_ok_and(|n| n == host_net) {
+            continue;
+        }
+        let Ok(proc) = ProcDir::open(host_proc, pid) else {
+            continue;
+        };
+        match proc.cgroup().ok().and_then(|c| owner(&c)) {
+            Some(Owner::Host) => {}
+            Some(Owner::StaticPod) if name != KUBELET => {}
+            _ => continue,
+        }
+        let Ok(raw) = File::open(dir.join("cmdline")).and_then(|f| read_bounded(f, MAX_PROC))
+        else {
             continue;
         };
         let mut argv = raw
             .split(|b| *b == 0)
             .map(|a| String::from_utf8_lossy(a).into_owned());
         let program = argv.next().unwrap_or_default();
-        if program.rsplit('/').next() != Some(name)
-            || !std::fs::read_link(dir.join("ns/net")).is_ok_and(|n| n == host_net)
-        {
-            continue;
-        }
-        let Ok(proc) = ProcDir::open(host_proc, pid) else {
-            continue;
-        };
-        let in_pod = |c: String| c.contains("kubepods");
-        if name == KUBELET && proc.cgroup().map_or(true, in_pod) {
+        if program.rsplit('/').next() != Some(name) {
             continue;
         }
         if found.is_some() {
@@ -251,11 +311,18 @@ fn kubelet_config(p: &Process) -> Result<Option<Value>, Unread> {
         };
     };
     let mut config = p.config(file)?;
-    let Some(dir) = drop_ins else {
-        return Ok(Some(config));
-    };
+    if let Some(dir) = drop_ins {
+        for path in drop_in_files(p, dir)? {
+            merge(&mut config, p.config(&path)?);
+        }
+    }
+    Ok(Some(config))
+}
+
+/// The kubelet's drop-in files, in the order it applies them.
+fn drop_in_files(p: &Process, dir: &str) -> Result<Vec<String>, Unread> {
     // Listed through the open handle, so it cannot lead out of the root.
-    let handle = p.open(dir).map_err(|_| UNREADABLE)?;
+    let handle = p.look(dir).map_err(|_| UNREADABLE)?;
     let listed = std::fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()))
         .map_err(|_| UNREADABLE)?;
     let mut names = vec![];
@@ -271,13 +338,8 @@ fn kubelet_config(p: &Process) -> Result<Option<Value>, Unread> {
         }
     }
     names.sort();
-    for n in names {
-        merge(
-            &mut config,
-            p.config(&format!("{}/{n}", dir.trim_end_matches('/')))?,
-        );
-    }
-    Ok(Some(config))
+    let dir = dir.trim_end_matches('/');
+    Ok(names.iter().map(|n| format!("{dir}/{n}")).collect())
 }
 
 fn kubelet(p: &Process) -> Results {
@@ -373,29 +435,52 @@ fn kubelet(p: &Process) -> Results {
     ])
 }
 
-/// Whether anyone but root can read the kubeconfig or change either file.
+#[cfg(not(test))]
+fn root_uid() -> u32 {
+    0
+}
+/// Tests make the files, and may not run as root.
+#[cfg(test)]
+fn root_uid() -> u32 {
+    // SAFETY: getuid has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+/// Whether anyone but root can read the kubeconfig or change its config,
+/// drop-in files and their folder included.
 fn kubelet_files(p: &Process) -> Outcome {
-    let mut seen = 0;
-    for (flag, denied) in [("kubeconfig", 0o077), ("config", 0o022)] {
-        let Some(path) = p.args.text(flag) else {
-            continue;
-        };
-        let Ok(meta) = p.open(path).and_then(|f| f.metadata()) else {
-            return unknown("one of its files could not be read");
-        };
-        if meta.uid() != 0 || meta.mode() & denied != 0 {
-            return fail(if flag == "config" {
-                "users other than root can change its config file"
-            } else {
-                "users other than root can read or change its kubeconfig"
-            });
-        }
-        seen += 1;
+    let mut files = vec![];
+    if let Some(f) = p.args.text("kubeconfig") {
+        files.push((f.to_string(), 0o077));
     }
-    if seen == 0 {
+    if let Some(f) = p.args.text("config") {
+        files.push((f.to_string(), 0o022));
+    }
+    let mut unread = None;
+    if let Some(dir) = p.args.text("config-dir") {
+        files.push((dir.to_string(), 0o022));
+        match drop_in_files(p, dir) {
+            Ok(l) => files.extend(l.into_iter().map(|f| (f, 0o022))),
+            Err(e) => unread = Some(e),
+        }
+    }
+    if files.is_empty() {
         return unknown("its arguments name no config file or kubeconfig");
     }
-    pass("only root can change its files or read its kubeconfig")
+    for (path, denied) in files {
+        match p.look(&path).and_then(|f| f.metadata()) {
+            Ok(m) if m.uid() == root_uid() && m.mode() & denied == 0 => {}
+            Ok(_) if denied == 0o022 => {
+                return fail("users other than root can change its config files")
+            }
+            Ok(_) => return fail("users other than root can read or change its kubeconfig"),
+            Err(_) => unread = Some("one of its files could not be read"),
+        }
+    }
+    unread.map_or_else(
+        || pass("only root can change its files or read its kubeconfig"),
+        unknown,
+    )
 }
 
 fn api_server(p: &Process) -> Results {
@@ -508,7 +593,7 @@ fn etcd(p: &Process) -> Results {
     // With a config file, etcd ignores its flags. Each flag can also be set
     // in the environment, of which only the names are looked at.
     let elsewhere = p.args.get("config-file").is_some();
-    let environment = std::fs::read(p.dir.join("environ"));
+    let environment = File::open(p.dir.join("environ")).and_then(|f| read_bounded(f, MAX_PROC));
     let check = |flag: &str, yes: &str, no: &str| {
         if elsewhere {
             return unknown("it is set up by a config file, which is not read");
