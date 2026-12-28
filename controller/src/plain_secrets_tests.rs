@@ -122,3 +122,25 @@ fn many_are_counted_and_not_all_named() {
     let got = find(Some(&l), None, None);
     assert_eq!((got.len(), got[4].as_str()), (MAX_NAMED, "5 more"));
 }
+
+#[test]
+fn a_value_attached_to_its_option_is_not_repeated() {
+    for line in [
+        &["mysqladmin", "-pRootPassword", "ping"][..],
+        &["mysqladmin", "-pRoot-PASSWORD", "ping"],
+        &["app", "-pHunter2Token=Zk3qPz81mmA"],
+        &["app", "-Hunter2Secret=postgres://a:Hunter2@db"],
+        &["app", "--Hunter2 PASSWORD=Hunter2"],
+        &["sh", "-c", "app -pHunter2 postgres://a:Hunter2@db"],
+    ] {
+        let l: Vec<String> = line.iter().map(|s| s.to_string()).collect();
+        for hit in find(None, Some(&l), None) {
+            assert!(hit.starts_with("an argument"), "{line:?}: {hit}");
+        }
+    }
+    let l: Vec<String> = ["-password", "abc"].map(String::from).into();
+    assert_eq!(find(None, None, Some(&l)), ["-password"]);
+    let token = format!("--{}", fake("ghp_", 36));
+    let l = [format!("{token}-password=abc")];
+    assert_eq!(find(None, None, Some(&l)), ["an argument"]);
+}

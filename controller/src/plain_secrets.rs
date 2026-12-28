@@ -58,6 +58,15 @@ static UUID: LazyLock<Regex> = LazyLock::new(|| {
 static A_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z]+([-./][a-z0-9]+)*$").expect("valid"));
 
+/// An option that can be repeated. `-pPASSWORD` is a password with its option
+/// in front, so one dash is only trusted before a whole word that is known.
+static OPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:--[A-Za-z][A-Za-z0-9._-]*|-(?:password|passwd|passphrase|secret|token|api-?key|(?:access|secret|private)[-_]key))$",
+    )
+    .expect("valid")
+});
+
 /// `$(VAR)`, `${VAR}`, `$VAR` or `{{ template }}`: the value is elsewhere.
 fn is_reference(v: &str) -> bool {
     v.starts_with('$') || v.starts_with("{{") || v.starts_with('<')
@@ -117,12 +126,25 @@ fn head(v: &str) -> &str {
     &v[..end]
 }
 
-fn judge(name: &str, value: &str) -> Option<String> {
+fn short(name: &str) -> String {
+    name.chars().take(MAX_NAME).collect()
+}
+
+/// What to call an option: never a part of the command line that may be a
+/// value.
+fn option_name(o: &str) -> String {
+    if OPTION.is_match(o) && known_format(o).is_none() {
+        short(o)
+    } else {
+        "an argument".into()
+    }
+}
+
+fn judge(name: &str, shown: String, value: &str) -> Option<String> {
     let value = head(value);
-    let short: String = name.chars().take(MAX_NAME).collect();
     match known_format(value) {
-        Some(what) => Some(format!("{short} ({what})")),
-        None => named_secret(name, value).then_some(short),
+        Some(what) => Some(format!("{shown} ({what})")),
+        None => named_secret(name, value).then_some(shown),
     }
 }
 
@@ -133,11 +155,11 @@ fn in_arguments(args: &[String]) -> Vec<String> {
         let a = head(a);
         let flag = a.starts_with('-') && !a.contains(char::is_whitespace);
         let hit = match a.split_once('=') {
-            Some((n, v)) if flag => judge(n, v),
+            Some((n, v)) if flag => judge(n, option_name(n), v),
             None if flag => args
                 .get(i + 1)
                 .filter(|v| !v.starts_with('-') && named_secret(a, head(v)))
-                .map(|_| a.chars().take(MAX_NAME).collect()),
+                .map(|_| option_name(a)),
             _ => known_format(a).map(|what| format!("an argument ({what})")),
         };
         out.extend(hit);
@@ -154,7 +176,7 @@ pub fn find(
     let mut found: BTreeSet<String> = env
         .into_iter()
         .flatten()
-        .filter_map(|e| judge(&e.name, e.value.as_deref()?))
+        .filter_map(|e| judge(&e.name, short(&e.name), e.value.as_deref()?))
         .collect();
     let line: Vec<String> = [command, args]
         .into_iter()
