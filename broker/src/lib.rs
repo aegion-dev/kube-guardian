@@ -19,6 +19,7 @@ pub mod config_secrets;
 mod error;
 mod get;
 mod image_inventory;
+mod image_secrets;
 mod image_trust;
 pub mod in_use;
 pub mod in_use_store;

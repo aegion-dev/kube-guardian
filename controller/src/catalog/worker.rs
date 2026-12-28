@@ -562,6 +562,68 @@ pub struct Response {
     pub stats: LeanStats,
     #[serde(default)]
     pub components: Components,
+    #[serde(default)]
+    pub secrets: Option<WireSecrets>,
+}
+
+/// Secret files kept (PROTOCOL.md 4.1).
+pub const MAX_SECRETS: usize = 50;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WireSecrets {
+    #[serde(default)]
+    pub found: SecretList,
+    #[serde(default)]
+    pub more: u32,
+    #[serde(default)]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct WireSecret {
+    #[serde(default)]
+    path: Capped<MAX_STATS_SAMPLE_LEN>,
+    #[serde(default)]
+    what: Capped<64>,
+}
+
+/// At most [`MAX_SECRETS`] files with a valid path; `dropped` counts the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretList {
+    pub items: Vec<(String, String)>,
+    pub dropped: u32,
+}
+
+impl<'de> Deserialize<'de> for SecretList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SecretList;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "a list of files")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = SecretList::default();
+                while let Some(s) = seq.next_element::<WireSecret>()? {
+                    match (s.path.take(), s.what.take()) {
+                        (Some(p), Some(w))
+                            if out.items.len() < MAX_SECRETS
+                                && super::post::valid_path(&p)
+                                && !w.chars().any(char::is_control) =>
+                        {
+                            out.items.push((p, w))
+                        }
+                        _ => out.dropped = out.dropped.saturating_add(1),
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(SecretList::default())
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 // ---- Errors ---------------------------------------------------------------

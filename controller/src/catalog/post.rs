@@ -17,8 +17,9 @@
 use std::io::Write;
 
 use super::api::{
-    Component, Page, SbomImage, SbomPage, Scanner, COMPONENTS_PER_PAGE, MAX_PAGES, MAX_PAGE_BYTES,
-    MAX_PARTIAL_REASONS, MAX_PATHS_PER_PAGE, SBOM_FORMAT, SBOM_SOURCE, SBOM_TRUST,
+    Component, ImageSecrets, Page, SbomImage, SbomPage, Scanner, SecretFile, COMPONENTS_PER_PAGE,
+    MAX_PAGES, MAX_PAGE_BYTES, MAX_PARTIAL_REASONS, MAX_PATHS_PER_PAGE, SBOM_FORMAT, SBOM_SOURCE,
+    SBOM_TRUST,
 };
 use super::worker::{Response, WireComponent, MAX_PATH_LEN, PROTOCOL_VERSION};
 
@@ -42,6 +43,7 @@ pub struct Sbom {
     pub scanner: Scanner,
     pub stats: serde_json::Value,
     pub components: Vec<Component>,
+    pub secrets: Option<ImageSecrets>,
 }
 
 /// A response the Controller refuses outright (a bug or a hostile peer):
@@ -216,6 +218,17 @@ pub fn validate(
         },
         stats: serde_json::Value::Object(stats),
         components,
+        secrets: r.secrets.map(|s| ImageSecrets {
+            // One left out is still one that is there.
+            more: s.more.saturating_add(s.found.dropped),
+            complete: s.complete,
+            found: s
+                .found
+                .items
+                .into_iter()
+                .map(|(path, what)| SecretFile { path, what })
+                .collect(),
+        }),
     }))
 }
 
@@ -299,6 +312,7 @@ pub fn pages(
         scanner,
         stats,
         components,
+        secrets,
     } = sbom;
     let mut head = SbomPage {
         schema_version: 1,
@@ -324,6 +338,7 @@ pub fn pages(
         partial_reasons,
         stats,
         platform: subject.platform.clone(),
+        secrets,
     };
     let base = json_len(&head) + PAGE_SLACK;
 
@@ -406,6 +421,35 @@ mod tests {
             Outcome::Failed { reason, .. } => reason,
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    /// The Broker's test reads this same file.
+    #[test]
+    fn the_secrets_of_the_image_are_passed_on() {
+        let want: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../test/fixtures/contracts/image-secrets.json"
+        ))
+        .unwrap();
+        let of = |secrets: serde_json::Value| {
+            let mut v = resp_json(vec![comp_json("busybox", vec![])]);
+            v["secrets"] = secrets;
+            sbom(validate(parse(v), "s", 2, &[]).unwrap())
+        };
+        let s = of(want.clone());
+        let page = pages(&subject(), s, "set", "2026-10-03T10:00:00Z")
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(serde_json::to_value(&page).unwrap()["secrets"], want);
+        assert_eq!(of(serde_json::Value::Null).secrets, None);
+        // What cannot be kept is counted.
+        let s = of(serde_json::json!({ "found": [
+            { "path": "relative", "what": "private key" },
+            { "path": "/ok", "what": "private key" },
+        ] }))
+        .secrets
+        .unwrap();
+        assert_eq!((s.found.len(), s.more, s.complete), (1, 1, false));
     }
 
     #[test]
@@ -707,6 +751,7 @@ mod tests {
             scanner: Scanner::default(),
             stats: serde_json::json!({}),
             components,
+            secrets: None,
         }
     }
 

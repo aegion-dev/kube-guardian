@@ -78,7 +78,7 @@ chart's own, and the chart refuses an interval of zero or a
 | Key | Type | Default | Renders |
 |---|---|---|---|
 | `nodeCatalog.enabled` | bool | `false` | The sidecar, the Controller's `NODE_CATALOG=on` and the env below, `BROKER_TOKEN_CATALOG` on both pods. |
-| `nodeCatalog.epoch` | int | `1` | Controller `NODE_CATALOG_EPOCH`. 1 to `maxEpoch`. |
+| `nodeCatalog.epoch` | int | `2` | Controller `NODE_CATALOG_EPOCH`. 1 to `maxEpoch`. |
 | `nodeCatalog.grants` | bool | `true` | Broker `NODE_CATALOG_GRANTS` (the kill switch). |
 | `nodeCatalog.retentionDays` | int | `14` | Broker `NODE_CATALOG_RETENTION_DAYS`; `0` keeps rows. |
 | `nodeCatalog.maxEpoch` | int | `1000` | Broker `NODE_CATALOG_MAX_EPOCH`. |

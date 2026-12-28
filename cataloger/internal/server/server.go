@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"github.com/kguardian-dev/kguardian/cataloger/internal/protocol"
 	"github.com/kguardian-dev/kguardian/cataloger/internal/sandbox"
 	"github.com/kguardian-dev/kguardian/cataloger/internal/scan"
+	"github.com/kguardian-dev/kguardian/cataloger/internal/secrets"
 )
 
 var capDRS = sandbox.ChildModelI
@@ -468,6 +470,8 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 		creq := *req
 		creq.Profile = profile
 		creq.Budgets = b
+		// What is left of it: a retry shares the deadline.
+		creq.Budgets.ScanTimeoutMS = max(1, time.Until(deadline).Milliseconds())
 		r := s.run(dctx, "scan-child", s.Model(), root, &creq, int(b.MaxResponseBytes))
 		rss = max(rss, maxRSS(r.state))
 		resp = s.interpret(req, r, b)
@@ -594,6 +598,29 @@ var knownPartial = map[string]bool{
 	protocol.PartialComponentsDropped: true, protocol.PartialFileBudget: true,
 }
 
+// secretKinds are the only answers taken: the child reads every file of an
+// image, and free text here could carry what it read.
+var secretKinds = secrets.Kinds()
+
+func validateSecrets(r *protocol.Response) error {
+	s := r.Secrets
+	if s == nil {
+		return nil
+	}
+	if r.Status != protocol.StatusOK {
+		return errors.New("failed with secrets")
+	}
+	if len(s.Found) > protocol.MaxSecrets || s.More < 0 {
+		return errors.New("too many secrets")
+	}
+	for _, f := range s.Found {
+		if !protocol.ValidSamplePath(f.Path) || !slices.Contains(secretKinds, f.What) {
+			return errors.New("secret with an invalid path or kind")
+		}
+	}
+	return nil
+}
+
 func validPath(p string) bool { return protocol.ValidPath(p) }
 
 // Validate checks a child's response against the protocol's limits. A
@@ -656,6 +683,9 @@ func Validate(r *protocol.Response, b protocol.Budgets) error {
 	if r.OS != nil && (len(r.OS.Family) > protocol.MaxOSLen || len(r.OS.Name) > protocol.MaxOSLen ||
 		protocol.HasControl(r.OS.Family+r.OS.Name)) {
 		return errors.New("os fields too long")
+	}
+	if err := validateSecrets(r); err != nil {
+		return err
 	}
 	for i, c := range r.Components {
 		switch {

@@ -95,8 +95,8 @@ file that holds the keys. Exceptions do not cover node checks.
 ## Secrets in plain text
 
 The Controller looks at the environment variables, commands and arguments of
-running workloads, and the evaluator at their ConfigMaps if you
-[turn that on](#configmaps). Two things count:
+running workloads. The evaluator can also look at their ConfigMaps, and the node
+catalog at the files of their images. Two things count:
 
 - A value in the format of a known credential: private keys, AWS access keys,
   Google API keys, tokens of GitHub, GitLab, Slack and Stripe, signed tokens, and
@@ -111,7 +111,7 @@ the workload's profile, and it fails IA-5(7) in NIST 800-53, 8.6.2 in PCI DSS,
 
 If the value is not really a secret, accept it as an
 [exception](#accept-a-failure). A value that is a secret under a harmless name and in no
-known format is not found. Images and source code are not searched.
+known format is not found. Source code is not searched.
 
 ### ConfigMaps
 
@@ -131,7 +131,20 @@ shell and simple XML. A finding names the ConfigMap, the key and the setting, su
 `ConfigMap app: db.password in app.yaml`. Comments and templates like `${DB_PASSWORD}`
 do not count, and binary data is not searched.
 
-Until it is on, these controls are `unknown` unless a secret was found in the settings.
+### Images
+
+The [node catalog](/reference/node-catalog) searches the files of each running image while
+it lists the packages. A finding names the container and the file, such as
+`web: private key in /app/tls.key`. In NIST 800-190 it fails control 4.1.4.
+
+Not searched: files over 1 MiB, encrypted keys, documentation, examples and tests, the
+directories of installed packages, and files the container wrote after it started. A
+secret that was deleted in a later layer of the image is not found either.
+
+Images scanned by an earlier version are scanned once more after the upgrade, a few at a
+time. If you set `nodeCatalog.epoch` yourself, raise it by one to start that.
+
+Until both are on, these controls are `unknown` unless a secret was found elsewhere.
 
 CIS 5.4.1 is stricter: it fails when a Secret is given to a container as an
 environment variable, since those end up in crash dumps and child processes.

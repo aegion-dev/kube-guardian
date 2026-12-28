@@ -338,6 +338,7 @@ fn stored() -> ScanResult {
                 name: "p".into(),
                 ..Default::default()
             }],
+            secrets: None,
         },
     }
 }
