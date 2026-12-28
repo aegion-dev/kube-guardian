@@ -1437,6 +1437,8 @@ assert_render_fails clusters-http "frontend.clusters.0..url must start with http
   --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=http://b'
 assert_render_fails clusters-bad-id "frontend.clusters.0..id .*A/b.* must be" \
   --set 'frontend.clusters[0].id=A/b,frontend.clusters[0].url=https://b'
+assert_render_fails clusters-ca-alone "caKey is a key in existingSecret, which is not set" \
+  --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=https://b,frontend.clusters[0].caKey=ca.crt'
 assert_render_fails clusters-taken "is taken" \
   --set 'frontend.clusters[0].id=primary,frontend.clusters[0].url=https://b'
 # The exec guard can refuse programs: off unless asked for, and a typo must not

@@ -1,5 +1,10 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import https from 'node:https'
+import net, { type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createServer } from 'vite'
 import { clusterList, clustersFromEnv } from './clusters'
@@ -47,6 +52,76 @@ describe('the cluster list', () => {
   })
 })
 
+async function ui(e: NodeJS.ProcessEnv) {
+  const server = await createServer({
+    configFile: false, logLevel: 'silent',
+    plugins: [{ name: 'clusters', configureServer: (s) => void s.middlewares.use(clusterRoutes(e)) }],
+    server: { port: 0, strictPort: false, proxy: clusterProxies(e) },
+  })
+  await server.listen()
+  return { server, at: (p: string) => new URL(p, server.resolvedUrls!.local[0]) }
+}
+const listen = async (s: net.Server) => {
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r))
+  return (s.address() as AddressInfo).port
+}
+
+it('outlives a Broker that answers nonsense', async () => {
+  let answer = ''
+  const s = net.createServer((c) => {
+    c.on('error', () => {})
+    c.once('data', () => c.end(answer))
+  })
+  const { server, at } = await ui(env([{ id: 'a', url: `http://127.0.0.1:${await listen(s)}`, allowHttp: true }]))
+  try {
+    const rest = '\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}'
+    for (const [line, status] of [
+      ['HTTP/1.1 099 X', 502], ['HTTP/1.1 999 X', 502], ['HTTP/1.1 200 O\x01K', 200], ['HTTP/1.1 200 \xff\xfe', 200],
+      ['HTTP/1.1 101 X\r\nUpgrade: x\r\nConnection: Upgrade', 502], ['nonsense', 502],
+    ] as const) {
+      answer = line + rest
+      const got = await fetch(at('/clusters/a/api/version'))
+      expect(got.status, line).toBe(status)
+    }
+    answer = `HTTP/1.1 200 OK${rest}`
+    expect(await (await fetch(at('/clusters/a/api/version'))).json()).toEqual({})
+  } finally {
+    await server.close()
+    s.close()
+  }
+})
+
+it('reads a Broker with a private CA, and only with that CA and name', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kg-ca-'))
+  const cert = (n: string, san: string) => {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+      '-subj', `/CN=${n}`, '-addext', `subjectAltName=${san}`, '-keyout', join(dir, `${n}.key`), '-out', join(dir, `${n}.crt`)], { stdio: 'ignore' })
+    return { key: readFileSync(join(dir, `${n}.key`), 'utf8'), cert: readFileSync(join(dir, `${n}.crt`), 'utf8') }
+  }
+  const [right, wrongName] = [cert('right', 'IP:127.0.0.1'), cert('other', 'DNS:elsewhere.example')]
+  const asked: string[] = []
+  const brokers = [right, wrongName].map((c) => https.createServer(c, (req, res) => {
+    asked.push(String(req.headers.authorization))
+    res.setHeader('Content-Type', 'application/json').end('{}')
+  }))
+  const [good, misnamed] = await Promise.all(brokers.map(async (s) => `https://127.0.0.1:${await listen(s)}`))
+  const { server, at } = await ui(env(
+    [{ id: 'good', url: good }, { id: 'no-ca', url: good }, { id: 'wrong-ca', url: good }, { id: 'wrong-name', url: misnamed }],
+    { CLUSTER_0_CA: right.cert, CLUSTER_0_TOKEN: 't', CLUSTER_1_TOKEN: 't', CLUSTER_2_CA: wrongName.cert, CLUSTER_2_TOKEN: 't', CLUSTER_3_CA: wrongName.cert, CLUSTER_3_TOKEN: 't' },
+  ))
+  try {
+    expect((await fetch(at('/clusters/good/api/version'))).status).toBe(200)
+    for (const id of ['no-ca', 'wrong-ca', 'wrong-name']) {
+      expect((await fetch(at(`/clusters/${id}/api/version`))).ok, id).toBe(false)
+    }
+    expect(asked).toEqual(['Bearer t'])
+  } finally {
+    await server.close()
+    for (const s of brokers) s.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
 // A real vite server in front of two stand-in Brokers.
 it('keeps the clusters and the browser session apart on the wire', async () => {
   const seen: { at: string; url?: string; headers: http.IncomingHttpHeaders }[] = []
@@ -62,22 +137,15 @@ it('keeps the clusters and the browser session apart on the wire', async () => {
       })
       res.end(js ? 'alert(1)' : JSON.stringify({ at }))
     })
-    await new Promise<void>((r) => s.listen(0, '127.0.0.1', r))
-    return { s, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}/kg` }
+    return { s, url: `http://127.0.0.1:${await listen(s)}/kg` }
   }
   const [a, b] = [await broker('a'), await broker('b')]
   const e = env(
     [{ id: 'a', url: a.url, allowHttp: true }, { id: 'a-b', url: b.url, allowHttp: true }],
     { CLUSTER_0_TOKEN: 'token-a', CLUSTER_1_TOKEN: 'token-b', SSO_USER_HEADER: 'x-auth-request-email' },
   )
-  const server = await createServer({
-    configFile: false, logLevel: 'silent',
-    plugins: [{ name: 'clusters', configureServer: (s) => void s.middlewares.use(clusterRoutes(e)) }],
-    server: { port: 0, strictPort: false, proxy: clusterProxies(e) },
-  })
-  await server.listen()
+  const { server, at } = await ui(e)
   try {
-    const at = (p: string) => new URL(p, server.resolvedUrls!.local[0])
     const headers = {
       Authorization: 'Bearer id-token', Cookie: 'sso=secret', 'X-Auth-Request-Email': 'ann@example.com',
       'X-Auth-Request-Access-Token': 'secret', 'X-Kguardian-User': 'someone-else',

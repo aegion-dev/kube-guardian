@@ -155,8 +155,9 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
   return {
     target: c.url,
     changeOrigin: true,
-    // The certificate is always checked.
-    ssl: c.ca ? { ca: c.ca } : undefined,
+    // The certificate is always checked. The CA goes here: one inside `ssl`
+    // is overwritten.
+    ca: c.ca,
     secure: true,
     timeout: 30_000,
     proxyTimeout: 30_000,
@@ -170,7 +171,21 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
       return undefined
     },
     configure: (proxy) => {
-      proxy.on('proxyRes', (proxyRes) => onlyData(proxyRes.headers))
+      proxy.on('proxyReq', (proxyReq, _req, res) => {
+        // Nothing asks for another protocol. Without this the request hangs.
+        proxyReq.on('upgrade', (_answer, socket) => {
+          socket.destroy()
+          if (!res.headersSent) res.statusCode = 502
+          res.end()
+        })
+      })
+      proxy.on('proxyRes', (proxyRes) => {
+        onlyData(proxyRes.headers)
+        // Node throws on a status it cannot send, which ends the server.
+        const status = proxyRes.statusCode ?? 0
+        if (status < 200 || status > 599) proxyRes.statusCode = 502
+        proxyRes.statusMessage = ''
+      })
     },
   }
 }

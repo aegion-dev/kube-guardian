@@ -36,6 +36,13 @@ test('a cluster that is not set up is never shown as another one', async () => {
   expect(screen.getByRole('link', { name: 'Staging' }).getAttribute('href')).toBe('?cluster=staging');
 });
 
+test('an id that is a path never leads to the local cluster, not even without a list', async () => {
+  answer(null, false);
+  expect(await open('/?cluster=..')).toBe('/clusters/_/api');
+  expect(screen.getByRole('heading', { name: 'There is no cluster .. here' })).toBeTruthy();
+  expect(screen.queryByText('app')).toBeNull();
+});
+
 test('one cluster, or a server that knows no list: named, nothing to choose', async () => {
   for (const [body, ok] of [[[LIST[0]], true], [null, false], [{ x: 1 }, true]] as const) {
     answer(body, ok);

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ACTIVE_CLUSTER, LOCAL_CLUSTER, clusterHref } from '../services/cluster';
+import { ACTIVE_CLUSTER, LOCAL_CLUSTER, clusterHref, isClusterId } from '../services/cluster';
 
 export interface Cluster {
   id: string;
@@ -55,7 +55,7 @@ export function ClusterProvider({ children }: { children: ReactNode }) {
       activeCluster: found ?? { id: ACTIVE_CLUSTER, name: ACTIVE_CLUSTER },
       setActiveClusterId: (id) => { if (id !== ACTIVE_CLUSTER) switchTo(id); },
       isMultiCluster: clusters.length > 1,
-      unknownCluster: listed !== null && !found,
+      unknownCluster: !isClusterId(ACTIVE_CLUSTER) || (listed !== null && !found),
     };
   }, [listed]);
 

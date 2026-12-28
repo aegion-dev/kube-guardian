@@ -6,13 +6,17 @@
  */
 export const LOCAL_CLUSTER = 'primary';
 
+/** As the server has it (clusters.ts). `..` in a path would lead to the local Broker. */
+const CLUSTER_ID = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+export const isClusterId = (id: string): boolean => CLUSTER_ID.test(id);
+
 export function clusterFromSearch(search: string): string {
   return new URLSearchParams(search).get('cluster') || LOCAL_CLUSTER;
 }
 
-/** Where a cluster's Broker answers. An id that is not one gets a 404 there. */
+/** Where a cluster's Broker answers. For an id that is not set up, or is none, that is a 404. */
 export function apiBaseOf(id: string): string {
-  return id === LOCAL_CLUSTER ? '/api' : `/clusters/${encodeURIComponent(id)}/api`;
+  return id === LOCAL_CLUSTER ? '/api' : `/clusters/${isClusterId(id) ? id : '_'}/api`;
 }
 
 export function clusterHref(id: string, hash = ''): string {

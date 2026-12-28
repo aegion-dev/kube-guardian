@@ -1140,6 +1140,9 @@ list again and does not start with a wrong one; failing here is earlier.
 {{- if not (or (hasPrefix "https://" $url) (and $http (hasPrefix "http://" $url))) -}}
 {{- fail (printf "frontend.clusters[%d].url must start with https:// (or http:// with allowHttp: true, which sends the token unencrypted)" $n) -}}
 {{- end -}}
+{{- if and $c.caKey (not $c.existingSecret) -}}
+{{- fail (printf "frontend.clusters[%d].caKey is a key in existingSecret, which is not set" $n) -}}
+{{- end -}}
 {{- $out = append $out (dict "id" $id "name" (toString ($c.name | default $id)) "url" $url "allowHttp" $http) -}}
 {{- end -}}
 {{- if $out }}

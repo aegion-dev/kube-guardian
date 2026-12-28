@@ -3,6 +3,7 @@ import { ChevronRight, ClipboardCheck, Download } from 'lucide-react';
 import { vulnApi, vulnErrorMessage, type VulnApi } from '../services/vulnApi';
 import type { CheckStatus, ComplianceControl, ComplianceException, ComplianceFramework, ComplianceReport, ComplianceResult, ControlStatus } from '../types/compliance';
 import { complianceCsv } from '../utils/complianceCsv';
+import { safeHttpUrl } from '../utils/vulnView';
 import { formatAgo, formatTimestamp } from '../utils/posture';
 import { ComplianceTrend } from './ComplianceTrend';
 import { SectionSkeleton } from './Profile/parts';
@@ -231,6 +232,7 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
   }, [load, refreshTick]);
 
   const active = report?.frameworks.find((f) => f.id === framework) ?? report?.frameworks[0];
+  const reference = safeHttpUrl(active?.reference);
   const download = async (f: ComplianceFramework) => {
     setExporting(true);
     setExportError(null);
@@ -282,7 +284,9 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
             <Tabs tabs={report.frameworks.map((f) => ({ id: f.id, label: TAB_LABEL[f.id] ?? f.name }))} active={active.id} onChange={onFrameworkChange} label="Frameworks" idPrefix="compliance" />
             <div role="tabpanel" id={`compliance-panel-${active.id}`} aria-labelledby={`compliance-tab-${active.id}`} tabIndex={0} className="space-y-3 focus-visible:outline-none">
               <p className="text-xs text-secondary">
-                <a href={active.reference} target="_blank" rel="noopener noreferrer" className="text-accent-fg hover:underline">{active.name}</a>: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.accepted > 0 && `${active.summary.accepted} accepted, `}{active.summary.passing} passing, {active.summary.notAssessed} not assessed.
+                {reference
+                  ? <a href={reference} target="_blank" rel="noopener noreferrer" className="text-accent-fg hover:underline">{active.name}</a>
+                  : active.name}: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.accepted > 0 && `${active.summary.accepted} accepted, `}{active.summary.passing} passing, {active.summary.notAssessed} not assessed.
               </p>
               <ComplianceTrend key={`trend/${active.id}/${ns ?? ''}`} framework={active.id} namespace={ns} api={api} refreshTick={refreshTick} />
               <Controls key={`${active.id}/${ns ?? ''}`} f={active} report={report} namespace={ns} api={api} onOpenWorkload={onOpenWorkload} />
