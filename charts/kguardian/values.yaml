@@ -245,6 +245,22 @@ controller:
     # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
     namespaces: []
 
+  # Changes a container makes to files that matter: programs, libraries,
+  # logins, certificates, cron jobs. See
+  # https://docs.kguardian.dev/concepts/file-changes for the list, and for what
+  # that misses.
+  fileChanges:
+    # -- Report a container that writes, replaces, removes or links such a
+    # file, or changes its owner or mode. Nothing is refused. A pod can choose
+    # for itself with the annotation `kguardian.dev/file-changes: "off"|"on"`.
+    enabled: false
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+    # -- Files and directories to watch besides the built-in ones, as the
+    # container sees them, such as `/app/config`. A whole name can be `*`:
+    # `/home/*/.kube`.
+    paths: []
+
   nodeChecks:
     # -- Check how each node's kubelet, and on control plane nodes the API
     # server, controller manager, scheduler and etcd, are configured. Reads

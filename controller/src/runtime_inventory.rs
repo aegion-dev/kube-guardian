@@ -133,7 +133,7 @@ pub struct RuntimeEventData {
     pub path: [u8; PATH_BUF],
 }
 
-fn c_str(buf: &[u8]) -> String {
+pub(crate) fn c_str(buf: &[u8]) -> String {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }

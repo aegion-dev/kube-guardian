@@ -246,6 +246,8 @@ subsystems! {
     // Exec guard (EXEC_GUARD, default off). `run` returns `Ok` straight away
     // when the feature is off or the kernel cannot carry it.
     ExecGuard => "exec-guard", Disposition::MayRetire;
+    // File changes (FILE_CHANGES, default off): likewise.
+    FileChanges => "file-changes", Disposition::MayRetire;
     EbpfLoader => "ebpf-loader", Disposition::Required;
 }
 

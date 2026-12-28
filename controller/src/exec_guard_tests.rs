@@ -1,9 +1,19 @@
 use super::*;
 use crate::models::pod_flags;
+use crate::watched_pods::{
+    ended, name, note, retain, EventPost, Registry, Waiting, WatchedPost, IN_USERNS, MAX_WAITING,
+    MAX_WAITING_PER_CONTAINER,
+};
+use chrono::NaiveDateTime;
+use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use libbpf_rs::{MapCore, MapFlags};
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-fn pod(ns: &str, uid: &str, asked: Option<&str>) -> Pod {
+pub(crate) fn pod(ns: &str, uid: &str, asked: Option<&str>) -> Pod {
     Pod {
         metadata: ObjectMeta {
             name: Some("web".into()),
@@ -18,7 +28,7 @@ fn pod(ns: &str, uid: &str, asked: Option<&str>) -> Pod {
 
 #[test]
 fn the_mode_of_a_pod() {
-    let config = |mode, ns| Config::from_values(Some(mode), Some(ns));
+    let config = |mode, ns| super::config(Some(mode), Some(ns));
     let of = |c: &Config, ns: &str, asked, tracked| c.mode_of(&pod(ns, "u", asked), tracked);
 
     let c = config("block", "");
@@ -36,18 +46,15 @@ fn the_mode_of_a_pod() {
 
     // Off loads nothing, so an annotation cannot turn it on.
     assert_eq!(of(&config("off", ""), "a", Some("block"), true), Mode::Off);
-    for mode in [None, Some(""), Some("enforce"), Some("true")] {
-        assert_eq!(Config::from_values(mode, None).mode, Mode::Off, "{mode:?}");
+    for mode in [None, Some(""), Some("enforce"), Some("true"), Some("on")] {
+        assert_eq!(super::config(mode, None).mode, Mode::Off, "{mode:?}");
     }
     assert_eq!(config(" Block ", "").mode, Mode::Block);
 }
 
 #[test]
 fn a_pod_is_listed_changed_and_forgotten() {
-    let (mut reg, c) = (
-        Registry::default(),
-        Config::from_values(Some("audit"), None),
-    );
+    let (mut reg, c) = (Registry::default(), config(Some("audit"), None));
     let g = pod_flags::generation_for_uid(Some("u1"));
     note(&mut reg, &c, &pod("a", "u1", None), true);
     assert_eq!(reg.pods[&g].mode, Mode::Audit);
@@ -64,7 +71,7 @@ fn a_pod_is_listed_changed_and_forgotten() {
 #[test]
 fn a_pod_cannot_touch_another_ones_guard() {
     use crate::pod_watcher::static_pod_alias_generation as alias;
-    let c = Config::from_values(Some("block"), None);
+    let c = config(Some("block"), None);
     const HASH: &str = "0123456789abcdef0123456789abcdef";
     let g = pod_flags::generation_for_uid(Some(HASH));
     // As the kubelet's own pods look.
@@ -117,10 +124,7 @@ fn a_pod_cannot_touch_another_ones_guard() {
 
 #[test]
 fn a_pod_newer_than_the_list_stays_guarded() {
-    let (mut reg, c) = (
-        Registry::default(),
-        Config::from_values(Some("block"), None),
-    );
+    let (mut reg, c) = (Registry::default(), config(Some("block"), None));
     note(&mut reg, &c, &pod("a", "old", None), true);
     note(&mut reg, &c, &pod("a", "live", None), true);
     let listed_at = Instant::now();
@@ -129,6 +133,10 @@ fn a_pod_newer_than_the_list_stays_guarded() {
     let mut left: Vec<&str> = reg.pods.values().map(|p| p.pod.uid.as_str()).collect();
     left.sort();
     assert_eq!(left, ["live", "new"]);
+}
+
+fn guarded(reg: &Registry, available: bool, more: &HashSet<u32>) -> Vec<WatchedPost> {
+    watched_pods::watched(reg, available, more, Mode::as_str)
 }
 
 fn seen(id: &str, path: &str, blocked: bool, count: u64) -> Sighting {
@@ -143,7 +151,7 @@ fn seen(id: &str, path: &str, blocked: bool, count: u64) -> Sighting {
     }
 }
 
-fn running(uid: &str, id: &str) -> Pod {
+pub(crate) fn running(uid: &str, id: &str) -> Pod {
     let mut p = pod("shop", uid, None);
     p.status = serde_json::from_value(serde_json::json!({"containerStatuses": [{
         "name": "web", "containerID": format!("containerd://{id}"), "image": "web:1",
@@ -157,10 +165,7 @@ fn running(uid: &str, id: &str) -> Pod {
 /// The Broker's test reads this same file.
 #[test]
 fn what_the_broker_is_told() {
-    let (mut reg, c) = (
-        Registry::default(),
-        Config::from_values(Some("block"), None),
-    );
+    let (mut reg, c) = (Registry::default(), config(Some("block"), None));
     let mut w = Waiting::default();
     let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap();
     let (t0, t1) = (at("2026-12-28T10:00:00"), at("2026-12-28T10:00:05"));
@@ -168,14 +173,22 @@ fn what_the_broker_is_told() {
     note(&mut reg, &c, &pod("shop", "u1", None), true);
     w.add(&reg, g, seen(CID, "/tmp/x", true, 1), t0);
     w.add(&reg, g, seen(CID, "/tmp/x", true, 4), t1);
-    assert_eq!(w.take(&reg, t1), [], "its workload is not known yet");
+    assert_eq!(
+        w.take(&reg, t1),
+        Vec::<EventPost<Sighting>>::new(),
+        "its workload is not known yet"
+    );
     assert_eq!(guarded(&reg, true, &w.more), []);
     name(
         &mut reg,
         &pod("shop", "u1", None),
         Some(("Deployment", "web")),
     );
-    assert_eq!(w.take(&reg, t1), [], "nor its container");
+    assert_eq!(
+        w.take(&reg, t1),
+        Vec::<EventPost<Sighting>>::new(),
+        "nor its container"
+    );
     // A later event of the pod does not unlearn the workload.
     note(&mut reg, &c, &running("u1", CID), true);
     let events = w.take(&reg, t1);
@@ -187,7 +200,11 @@ fn what_the_broker_is_told() {
     ))
     .unwrap();
     assert_eq!(post, want, "{post}");
-    assert_eq!(w.take(&reg, t1), [], "sent once");
+    assert_eq!(
+        w.take(&reg, t1),
+        Vec::<EventPost<Sighting>>::new(),
+        "sent once"
+    );
 
     // The weakest pod decides.
     note(&mut reg, &c, &pod("shop", "u2", Some("audit")), true);
@@ -252,16 +269,13 @@ fn what_the_broker_is_told() {
     assert!(w.events.is_empty());
     // A pod nobody knew has no one to tell about.
     w.add(&reg, 1, seen(CID, "/tmp/x", true, 1), t0);
-    assert_eq!(w.take(&reg, t1), []);
+    assert_eq!(w.take(&reg, t1), Vec::<EventPost<Sighting>>::new());
     assert!(w.events.is_empty());
 }
 
 #[test]
 fn a_pod_the_kernel_does_not_have_is_not_guarded() {
-    let (mut reg, c) = (
-        Registry::default(),
-        Config::from_values(Some("block"), None),
-    );
+    let (mut reg, c) = (Registry::default(), config(Some("block"), None));
     for uid in ["u1", "u2"] {
         note(&mut reg, &c, &pod("shop", uid, None), true);
         name(
@@ -287,10 +301,7 @@ fn a_pod_the_kernel_does_not_have_is_not_guarded() {
 
 #[test]
 fn a_container_named_only_after_the_pod_ended() {
-    let (mut reg, c) = (
-        Registry::default(),
-        Config::from_values(Some("block"), None),
-    );
+    let (mut reg, c) = (Registry::default(), config(Some("block"), None));
     note(&mut reg, &c, &pod("shop", "u1", None), true);
     name(&mut reg, &pod("shop", "u1", None), Some(("Job", "backup")));
     ended(&mut reg, &running("u1", CID));
@@ -308,9 +319,9 @@ fn a_container_named_only_after_the_pod_ended() {
 const UID_BLOCK: &str = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
 const UID_AUDIT: &str = "2b0c4a52-6f0e-4b0c-9a51-0123456789ab";
 const UID_OTHER: &str = "3b0c4a52-6f0e-4b0c-9a51-0123456789ab";
-const CID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+pub(crate) const CID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
-fn mount(src: &str, dst: &Path, fs: &str, opts: &str) {
+pub(crate) fn mount(src: &str, dst: &Path, fs: &str, opts: &str) {
     let c = |s: &str| std::ffi::CString::new(s).unwrap();
     let rc = unsafe {
         libc::mount(
@@ -325,16 +336,16 @@ fn mount(src: &str, dst: &Path, fs: &str, opts: &str) {
     assert_eq!(rc, 0, "mount {fs} on {}: {e}", dst.display());
 }
 
-fn unmount(p: &Path) {
+pub(crate) fn unmount(p: &Path) {
     let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
     unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
 }
 
 /// A pod-shaped cgroup with one container, removed on drop.
-struct Cgroup(std::path::PathBuf);
+pub(crate) struct Cgroup(pub(crate) std::path::PathBuf);
 
 impl Cgroup {
-    fn new(uid: &str) -> Self {
+    pub(crate) fn new(uid: &str) -> Self {
         let dir = Path::new("/sys/fs/cgroup/kubepods/besteffort")
             .join(format!("pod{uid}"))
             .join(CID);

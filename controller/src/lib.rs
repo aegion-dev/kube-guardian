@@ -36,6 +36,7 @@ pub mod contention;
 pub mod early_capture;
 /// Programs the image did not ship: reported or refused.
 pub mod exec_guard;
+pub mod file_changes;
 pub mod log;
 pub mod node_checks;
 pub mod node_facts;
@@ -50,3 +51,5 @@ pub mod runtime_inventory;
 /// one stopping means. Replaces the `try_join!` fabric main used to
 /// have; see the module docs for what that fused together.
 pub mod supervisor;
+/// The pods the exec guard and file changes watch, and their reports.
+pub mod watched_pods;

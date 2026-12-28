@@ -1,0 +1,112 @@
+---
+title: "File changes"
+description: "Report containers that change programs, logins, certificates and other files that should stay as the image has them"
+---
+
+A web server has no reason to change `/usr/bin`, `/etc/passwd` or its list of trusted
+certificates while it runs. Whoever breaks into it often does: to put a changed program in
+place of a real one, to add a login, or to come back after a restart. kguardian can report
+every change a container makes to such files, and by which process.
+
+It is off by default:
+
+```yaml
+controller:
+  fileChanges:
+    enabled: true
+```
+
+Nothing is refused. Each change is a line in the log of the Controller on that node:
+
+```
+INFO file changes: a container changed a watched file namespace="shop" pod="web-7d9f"
+container="web" path="/etc/passwd" change="write" process="sh" count=1
+```
+
+`count` is how often the same change was made since the last report. The first is reported
+at once, and after that at most one report comes every ten seconds for each file and kind
+of change. Of a container that changes many files at once, 50 are reported every ten
+seconds.
+
+## What is watched
+
+- **Programs and libraries:** `/bin`, `/sbin`, `/lib*`, and the same below `/usr` and
+  `/usr/local`, `/usr/libexec`, and the dynamic loader's settings, `/etc/ld.so.*`.
+- **Logins:** `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/sudoers`,
+  `/etc/sudoers.d`, `/etc/pam.d`, `/etc/pam.conf`, `/etc/security`, `/etc/ssh`, and `.ssh`
+  in `/root` and every directory in `/home`.
+- **Trust and names:** `/etc/ssl`, `/etc/pki`, the `ca-certificates` files, `/etc/hosts`,
+  `/etc/resolv.conf` and `/etc/nsswitch.conf`.
+- **What runs by itself:** cron's files, `/etc/init.d`, `/etc/inittab`, `/etc/rc.local`,
+  `/etc/systemd`, and the shell's start-up files in `/etc`, `/root` and `/home`.
+
+Each stands for everything below it. Add your own, as the container sees them; `*` stands
+for any one name:
+
+```yaml
+controller:
+  fileChanges:
+    enabled: true
+    paths:
+      - /app/config
+      - /home/*/.kube
+```
+
+The path is where the file really is. On most images `/bin/sh` is in `/usr/bin`, because
+`/bin` is only a link to it.
+
+| Change | What the container did |
+|---|---|
+| `write` | opened the file for writing, or cut it short. kguardian does not check whether its content is different afterwards |
+| `create` | made a file, or moved one to this name, where there was none |
+| `replace` | moved another file to this name |
+| `delete` | deleted it |
+| `rename` | moved it away |
+| `permissions` | changed its mode or owner |
+| `link` | gave it a second name, by which it can be changed unseen |
+
+An attempt that the kernel refused is not a change and is not reported.
+
+## Where to watch
+
+`namespaces` limits it to some namespaces. A pod can also choose for itself, with an
+annotation in the pod template that wins over `namespaces`:
+
+```yaml
+metadata:
+  annotations:
+    kguardian.dev/file-changes: "off"
+```
+
+Whoever may create or change a pod can set this annotation, and so can turn the reports off
+for it.
+
+Some images change these files each time they start, for example to install a package, to add
+their user to `/etc/passwd`, or to trust a certificate they were given. Better than `off` is
+to move these steps into the image build, and to
+[make the root filesystem read-only](https://kubernetes.io/docs/concepts/security/security-checklist/).
+
+## What it does not see
+
+- Python's compiled files: everything in a directory named `__pycache__`.
+- Changes made from the node, and what the container runtime writes before the container
+  starts.
+- A volume is watched by the path it is mounted at. A container that may mount can mount it
+  again under another name, and write to it there.
+- A file that something else was mounted on top of, and extended attributes.
+- A file that was opened, or given a second name, before kguardian watched the pod.
+- A container that runs containers of its own, such as Docker in Docker: their files are
+  reported as if they were its own.
+- A privileged container, or one that may load eBPF programs. It can remove the probe.
+- What a pod did before the Controller started or while it did not run, and pods in
+  `controller.excludedNamespaces`.
+
+## Requirements
+
+Linux 5.17 or later with BTF, and on arm64 Linux 6.0 or later. It is tested on 6.1, 6.6,
+6.12 and 6.18. Seeing more than `write` and `create` also needs a kernel built with
+`CONFIG_SECURITY_PATH`, which any kernel with AppArmor or Landlock has. Without it the
+Controller logs a warning and reports only those two.
+
+On a node where it cannot be loaded the Controller logs `file changes not available on this
+node` and carries on without it.

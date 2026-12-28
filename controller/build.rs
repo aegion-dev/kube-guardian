@@ -10,6 +10,7 @@ const PACKET_DROP_SRC: &str = "src/bpf/netpolicy_drop.bpf.c";
 const SCHED_CONTENTION_SRC: &str = "src/bpf/sched_contention.bpf.c";
 const SECCOMP_DENIAL_SRC: &str = "src/bpf/seccomp_denial.bpf.c";
 const EXEC_GUARD_SRC: &str = "src/bpf/exec_guard.bpf.c";
+const FILE_CHANGES_SRC: &str = "src/bpf/file_changes.bpf.c";
 const RUNTIME_INVENTORY_SRC: &str = "src/bpf/runtime_inventory.bpf.c";
 
 fn main() {
@@ -143,6 +144,15 @@ fn main() {
             vmlinux::include_path_root().join(&arch).as_os_str(),
         ])
         .build_and_generate(out_dir.join("exec_guard.skel.rs"))
+        .unwrap();
+
+    SkeletonBuilder::new()
+        .source(FILE_CHANGES_SRC)
+        .clang_args([
+            OsStr::new("-I"),
+            vmlinux::include_path_root().join(&arch).as_os_str(),
+        ])
+        .build_and_generate(out_dir.join("file_changes.skel.rs"))
         .unwrap();
 
     println!("cargo:rerun-if-changed=src/bpf");

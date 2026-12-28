@@ -165,6 +165,21 @@ spec:
           - name: EXEC_GUARD_NAMESPACES
             value: {{ join "," ($guard.namespaces | default list) | quote }}
           {{- end }}
+          {{- $files := .Values.controller.fileChanges | default dict }}
+          {{- if $files.enabled }}
+          {{- range $files.paths }}
+          {{- if or (not (hasPrefix "/" .)) (contains "," .) }}
+          {{- fail (printf "controller.fileChanges.paths: %q must start with / and have no comma" .) }}
+          {{- end }}
+          {{- end }}
+          # Changes to files that matter (values.yaml `controller.fileChanges`).
+          - name: FILE_CHANGES
+            value: "on"
+          - name: FILE_CHANGES_NAMESPACES
+            value: {{ join "," ($files.namespaces | default list) | quote }}
+          - name: FILE_CHANGES_PATHS
+            value: {{ join "," ($files.paths | default list) | quote }}
+          {{- end }}
           {{- if (.Values.controller.nodeChecks | default dict).enabled }}
           # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
           - name: NODE_CHECKS_ENABLED
