@@ -61,6 +61,22 @@ fn the_most_urgent_findings_come_first() {
         (2, 1, 2, 1, 1)
     );
     assert_eq!(f[4].epss, None);
+    assert_eq!(c.urgent, Some(3));
+}
+
+#[test]
+fn a_high_one_is_urgent_only_with_a_fix() {
+    let urgent = |severity: &str, fix: &str, epss| {
+        let mut v = finding("CVE-1", "a", severity, false, epss);
+        v["fixed_version"] = json!(fix);
+        let (_, f) = settle(vec![serde_json::from_value(v).unwrap()]);
+        f[0].urgent
+    };
+    assert!(urgent("HIGH", "2", None));
+    assert!(!urgent("HIGH", "", None));
+    assert!(urgent("CRITICAL", "", None));
+    assert!(!urgent("MEDIUM", "2", Some(0.09)));
+    assert!(urgent("LOW", "", Some(0.5)));
 }
 
 #[test]

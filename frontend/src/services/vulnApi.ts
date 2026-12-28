@@ -2,6 +2,7 @@ import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
+import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
 import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
@@ -228,6 +229,16 @@ export class VulnApi {
   /** `GET /ci/scans/{id}`: one scan with its findings, worst first. */
   getCiScan(id: number, signal?: AbortSignal): Promise<CiScanDetail> {
     return this.json<CiScanDetail>(`/ci/scans/${id}`, {}, false, signal);
+  }
+
+  /** `GET /node/packages`: what is installed on the nodes, and what is wrong with it. */
+  listNodePackages(): Promise<{ nodes: NodePackages[] }> {
+    return this.json<{ nodes: NodePackages[] }>('/node/packages', {}, 'This Broker does not list the software of the nodes. Upgrade the Broker.');
+  }
+
+  /** `GET /node/packages/{node}`: one node with its findings, most urgent first. */
+  getNodePackages(node: string, signal?: AbortSignal): Promise<NodePackageDetail> {
+    return this.json<NodePackageDetail>(`/node/packages/${seg(node)}`, {}, false, signal);
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */

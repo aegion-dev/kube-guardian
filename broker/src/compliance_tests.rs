@@ -1,6 +1,7 @@
 use super::*;
 use crate::compliance_frameworks::framework;
 use crate::image_inventory::{ContainerSecurity, PodSecurity};
+use crate::node_checks::NodeReport;
 use crate::pod_security::{analyse, ContainerInput};
 use crate::rbac_analysis::{self, BoundRole, RbacInput};
 use crate::workload_profile::{build, Key, Sources};
@@ -76,7 +77,7 @@ fn every_check_is_evaluated_and_every_mapping_names_a_real_one() {
             assert!(!c.checks.is_empty(), "{} {}", f.id, c.id);
             for k in c.checks {
                 let real = match c.nodes() {
-                    true => node_checks::find(k).is_some(),
+                    true => compliance_nodes::find(k).is_some(),
                     false => known.binary_search(k).is_ok(),
                 };
                 assert!(real, "{} {}: {k}", f.id, c.id);
@@ -562,9 +563,13 @@ fn node(name: &str, components: &[&str], results: Value) -> NodeReport {
 }
 
 fn node_tally(control: &str, reports: &[NodeReport]) -> (usize, usize, usize) {
+    let nodes = Nodes {
+        reports: reports.to_vec(),
+        ..Default::default()
+    };
     let f = framework("nist-800-53").unwrap();
     let mut t = vec![vec![Tally::default(); f.controls.len()]];
-    count_nodes(&[f], &mut t, reports, Utc::now());
+    count_nodes(&[f], &mut t, &nodes, Utc::now());
     let i = f.controls.iter().position(|c| c.id == control).unwrap();
     // Nothing about the nodes is counted for a workload's control.
     assert!(f
@@ -691,6 +696,43 @@ fn live_database_node_controls_are_reported_listed_and_kept() {
     let nodes: Vec<&String> = names.iter().filter(|n| n.starts_with('/')).collect();
     assert_eq!(nodes, ["/(not seen)", "/n1", "/n2", "/n3"]);
     assert!(names.contains(&"kg-nc/nc".to_string()));
+
+    // The nodes' software: a control of its own, from another report.
+    let nist = framework("nist-800-190").unwrap();
+    let software = nist.controls.iter().find(|x| x.id == "4.5.3").unwrap();
+    let v = report(&mut c, None, Some(nist), &none, now).unwrap();
+    assert!(gap(&v, "4.5.3").unwrap().contains("nodePackages"));
+    c.batch_execute(
+        "INSERT INTO node_package_lists (id, packages, total, not_compared, seen_at, matched_at, db_built, counts, findings) VALUES \
+           ('l1', '[]', 3, 0, timezone('UTC', NOW()), timezone('UTC', NOW()), timezone('UTC', NOW()), \
+            '{\"critical\":0,\"high\":1,\"medium\":0,\"low\":0,\"unknown\":0,\"kev\":0,\"urgent\":1}', '[]'); \
+         INSERT INTO node_packages (cluster_id, node_name, os, kernel, source, complete, reason, list_id, updated_at) VALUES \
+           ('primary', 'n1', '{}', '', 'dpkg', true, '', 'l1', timezone('UTC', NOW()));",
+    )
+    .unwrap();
+    let v = report(&mut c, None, Some(nist), &none, now).unwrap();
+    let k = control(&v, "4.5.3");
+    // n2 and n3 were checked but sent no packages.
+    assert_eq!(
+        (&k["fail"], &k["unknown"], &k["counts"]),
+        (&json!(1), &json!(2), &json!("nodes"))
+    );
+    let p = all_results(
+        &mut c,
+        None,
+        software.checks,
+        Some("fail"),
+        true,
+        None,
+        9,
+        &none,
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        p["items"][0]["results"][0]["evidence"],
+        "1 urgent vulnerability"
+    );
 
     // History: with the cluster, not with a namespace.
     crate::compliance_history::record(&mut c, &none, now, 400).unwrap();

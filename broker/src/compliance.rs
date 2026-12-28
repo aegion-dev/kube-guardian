@@ -7,15 +7,15 @@
 //! short, or is older than [`STALE_HOURS`] is `unknown`, never `pass`.
 //!
 //! Controls about the nodes and the control plane count nodes instead, from
-//! [`crate::node_checks`]. One that no node reported on is not assessed.
+//! [`crate::compliance_nodes`]. One that no node reported on is not assessed.
 //!
 //! The report is evidence for an assessment, not its result: it has no score
 //! and never calls anything compliant.
 
 use crate::compliance_exceptions::{Exception, Exceptions};
 use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
+use crate::compliance_nodes::{self, Nodes};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
-use crate::node_checks::{self, NodeReport};
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::workload_profile::{alive_sql, error, utc, Profile};
 use actix_web::http::StatusCode;
@@ -751,13 +751,13 @@ const NOT_SEEN: &str = "(not seen)";
 /// kubelets alone must not pass for it.
 fn node_results(
     checks: &[&'static str],
-    reports: &[NodeReport],
+    nodes: &Nodes,
     now: DateTime<Utc>,
 ) -> BTreeMap<String, Vec<(&'static str, &'static str, String)>> {
     let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
     let mut unseen = vec![];
-    for c in checks.iter().filter_map(|c| node_checks::find(c)) {
-        let found = node_checks::per_node(c, reports, now);
+    for c in checks.iter().filter_map(|c| compliance_nodes::find(c)) {
+        let found = nodes.per_node(c, now);
         if found.is_empty() {
             let why = format!("no node runs {} as a process of its own", c.component);
             unseen.push((c.id, "unknown", why));
@@ -777,13 +777,13 @@ fn node_results(
 fn count_nodes(
     chosen: &[&'static Framework],
     controls: &mut [Vec<Tally>],
-    reports: &[NodeReport],
+    nodes: &Nodes,
     now: DateTime<Utc>,
 ) {
     for (f, tallies) in chosen.iter().zip(controls) {
         for (control, t) in f.controls.iter().zip(tallies) {
             if control.nodes() {
-                for r in node_results(control.checks, reports, now).values() {
+                for r in node_results(control.checks, nodes, now).values() {
                     t.add(worst(r.iter().map(|x| x.1)));
                 }
             }
@@ -839,7 +839,7 @@ pub(crate) fn count_all(
             c.truncated = true;
         }
     }
-    let nodes = node_checks::read(conn)?;
+    let nodes = compliance_nodes::read(conn, now)?;
     count_nodes(&all, &mut cluster.controls, &nodes, now);
     Ok((cluster, by_ns))
 }
@@ -882,16 +882,13 @@ fn report_within(
     })?;
     // The nodes are not evidence for one namespace.
     let nodes = match ns {
-        Some(_) => vec![],
-        None => node_checks::read(conn)?,
+        Some(_) => Nodes::default(),
+        None => compliance_nodes::read(conn, now)?,
     };
     count_nodes(&chosen, &mut controls, &nodes, now);
-    let not_seen = match (ns, nodes.is_empty()) {
-        (Some(_), _) => "About the nodes, not a namespace. See the report for all namespaces.",
-        (None, true) => "No node was checked. Turn on controller.nodeChecks.enabled in the chart.",
-        (None, false) => {
-            "No node runs this component as a process of its own. A provider may run it for you."
-        }
+    let not_seen = |checks: &[&str]| match ns {
+        Some(_) => "About the nodes, not a namespace. See the report for all namespaces.",
+        None => nodes.not_seen(checks),
     };
     let frameworks: Vec<Value> = chosen
         .iter()
@@ -911,7 +908,9 @@ fn report_within(
                 .filter(|(c, t)| {
                     let seen = !c.nodes() || !t.is_empty();
                     if !seen {
-                        gaps.push(json!({ "id": c.id, "title": c.title, "reason": not_seen }));
+                        gaps.push(
+                            json!({ "id": c.id, "title": c.title, "reason": not_seen(c.checks) }),
+                        );
                     }
                     seen
                 })
@@ -955,9 +954,9 @@ fn report_within(
         "checks": CHECKS.iter().map(|(id, title)| {
             let t = checks[id];
             json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "accepted": t.accepted, "unknown": t.unknown })
-        }).chain(node_checks::CHECKS.iter().map(|c| {
+        }).chain(compliance_nodes::all().map(|c| {
             let mut t = Tally::default();
-            for n in node_checks::per_node(c, &nodes, now) {
+            for n in nodes.per_node(c, now) {
                 t.add(n.status.as_str());
             }
             json!({ "id": c.id, "title": c.title, "pass": t.pass, "fail": t.fail, "accepted": 0, "unknown": t.unknown })
@@ -1057,7 +1056,7 @@ fn every_check() -> impl Iterator<Item = &'static str> {
     CHECKS
         .iter()
         .map(|c| c.0)
-        .chain(node_checks::CHECKS.iter().map(|c| c.id))
+        .chain(compliance_nodes::all().map(|c| c.id))
 }
 
 fn some(s: Option<String>) -> Option<String> {
@@ -1143,8 +1142,9 @@ fn all_results(
     ex: &Exceptions,
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
-    let (on_nodes, on_workloads): (Vec<&'static str>, Vec<&'static str>) =
-        checks.iter().partition(|c| node_checks::find(c).is_some());
+    let (on_nodes, on_workloads): (Vec<&'static str>, Vec<&'static str>) = checks
+        .iter()
+        .partition(|c| compliance_nodes::find(c).is_some());
     let (row, start) = match after {
         Some(After::Node(n)) => (None, Some(n)),
         Some(After::Workload(k)) => (Some(k), None),
@@ -1157,16 +1157,13 @@ fn all_results(
     if !page["nextAfter"].is_null() || on_nodes.is_empty() || ns.is_some() {
         return Ok(page);
     }
-    let reports = node_checks::read(conn)?;
-    let at: BTreeMap<&str, DateTime<Utc>> = reports
-        .iter()
-        .map(|r| (r.node.as_str(), r.updated_at.and_utc()))
-        .collect();
+    let nodes = compliance_nodes::read(conn, now)?;
+    let at = nodes.reported_at();
     let start = start.unwrap_or_default();
     let items = page["items"].as_array_mut().expect("a list");
     let mut last = start.clone();
     let mut more = false;
-    for (node, all) in node_results(&on_nodes, &reports, now) {
+    for (node, all) in node_results(&on_nodes, &nodes, now) {
         if node <= start {
             continue;
         }

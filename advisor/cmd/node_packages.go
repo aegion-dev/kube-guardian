@@ -67,9 +67,12 @@ func listState(n api.NodePackages) string {
 // severityCells never shows a 0 for something that was not compared.
 func severityCells(c *api.SeverityCounts) []string {
 	if c == nil {
-		return []string{"?", "?", "?", "?", "?", "?"}
+		return []string{"?", "?", "?", "?", "?", "?", "?"}
 	}
-	var out []string
+	out := []string{"?"}
+	if c.Urgent != nil {
+		out[0] = strconv.Itoa(*c.Urgent)
+	}
 	for _, n := range []int{c.KEV, c.Critical, c.High, c.Medium, c.Low, c.Unknown} {
 		out = append(out, strconv.Itoa(n))
 	}
@@ -112,7 +115,7 @@ func nodePackages(output string, out, errOut io.Writer) error {
 		}
 	}
 	return writeRows(output, out,
-		[]string{"NODE", "OS", "KERNEL", "LIST", "PACKAGES", "NOT COMPARED", "KEV", "CRITICAL", "HIGH", "MEDIUM", "LOW", "UNRATED"}, rows)
+		[]string{"NODE", "OS", "KERNEL", "LIST", "PACKAGES", "NOT COMPARED", "URGENT", "KEV", "CRITICAL", "HIGH", "MEDIUM", "LOW", "UNRATED"}, rows)
 }
 
 func nodePackageDetail(node, output string, out, errOut io.Writer) error {

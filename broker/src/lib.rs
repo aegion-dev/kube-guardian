@@ -11,6 +11,7 @@ pub mod compliance;
 pub mod compliance_exceptions;
 pub mod compliance_frameworks;
 pub mod compliance_history;
+pub mod compliance_nodes;
 mod compute;
 mod compute_api;
 mod compute_types;
