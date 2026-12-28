@@ -621,6 +621,11 @@ fn settle<'e>(
     (o.status(), None)
 }
 
+/// An exception as a result carries it.
+fn said((_, e): (usize, &Exception)) -> Value {
+    json!({ "reason": e.reason, "owner": e.owner, "expires": e.expires })
+}
+
 #[derive(Debug, Clone, QueryableByName)]
 struct Row {
     #[diesel(sql_type = Text)]
@@ -800,26 +805,38 @@ fn count(chosen: &[&'static Framework], controls: &mut [Vec<Tally>], got: &BTree
 /// The row for a component that no node was seen running.
 const NOT_SEEN: &str = "(not seen)";
 
+/// A check on a node, its status, why, and the exception that accepted it.
+type NodeCheck<'e> = (
+    &'static str,
+    &'static str,
+    String,
+    Option<(usize, &'e Exception)>,
+);
+
 /// The results of node checks, by node. A component that was not seen, such as
 /// a managed control plane, is a row of its own once anything else was: the
 /// kubelets alone must not pass for it.
-fn node_results(
+fn node_results<'e>(
     checks: &[&'static str],
     nodes: &Nodes,
+    ex: &'e Exceptions,
     now: DateTime<Utc>,
-) -> BTreeMap<String, Vec<(&'static str, &'static str, String)>> {
+) -> BTreeMap<String, Vec<NodeCheck<'e>>> {
     let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
     let mut unseen = vec![];
     for c in checks.iter().filter_map(|c| compliance_nodes::find(c)) {
         let found = nodes.per_node(c, now);
         if found.is_empty() {
             let why = format!("no node runs {} as a process of its own", c.component);
-            unseen.push((c.id, "unknown", why));
+            unseen.push((c.id, "unknown", why, None));
         }
         for n in found {
+            let failed = n.status.as_str() == "fail";
+            let hit = failed.then(|| ex.find_node(&n.node, c.id, now)).flatten();
+            let status = hit.map_or(n.status.as_str(), |_| "accepted");
             out.entry(n.node)
                 .or_default()
-                .push((c.id, n.status.as_str(), n.detail));
+                .push((c.id, status, n.detail, hit));
         }
     }
     if !out.is_empty() && !unseen.is_empty() {
@@ -832,12 +849,13 @@ fn count_nodes(
     chosen: &[&'static Framework],
     controls: &mut [Vec<Tally>],
     nodes: &Nodes,
+    ex: &Exceptions,
     now: DateTime<Utc>,
 ) {
     for (f, tallies) in chosen.iter().zip(controls) {
         for (control, t) in f.controls.iter().zip(tallies) {
             if control.nodes() {
-                for r in node_results(control.checks, nodes, now).values() {
+                for r in node_results(control.checks, nodes, ex, now).values() {
                     t.add(worst(r.iter().map(|x| x.1)));
                 }
             }
@@ -894,7 +912,7 @@ pub(crate) fn count_all(
         }
     }
     let nodes = compliance_nodes::read(conn, now)?;
-    count_nodes(&all, &mut cluster.controls, &nodes, now);
+    count_nodes(&all, &mut cluster.controls, &nodes, ex, now);
     Ok((cluster, by_ns))
 }
 
@@ -939,7 +957,21 @@ fn report_within(
         Some(_) => Nodes::default(),
         None => compliance_nodes::read(conn, now)?,
     };
-    count_nodes(&chosen, &mut controls, &nodes, now);
+    count_nodes(&chosen, &mut controls, &nodes, ex, now);
+    // Once per check: a control's count would have it once per control.
+    let on_nodes: Vec<&'static str> = compliance_nodes::all().map(|c| c.id).collect();
+    let mut node_tallies: BTreeMap<&str, Tally> =
+        on_nodes.iter().map(|c| (*c, Tally::default())).collect();
+    for (id, status, _, hit) in node_results(&on_nodes, &nodes, ex, now)
+        .iter()
+        .filter(|(node, _)| *node != NOT_SEEN)
+        .flat_map(|(_, all)| all)
+    {
+        node_tallies.get_mut(id).expect("known check").add(status);
+        if let Some((i, _)) = hit {
+            used[*i] += 1;
+        }
+    }
     let not_seen = |checks: &[&str]| match ns {
         Some(_) => "About the nodes, not a namespace. See the report for all namespaces.",
         None => nodes.not_seen(checks),
@@ -1009,11 +1041,8 @@ fn report_within(
             let t = checks[id];
             json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "accepted": t.accepted, "unknown": t.unknown })
         }).chain(compliance_nodes::all().map(|c| {
-            let mut t = Tally::default();
-            for n in nodes.per_node(c, now) {
-                t.add(n.status.as_str());
-            }
-            json!({ "id": c.id, "title": c.title, "pass": t.pass, "fail": t.fail, "accepted": 0, "unknown": t.unknown })
+            let t = node_tallies[c.id];
+            json!({ "id": c.id, "title": c.title, "pass": t.pass, "fail": t.fail, "accepted": t.accepted, "unknown": t.unknown })
         })).collect::<Vec<_>>(),
         "exceptions": ex.listed(ns, &used, now),
         "exceptionsError": ex.error,
@@ -1063,9 +1092,7 @@ fn results(
                 .map(|(c, st, o, hit)| {
                     json!({
                         "check": c, "status": st, "evidence": o.text(),
-                        "exception": hit.map(|(_, e)| json!({
-                            "reason": e.reason, "owner": e.owner, "expires": e.expires,
-                        })),
+                        "exception": hit.map(said),
                     })
                 })
                 .collect();
@@ -1217,7 +1244,7 @@ fn all_results(
     let items = page["items"].as_array_mut().expect("a list");
     let mut last = start.clone();
     let mut more = false;
-    for (node, all) in node_results(&on_nodes, &nodes, now) {
+    for (node, all) in node_results(&on_nodes, &nodes, ex, now) {
         if node <= start {
             continue;
         }
@@ -1228,8 +1255,8 @@ fn all_results(
         let found: Vec<Value> = all
             .into_iter()
             .filter(|x| status.is_none_or(|s| s == x.1))
-            .map(|(c, st, why)| {
-                json!({ "check": c, "status": st, "evidence": why, "exception": null })
+            .map(|(c, st, why, hit)| {
+                json!({ "check": c, "status": st, "evidence": why, "exception": hit.map(said) })
             })
             .collect();
         if found.is_empty() {

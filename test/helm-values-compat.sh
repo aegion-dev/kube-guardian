@@ -1250,6 +1250,12 @@ for le in true false; do
   }
 done
 assert_render_fails "compliance-exception-no-expiry" "expires" "${EX[@]}"
+NODE_EX=(--set-string 'broker.compliance.exceptions[0].node=*' --set 'broker.compliance.exceptions[0].checks={nodeVulnerabilities}'
+  --set 'broker.compliance.exceptions[0].reason=r' --set 'broker.compliance.exceptions[0].owner=o'
+  --set-string 'broker.compliance.exceptions[0].expires=2027-03-31')
+render "compliance-exception-node" "${NODE_EX[@]}" && assert_has "compliance-exception-node" 'node..:..[*]'
+assert_render_fails "compliance-exception-node-and-namespace" "oneOf" "${NODE_EX[@]}" --set 'broker.compliance.exceptions[0].namespace=x'
+assert_render_fails "compliance-exception-nowhere" "oneOf" "${NODE_EX[@]:2}"
 assert_render_fails "compliance-exception-name-only" "kind" "${EX[@]}" \
   --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' --set 'broker.compliance.exceptions[0].name=x'
 

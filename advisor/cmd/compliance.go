@@ -152,6 +152,12 @@ func warnIncomplete(rep *api.ComplianceReport, w io.Writer) {
 }
 
 func exceptionScope(e api.ComplianceException) string {
+	if e.Node != nil {
+		if *e.Node == "*" {
+			return "every node"
+		}
+		return "node " + cell(*e.Node)
+	}
 	if e.Name == nil {
 		return cell(orDash(e.Namespace))
 	}

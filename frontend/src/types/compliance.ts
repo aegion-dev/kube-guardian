@@ -22,6 +22,8 @@ export interface ComplianceControl {
 /** A failure accepted in the chart's `broker.compliance.exceptions`. */
 export interface ComplianceException {
   namespace: string | null;
+  /** Set instead of `namespace` for checks on nodes: a name, or `*` for every node. Absent from an older Broker. */
+  node?: string | null;
   kind: string | null;
   name: string | null;
   checks: string[];

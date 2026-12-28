@@ -90,7 +90,7 @@ urgent vulnerability. It is `unknown`, not `passing`, when some of its packages
 could not be compared. That is always so on Talos, whose kernel cannot be compared.
 
 Encryption of Secrets at rest is never `passing`: kguardian does not open the
-file that holds the keys. Exceptions do not cover node checks.
+file that holds the keys.
 
 To stop new workloads that would fail a check, see
 [admission policies](/concepts/admission-policies).
@@ -234,6 +234,8 @@ broker:
   exception applies, in UTC; after it the failure counts as failing again.
 - `checks` are the names in the `CHECK` column of `--control`.
 - Leave out `kind` and `name` to cover every workload in the namespace.
+- For a check on nodes, set `node` in place of `namespace`: a node's name, or `"*"` for
+  every node, also ones added later. Such an entry takes no `kind` or `name`.
 - An accepted failure is shown as `accepted`, never as passing. An exception
   does not change `unknown`, the workload's profile, its findings or alerts.
 - A new or changed exception applies within a minute or two, without a

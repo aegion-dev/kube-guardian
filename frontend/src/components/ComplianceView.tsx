@@ -184,7 +184,7 @@ function Exceptions({ list, titles }: { list: ComplianceException[]; titles: Map
               <span className="text-severity-critical">Not used, {e.problem}.</span>
             ) : (
               <>
-                <span className="text-primary">{e.name ? `${e.namespace}/${e.name}` : `Everything in ${e.namespace}`}</span> {e.kind && <span className="text-tertiary">{e.kind}</span>}{' '}
+                <span className="text-primary">{e.node ? (e.node === '*' ? 'Every node' : `Node ${e.node}`) : e.name ? `${e.namespace}/${e.name}` : `Everything in ${e.namespace}`}</span> {e.kind && <span className="text-tertiary">{e.kind}</span>}{' '}
                 <span className={e.status === 'expired' ? 'text-severity-critical' : 'text-secondary'}>{e.status === 'expired' ? `Expired ${e.expires}` : `Until ${e.expires}, accepts ${e.accepted} failing check${e.accepted === 1 ? '' : 's'}`}.</span>
                 <span className="block text-secondary">{e.reason}. Owner: {e.owner}.</span>
                 <span className="block text-tertiary">{e.checks.map((c) => titles.get(c) ?? c).join(', ')}</span>
