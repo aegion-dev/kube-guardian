@@ -204,7 +204,8 @@ fn shown(t: &Tally, truncated: bool) -> Value {
     })
 }
 
-/// The recorded days of one framework, oldest first, and the controls that
+/// The recorded days of one framework, oldest first (none from before it was
+/// added: no counts would read as no failures), and the controls that
 /// differ between the first and the last.
 pub(crate) fn history(
     conn: &mut PgConnection,
@@ -217,7 +218,8 @@ pub(crate) fn history(
         "SELECT day, taken_at, broker_version, total, evaluated, truncated, \
                 COALESCE(controls -> $3, '{}'::jsonb) AS controls \
          FROM compliance_history \
-         WHERE cluster_id = $1 AND namespace = $2 AND day > $4 ORDER BY day",
+         WHERE cluster_id = $1 AND namespace = $2 AND day > $4 \
+           AND controls -> $3 IS NOT NULL ORDER BY day",
     )
     .bind::<Text, _>(DEFAULT_CLUSTER_ID)
     .bind::<Text, _>(ns.unwrap_or(""))
@@ -371,6 +373,17 @@ mod tests {
         );
         assert_eq!(h["changes"][0]["from"]["fail"], 1);
         assert_eq!(h["changes"][0]["to"]["fail"], 0);
+        // A day from before the framework was added is left out, not all zero.
+        c.batch_execute(&format!(
+            "UPDATE compliance_history SET controls = controls - 'cis' WHERE day < '{today}'"
+        ))
+        .unwrap();
+        let days = |c: &mut PgConnection, f: &str| {
+            let f = crate::compliance_frameworks::framework(f).unwrap();
+            let h = history(c, Some("kg-hist"), f, 90, today).unwrap();
+            h["days"].as_array().unwrap().len()
+        };
+        assert_eq!((days(&mut c, "cis"), days(&mut c, "iso-27001")), (1, 2));
         // One day has nothing to compare with.
         let h = history(&mut c, Some("kg-hist"), cis, 1, today).unwrap();
         assert_eq!(

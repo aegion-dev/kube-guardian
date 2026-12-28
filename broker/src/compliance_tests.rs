@@ -90,6 +90,17 @@ fn every_check_is_evaluated_and_every_mapping_names_a_real_one() {
     }
 }
 
+/// The error and the CLI's help list them by hand.
+#[test]
+fn an_unknown_framework_is_refused_with_the_known_ones() {
+    let e = find_framework(Some("hipaa".into())).err().unwrap();
+    for f in &FRAMEWORKS {
+        assert!(e.contains(f.id), "{}", f.id);
+        assert!(find_framework(Some(f.id.into())).is_ok());
+        assert!(!f.gaps.is_empty(), "{} must say what is missing", f.id);
+    }
+}
+
 /// The profile page's framework view and this report must not disagree.
 #[test]
 fn attack_mappings_match_the_profile_view() {

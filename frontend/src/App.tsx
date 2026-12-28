@@ -504,7 +504,7 @@ function App() {
       { id: 'view-risks', group: 'Views', label: 'Risks', icon: TriangleAlert, keywords: 'findings signals triage posture', run: () => setView('risks') },
       { id: 'view-workloads', group: 'Views', label: 'Workloads', icon: Layers, keywords: 'coverage controls network seccomp', run: () => setView('workloads') },
       { id: 'view-images', group: 'Views', label: 'Images', icon: Package, keywords: 'vulnerabilities cve sbom digest supply chain', run: () => setView('images') },
-      { id: 'view-compliance', group: 'Views', label: 'Compliance', icon: ClipboardCheck, keywords: 'cis nsa cisa mitre attack pci dss soc2 audit report framework', run: () => setView('compliance') },
+      { id: 'view-compliance', group: 'Views', label: 'Compliance', icon: ClipboardCheck, keywords: 'cis nsa cisa mitre attack pci dss soc2 iso 27001 nist 800-53 800-190 800-171 cmmc fedramp csf audit report framework', run: () => setView('compliance') },
       { id: 'view-seccomp', group: 'Views', label: 'Seccomp Profiles', icon: Lock, keywords: 'syscall publish enforce capture workloads', run: () => setView('workloads', { control: 'seccomp' }) },
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
@@ -574,7 +574,7 @@ function App() {
     },
     {
       id: 'compliance', label: 'Compliance', icon: ClipboardCheck, group: 'Views',
-      hint: 'Evidence by framework control: CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2',
+      hint: 'Evidence by framework control: CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001, NIST',
       active: view === 'compliance', onClick: () => setView('compliance'),
     },
     {

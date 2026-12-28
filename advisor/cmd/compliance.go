@@ -21,7 +21,7 @@ var (
 
 var complianceCmd = &cobra.Command{
 	Use:   "compliance",
-	Short: "Report what kguardian's checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS and SOC 2",
+	Short: "Report what kguardian's checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST",
 	Long: `Report how the running workloads stand against framework controls, from the
 checks kguardian already makes on every workload profile.
 
@@ -51,7 +51,7 @@ Examples:
 
 func init() {
 	rootCmd.AddCommand(complianceCmd)
-	complianceCmd.Flags().StringVar(&complianceFramework, "framework", "", "Only this framework: nsa-cisa, mitre-attack, cis, pci-dss or soc2")
+	complianceCmd.Flags().StringVar(&complianceFramework, "framework", "", "Only this framework: nsa-cisa, mitre-attack, cis, pci-dss, soc2, iso-27001, nist-800-53, nist-800-190, nist-800-171 or nist-csf")
 	complianceCmd.Flags().StringVar(&complianceControl, "control", "", "Show the workloads behind this control (needs --framework)")
 	complianceCmd.Flags().StringVarP(&complianceOutput, "output", "o", "table", "Output format: table, json, yaml or csv")
 }
