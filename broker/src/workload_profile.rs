@@ -127,7 +127,7 @@ pub const SNAPSHOT_COST_BYTES: u64 = 4 * 1_024 * 1_024;
 /// baselines (`RecentVersion` and the export baseline) hold in memory — the
 /// container securityContexts and the pod view, without the network/syscall/
 /// image dimensions. Charged per baseline; the same worst-case test pins it.
-pub const POD_SECURITY_SNAPSHOT_COST_BYTES: u64 = 3 * 1_024 * 1_024;
+pub const POD_SECURITY_SNAPSHOT_COST_BYTES: u64 = 3_584 * 1_024;
 /// One aggregated peer row.
 pub const PEER_ROW_COST_BYTES: u64 = 1_024;
 /// One signature result row: verdict, reason and up to
@@ -4918,6 +4918,8 @@ mod tests {
             proc_mount: Some(s(64)),
             host_process: Some(true),
             probe_hosts: Some((0..10).map(|_| s(64)).collect()),
+            plain_secrets: Some((0..5).map(|_| s(64)).collect()),
+            secret_in_env: Some(true),
         };
         let view = SecurityContextView::from(&max_cs);
         let container_entry = json!({ "kind": "regular", "securityContext": view });

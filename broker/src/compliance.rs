@@ -44,7 +44,7 @@ const RESULTS_MAX_LIMIT: i64 = 200;
 
 /// `(id, what passing means)`: the 18 Pod Security Standards checks
 /// (pod_security.rs), then the rest.
-pub const CHECKS: [(&str, &str); 42] = [
+pub const CHECKS: [(&str, &str); 44] = [
     ("hostProcess", "No Windows HostProcess container"),
     (
         "hostNamespaces",
@@ -96,6 +96,14 @@ pub const CHECKS: [(&str, &str); 42] = [
     (
         "readOnlyRootFilesystem",
         "Every container's root file system is read-only",
+    ),
+    (
+        "plainTextSecrets",
+        "No password, key or token is written in the workload's settings",
+    ),
+    (
+        "secretsInEnv",
+        "Secrets are given as files, not as environment variables",
     ),
     (
         "tokenAutomount",
@@ -309,6 +317,33 @@ fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     out.insert(
         "readOnlyRootFilesystem",
         decide(named(&|s| s.read_only_root_filesystem != Some(true)), gap),
+    );
+    // `None` is an older controller: what it did not say is not "none".
+    let said = |f: &dyn Fn(&crate::pod_security::SecurityContextView) -> bool| {
+        if a.containers.iter().all(|c| f(&c.security_context)) {
+            gap
+        } else {
+            Some("the controller did not report this setting")
+        }
+    };
+    let plain: Vec<String> = a
+        .containers
+        .iter()
+        .filter_map(|c| {
+            let l = c.security_context.plain_secrets.as_ref()?;
+            (!l.is_empty()).then(|| format!("container {}: {}", c.name, l.join(", ")))
+        })
+        .collect();
+    out.insert(
+        "plainTextSecrets",
+        decide(plain, said(&|s| s.plain_secrets.is_some())),
+    );
+    out.insert(
+        "secretsInEnv",
+        decide(
+            named(&|s| s.secret_in_env == Some(true)),
+            said(&|s| s.secret_in_env.is_some()),
+        ),
     );
     out.insert(
         "tokenAutomount",

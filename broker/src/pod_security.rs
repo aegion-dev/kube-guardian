@@ -200,6 +200,9 @@ pub struct SecurityContextView {
     pub host_process: Option<bool>,
     /// `null` when an older controller did not report it.
     pub probe_hosts: Option<Vec<String>>,
+    /// Names of settings, never values. `null`: not reported.
+    pub plain_secrets: Option<Vec<String>>,
+    pub secret_in_env: Option<bool>,
 }
 
 impl From<&ContainerSecurity> for SecurityContextView {
@@ -220,6 +223,8 @@ impl From<&ContainerSecurity> for SecurityContextView {
             proc_mount: c.proc_mount.clone(),
             host_process: c.host_process,
             probe_hosts: c.probe_hosts.clone(),
+            plain_secrets: c.plain_secrets.clone(),
+            secret_in_env: c.secret_in_env,
         }
     }
 }
@@ -929,6 +934,15 @@ pub fn findings(pod: &PodSecurity, pod_known: bool, containers: &[ContainerInput
                 format!("Container {n} is privileged"),
                 "privileged: true gives the container every capability and access to host devices."
                     .into(),
+            ));
+        }
+        if let Some(l) = s.plain_secrets.as_ref().filter(|l| !l.is_empty()) {
+            out.push(finding(
+                format!("podSecurity.plainTextSecrets/{n}"),
+                "high",
+                Some(n),
+                format!("Container {n} has secrets in plain text: {}", l.join(", ")),
+                "Everyone who can read the workload can read them, and so can whoever reads the manifest or its backups. Replace them, then give the new ones as a Secret, mounted as a file.".into(),
             ));
         }
         let add = s.capabilities_add.clone().unwrap_or_default();

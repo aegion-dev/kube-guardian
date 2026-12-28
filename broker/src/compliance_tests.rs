@@ -29,7 +29,7 @@ fn hardened() -> Value {
         "privileged": false, "allowPrivilegeEscalation": false, "runAsNonRoot": true,
         "runAsUser": 1000, "readOnlyRootFilesystem": true, "capabilitiesDrop": ["ALL"],
         "capabilitiesAdd": [], "seccompProfileType": "RuntimeDefault", "hostPorts": [],
-        "probeHosts": [],
+        "probeHosts": [], "plainSecrets": [], "secretInEnv": false,
     })
 }
 
@@ -93,6 +93,25 @@ fn every_check_is_evaluated_and_every_mapping_names_a_real_one() {
             "{k} is in no framework"
         );
     }
+}
+
+#[test]
+fn secrets_in_the_settings_are_named_and_silence_is_not_a_pass() {
+    let of = |plain: Value, env: Value| {
+        let mut c = hardened();
+        (c["plainSecrets"], c["secretInEnv"]) = (plain, env);
+        let got = evaluate(&profile("shop", json!({}), c));
+        (got["plainTextSecrets"].clone(), got["secretsInEnv"].clone())
+    };
+    assert_eq!(of(json!([]), json!(false)), (Pass, Pass));
+    let (a, b) = of(json!(["DB_PASSWORD", "X (AWS access key)"]), json!(true));
+    assert_eq!(
+        a,
+        Fail("container app: DB_PASSWORD, X (AWS access key)".into())
+    );
+    assert_eq!(b, Fail("container app".into()));
+    let (a, b) = of(Value::Null, Value::Null);
+    assert!(matches!((a, b), (Unknown(_), Unknown(_))));
 }
 
 /// The error and the CLI's help list them by hand.

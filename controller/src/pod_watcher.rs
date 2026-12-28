@@ -1344,7 +1344,7 @@ async fn update_pods_details(
             pod_ips,
             pod_name: pod_name.clone(),
             pod_namespace,
-            pod_obj: Some(json!(pod)),
+            pod_obj: Some(crate::image_inventory::manifest(pod)),
             time_stamp: Utc::now().naive_utc(),
             node_name: node_name.to_string(),
             is_dead: false,
@@ -1354,9 +1354,8 @@ async fn update_pods_details(
             workload_name,
             capture_level: Some(capture_level.as_str().to_string()),
             host_network: is_host_network(pod),
-            // Typed image identity + securityContext subset. The
-            // broker's compaction drops spec/status from pod_obj, so
-            // this is the only path by which image digests survive.
+            // Typed image identity + securityContext subset. `pod_obj` has
+            // neither, so this is the only path for them.
             containers: Some(crate::image_inventory::pod_containers(pod)),
             pod_security: Some(crate::image_inventory::pod_security(pod)),
         };
