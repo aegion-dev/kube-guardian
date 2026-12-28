@@ -80,7 +80,8 @@ broker:
 The chart mounts each key only where it's needed: the controller gets
 `ingest`, the frontend and llm-bridge get `read`, the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
-`evaluator.networkPolicyInventory.enabled` or `evaluator.configMapSecrets.enabled` is on, and the broker gets all of
+`evaluator.networkPolicyInventory.enabled`, `evaluator.configMapSecrets.enabled`
+or `broker.auth.nodeIdentity.enabled` is on, and the broker gets all of
 them. The broker won't start with the same token under two scopes. A
 Secret missing the `read` or `ingest` key keeps the pods in
 `CreateContainerConfigError` until you add it. `supplychain.enabled=true`
@@ -129,11 +130,65 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_READ` | read |
 | `BROKER_TOKEN_INGEST` | ingest, read |
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
-| `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies` and `POST /config/secrets` only) |
+| `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /config/secrets` and `POST /pod/locations` only) |
 | `BROKER_TOKEN_ADMIN` | all |
 | `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
 
 Setting any of these turns auth on. Tokens are compared in constant time.
+
+### Checking which node a write comes from
+
+Every controller holds the same `ingest` token. Someone who takes over one
+node can use it to write about pods on any other node, and network policies
+are generated from what the controllers write.
+
+`broker.auth.nodeIdentity.enabled` makes such writes visible. Each controller
+also sends a token that the kubelet issues for its own pod. The broker asks
+the API server which node that token belongs to, and compares it with where the
+evaluator says the pods in the write are running. **It only counts. Nothing is
+refused.**
+
+```yaml
+broker:
+  auth:
+    enabled: true
+    existingSecret: kguardian-broker-auth   # needs an rbac key
+    nodeIdentity:
+      enabled: true
+evaluator:
+  enabled: true
+```
+
+It needs Kubernetes 1.30 or newer, because older versions don't put the node
+in the token. The broker gets permission to create `TokenReview` objects, which
+is how it checks a token.
+
+The counts are in `kguardian_agent_writes_total` on the broker's `/metrics`,
+by `result`:
+
+| Result | Meaning |
+|--------|---------|
+| `own_node` | The write is about the controller's own node |
+| `other_node` | The write names another node, a pod seen on another node, or more than 1,000 pods at once. Look into these |
+| `shared_name` | The write is about a pod on the controller's own node, but a pod with the same name in another namespace runs elsewhere. Most data is stored by pod name, so the write may change the other pod's data. Normal if you use the same StatefulSet name in several namespaces |
+| `unlocated` | The evaluator hasn't said where the pod runs |
+| `no_token` | The controller sent no node token. Expected while controllers are being upgraded |
+| `bad_token` | The API server rejected the token, or it belongs to another ServiceAccount |
+| `no_node` | The token is valid but doesn't name a node. Expected before Kubernetes 1.30 |
+| `unavailable` | The API server or the database couldn't be asked |
+| `skipped` | Too many writes were waiting to be checked |
+
+`other_node` and `unlocated` get a second look after 90 seconds, because a new
+pod can send data before the evaluator has reported it. If too many writes from
+one node are waiting for that, the first answer counts.
+
+Checked are network flows, system calls, pod details, the marking of finished
+pods, node facts, node settings and node packages. Services, runtime inventory,
+exec guard reports, compute samples and seccomp status and denials are not.
+
+The check goes by names. It doesn't notice a controller that reports a wrong IP
+address for one of its own pods. A pod that moved to another node counts as
+running on both for up to an hour.
 
 <Warning>
 With auth off, the API is unauthenticated. Any pod that can reach the

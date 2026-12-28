@@ -186,12 +186,14 @@ fn store(conn: &mut PgConnection, i: &Ingest) -> Result<(), DbError> {
 
 async fn add_node_packages(
     pool: web::Data<DbPool>,
+    agent: crate::node_identity::Agent,
     body: web::Json<Ingest>,
 ) -> Result<HttpResponse, Error> {
     let i = match sanitise(body.into_inner()) {
         Ok(i) => i,
         Err(why) => return Ok(HttpResponse::BadRequest().body(why)),
     };
+    agent.check(&pool, || crate::node_identity::About::node(&i.node_name));
     web::block(move || store(&mut *pool.get()?, &i))
         .await?
         .map_err(crate::db_error_response)?;

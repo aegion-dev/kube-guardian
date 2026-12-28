@@ -517,8 +517,7 @@ async fn report_node_facts(node_name: String, broker_url: String) {
     // The shared client: it carries the request/connect ceilings and the
     // broker bearer token. `reqwest::Client::new()` here had neither, so
     // with broker auth enabled every node-facts POST was a silent 401.
-    match crate::client::http_client()
-        .post(&url)
+    match crate::client::from_this_node(crate::client::http_client().post(&url))
         .json(&facts)
         .send()
         .await

@@ -715,8 +715,7 @@ pub async fn keep_reporting(node_name: String, broker_url: String) {
 async fn post(url: &str, report: &Report) {
     // The broker may still be starting.
     for wait in [5, 30, 120, 0] {
-        match crate::client::http_client()
-            .post(url)
+        match crate::client::from_this_node(crate::client::http_client().post(url))
             .json(report)
             .send()
             .await

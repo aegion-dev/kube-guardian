@@ -285,6 +285,7 @@ pub const ROUTES: &[RouteRule] = &[
     // The evaluator's other inventories, with the same token.
     rule("POST", "/network/policies", RBAC),
     rule("POST", "/config/secrets", RBAC),
+    rule("POST", "/pod/locations", RBAC),
     // Image scans from CI (#1896).
     rule("POST", "/ci/scans", CI),
     rule("GET", "/ci/scans", READ),
@@ -680,6 +681,16 @@ fn check_scope(req: &ServiceRequest) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// The paths the node agents write to.
+#[cfg(test)]
+pub(crate) fn agent_routes() -> Vec<&'static str> {
+    ROUTES
+        .iter()
+        .filter(|r| matches!(r.access, Access::Requires(Scope::Ingest)))
+        .map(|r| r.pattern)
+        .collect()
 }
 
 #[cfg(test)]

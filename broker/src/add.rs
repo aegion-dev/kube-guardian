@@ -1,4 +1,5 @@
 use crate::ip::{canonical_ip, canonicalise_opt};
+use crate::node_identity::{About, Agent};
 use crate::{schema, AuditClient, PodDetail, PodInputSyscalls, PodSyscalls, PodTraffic, SvcDetail};
 use actix_web::{post, web, Error, HttpResponse};
 use diesel::pg::PgConnection;
@@ -18,8 +19,15 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 pub async fn add_pods_batch(
     pool: web::Data<DbPool>,
     audit: web::Data<AuditClient>,
+    agent: Agent,
     form: web::Json<Vec<PodTraffic>>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods(
+            form.iter()
+                .map(|e| (e.pod_namespace.as_deref(), e.pod_name.as_deref())),
+        )
+    });
     let received = form.len();
     debug!("Received batch of {} network traffic events", received);
 
@@ -249,6 +257,7 @@ impl PodTraffic {
 )]
 pub async fn add_pod_details(
     pool: web::Data<DbPool>,
+    agent: Agent,
     body: web::Json<crate::image_inventory::PodSpecIngest>,
 ) -> Result<HttpResponse, Error> {
     let crate::image_inventory::PodSpecIngest {
@@ -256,6 +265,10 @@ pub async fn add_pod_details(
         containers,
         pod_security,
     } = body.into_inner();
+    agent.check(&pool, || {
+        About::pods([(pod.pod_namespace.as_deref(), Some(pod.pod_name.as_str()))].into_iter())
+            .and_node(&pod.node_name)
+    });
     // Image inventory comes from the typed `containers` / `pod_security`
     // fields, never from `pod_obj` — so it is extracted here, before
     // `upsert_pod_details` compacts the manifest, and cannot be lost to
@@ -543,8 +556,12 @@ pub struct MarkDeadRequest {
 )]
 pub async fn mark_pod_dead(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<MarkDeadRequest>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods([(None, Some(form.pod_name.trim()))].into_iter())
+    });
     debug!("Marking pod {} as dead", form.pod_name);
     let MarkDeadRequest { pod_name, pod_ip } = form.into_inner();
     let result = web::block(move || {
@@ -748,8 +765,15 @@ impl PodInputSyscalls {
 )]
 pub async fn add_pods_syscalls(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<Vec<PodInputSyscalls>>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods(
+            form.iter()
+                .map(|p| (Some(p.pod_namespace.as_str()), Some(p.pod_name.as_str()))),
+        )
+    });
     debug!("processing /pod/syscalls batch");
     web::block(move || {
         let mut conn = pool.get()?;
@@ -1502,6 +1526,7 @@ mod tests {
 )]
 pub async fn add_node_facts(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<crate::NodeFact>,
 ) -> Result<HttpResponse, Error> {
     let fact = form.into_inner();
@@ -1532,6 +1557,7 @@ pub async fn add_node_facts(
     {
         return Ok(HttpResponse::BadRequest().body("field too long"));
     }
+    agent.check(&pool, || About::node(&fact.node_name));
     web::block(move || -> Result<(), DbError> {
         use schema::node_facts::dsl::*;
         let mut conn = pool.get()?;

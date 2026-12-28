@@ -32,6 +32,7 @@ mod netpol;
 pub mod netpolicy_inventory;
 pub mod node_catalog;
 pub mod node_checks;
+pub mod node_identity;
 pub mod node_packages;
 mod node_status;
 mod peer;

@@ -632,7 +632,7 @@ fn namespace() -> Option<String> {
 
 /// `https://host:port` for the in-cluster API server, bracketing an IPv6
 /// host the way client-go's InClusterConfig does.
-fn api_server_url(host: &str, port: Option<&str>) -> String {
+pub(crate) fn api_server_url(host: &str, port: Option<&str>) -> String {
     let port = port.unwrap_or("443");
     if host.contains(':') && !host.starts_with('[') {
         format!("https://[{host}]:{port}")
