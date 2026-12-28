@@ -1493,7 +1493,7 @@ mod tests {
 }
 
 /// Upsert one node's coarse environment facts (see NodeFact). Called by
-/// the controller once per start; the telemetry check-in aggregates the
+/// the controller at startup and every half hour; the telemetry check-in aggregates the
 /// table. Light validation only — the version service re-whitelists
 /// every value before anything is recorded upstream.
 #[post(

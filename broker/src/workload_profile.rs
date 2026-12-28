@@ -7528,6 +7528,14 @@ mod live_tests {
             let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
             assert_eq!(read.enforcement, want);
         }
+        // Nor does an old answer count.
+        conn.batch_execute(
+            "UPDATE node_facts SET time_stamp = timezone('UTC', NOW()) - interval '3 hours' \
+             WHERE node_name LIKE 'kgtest-np-%';",
+        )
+        .unwrap();
+        let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+        assert_eq!(read.enforcement, "unknown");
         conn.batch_execute("DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';")
             .unwrap();
         // It is not part of what a revision records.

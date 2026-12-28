@@ -53,12 +53,11 @@ async fn main() -> Result<(), Error> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::Custom("API_ENDPOINT environment variable not set".to_string()))?;
 
-    // One-shot, fire-and-forget: derive this node's environment facts
-    // (provider/distro/CNI/IP family/OS) and report them to the broker
-    // for the anonymous telemetry check-in. Deliberately unsupervised —
-    // telemetry must never take capture down, and it is expected to
-    // finish.
-    tokio::spawn(kguardian::node_facts::report_node_facts(
+    // Derive this node's environment facts (provider/distro/CNI/IP
+    // family/OS, and whether network policies are enforced) and report them
+    // to the broker, now and every half hour. Deliberately unsupervised —
+    // it must never take capture down.
+    tokio::spawn(kguardian::node_facts::keep_reporting_node_facts(
         node_name.clone(),
         broker_url.clone(),
     ));

@@ -83,15 +83,18 @@ to it (ingress) and what it can connect to (egress).
 | One of the workload's running pods has not been reported on yet, for example during a rollout | unknown |
 | The cluster has Calico, Antrea, AWS or AdminNetworkPolicy policies, or OVN egress firewalls | unknown, because those are not read and can override the rest |
 
-Whether the CNI enforces policies is known for the AWS VPC CNI and flannel. On
-Cilium and Calico it is not detected yet, so a covered workload there shows as
-`unknown`, never as a pass; one that nothing covers still fails. The answer is
-recorded when the controller starts, so restart it after changing the CNI's
-settings.
+Whether policies are enforced is checked on every node, every half hour:
 
-On EKS with Cilium or Calico enforcing policies on top of the VPC CNI, the VPC
-CNI's own setting is what is read, so covered workloads can fail although they
-are protected.
+| CNI | Enforced when |
+|---|---|
+| Cilium | `cilium-config` leaves policy enforcement on, and the agent is ready and has restarted since that ConfigMap last changed |
+| Calico, or Canal | the agent is ready and reads policies from the Kubernetes API |
+| AWS VPC CNI | its network policy agent is switched on, or Cilium or Calico runs on top of it |
+| flannel | never on its own |
+
+For any other CNI, or when a `CiliumNodeConfig` changes a policy setting, it is
+`unknown`, and so is a workload a policy covers. With Cilium's `always` mode a
+workload no policy selects is still reported as open.
 
 Allowing `0.0.0.0/0` in a Cilium policy opens a workload to the internet but
 not to the cluster's own pods, so it still counts as restricted.

@@ -27,6 +27,8 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Older reports are not trusted. The evaluator posts at least every 15 min.
 const STALE_SECS: i64 = 3600;
+/// Controllers report their node's facts every 30 min.
+const FACTS_STALE_SECS: f64 = 7200.0;
 const MAX_GROUPS: usize = 2_000;
 const MAX_PODS: usize = 20_000;
 const MAX_POLICIES: usize = 10;
@@ -199,14 +201,16 @@ pub fn read(
         cni: Option<String>,
     }
     // A pod is protected by its own node, so only those count. A node nothing
-    // is recorded about gives NULL, which is unknown.
+    // recent is recorded about gives NULL, which is unknown.
     let nodes: Vec<E> = sql_query(
         "SELECT DISTINCT f.policy_enforcement, f.cni FROM pod_details p \
          LEFT JOIN node_facts f ON f.node_name = p.node_name \
+              AND f.time_stamp > timezone('UTC', NOW()) - make_interval(secs => $3) \
          WHERE p.pod_namespace = $1 AND p.pod_name = ANY($2) AND NOT p.is_dead",
     )
     .bind::<Text, _>(ns)
     .bind::<Array<Text>, _>(live_pods)
+    .bind::<Double, _>(FACTS_STALE_SECS)
     .load(conn)?;
     let cilium = nodes
         .iter()

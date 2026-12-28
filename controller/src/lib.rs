@@ -36,6 +36,7 @@ pub mod contention;
 pub mod early_capture;
 pub mod log;
 pub mod node_facts;
+pub mod policy_enforcement;
 /// Capability use per container (P2-7).
 pub mod runtime_capabilities;
 /// Per-container executables and executable mappings (P1-2).
