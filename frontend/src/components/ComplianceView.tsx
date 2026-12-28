@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, ClipboardCheck, Download } from 'lucide-react';
 import { vulnApi, vulnErrorMessage, type VulnApi } from '../services/vulnApi';
-import type { ComplianceControl, ComplianceFramework, ComplianceReport, ComplianceResult, ControlStatus } from '../types/compliance';
+import type { CheckStatus, ComplianceControl, ComplianceException, ComplianceFramework, ComplianceReport, ComplianceResult, ControlStatus } from '../types/compliance';
 import { complianceCsv } from '../utils/complianceCsv';
 import { formatAgo, formatTimestamp } from '../utils/posture';
 import { SectionSkeleton } from './Profile/parts';
@@ -13,9 +13,10 @@ import { VulnErrorState } from './Vulns/parts';
 const STATUS: Record<ControlStatus, { label: string; cls: string }> = {
   failing: { label: 'Failing', cls: 'text-severity-critical border-severity-critical/40' },
   unknown: { label: 'Unknown', cls: 'text-tertiary border-dashed border-hubble-border-strong' },
+  accepted: { label: 'Accepted', cls: 'text-severity-medium border-severity-medium/40' },
   passing: { label: 'Passing', cls: 'text-hubble-success border-hubble-success/40' },
 };
-const RANK: Record<ControlStatus, number> = { failing: 0, unknown: 1, passing: 2 };
+const RANK: Record<ControlStatus, number> = { failing: 0, unknown: 1, accepted: 2, passing: 3 };
 const TAB_LABEL: Record<string, string> = { 'nsa-cisa': 'NSA/CISA', 'mitre-attack': 'MITRE ATT&CK', cis: 'CIS', 'pci-dss': 'PCI DSS', soc2: 'SOC 2' };
 
 interface Props {
@@ -28,9 +29,16 @@ interface Props {
   api?: VulnApi;
 }
 
-/** Workloads behind a control: failing first, then the unknown ones. */
+type Shown = Exclude<CheckStatus, 'pass'>;
+const SHOWN: Array<{ id: Shown; label: string; why: string }> = [
+  { id: 'fail', label: 'failing', why: 'What fails' },
+  { id: 'unknown', label: 'unknown', why: 'Why it is unknown' },
+  { id: 'accepted', label: 'accepted', why: 'What was accepted' },
+];
+
+/** Workloads behind a control: failing first, then unknown, then accepted. */
 function Workloads({ framework, control, namespace, titles, api, onOpenWorkload }: { framework: string; control: ComplianceControl; namespace?: string; titles: Map<string, string>; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
-  const [status, setStatus] = useState<'fail' | 'unknown'>(control.fail > 0 ? 'fail' : 'unknown');
+  const [status, setStatus] = useState<Shown>(SHOWN.find((s) => control[s.id] > 0)?.id ?? 'unknown');
   const [items, setItems] = useState<ComplianceResult[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -64,10 +72,11 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
         {control.checks.map((c) => <li key={c}>{titles.get(c) ?? c}</li>)}
       </ul>
       {control.note && <p className="text-xs text-tertiary">{control.note}</p>}
-      {control.fail + control.unknown > 0 && (
+      {control.fail + control.unknown + control.accepted > 0 && (
         <div className="flex gap-2" role="group" aria-label="Workloads shown">
-          <Button size="sm" variant={status === 'fail' ? 'primary' : 'secondary'} aria-pressed={status === 'fail'} disabled={control.fail === 0} onClick={() => setStatus('fail')}>{control.fail} failing</Button>
-          <Button size="sm" variant={status === 'unknown' ? 'primary' : 'secondary'} aria-pressed={status === 'unknown'} disabled={control.unknown === 0} onClick={() => setStatus('unknown')}>{control.unknown} unknown</Button>
+          {SHOWN.filter((s) => s.id !== 'accepted' || control.accepted > 0).map((s) => (
+            <Button key={s.id} size="sm" variant={status === s.id ? 'primary' : 'secondary'} aria-pressed={status === s.id} disabled={control[s.id] === 0} onClick={() => setStatus(s.id)}>{control[s.id]} {s.label}</Button>
+          ))}
         </div>
       )}
       {Boolean(error) && <p role="alert" className="text-xs text-severity-critical">{vulnErrorMessage(error)}</p>}
@@ -78,7 +87,7 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
           <table className="w-full text-xs">
             <thead>
               <tr className="text-left text-tertiary">
-                {['Workload', 'Check', status === 'fail' ? 'What fails' : 'Why it is unknown'].map((h) => <th key={h} scope="col" className="pr-4 py-1.5 font-medium">{h}</th>)}
+                {['Workload', 'Check', SHOWN.find((s) => s.id === status)?.why ?? ''].map((h) => <th key={h} scope="col" className="pr-4 py-1.5 font-medium">{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -93,7 +102,7 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
                       )}
                     </td>
                     <td className="pr-4 py-1.5 text-secondary">{titles.get(r.check) ?? r.check}</td>
-                    <td className="py-1.5 text-primary [overflow-wrap:anywhere]">{r.evidence ?? '-'}</td>
+                    <td className="py-1.5 text-primary [overflow-wrap:anywhere]">{r.evidence ?? '-'}{r.exception && <span className="block text-tertiary">{r.exception.reason}. Accepted by {r.exception.owner} until {r.exception.expires}.</span>}</td>
                   </tr>
                 )),
               )}
@@ -131,7 +140,7 @@ function Controls({ f, report, namespace, api, onOpenWorkload }: { f: Compliance
                   </td>
                   <td className="px-4 py-2"><span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS[c.status].cls}`}>{STATUS[c.status].label}</span></td>
                   <td className="px-4 py-2 text-xs text-secondary">
-                    {[c.fail && `${c.fail} failing`, c.unknown && `${c.unknown} unknown`, c.pass && `${c.pass} passing`].filter(Boolean).join(', ') || 'None'}
+                    {[c.fail && `${c.fail} failing`, c.unknown && `${c.unknown} unknown`, c.accepted && `${c.accepted} accepted`, c.pass && `${c.pass} passing`].filter(Boolean).join(', ') || 'None'}
                   </td>
                 </tr>
                 {open === c.id && <tr><td colSpan={3} className="bg-hubble-darker/40 p-0"><Workloads framework={f.id} control={c} namespace={namespace} titles={titles} api={api} onOpenWorkload={onOpenWorkload} /></td></tr>}
@@ -150,6 +159,34 @@ function Controls({ f, report, namespace, api, onOpenWorkload }: { f: Compliance
         </section>
       )}
     </div>
+  );
+}
+
+/** Accepted failures. They are set in the chart, so there is nothing to edit here. */
+function Exceptions({ list, titles }: { list: ComplianceException[]; titles: Map<string, string> }) {
+  if (list.length === 0) return null;
+  const rank = { invalid: 0, expired: 1, active: 2 };
+  return (
+    <section aria-label="Exceptions" className="rounded-surface border border-hubble-border bg-hubble-card px-4 py-3">
+      <h3 className="text-sm font-medium text-primary">Exceptions</h3>
+      <p className="text-xs text-tertiary">Set in the chart under broker.compliance.exceptions.</p>
+      <ul className="mt-2 space-y-2 text-xs">
+        {[...list].sort((a, b) => rank[a.status] - rank[b.status]).map((e, i) => (
+          <li key={i} className="[overflow-wrap:anywhere]">
+            {e.status === 'invalid' ? (
+              <span className="text-severity-critical">Not used, {e.problem}.</span>
+            ) : (
+              <>
+                <span className="text-primary">{e.name ? `${e.namespace}/${e.name}` : `Everything in ${e.namespace}`}</span> {e.kind && <span className="text-tertiary">{e.kind}</span>}{' '}
+                <span className={e.status === 'expired' ? 'text-severity-critical' : 'text-secondary'}>{e.status === 'expired' ? `Expired ${e.expires}` : `Until ${e.expires}, accepts ${e.accepted} failing check${e.accepted === 1 ? '' : 's'}`}.</span>
+                <span className="block text-secondary">{e.reason}. Owner: {e.owner}.</span>
+                <span className="block text-tertiary">{e.checks.map((c) => titles.get(c) ?? c).join(', ')}</span>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -239,10 +276,12 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
             <Tabs tabs={report.frameworks.map((f) => ({ id: f.id, label: TAB_LABEL[f.id] ?? f.name }))} active={active.id} onChange={onFrameworkChange} label="Frameworks" idPrefix="compliance" />
             <div role="tabpanel" id={`compliance-panel-${active.id}`} aria-labelledby={`compliance-tab-${active.id}`} tabIndex={0} className="space-y-3 focus-visible:outline-none">
               <p className="text-xs text-secondary">
-                <a href={active.reference} target="_blank" rel="noopener noreferrer" className="text-accent-fg hover:underline">{active.name}</a>: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.passing} passing, {active.summary.notAssessed} not assessed.
+                <a href={active.reference} target="_blank" rel="noopener noreferrer" className="text-accent-fg hover:underline">{active.name}</a>: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.accepted > 0 && `${active.summary.accepted} accepted, `}{active.summary.passing} passing, {active.summary.notAssessed} not assessed.
               </p>
               <Controls key={`${active.id}/${ns ?? ''}`} f={active} report={report} namespace={ns} api={api} onOpenWorkload={onOpenWorkload} />
             </div>
+            {report.exceptionsError && <p role="alert" className="text-xs text-severity-critical">No exception was applied: {report.exceptionsError}.</p>}
+            <Exceptions list={report.exceptions} titles={new Map(report.checks.map((c) => [c.id, c.title]))} />
           </>
         )}
       </div>

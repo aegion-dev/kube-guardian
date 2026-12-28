@@ -38,6 +38,7 @@ it, so agree it with your auditor.
 |---|---|
 | `passing` | Every running workload passed every check behind the control |
 | `failing` | At least one workload failed a check |
+| `accepted` | Every failure is covered by an exception, and nothing is unknown |
 | `unknown` | None failed, but evidence is missing for at least one |
 | `not assessed` | kguardian has no evidence for this control at all |
 
@@ -51,6 +52,39 @@ Controls list what they leave out. Permission checks, for example, cover the
 ServiceAccounts of running workloads, not users and groups. kguardian does not
 read the NetworkPolicies applied in the cluster or the control plane's
 configuration, so those controls are listed as not assessed.
+
+## Accept a failure
+
+Some workloads need what a check forbids: a metrics agent reads the host, a
+CNI is privileged. Record that in the chart values, with who answers for it
+and until when:
+
+```yaml
+broker:
+  compliance:
+    exceptions:
+      - namespace: monitoring
+        kind: DaemonSet
+        name: node-exporter
+        checks: [hostNamespaces, hostNetwork, hostPID, hostPathVolumes]
+        reason: Reads host metrics
+        owner: platform-team
+        expires: "2027-03-31"
+```
+
+- `reason`, `owner` and `expires` are required. `expires` is the last day the
+  exception applies, in UTC; after it the failure counts as failing again.
+- `checks` are the names in the `CHECK` column of `--control`.
+- Leave out `kind` and `name` to cover every workload in the namespace.
+- An accepted failure is shown as `accepted`, never as passing. An exception
+  does not change `unknown`, the workload's profile, its findings or alerts.
+- A new or changed exception applies within a minute or two, without a
+  restart. The first one adds a volume, so the Broker restarts once.
+
+Exceptions can only be set in the chart, so your usual review of configuration
+changes covers them and Git keeps who changed what. The report lists them,
+with any that have expired or cannot be used, and the CSV names the reason,
+the owner and the date next to each accepted result.
 
 ## Export for an auditor
 

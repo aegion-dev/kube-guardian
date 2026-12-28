@@ -73,3 +73,29 @@ func TestComplianceOldBroker(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestComplianceExceptions(t *testing.T) {
+	rep := strings.Replace(complianceJSON, `"futureField":1`, `"exceptionsError":null,"exceptions":[
+{"namespace":"shop","kind":"Deployment","name":"web","checks":["privileged"],"reason":"r","owner":"platform","expires":"2026-01-01","status":"expired","accepted":0,"problem":null},
+{"namespace":null,"checks":[],"status":"invalid","accepted":0,"problem":"exception 2: owner is empty"}]`, 1)
+	res := strings.Replace(complianceResultsJSON, `"status":"fail","evidence":"=cmd()"`,
+		`"status":"accepted","evidence":"container app","exception":{"reason":"host metrics","owner":"platform","expires":"2027-03-31"}`, 1)
+	startFakeBroker(t, map[string]string{"/compliance": rep, "/compliance/results": res})
+	var out, errOut bytes.Buffer
+	if err := complianceReport("cis", "", "", "csv", &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&out).ReadAll()
+	if err != nil || strings.Join(rows[2][8:], "|") != "accepted|container app|2026-12-28T09:59:00Z|host metrics|platform|2027-03-31" {
+		t.Errorf("%v %v", err, rows)
+	}
+	for _, want := range []string{"shop/Deployment/web owned by platform expired on 2026-01-01", "exception 2: owner is empty"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("no warning %q in %q", want, errOut.String())
+		}
+	}
+	out.Reset()
+	if err := complianceReport("cis", "5.2.2", "", "table", &out, &errOut); err != nil || !strings.Contains(out.String(), "accepted by platform until 2027-03-31: host metrics") {
+		t.Errorf("%v\n%s", err, out.String())
+	}
+}

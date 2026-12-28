@@ -1,0 +1,12 @@
+{{- with (.Values.broker.compliance | default dict).exceptions }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kguardian.name" $ }}-compliance-exceptions
+  namespace: {{ include "kguardian.namespace" $ }}
+  labels:
+    {{- include "kguardian.labels" $ | nindent 4 }}
+data:
+  exceptions.json: {{ toJson . | quote }}
+{{- end }}

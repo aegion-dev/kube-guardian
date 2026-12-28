@@ -8,14 +8,30 @@ import (
 // ComplianceControl is one framework control and how many workloads pass,
 // fail or cannot be told for it.
 type ComplianceControl struct {
-	ID      string   `json:"id"`
-	Title   string   `json:"title"`
-	Note    *string  `json:"note"`
-	Checks  []string `json:"checks"`
-	Status  string   `json:"status"` // passing | failing | unknown
-	Pass    int      `json:"pass"`
-	Fail    int      `json:"fail"`
-	Unknown int      `json:"unknown"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Note   *string  `json:"note"`
+	Checks []string `json:"checks"`
+	Status string   `json:"status"` // passing | failing | accepted | unknown
+	Pass   int      `json:"pass"`
+	Fail   int      `json:"fail"`
+	// Accepted: an exception covers every failure of the workload.
+	Accepted int `json:"accepted"`
+	Unknown  int `json:"unknown"`
+}
+
+// ComplianceException is a failure someone accepted, until it expires.
+type ComplianceException struct {
+	Namespace *string  `json:"namespace"`
+	Kind      *string  `json:"kind"`
+	Name      *string  `json:"name"`
+	Checks    []string `json:"checks"`
+	Reason    *string  `json:"reason"`
+	Owner     *string  `json:"owner"`
+	Expires   *string  `json:"expires"`
+	Status    string   `json:"status"` // active | expired | invalid
+	Accepted  int      `json:"accepted"`
+	Problem   *string  `json:"problem"`
 }
 
 // ComplianceGap is a control kguardian has no evidence for.
@@ -32,6 +48,7 @@ type ComplianceFramework struct {
 	Summary   struct {
 		Passing     int `json:"passing"`
 		Failing     int `json:"failing"`
+		Accepted    int `json:"accepted"`
 		Unknown     int `json:"unknown"`
 		NotAssessed int `json:"notAssessed"`
 	} `json:"summary"`
@@ -49,7 +66,9 @@ type ComplianceReport struct {
 		Evaluated int  `json:"evaluated"`
 		Truncated bool `json:"truncated"`
 	} `json:"workloads"`
-	Frameworks []ComplianceFramework `json:"frameworks"`
+	Exceptions      []ComplianceException `json:"exceptions"`
+	ExceptionsError *string               `json:"exceptionsError"`
+	Frameworks      []ComplianceFramework `json:"frameworks"`
 }
 
 // ComplianceResult is one workload's checks.
@@ -60,8 +79,14 @@ type ComplianceResult struct {
 	ComputedAt *string `json:"computedAt"`
 	Results    []struct {
 		Check    string  `json:"check"`
-		Status   string  `json:"status"` // pass | fail | unknown
+		Status   string  `json:"status"` // pass | fail | accepted | unknown
 		Evidence *string `json:"evidence"`
+		// Exception is set when Status is accepted.
+		Exception *struct {
+			Reason  string `json:"reason"`
+			Owner   string `json:"owner"`
+			Expires string `json:"expires"`
+		} `json:"exception"`
 	} `json:"results"`
 }
 

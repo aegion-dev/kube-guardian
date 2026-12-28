@@ -952,6 +952,21 @@ broker:
     # repository and 1000 in all are kept either way.
     retentionDays: 90
 
+  compliance:
+    # -- Failures of the compliance report you accept, each with a reason, an
+    # owner and the last day it applies (UTC). They show as `accepted`, never
+    # as passing, and count as failing again once expired. Leave out kind and
+    # name to cover a whole namespace. An edit needs no restart.
+    # Example:
+    #   - namespace: monitoring
+    #     kind: DaemonSet
+    #     name: node-exporter
+    #     checks: [hostNamespaces, hostNetwork, hostPID, hostPathVolumes]
+    #     reason: Reads host metrics
+    #     owner: platform-team
+    #     expires: "2027-03-31"
+    exceptions: []
+
   imageInventory:
     # -- How long, in seconds, an image digest keeps counting as running
     # after a pod last reported it. The controller re-posts every live pod
