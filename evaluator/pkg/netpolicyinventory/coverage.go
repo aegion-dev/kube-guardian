@@ -157,7 +157,7 @@ func npAllow(peers []networkingv1.NetworkPolicyPeer, ports []networkingv1.Networ
 	empty := func(s *metav1.LabelSelector) bool { return len(s.MatchLabels)+len(s.MatchExpressions) == 0 }
 	for _, p := range peers {
 		if p.IPBlock != nil {
-			a.block(p.IPBlock.CIDR, p.IPBlock.Except)
+			a.add(p.IPBlock.CIDR, p.IPBlock.Except)
 		}
 		if p.NamespaceSelector != nil && empty(p.NamespaceSelector) && (p.PodSelector == nil || empty(p.PodSelector)) {
 			a.cluster = max(a.cluster, maybe) // every pod, but not the nodes

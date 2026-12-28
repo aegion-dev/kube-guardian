@@ -25,12 +25,9 @@ type span struct {
 
 const maxPort = 65535
 
-// Anyone who can write a policy decides how much work it is, so past these
-// bounds the answer is maybe.
-const (
-	maxExcept = 256
-	maxWork   = 1_000_000
-)
+// Anyone who can write a policy decides how much work it is, so past this
+// bound of ranges, exceptions and ports in all the answer is maybe.
+const maxSize = 1000
 
 func whole(protos ...corev1.Protocol) []span {
 	var out []span
@@ -52,33 +49,33 @@ type allow struct {
 	cluster, world level
 	// blocks are address ranges outside the cluster and, if podBlocks, those
 	// pods can have as well.
-	blocks    []netip.Prefix
+	blocks    []block
 	podBlocks bool
-	// uncut are the blocks that had exceptions, without them.
-	uncut []netip.Prefix
 }
 
-// block adds an address range less its exceptions. False if it is not one.
-func (a *allow) block(cidr string, except []string) bool {
+// block is an address range less its exceptions.
+type block struct {
+	netip.Prefix
+	except []netip.Prefix
+}
+
+// add adds a block. One that cannot be read may be anything.
+func (a *allow) add(cidr string, except []string) {
 	p, ok := prefix(cidr)
-	if !ok {
-		return false
-	}
-	var cut []netip.Prefix
+	b := block{Prefix: p}
 	for _, x := range except {
-		if c, ok := prefix(x); ok {
-			cut = append(cut, c)
-		}
+		c, valid := prefix(x)
+		ok = ok && valid
+		b.except = append(b.except, c)
 	}
-	if len(cut) > maxExcept {
-		a.cluster, a.world = max(a.cluster, maybe), max(a.world, maybe)
-		return true
+	if ok {
+		a.blocks = append(a.blocks, b)
+		return
 	}
-	if len(cut) > 0 {
-		a.uncut = append(a.uncut, p)
+	a.world = max(a.world, maybe)
+	if a.podBlocks {
+		a.cluster = max(a.cluster, maybe)
 	}
-	a.blocks = append(a.blocks, without(p, cut)...)
-	return true
 }
 
 // without is what remains of p once the cuts are taken out.
@@ -111,12 +108,23 @@ func halves(p netip.Prefix) (low, high netip.Prefix) {
 // the other half in another is everything. cilium: it may be Cilium that
 // applies them, to which an address range never includes the cluster's pods.
 func everything(allows []allow, v4, v6, cilium bool) level {
-	size := 0
+	size := len(allows)
 	for _, a := range allows {
-		size += len(a.ports) + len(a.blocks) + len(a.uncut)
+		size += len(a.ports) + len(a.named) + len(a.blocks)
+		for _, b := range a.blocks {
+			size += len(b.except)
+		}
 	}
-	if size*size > maxWork {
+	if size > maxSize {
 		return maybe
+	}
+	rules := make([]peers, len(allows))
+	for i, a := range allows {
+		rules[i] = peers{cluster: a.cluster, world: a.world, podBlocks: a.podBlocks}
+		for _, b := range a.blocks {
+			rules[i].blocks = append(rules[i].blocks, without(b.Prefix, b.except)...)
+			rules[i].uncut = append(rules[i].uncut, b.Prefix)
+		}
 	}
 	result := yes
 	for _, proto := range []corev1.Protocol{corev1.ProtocolTCP, corev1.ProtocolUDP} {
@@ -135,17 +143,23 @@ func everything(allows []allow, v4, v6, cilium bool) level {
 			if port > maxPort {
 				break
 			}
-			var here, named []allow
-			for _, a := range allows {
+			var here, named []peers
+			names := 0
+			for k, a := range allows {
 				if slices.ContainsFunc(a.ports, func(s span) bool { return s.proto == proto && s.from <= port && port <= s.to }) {
-					here = append(here, a)
+					here = append(here, rules[k])
 				} else if slices.Contains(a.named, proto) {
-					named = append(named, a)
+					named = append(named, rules[k])
+				}
+				for _, n := range a.named {
+					if n == proto {
+						names++
+					}
 				}
 			}
 			got := everyone(here, v4, v6, cilium)
-			if got == no && starts[i+1] == port+1 {
-				// A port given by name may be this very one.
+			if got == no && starts[i+1]-port <= names {
+				// The ports given by name may be these very ones.
 				got = min(maybe, everyone(append(here, named...), v4, v6, cilium))
 			}
 			if result = min(result, got); result == no {
@@ -156,13 +170,20 @@ func everything(allows []allow, v4, v6, cilium bool) level {
 	return result
 }
 
-func everyone(allows []allow, v4, v6, cilium bool) level {
+// peers is who a rule lets through, with its blocks worked out.
+type peers struct {
+	cluster, world level
+	podBlocks      bool
+	blocks, uncut  []netip.Prefix
+}
+
+func everyone(allows []peers, v4, v6, cilium bool) level {
 	var cluster, world level
 	var all, pods, uncut []netip.Prefix
 	for _, a := range allows {
 		cluster, world = max(cluster, a.cluster), max(world, a.world)
 		all = append(all, a.blocks...)
-		uncut = append(append(uncut, a.blocks...), a.uncut...)
+		uncut = append(uncut, a.uncut...)
 		if a.podBlocks {
 			pods = append(pods, a.blocks...)
 		}

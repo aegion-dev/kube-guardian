@@ -73,32 +73,34 @@ func TestKubernetesPolicies(t *testing.T) {
 		policies []string
 		want     string
 	}{
-		"none":                                     {nil, "open/open"},
-		"default deny both":                        {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
-		"types default to ingress":                 {[]string{"  podSelector: {}"}, "restricted/open"},
-		"other pods":                               {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
-		"allow all":                                {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"allow all addresses":                      {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
-		"all addresses on one port":                {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
-		"deny undone by an allow all":              {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
-		"egress rules without a type":              {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
-		"all addresses but some":                   {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
-		"all addresses in halves":                  {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
-		"TCP and UDP in two rules":                 {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}, {ports: [{protocol: UDP}]}]"}, "open/open"},
-		"ports in halves":                          {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32767}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "open/open"},
-		"ports with a gap":                         {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32766}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "restricted/open"},
-		"addresses in halves, two policies":        {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}]", "  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
-		"halves on different ports":                {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}], ports: [{port: 80}]}]"}, "restricted/open"},
-		"internet and private ranges in two rules": {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]}, {from: [{ipBlock: {cidr: 10.0.0.0/8}}, {ipBlock: {cidr: 172.16.0.0/12}}, {ipBlock: {cidr: 192.168.0.0/16}}]}]"}, "open/open"},
-		"exceptions that fill each other":          {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [192.168.0.0/16]}}]}]"}, "open/open"},
-		"exceptions that overlap":                  {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.1.0.0/16]}}]}]"}, "restricted/open"},
-		"every pod, and all but a range":           {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.244.0.0/16]}}]}]"}, "unknown/open"},
-		"a named port in the only gap":             {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 81, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "unknown/open"},
-		"a named port in a wide gap":               {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 90, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "restricted/open"},
-		"the other address family":                 {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: '::/0'}}]}]"}, "unknown/open"},
-		"every namespace":                          {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}]}]"}, "restricted/open"},
-		"all of TCP and UDP":                       {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
-		"all of TCP":                               {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
+		"none":                                       {nil, "open/open"},
+		"default deny both":                          {[]string{"  podSelector: {}\n  policyTypes: [Ingress, Egress]"}, "restricted/restricted"},
+		"types default to ingress":                   {[]string{"  podSelector: {}"}, "restricted/open"},
+		"other pods":                                 {[]string{"  podSelector: {matchLabels: {app: db}}"}, "open/open"},
+		"allow all":                                  {[]string{"  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"allow all addresses":                        {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0}}]}]"}, "open/open"},
+		"all addresses on one port":                  {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 443}]}]"}, "restricted/open"},
+		"deny undone by an allow all":                {[]string{"  podSelector: {}", "  podSelector: {}\n  ingress: [{}]"}, "open/open"},
+		"egress rules without a type":                {[]string{"  podSelector: {}\n  egress: [{to: [{podSelector: {}}]}]"}, "restricted/restricted"},
+		"all addresses but some":                     {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}]}]"}, "restricted/open"},
+		"all addresses in halves":                    {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"TCP and UDP in two rules":                   {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}, {ports: [{protocol: UDP}]}]"}, "open/open"},
+		"ports in halves":                            {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32767}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "open/open"},
+		"ports with a gap":                           {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 32766}, {protocol: UDP}]}, {ports: [{port: 32768, endPort: 65535}]}]"}, "restricted/open"},
+		"addresses in halves, two policies":          {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}]", "  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 128.0.0.0/1}}]}]"}, "open/open"},
+		"halves on different ports":                  {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/1}}]}, {from: [{ipBlock: {cidr: 128.0.0.0/1}}], ports: [{port: 80}]}]"}, "restricted/open"},
+		"internet and private ranges in two rules":   {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]}, {from: [{ipBlock: {cidr: 10.0.0.0/8}}, {ipBlock: {cidr: 172.16.0.0/12}}, {ipBlock: {cidr: 192.168.0.0/16}}]}]"}, "open/open"},
+		"exceptions that fill each other":            {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [192.168.0.0/16]}}]}]"}, "open/open"},
+		"exceptions that overlap":                    {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.1.0.0/16]}}]}]"}, "restricted/open"},
+		"every pod, and all but a range":             {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}, {ipBlock: {cidr: 0.0.0.0/0, except: [10.244.0.0/16]}}]}]"}, "unknown/open"},
+		"a named port in the only gap":               {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 81, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "unknown/open"},
+		"two named ports in a gap of two":            {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 82, endPort: 65535}, {port: http}, {port: admin}, {protocol: UDP}]}]"}, "unknown/open"},
+		"every pod, and a range that cannot be read": {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: 000.0.0.0/0}}]}]"}, "unknown/open"},
+		"a named port in a wide gap":                 {[]string{"  podSelector: {}\n  ingress: [{ports: [{port: 1, endPort: 79}, {port: 90, endPort: 65535}, {port: http}, {protocol: UDP}]}]"}, "restricted/open"},
+		"the other address family":                   {[]string{"  podSelector: {}\n  ingress: [{from: [{ipBlock: {cidr: '::/0'}}]}]"}, "unknown/open"},
+		"every namespace":                            {[]string{"  podSelector: {}\n  ingress: [{from: [{namespaceSelector: {}}]}]"}, "restricted/open"},
+		"all of TCP and UDP":                         {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}, {protocol: UDP, port: 1, endPort: 65535}]}]"}, "open/open"},
+		"all of TCP":                                 {[]string{"  podSelector: {}\n  ingress: [{ports: [{protocol: TCP}]}]"}, "restricted/open"},
 	} {
 		e := &Evaluator{}
 		for _, y := range c.policies {
@@ -314,7 +316,7 @@ func TestEverythingMatchesBruteForce(t *testing.T) {
 				}
 				x.spans = append(x.spans, span{proto, cuts[i], cuts[j] - 1})
 			}
-			a.block(x.cidr, except)
+			a.add(x.cidr, except)
 			a.ports = x.spans
 			raws, allows = append(raws, x), append(allows, a)
 		}
@@ -351,7 +353,7 @@ func TestHugePoliciesAreBounded(t *testing.T) {
 		except = append(except, fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
 	}
 	start := time.Now()
-	a.block("0.0.0.0/0", except)
+	a.add("0.0.0.0/0", except)
 	if got := everything([]allow{a}, true, false, false); got != maybe || time.Since(start) > time.Second {
 		t.Errorf("%v in %s", got, time.Since(start))
 	}

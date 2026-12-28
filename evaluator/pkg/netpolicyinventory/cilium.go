@@ -191,12 +191,10 @@ func ciliumAllow(rule map[string]json.RawMessage, dir string, clusterwide bool) 
 		}
 	}
 	for _, x := range sets {
-		if !a.block(x.CIDR, x.Except) {
-			a.world = max(a.world, maybe) // a CIDR group, which is not read
-		}
+		a.add(x.CIDR, x.Except) // no CIDR: a CIDR group, which is not read
 	}
 	for _, c := range cidrs {
-		a.block(c, nil)
+		a.add(c, nil)
 	}
 	return a, nil
 }
