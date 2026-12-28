@@ -1576,7 +1576,7 @@ else
 fi
 
 # 15. Broker leader election. On by default at any replica count: a Role
-# limited to the broker's own Lease in the release namespace, the downward
+# limited to the broker's own Lease in the namespace it runs in, the downward
 # API identity, and a token mounted only for it (the pod keeps
 # automountServiceAccountToken: false).
 for replicas in 1 3; do
@@ -1604,6 +1604,16 @@ else
   echo "FAIL [leader-election-rbac]: Role did not render"; fail=1
 fi
 # Off: no Role, no token, and the broker is told election is off.
+# namespace.name moves the broker, and its Role has to go with it: without it
+# the broker never leads, and retention and the other background jobs stop.
+render "leader-election-namespace" -n kg --set namespace.name=other && {
+  for kind in Role RoleBinding; do
+    ns="$(awk -v k="$kind" '/^---/{on=0} $0=="kind: " k{on=1} on&&/broker-leader-election$/{hit=1} on&&hit&&/^  namespace:/{print $2; exit}' <<<"$OUT")"
+    [ "$ns" = other ] || { echo "FAIL [leader-election-namespace]: $kind is in '$ns', the broker is in other"; fail=1; }
+  done
+  assert_absent "leader-election-namespace" "namespace: kg$"
+}
+
 render "leader-election-off" -n kg --set broker.leaderElection.enabled=false && {
   assert_absent "leader-election-off" "broker-leader-election"
   assert_absent "leader-election-off" "kube-api-access"

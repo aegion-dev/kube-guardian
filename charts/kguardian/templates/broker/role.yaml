@@ -8,17 +8,15 @@
   patch are not used and not granted. test/helm-values-compat.sh asserts
   this shape.
 
-  The release namespace, not kguardian.namespace: the broker Deployment and
-  its ServiceAccount carry no namespace of their own, so they land in the
-  release namespace, and that is where the broker creates its Lease. Named
-  per release (fullname), like the Lease, so two releases in one namespace
-  never share or overwrite each other's Role.
+  The namespace the broker runs in, because that is where it creates its
+  Lease. Named per release (fullname), like the Lease, so two releases in one
+  namespace never share or overwrite each other's Role.
 */ -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ include "kguardian.fullname" . }}-broker-leader-election
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 rules:
@@ -34,7 +32,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "kguardian.fullname" . }}-broker-leader-election
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 roleRef:
@@ -44,5 +42,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ default "broker" .Values.broker.serviceAccount.name }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ include "kguardian.namespace" . }}
 {{- end }}
