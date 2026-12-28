@@ -58,6 +58,12 @@ rules:
     resources: [roles, clusterroles, rolebindings, clusterrolebindings]
     verbs: [list]
   {{- end }}
+  {{- if include "kguardian.netpolInventoryEnabled" . }}
+  # Network policy inventory: Cilium's policies (NetworkPolicies are above).
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies]
+    verbs: [list]
+  {{- end }}
   # Emit Kubernetes Events on the AuditNetworkPolicy when a flow would
   # be denied (post-MVP — RBAC pre-granted so it's ready when the
   # event-emission code lands).

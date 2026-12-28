@@ -45,13 +45,44 @@ it, so agree it with your auditor.
 `unknown` is never a pass. A workload counts as unknown when its profile was
 never computed or is more than 24 hours old, when the controller did not
 report a setting, or when a source is off: image scanning, signature
-discovery, runtime capture or the [RBAC inventory](/cli/profile). The CLI
+discovery, runtime capture, the [RBAC inventory](/cli/profile) or the network
+policy inventory below. The CLI
 warns when workloads have no current evidence.
 
 Controls list what they leave out. Permission checks, for example, cover the
 ServiceAccounts of running workloads, not users and groups. kguardian does not
-read the NetworkPolicies applied in the cluster or the control plane's
-configuration, so those controls are listed as not assessed.
+read the control plane's configuration, so those controls are listed as not
+assessed.
+
+## Network policies
+
+Controls about network policies stay `unknown` until you turn the inventory
+on. It needs scoped Broker auth with an `rbac` key in the auth Secret, the
+same key the RBAC inventory uses:
+
+```yaml
+evaluator:
+  networkPolicyInventory:
+    enabled: true
+```
+
+The evaluator then reads the NetworkPolicies and Cilium policies in the
+cluster and reports, for each running pod, whether one limits who can connect
+to it (ingress) and what it can connect to (egress).
+
+| Situation | Result |
+|---|---|
+| A policy selects the pod and its rules are narrower than "everything" | pass |
+| No policy selects it, or one of them allows everything | fail |
+| The pod uses the node's network, which policies do not cover | fail |
+| A policy selects it, but the CNI does not enforce policies | fail |
+| It is not known whether every node's CNI enforces them | unknown |
+| One of the workload's running pods has not been reported on yet, for example during a rollout | unknown |
+| Nothing selects it, and Calico, Antrea or AdminNetworkPolicies are installed | unknown, because those are not read |
+
+A workload is as good as its weakest pod. A pass says that a policy restricts
+the workload, not that the rules are the right ones. The profile's
+**Network** tab names the policies.
 
 ## Accept a failure
 

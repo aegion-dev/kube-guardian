@@ -1219,8 +1219,9 @@ broker:
     # supplychain must exist when supplychain.enabled; admin is optional;
     # catalog is read only when nodeCatalog.enabled, and optional (without
     # it the node catalog idles); rbac is read only when
-    # evaluator.rbacInventory.enabled, and optional (without it the RBAC
-    # inventory is refused); ci is read only when broker.ciScans.enabled, and
+    # evaluator.rbacInventory.enabled or
+    # evaluator.networkPolicyInventory.enabled, and optional (without it
+    # both inventories are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist.
     keys:
       read: read
@@ -2333,6 +2334,20 @@ evaluator:
     # (broker.auth.keys.rbac) in the auth Secret.
     enabled: false
     # -- How often RBAC is listed and reported (Go duration, 30s to 15m).
+    interval: 5m
+
+  networkPolicyInventory:
+    # -- Report which workloads an applied network policy restricts, for the
+    # compliance report and the workload profile. Reads NetworkPolicies and
+    # Cilium policies; on a cluster with Calico, Antrea or
+    # AdminNetworkPolicies, a workload no NetworkPolicy covers is `unknown`,
+    # because those are not read. Adds `list` on the two Cilium kinds to the
+    # evaluator's ClusterRole. Off by default. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret: both evaluator inventories
+    # use that token.
+    enabled: false
+    # -- How often policies are listed and reported (Go duration, 30s to 15m).
     interval: 5m
 
   applicationSecurityProfiles:

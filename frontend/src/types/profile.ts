@@ -204,6 +204,22 @@ export interface NetworkPeer {
   lastSeen: string;
 }
 
+export interface AppliedSide {
+  state: 'restricted' | 'open' | 'unknown';
+  /** `Kind/name`, at most 10. */
+  policies: string[];
+  /** Why it is open or unknown. */
+  reason: string;
+}
+
+export interface AppliedPolicies {
+  ingress: AppliedSide;
+  egress: AppliedSide;
+  cniEnforcement: string;
+  pods: number;
+  reportedAt: string;
+}
+
 export interface NetworkDimension extends DimensionEnvelope {
   summary: {
     ingress: { peers: number; external: number; ports: string[] };
@@ -219,7 +235,8 @@ export interface NetworkDimension extends DimensionEnvelope {
       lastVerdictAt: string;
       windowHours: number;
     } | null;
-    enforced: null;
+    /** Applied policies over the live pods; null until the inventory reports them (an older Broker always sends null). */
+    enforced: AppliedPolicies | null;
   };
 }
 

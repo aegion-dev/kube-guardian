@@ -4,7 +4,7 @@ Part of #1533. Implemented in `broker/src/workload_profile.rs` (read model, post
 `broker/src/pod_security.rs` (Pod Security Standards analyser), PR #1669. Consumers: the frontend profile
 page (#1672), llm-bridge tools and the advisor `profile` commands (#1668).
 
-Status: **v1.12, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
+Status: **v1.15, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
 
 **Examples:** every example below is generated from raw responses of a v1.4 broker build against a
 seeded test database (neutral names only). Values are verbatim. The only edits are: lists longer than the stated
@@ -784,7 +784,13 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   An enforcing export (section 4) is refused with the same message unless `acknowledgePartial=true`.
   `port` = the pod's own port for ingress, the peer's port for egress; `null` if unparseable.
 - `policy.audit`: `null` when no AuditNetworkPolicy verdict mentions the workload's pods in the last 24 h.
-  `policy.enforced`: always `null` (applied NetworkPolicies are not mirrored).
+  `policy.enforced` (v1.15): `null` until the evaluator's network policy inventory has reported the
+  namespace. Then `{ ingress, egress, cniEnforcement, pods, reportedAt }`, each side
+  `{ state, policies, reason }` with `state` `restricted`, `open` or `unknown`. The weakest live pod
+  decides. A report over an hour old is `unknown`. `cniEnforcement` is `enforced`, `unenforced`, `mixed`
+  or `unknown`: a `restricted` side has an effect only when it is `enforced`. Informational: it does not
+  change `network.status`, posture or the snapshot hash. Posted to `POST /network/policies` (RBAC scope;
+  `503` without scoped auth) when `evaluator.networkPolicyInventory.enabled` is on.
 - Status: `unknown` with no audit policy (reason `policy_state_unknown`) or no flows (`no_flows`);
   otherwise `warn` when `wouldDeny > 0` (finding `network.wouldDeny`, medium), else `ok`.
 
@@ -2062,6 +2068,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-28 (**v1.15**, applied network policies; additive):
+  - `network.policy.enforced` is filled when the evaluator's network policy inventory is on (section 2.4).
+    Still `null` otherwise.
 - 2026-12-28 (**v1.14**, runtime detections; additive):
   - New `detections` in the profile (section 2.10), with findings under `dimension: "runtime"`. Outside
     posture, readiness and the snapshot hash.

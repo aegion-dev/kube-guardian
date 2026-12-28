@@ -23,6 +23,7 @@ mod ip;
 pub mod leader;
 mod maintenance;
 mod netpol;
+pub mod netpolicy_inventory;
 pub mod node_catalog;
 mod node_status;
 mod peer;

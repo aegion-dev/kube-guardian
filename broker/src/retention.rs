@@ -2039,6 +2039,14 @@ async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
         batch,
     )
     .await;
+    run_batched_prune(
+        pool,
+        "network_policy_coverage",
+        crate::netpolicy_inventory::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
 }
 
 /// One statement's prune, as bounded batches — same discipline and caps

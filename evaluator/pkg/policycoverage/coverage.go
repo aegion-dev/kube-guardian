@@ -82,7 +82,7 @@ func Governs(policies []*networkingv1.NetworkPolicy, pod *corev1.Pod, dir Direct
 		if p == nil || p.Namespace != pod.Namespace {
 			continue
 		}
-		if !governsDirection(p, dir) {
+		if !GovernsDirection(p, dir) {
 			continue
 		}
 		sel, err := metav1.LabelSelectorAsSelector(&p.Spec.PodSelector)
@@ -100,7 +100,7 @@ func Governs(policies []*networkingv1.NetworkPolicy, pod *corev1.Pod, dir Direct
 	return false
 }
 
-// governsDirection applies the upstream policyTypes defaulting rule,
+// GovernsDirection applies the upstream policyTypes defaulting rule,
 // which is easy to get wrong and changes the answer.
 //
 // From the NetworkPolicy spec: when policyTypes is not set, Ingress is
@@ -108,7 +108,7 @@ func Governs(policies []*networkingv1.NetworkPolicy, pod *corev1.Pod, dir Direct
 // rules. So an ingress-only policy with no policyTypes does NOT govern
 // egress, and treating an empty list as "governs everything" would make
 // every namespace with any policy look like it governed egress.
-func governsDirection(p *networkingv1.NetworkPolicy, dir Direction) bool {
+func GovernsDirection(p *networkingv1.NetworkPolicy, dir Direction) bool {
 	if len(p.Spec.PolicyTypes) > 0 {
 		for _, t := range p.Spec.PolicyTypes {
 			if string(t) == string(dir) {

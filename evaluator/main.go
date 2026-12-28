@@ -17,6 +17,7 @@ import (
 
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/appprofile"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/server"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/status"
@@ -89,6 +90,10 @@ func run() error {
 	}
 
 	if err := startRBACInventory(ctx, cfg, st, log); err != nil {
+		return err
+	}
+
+	if err := startNetworkPolicyInventory(ctx, cfg, dynClient, st, log); err != nil {
 		return err
 	}
 
@@ -198,6 +203,45 @@ func startRBACInventory(ctx context.Context, cfg *rest.Config, st *store.Store, 
 	}
 	go r.Run(ctx)
 	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("rbac inventory enabled")
+	return nil
+}
+
+// startNetworkPolicyInventory reports which running pods an applied network
+// policy restricts, when NETWORK_POLICY_INVENTORY_ENABLED=true (set by the
+// chart's evaluator.networkPolicyInventory.enabled).
+func startNetworkPolicyInventory(ctx context.Context, cfg *rest.Config, dyn dynamic.Interface, st *store.Store, log *logrus.Logger) error {
+	if !envBool("NETWORK_POLICY_INVENTORY_ENABLED") {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("NETWORK_POLICY_INVENTORY_ENABLED=true requires BROKER_URL")
+	}
+	interval, err := envDuration("NETWORK_POLICY_INVENTORY_INTERVAL", 5*time.Minute, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if interval > netpolicyinventory.MaxInterval {
+		return fmt.Errorf("NETWORK_POLICY_INVENTORY_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
+			interval, netpolicyinventory.MaxInterval)
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	r := &netpolicyinventory.Runner{
+		Client:          kc,
+		Dynamic:         dyn,
+		Pods:            st.RunningPods,
+		NamespaceLabels: st.GetNamespaceLabels,
+		BrokerURL:       brokerURL,
+		Token:           strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Interval:        interval,
+		Log:             log,
+		HTTP:            &http.Client{Timeout: 30 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("network policy inventory enabled")
 	return nil
 }
 

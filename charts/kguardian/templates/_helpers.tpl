@@ -226,7 +226,7 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
-{{- if include "kguardian.rbacInventoryEnabled" . }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
@@ -248,6 +248,24 @@ an older release) read as off.
 */}}
 {{- define "kguardian.rbacInventoryEnabled" -}}
 {{- if and .Values.evaluator.enabled (.Values.evaluator.rbacInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Network policy inventory in the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.netpolInventoryEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.networkPolicyInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: on an open broker any pod could report itself protected.
+*/}}
+{{- define "kguardian.netpolInventoryAuthGuard" -}}
+{{- if include "kguardian.netpolInventoryEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.networkPolicyInventory.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any component, or any pod, could report a workload as protected. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

@@ -1,20 +1,53 @@
 import { ArrowDownLeft, ArrowUpRight, Network, ShieldAlert } from 'lucide-react';
-import type { NetworkDimension } from '../../types/profile';
+import type { AppliedPolicies, AppliedSide, NetworkDimension } from '../../types/profile';
 import { peerLabel } from '../../utils/profileView';
 import { asStatus, formatAgo, formatTimestamp } from '../../utils/posture';
 import { EmptyState } from '../ui/EmptyState';
 import { Fact, Panel, Reasons, StatusPill } from './parts';
+
+const SIDE: Record<AppliedSide['state'], { label: string; cls: string }> = {
+  restricted: { label: 'Restricted', cls: 'text-hubble-success' },
+  open: { label: 'Open', cls: 'text-severity-high' },
+  unknown: { label: 'Unknown', cls: 'text-tertiary' },
+};
+
+/** What the policies applied in the cluster do to this workload. */
+function Applied({ v }: { v: AppliedPolicies }) {
+  const restricted = v.ingress.state === 'restricted' || v.egress.state === 'restricted';
+  return (
+    <dl className="divide-y divide-hubble-border" aria-label="Applied policies">
+      {(['ingress', 'egress'] as const).map((dir) => {
+        const s = v[dir];
+        return (
+          <Fact key={dir} label={dir === 'ingress' ? 'Ingress' : 'Egress'}>
+            <span className={SIDE[s.state].cls}>{SIDE[s.state].label}</span>
+            {s.reason && <span className="text-secondary">: {s.reason}</span>}
+            {s.policies.length > 0 && <span className="block font-mono text-xs text-tertiary [overflow-wrap:anywhere]">{s.policies.join(', ')}</span>}
+          </Fact>
+        );
+      })}
+      {restricted && v.cniEnforcement !== 'enforced' && (
+        <Fact label="Enforcement">
+          <span className="text-severity-high">{v.cniEnforcement === 'unenforced' ? 'The CNI does not enforce network policies, so these have no effect.' : "Not every node's CNI is known to enforce network policies."}</span>
+        </Fact>
+      )}
+      <Fact label="Reported"><span title={formatTimestamp(v.reportedAt)}>{formatAgo(v.reportedAt)}</span></Fact>
+    </dl>
+  );
+}
 
 export function NetworkTab({ dim }: { dim: NetworkDimension }) {
   // The Broker gave up reading flows within its bounded window: not the same as no flows.
   const unread = dim.reasons.find((r) => r.code === 'network_unread');
   const status = asStatus(dim.status);
   const audit = dim.policy.audit;
+  const applied = dim.policy.enforced;
   return (
     <div className="space-y-4">
-      <Panel icon={ShieldAlert} title="Policy" hint="AuditNetworkPolicy verdicts in the last 24h. Applied NetworkPolicies are not visible to the Broker yet." action={<StatusPill status={status} />}>
+      <Panel icon={ShieldAlert} title="Policy" hint={applied ? 'Applied network policies, and AuditNetworkPolicy verdicts in the last 24h.' : 'AuditNetworkPolicy verdicts in the last 24h. Applied NetworkPolicies are not reported to the Broker.'} action={<StatusPill status={status} />}>
         <div className="px-4 py-3 space-y-3">
           <Reasons reasons={dim.reasons} />
+          {applied && <Applied v={applied} />}
           {audit ? (
             <dl className="divide-y divide-hubble-border">
               <Fact label="Audit policies">

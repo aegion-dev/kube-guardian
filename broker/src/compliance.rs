@@ -40,7 +40,7 @@ const RESULTS_MAX_LIMIT: i64 = 200;
 
 /// `(id, what passing means)`: the 18 Pod Security Standards checks
 /// (pod_security.rs), then the rest.
-pub const CHECKS: [(&str, &str); 40] = [
+pub const CHECKS: [(&str, &str); 42] = [
     ("hostProcess", "No Windows HostProcess container"),
     (
         "hostNamespaces",
@@ -81,6 +81,14 @@ pub const CHECKS: [(&str, &str); 40] = [
     ("hostPID", "The node's process namespace is not shared"),
     ("hostIPC", "The node's IPC namespace is not shared"),
     ("netRaw", "Every container drops NET_RAW"),
+    (
+        "networkIngress",
+        "A network policy limits who can connect to it",
+    ),
+    (
+        "networkEgress",
+        "A network policy limits what it can connect to",
+    ),
     (
         "readOnlyRootFilesystem",
         "Every container's root file system is read-only",
@@ -219,6 +227,7 @@ pub fn evaluate(p: &Profile) -> BTreeMap<&'static str, Outcome> {
     let mut out = BTreeMap::new();
     pod_checks(p, &mut out);
     rbac_checks(p, &mut out);
+    network_checks(p, &mut out);
     image_and_runtime_checks(p, &mut out);
     out
 }
@@ -390,6 +399,36 @@ fn rbac_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
         out.insert(
             check,
             decide(fails, incomplete.or(wildcard.filter(|_| narrower))),
+        );
+    }
+}
+
+fn network_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
+    use crate::netpolicy_inventory::State;
+    let v = p.dimensions.network.policy.enforced.as_ref();
+    for (check, side) in [
+        ("networkIngress", v.map(|v| &v.ingress)),
+        ("networkEgress", v.map(|v| &v.egress)),
+    ] {
+        let cni = v.map(|v| v.cni_enforcement.as_str());
+        out.insert(
+            check,
+            match side.map(|s| (s.state, s)) {
+                None => Unknown("applied network policies were not reported".into()),
+                Some((State::Open, s)) => Fail(clip(s.reason.clone())),
+                Some((State::Unknown, s)) => Unknown(clip(s.reason.clone())),
+                // A policy nothing enforces restricts nothing.
+                Some((State::Restricted, _)) => match cni {
+                    Some("enforced") => Pass,
+                    Some("unenforced") => {
+                        Fail("a policy selects it, but the CNI does not enforce policies".into())
+                    }
+                    _ => Unknown(
+                        "a policy selects it, but not every node's CNI is known to enforce policies"
+                            .into(),
+                    ),
+                },
+            },
         );
     }
 }
