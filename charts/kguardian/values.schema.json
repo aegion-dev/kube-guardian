@@ -23,6 +23,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "historyDays": { "type": "integer", "minimum": 0, "maximum": 3660 },
             "exceptions": {
               "type": "array",
               "maxItems": 500,

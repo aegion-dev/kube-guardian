@@ -215,6 +215,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/workloads", READ),
     rule("GET", "/compliance", READ),
     rule("GET", "/compliance/results", READ),
+    rule("GET", "/compliance/history", READ),
     rule("GET", "/workloads/{namespace}/{kind}/{name}/profile", READ),
     rule(
         "GET",

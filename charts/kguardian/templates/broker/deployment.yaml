@@ -258,7 +258,10 @@ spec:
             */}}
             - name: SIGNATURE_DISCOVERY_ENABLED
               value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
-            {{- if (.Values.broker.compliance | default dict).exceptions }}
+            {{- $compliance := .Values.broker.compliance | default dict }}
+            - name: COMPLIANCE_HISTORY_DAYS
+              value: {{ (hasKey $compliance "historyDays") | ternary $compliance.historyDays 400 | quote }}
+            {{- if $compliance.exceptions }}
             - name: COMPLIANCE_EXCEPTIONS_FILE
               value: /etc/kguardian/compliance/exceptions.json
             {{- end }}

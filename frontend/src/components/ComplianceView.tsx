@@ -4,6 +4,7 @@ import { vulnApi, vulnErrorMessage, type VulnApi } from '../services/vulnApi';
 import type { CheckStatus, ComplianceControl, ComplianceException, ComplianceFramework, ComplianceReport, ComplianceResult, ControlStatus } from '../types/compliance';
 import { complianceCsv } from '../utils/complianceCsv';
 import { formatAgo, formatTimestamp } from '../utils/posture';
+import { ComplianceTrend } from './ComplianceTrend';
 import { SectionSkeleton } from './Profile/parts';
 import { Button } from './ui/Button';
 import { EmptyState } from './ui/EmptyState';
@@ -278,6 +279,7 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
               <p className="text-xs text-secondary">
                 <a href={active.reference} target="_blank" rel="noopener noreferrer" className="text-accent-fg hover:underline">{active.name}</a>: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.accepted > 0 && `${active.summary.accepted} accepted, `}{active.summary.passing} passing, {active.summary.notAssessed} not assessed.
               </p>
+              <ComplianceTrend key={`trend/${active.id}/${ns ?? ''}`} framework={active.id} namespace={ns} api={api} refreshTick={refreshTick} />
               <Controls key={`${active.id}/${ns ?? ''}`} f={active} report={report} namespace={ns} api={api} onOpenWorkload={onOpenWorkload} />
             </div>
             {report.exceptionsError && <p role="alert" className="text-xs text-severity-critical">No exception was applied: {report.exceptionsError}.</p>}

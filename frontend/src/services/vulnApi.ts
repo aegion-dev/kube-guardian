@@ -2,7 +2,7 @@ import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
-import type { CheckStatus, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
+import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
 
@@ -233,6 +233,11 @@ export class VulnApi {
   /** `GET /compliance`: framework controls over the running workloads. */
   getCompliance(q: { namespace?: string } = {}): Promise<ComplianceReport> {
     return this.json<ComplianceReport>('/compliance', q, NO_COMPLIANCE);
+  }
+
+  /** `GET /compliance/history`: one framework's controls per day. */
+  getComplianceHistory(q: { framework: string; namespace?: string; days?: number }, signal?: AbortSignal): Promise<ComplianceHistory> {
+    return this.json<ComplianceHistory>('/compliance/history', q, NO_COMPLIANCE, signal);
   }
 
   /** `GET /compliance/results`: the workloads behind a framework or one of its controls. */
