@@ -92,6 +92,29 @@ could not be compared. That is always so on Talos, whose kernel cannot be compar
 Encryption of Secrets at rest is never `passing`: kguardian does not open the
 file that holds the keys. Exceptions do not cover node checks.
 
+## Secrets in plain text
+
+The Controller looks at the environment variables, commands and arguments of
+running workloads. Two things count:
+
+- A value in the format of a known credential: private keys, AWS access keys,
+  Google API keys, tokens of GitHub, GitLab, Slack and Stripe, signed tokens, and
+  passwords in a URL.
+- A value whose setting is called a password, secret, token or key, such as
+  `DB_PASSWORD`. References to another variable, paths and names of Secrets do not
+  count.
+
+Only the name of the setting leaves the node, never the value. The finding is on
+the workload's profile, and it fails IA-5(7) in NIST 800-53, 8.6.2 in PCI DSS,
+3.5.10 in NIST 800-171 and CC6.1 in SOC 2.
+
+If the value is not really a secret, accept it as an
+[exception](#accept-a-failure). A value that is a secret under a harmless name and in no
+known format is not found. Images, ConfigMaps and source code are not searched.
+
+CIS 5.4.1 is stricter: it fails when a Secret is given to a container as an
+environment variable, since those end up in crash dumps and child processes.
+
 ## Network policies
 
 Controls about network policies stay `unknown` until you turn the inventory

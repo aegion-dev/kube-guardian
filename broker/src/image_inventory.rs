@@ -179,6 +179,8 @@ const MAX_HOST_PORTS: usize = 64;
 /// Probe hosts kept per container: three probes and two lifecycle handlers,
 /// each with an httpGet and a tcpSocket host.
 const MAX_PROBE_HOSTS: usize = 10;
+/// Settings named per container; the controller sends no more.
+const MAX_PLAIN_SECRETS: usize = 5;
 
 // ---------------------------------------------------------------------
 // Ingest types
@@ -227,6 +229,13 @@ pub struct ContainerSecurity {
     /// (possibly empty) when reported; `None` from an older controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_hosts: Option<Vec<String>>,
+    /// Settings that hold a password, key or token in plain text, by name.
+    /// Never the value. `None` from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_secrets: Option<Vec<String>>,
+    /// A Secret is given to the container as environment variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_in_env: Option<bool>,
 }
 
 /// A container or pod `seLinuxOptions`, reduced to the fields the PSS
@@ -572,12 +581,12 @@ fn bound_capabilities(v: Option<Vec<String>>) -> Option<Vec<String>> {
     )
 }
 
-/// Clamp and cap probe hosts. Any entry fails the check, so one that clamps to
+/// Clamp and cap probe hosts and named secrets. Any entry fails the check, so one that clamps to
 /// nothing is kept as `?` rather than dropped (fail closed).
-fn bound_probe_hosts(v: Option<Vec<String>>) -> Option<Vec<String>> {
+fn bound_named(v: Option<Vec<String>>, max: usize) -> Option<Vec<String>> {
     v.map(|v| {
         v.into_iter()
-            .take(MAX_PROBE_HOSTS)
+            .take(max)
             .map(|h| clamped(Some(h), MAX_SHORT_LEN).unwrap_or_else(|| "?".into()))
             .collect()
     })
@@ -595,7 +604,8 @@ fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
         se_linux_options: sc.se_linux_options.map(sanitise_selinux),
         app_armor_profile: clamped(sc.app_armor_profile, MAX_SHORT_LEN),
         proc_mount: clamped(sc.proc_mount, MAX_SHORT_LEN),
-        probe_hosts: bound_probe_hosts(sc.probe_hosts),
+        probe_hosts: bound_named(sc.probe_hosts, MAX_PROBE_HOSTS),
+        plain_secrets: bound_named(sc.plain_secrets, MAX_PLAIN_SECRETS),
         ..sc
     }
 }
@@ -1719,10 +1729,10 @@ mod tests {
 
     #[test]
     fn a_blank_probe_host_is_kept() {
-        assert_eq!(bound_probe_hosts(None), None);
-        assert_eq!(bound_probe_hosts(Some(vec![])), Some(vec![]));
+        assert_eq!(bound_named(None, MAX_PROBE_HOSTS), None);
+        assert_eq!(bound_named(Some(vec![]), MAX_PROBE_HOSTS), Some(vec![]));
         assert_eq!(
-            bound_probe_hosts(Some(vec![" ".into(), "10.0.0.1".into()])),
+            bound_named(Some(vec![" ".into(), "10.0.0.1".into()]), MAX_PROBE_HOSTS),
             Some(vec!["?".to_string(), "10.0.0.1".into()])
         );
     }
@@ -1768,6 +1778,8 @@ mod tests {
             proc_mount: Some(long.clone()),
             host_process: Some(true),
             probe_hosts: Some(many(MAX_PROBE_HOSTS * 2)),
+            plain_secrets: Some(many(MAX_PLAIN_SECRETS * 2)),
+            secret_in_env: Some(true),
         };
         let ps = PodSecurity {
             service_account_name: Some(long.clone()),

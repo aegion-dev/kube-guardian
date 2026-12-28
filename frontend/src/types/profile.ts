@@ -128,6 +128,8 @@ export interface ContainerSecurityContext {
   runAsUser: number | null;
   runAsGroup: number | null;
   readOnlyRootFilesystem: boolean | null;
+  /** Names of settings with a password, key or token in plain text. Absent or null: not reported. */
+  plainSecrets?: string[] | null;
   capabilitiesAdd: string[] | null;
   capabilitiesDrop: string[] | null;
   seccompProfileType: string | null;

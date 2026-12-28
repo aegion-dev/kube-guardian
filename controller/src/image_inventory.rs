@@ -1,11 +1,9 @@
 //! Image identity and security context, extracted from a Pod for the
 //! broker's image inventory (`images` / `workload_containers`).
 //!
-//! The controller already holds every Pod it watches, and posts it to
-//! `/pod/spec` as `pod_obj` — but the broker compacts that manifest down
-//! to labels and `hostNetwork` before storage, so image references,
-//! `imageID` digests and securityContext never survived ingest. This
-//! module extracts a small, typed subset instead: one entry per
+//! The controller holds every Pod it watches, but the `pod_obj` it posts to
+//! `/pod/spec` is only what the broker keeps of one ([`manifest`]). This
+//! module also extracts a small, typed subset instead: one entry per
 //! container plus a handful of pod-level fields. It is deliberately NOT
 //! the whole pod — an unbounded manifest in a stored row is what took
 //! `/pod/info` to 72 MB.
@@ -13,6 +11,7 @@
 //! Everything here is a pure function of the Pod, so it is unit-tested
 //! without an apiserver.
 
+use crate::plain_secrets;
 use k8s_openapi::api::core::v1::{
     AppArmorProfile, ContainerPort, ContainerStatus, Lifecycle, Pod, PodSecurityContext, Probe,
     SELinuxOptions, SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
@@ -102,6 +101,13 @@ pub struct ContainerSecurity {
     /// from this controller, so the broker can tell "none" from "not reported".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_hosts: Option<Vec<String>>,
+    /// Settings that hold a password, key or token in plain text, by name.
+    /// Never the value. `None` from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_secrets: Option<Vec<String>>,
+    /// A Secret is given to the container as environment variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_in_env: Option<bool>,
 }
 
 /// A container or pod `seLinuxOptions`, reduced to the fields the PSS
@@ -520,6 +526,8 @@ pub fn container_security(sc: Option<&SecurityContext>) -> ContainerSecurity {
         host_process: windows_host_process(sc.windows_options.as_ref()),
         // Container-level too; set by the caller.
         probe_hosts: None,
+        plain_secrets: None,
+        secret_in_env: None,
     }
 }
 
@@ -534,6 +542,48 @@ fn pod_security_fields(sc: Option<&PodSecurityContext>) -> PodSecurityFields {
         fs_group: sc.fs_group,
         seccomp_profile_type: seccomp_type(sc.seccomp_profile.as_ref()),
     }
+}
+
+/// The part of a Pod that is sent as `pod_obj`: what the broker keeps and its
+/// readers use. A whole Pod also has the values of its environment variables,
+/// its commands and its annotations, which are none of the broker's business.
+pub fn manifest(pod: &Pod) -> serde_json::Value {
+    let (meta, spec) = (&pod.metadata, pod.spec.as_ref());
+    let containers: Vec<_> = spec
+        .iter()
+        .flat_map(|s| &s.containers)
+        .map(|c| serde_json::json!({ "name": c.name, "ports": c.ports }))
+        .collect();
+    let mut out = serde_json::json!({
+        "metadata": {
+            "name": meta.name, "namespace": meta.namespace,
+            "uid": meta.uid, "labels": meta.labels,
+        },
+        "spec": {
+            "nodeName": spec.and_then(|s| s.node_name.as_ref()),
+            "hostNetwork": spec.and_then(|s| s.host_network),
+            "containers": containers,
+        },
+        "status": {
+            "startTime": pod.status.as_ref().and_then(|s| s.start_time.as_ref()),
+        },
+    });
+    // Absent, as in a Pod, not null.
+    for part in ["metadata", "spec", "status"] {
+        if let Some(m) = out[part].as_object_mut() {
+            m.retain(|_, v| !v.is_null());
+        }
+    }
+    for c in out["spec"]["containers"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(m) = c.as_object_mut() {
+            m.retain(|_, v| !v.is_null());
+        }
+    }
+    out
 }
 
 /// Pod-level posture fields.
@@ -592,6 +642,7 @@ fn one_container(
     sc: Option<&SecurityContext>,
     ports: Option<&[ContainerPort]>,
     probe_hosts: Vec<String>,
+    (plain_secrets, secret_in_env): (Vec<String>, bool),
     apparmor_annotation: Option<&str>,
     statuses: Option<&Vec<ContainerStatus>>,
 ) -> ContainerInventory {
@@ -637,6 +688,8 @@ fn one_container(
             let hp = host_ports_of(ports);
             cs.host_ports = (!hp.is_empty()).then_some(hp);
             cs.probe_hosts = Some(probe_hosts);
+            cs.plain_secrets = Some(plain_secrets);
+            cs.secret_in_env = Some(secret_in_env);
             // Fall back to the pre-1.30 AppArmor annotation when the typed
             // field is unset, so an annotation-only `unconfined` is not a
             // silent pass.
@@ -676,6 +729,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
                 [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
                 c.lifecycle.as_ref(),
             ),
+            (
+                plain_secrets::find(c.env.as_deref(), c.command.as_deref(), c.args.as_deref()),
+                plain_secrets::secret_in_env(c.env.as_deref(), c.env_from.as_deref()),
+            ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.init_container_statuses.as_ref()),
         ));
@@ -691,6 +748,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
                 [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
                 c.lifecycle.as_ref(),
             ),
+            (
+                plain_secrets::find(c.env.as_deref(), c.command.as_deref(), c.args.as_deref()),
+                plain_secrets::secret_in_env(c.env.as_deref(), c.env_from.as_deref()),
+            ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.container_statuses.as_ref()),
         ));
@@ -705,6 +766,10 @@ pub fn pod_containers(pod: &Pod) -> Vec<ContainerInventory> {
             probe_hosts_of(
                 [&c.liveness_probe, &c.readiness_probe, &c.startup_probe],
                 c.lifecycle.as_ref(),
+            ),
+            (
+                plain_secrets::find(c.env.as_deref(), c.command.as_deref(), c.args.as_deref()),
+                plain_secrets::secret_in_env(c.env.as_deref(), c.env_from.as_deref()),
             ),
             apparmor_ann(&c.name),
             status.and_then(|s| s.ephemeral_container_statuses.as_ref()),
@@ -896,6 +961,8 @@ mod tests {
                 proc_mount: None,
                 host_process: None,
                 probe_hosts: Some(vec![]),
+                plain_secrets: Some(vec![]),
+                secret_in_env: Some(false),
             }
         );
 
@@ -915,6 +982,8 @@ mod tests {
             dbg.security_context,
             ContainerSecurity {
                 probe_hosts: Some(vec![]),
+                plain_secrets: Some(vec![]),
+                secret_in_env: Some(false),
                 ..Default::default()
             }
         );
@@ -1094,6 +1163,7 @@ mod tests {
         let p = pod(json!({
             "metadata": {"name": "x"},
             "spec": {"containers": [{"name": "a", "image": "nginx",
+                "env": [{"name": "DB_PASSWORD", "value": "hunter2"}],
                 "securityContext": {"capabilities": {"drop": ["ALL"]}}}]},
             "status": {"containerStatuses": [{"name": "a", "image": "",
                 "imageID": format!("docker.io/library/nginx@{D}"), "ready": true, "restartCount": 0,
@@ -1111,9 +1181,39 @@ mod tests {
                 "digest_kind": "repo",
                 "repository": "docker.io/library/nginx",
                 "tag": "latest",
-                "security_context": {"capabilitiesDrop": ["ALL"], "probeHosts": []},
+                "security_context": {"capabilitiesDrop": ["ALL"], "probeHosts": [],
+                    // The name, not the value.
+                    "plainSecrets": ["DB_PASSWORD"], "secretInEnv": false},
                 "state": "running"
             }])
+        );
+    }
+
+    #[test]
+    fn the_manifest_that_is_sent_has_no_values() {
+        let p = pod(json!({
+            "metadata": {"name": "x", "namespace": "n", "uid": "u", "labels": {"app": "x"},
+                "annotations": {"kubectl.kubernetes.io/last-applied-configuration": "hunter2"}},
+            "spec": {"nodeName": "node", "hostNetwork": true, "containers": [{
+                "name": "a", "image": "a", "command": ["hunter2"], "args": ["hunter2"],
+                "env": [{"name": "P", "value": "hunter2"}],
+                "livenessProbe": {"exec": {"command": ["hunter2"]}},
+                "ports": [{"name": "http", "containerPort": 80, "protocol": "TCP"}]}]},
+            "status": {"startTime": "2026-12-28T00:00:00Z", "podIP": "10.0.0.1"}
+        }));
+        assert_eq!(
+            manifest(&p),
+            json!({
+                "metadata": {"name": "x", "namespace": "n", "uid": "u", "labels": {"app": "x"}},
+                "spec": {"nodeName": "node", "hostNetwork": true, "containers": [{
+                    "name": "a",
+                    "ports": [{"name": "http", "containerPort": 80, "protocol": "TCP"}]}]},
+                "status": {"startTime": "2026-12-28T00:00:00Z"}
+            })
+        );
+        assert_eq!(
+            manifest(&Pod::default()),
+            json!({"metadata": {}, "spec": {"containers": []}, "status": {}})
         );
     }
 

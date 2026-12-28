@@ -491,6 +491,7 @@ const CIS: Framework = Framework {
         c("1.2.5", "The API server checks kubelet certificates", &["apiServerKubeletCA"]),
         c("1.2.6-1.2.8", "The API server uses Node and RBAC authorization", &["apiServerAuthorization"]),
         c("1.2.14", "A kubelet can change only its own node and pods", &["apiServerNodeRestriction"]),
+        c("5.4.1", "Secrets are given as files, not as environment variables", &["secretsInEnv"]),
         cn("1.2.27", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
         c("1.3.3", "Each controller has its own identity", &["controllerManagerServiceAccounts"]),
         c("1.3.7", "The controller manager listens locally only", &["controllerManagerBindAddress"]),
@@ -519,11 +520,6 @@ const CIS: Framework = Framework {
             "Admission policies are not read.",
         ),
         g("5.3.1", "A CNI that supports NetworkPolicies", "Not a check on a workload. A policy the CNI does not enforce never counts as passing 5.3.2."),
-        g(
-            "5.4.1",
-            "Secrets as files instead of environment variables",
-            NOT_READ,
-        ),
         g("5.4.2", "External secret storage", NOT_READ),
         g(
             "5.5.1",
@@ -621,6 +617,7 @@ const PCI: Framework = Framework {
             &["runtimeThreats", "unshippedPrograms"],
             NAMES_ONLY,
         ),
+        cn("8.6.2", "Application passwords are not written in configuration", PLAIN, PLAIN_NOTE),
         cn("10.2.1", "Access through the API server is recorded", &["apiServerAuditLog"], AUDIT_NOTE),
     ],
     gaps: &[
@@ -631,7 +628,7 @@ const PCI: Framework = Framework {
             "Anti-malware",
             "kguardian recognises known program names but is not an anti-malware tool.",
         ),
-        g("8", "User identification and authentication", NOT_READ),
+        g("8", "Every other requirement for identification and authentication", NOT_READ),
         g("9", "Physical access", PROCESS),
         g("10", "Every other requirement for audit logs", LOGS),
         g(
@@ -648,7 +645,7 @@ const SOC2: Framework = Framework {
     name: "SOC 2 Trust Services Criteria (security)",
     reference: "https://www.aicpa-cima.com/resources/landing/system-and-organization-controls-soc-suite-of-services",
     controls: &[
-        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
+        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["plainTextSecrets", "rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
         cn("CC6.3", "Workloads run with least privilege", &[
             "rbacClusterAdmin", "rbacWildcards", "rbacCreatePods", "rbacEscalate", "rbacExec", "rbacNodeProxy",
             "rbacCertificates", "privileged", "privilegeEscalation", "runAsNonRoot", "runAsUser",
@@ -736,6 +733,9 @@ const FLOWS: &[&str] = &["networkIngress", "networkEgress"];
 const RUNTIME: &[&str] = &["runtimeThreats", "unshippedPrograms"];
 const IMAGES_ONLY: &str =
     "Urgent known vulnerabilities in running container images. Nodes are a control of their own, other systems are not scanned, and deadlines are not tracked.";
+const PLAIN: &[&str] = &["plainTextSecrets"];
+const PLAIN_NOTE: &str =
+    "Environment variables, commands and arguments of running workloads. Images, ConfigMaps and source code are not searched.";
 const NODE_VULNS: &[&str] = &["nodeVulnerabilities"];
 const NODE_SOFTWARE: &str =
     "The operating system, container runtime and kubelet of each node. Deadlines are not tracked.";
@@ -773,6 +773,7 @@ const NIST_800_53: Framework = Framework {
         c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
         c("AC-14", "Little can be done without signing in", &["apiServerAnonymousAuth", "kubeletAnonymousAuth", "kubeletReadOnlyPort"]),
         cn("AU-12", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("IA-5(7)", "Passwords and keys are not written in plain text", PLAIN, PLAIN_NOTE),
         cn("IA-9", "Cluster components prove who they are", IDENTITIES, IDENTITIES_NOTE),
         cn("SC-28", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
     ],
@@ -918,6 +919,7 @@ const NIST_800_171: Framework = Framework {
         cn("3.14.6", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("3.1.1", "The API server and kubelets refuse unknown callers", &["apiServerAnonymousAuth", "apiServerAuthorization", "kubeletAnonymousAuth", "kubeletAuthorization", "kubeletReadOnlyPort"], "Which users have access is not read."),
         cn("3.3.1", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("3.5.10", "Passwords are not stored in plain text", PLAIN, PLAIN_NOTE),
         cn("3.5.2", "Cluster components prove who they are", IDENTITIES, IDENTITIES_NOTE),
         cn("3.13.16", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
     ],
