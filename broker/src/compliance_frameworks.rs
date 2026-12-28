@@ -645,7 +645,7 @@ const SOC2: Framework = Framework {
     name: "SOC 2 Trust Services Criteria (security)",
     reference: "https://www.aicpa-cima.com/resources/landing/system-and-organization-controls-soc-suite-of-services",
     controls: &[
-        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["plainTextSecrets", "configMapSecrets", "rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
+        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["plainTextSecrets", "configMapSecrets", "imageSecrets", "rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
         cn("CC6.3", "Workloads run with least privilege", &[
             "rbacClusterAdmin", "rbacWildcards", "rbacCreatePods", "rbacEscalate", "rbacExec", "rbacNodeProxy",
             "rbacCertificates", "privileged", "privilegeEscalation", "runAsNonRoot", "runAsUser",
@@ -733,9 +733,9 @@ const FLOWS: &[&str] = &["networkIngress", "networkEgress"];
 const RUNTIME: &[&str] = &["runtimeThreats", "unshippedPrograms"];
 const IMAGES_ONLY: &str =
     "Urgent known vulnerabilities in running container images. Nodes are a control of their own, other systems are not scanned, and deadlines are not tracked.";
-const PLAIN: &[&str] = &["plainTextSecrets", "configMapSecrets"];
+const PLAIN: &[&str] = &["plainTextSecrets", "configMapSecrets", "imageSecrets"];
 const PLAIN_NOTE: &str =
-    "Environment variables, commands, arguments and ConfigMaps of running workloads. Images and source code are not searched.";
+    "Environment variables, commands, arguments, ConfigMaps and image files of running workloads. Source code is not searched.";
 const NODE_VULNS: &[&str] = &["nodeVulnerabilities"];
 const NODE_SOFTWARE: &str =
     "The operating system, container runtime and kubelet of each node. Deadlines are not tracked.";
@@ -847,6 +847,12 @@ const NIST_800_190: Framework = Framework {
             ],
             NAMES_ONLY,
         ),
+        cn(
+            "4.1.4",
+            "Images contain no secrets",
+            &["imageSecrets"],
+            "Files of running container images. Images in a registry are not searched.",
+        ),
         c(
             "4.5.5",
             "Containers do not mount the node's file system",
@@ -867,11 +873,6 @@ const NIST_800_190: Framework = Framework {
     ],
     gaps: &[
         g("4.1.3", "Malware inside images", NOT_AV),
-        g(
-            "4.1.4",
-            "Secrets inside images",
-            "Images are not searched for secrets.",
-        ),
         g("4.2", "Registry security", NOT_READ),
         g("4.3.2", "Administrator authentication", NOT_READ),
         g(

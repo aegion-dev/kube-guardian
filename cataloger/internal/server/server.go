@@ -470,6 +470,8 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 		creq := *req
 		creq.Profile = profile
 		creq.Budgets = b
+		// What is left of it: a retry shares the deadline.
+		creq.Budgets.ScanTimeoutMS = max(1, time.Until(deadline).Milliseconds())
 		r := s.run(dctx, "scan-child", s.Model(), root, &creq, int(b.MaxResponseBytes))
 		rss = max(rss, maxRSS(r.state))
 		resp = s.interpret(req, r, b)

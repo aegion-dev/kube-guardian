@@ -514,7 +514,8 @@ nodeCatalog:
   enabled: false
   # -- Catalog generation (`NODE_CATALOG_EPOCH`). Raising it re-catalogs
   # every digest once, for example after a cataloger fix. 1 to `maxEpoch`.
-  epoch: 1
+  # 2 searches the files of images for secrets.
+  epoch: 2
   # -- Broker kill switch (`NODE_CATALOG_GRANTS`). `false` stops every new
   # grant at once; uploads under a live lease still complete.
   grants: true

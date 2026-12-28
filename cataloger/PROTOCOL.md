@@ -480,6 +480,7 @@ the `X-Kguardian-Claim` header carrying the claim token:
 | `completeness` | response `completeness` |
 | `partial_reasons` | response `partial_reasons` (the broker keeps at most 16) |
 | `stats` | response `stats` (the broker keeps at most 16 KiB serialised). The Controller forwards scalar entries only (at most 64; strings up to 128 bytes), so nested `budgets` and the `ctime_dropped_sample` list stay in the worker's response. |
+| `secrets` | optional: response `secrets`, with files the Controller could not keep counted in `more`. Absent means not searched. |
 | `platform` | optional: the platform the SBOM was catalogued for (`os/arch[/variant]`) |
 
 Send `epoch`, `completeness`, `partial_reasons`, `stats` and `platform` at

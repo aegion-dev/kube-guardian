@@ -1595,8 +1595,9 @@ fn live_database_migration_is_reversible_and_idempotent() {
     };
     assert_eq!(tables(&mut conn), 3);
     // This migration by name, not the last one: later migrations must not
-    // change what is reverted here. The in-use guard (2026-10-04-100000)
-    // builds on it, so it is reverted first, as a rollback would.
+    // change what is reverted here. The in-use guard (2026-10-04-100000) and
+    // the secrets column (2026-12-28-220000) build on it, so they are
+    // reverted first, as a rollback would.
     use diesel::migration::MigrationSource;
     let by_version = |v: &str| {
         MigrationSource::<diesel::pg::Pg>::migrations(&TEST_MIGRATIONS)
@@ -1605,8 +1606,9 @@ fn live_database_migration_is_reversible_and_idempotent() {
             .find(|m| m.name().version().to_string() == v)
             .unwrap_or_else(|| panic!("migration {v}"))
     };
-    let guard = by_version("20261004100000");
-    conn.revert_migration(&*guard).unwrap();
+    for later in ["20261228220000", "20261004100000"] {
+        conn.revert_migration(&*by_version(later)).unwrap();
+    }
     let ours = by_version("20261003100000");
     let reverted = conn.revert_migration(&*ours).unwrap();
     assert_eq!(reverted.to_string(), "20261003100000");
@@ -2088,4 +2090,44 @@ fn live_database_no_stored_node_sbom_means_an_orphaned_set_cannot_loop_the_claim
         "the orphaned set is gone"
     );
     assert_eq!(grant(&mut conn, "n1", 2, &[d(1)]), None, "no re-grant loop");
+}
+
+/// The secrets of an image are stored with its scan, and an older cataloger
+/// that does not search leaves "not searched".
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_the_secrets_of_an_image_are_stored_with_its_scan() {
+    let mut conn = live_conn();
+    seed(&mut conn, &d(1), "a", &["n1"]);
+    let pairs = [("web".to_string(), d(1))];
+    let g = grant(&mut conn, "n1", 1, &[d(1)]).unwrap();
+    upload(&mut conn, &g, upload_json(&d(1), 1, &["a"], None)).unwrap();
+    assert!(crate::image_secrets::read(&mut conn, &pairs)
+        .unwrap()
+        .is_empty());
+
+    let g = grant(&mut conn, "n1", 2, &[d(1)]).unwrap();
+    let mut v = upload_json(&d(1), 2, &["a"], None);
+    v["secrets"] = serde_json::from_str(include_str!(
+        "../../test/fixtures/contracts/image-secrets.json"
+    ))
+    .unwrap();
+    // While it is scanned again the last result stands.
+    upload(&mut conn, &g, v).unwrap();
+    grant(&mut conn, "n1", 3, &[d(1)]).unwrap();
+    let got = crate::image_secrets::read(&mut conn, &pairs).unwrap();
+    assert_eq!((got[&d(1)].found.len(), got[&d(1)].more), (2, 3));
+    // One read holds only what one answer shows.
+    exec(
+        &mut conn,
+        "UPDATE node_catalog_claims SET secrets = jsonb_set(secrets, '{found}', \
+             (SELECT jsonb_agg(jsonb_build_object('path', '/' || n, 'what', 'private key') ORDER BY n) \
+              FROM generate_series(1, 25) n))",
+    );
+    let got = crate::image_secrets::read(&mut conn, &pairs).unwrap();
+    let got = &got[&d(1)];
+    assert_eq!(
+        (got.found.len(), got.found[0].path.as_str(), got.more),
+        (20, "/1", 8)
+    );
 }

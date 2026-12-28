@@ -642,6 +642,8 @@ pub struct Sources {
     pub policies: Option<crate::netpolicy_inventory::Read>,
     /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
     pub config_secrets: Option<crate::config_secrets::Read>,
+    /// Secrets in the files of its images, by digest.
+    pub image_secrets: crate::image_secrets::Read,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
     /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
@@ -913,6 +915,10 @@ pub fn load_sources_bounded(
     } else {
         crate::config_secrets::read(conn, &key.namespace, &live_pods)?
     };
+    let image_secrets = crate::image_secrets::read(
+        conn,
+        &crate::runtime_capabilities::current_pairs(&containers),
+    )?;
 
     let mut sources = Sources {
         containers,
@@ -928,6 +934,7 @@ pub fn load_sources_bounded(
         audit,
         policies,
         config_secrets,
+        image_secrets,
         compute,
         compute_truncated,
         rbac: None,
@@ -969,6 +976,10 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
     .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
+    .saturating_add(cost_kib(
+        WORKLOAD_CONTAINERS_MAX,
+        crate::image_secrets::ROW_COST_BYTES,
+    ))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
     // Drift holds every recent baseline plus the export baseline in memory at
     // once (podSecurity dimension only), and build() materialises the one live
@@ -2948,6 +2959,8 @@ pub struct Profile {
     pub detections: crate::runtime_threats::DetectionsView,
     /// Secrets in the ConfigMaps its pods use; null when never reported.
     pub config_secrets: Option<crate::config_secrets::View>,
+    /// Secrets in the files of its images; null when none was searched.
+    pub image_secrets: Option<crate::image_secrets::View>,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -3291,6 +3304,16 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
             .as_ref()
             .and_then(crate::config_secrets::finding),
     );
+    let image_secrets = crate::image_secrets::view(
+        &s.image_secrets,
+        &crate::runtime_capabilities::current_pairs(&s.containers),
+        s.containers_truncated,
+    );
+    findings.extend(
+        image_secrets
+            .as_ref()
+            .and_then(crate::image_secrets::finding),
+    );
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -3344,6 +3367,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         drift,
         detections,
         config_secrets,
+        image_secrets,
         capabilities,
         dimensions: dims,
         snapshot,
@@ -7431,6 +7455,58 @@ mod live_tests {
             assert_eq!(body["upserted"], upserted, "{sa}");
             assert_eq!(status(&mut conn), want, "{sa}");
         }
+    }
+
+    /// The node's scan of an image to the profile and the compliance check.
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_image_secrets_reach_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-imagesecrets";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        let digest = format!("sha256:{}", "8".repeat(64));
+        let k = key(ns);
+        let mut check = |secrets: Option<Value>| {
+            conn.batch_execute(&format!(
+                "DELETE FROM node_catalog_claims WHERE inventory_digest = '{digest}';"
+            ))
+            .unwrap();
+            if let Some(s) = secrets {
+                conn.batch_execute(&format!(
+                    "INSERT INTO node_catalog_claims (inventory_digest, state, epoch, secrets) \
+                     VALUES ('{digest}', 'done', 1, '{s}');"
+                ))
+                .unwrap();
+            }
+            let p = build(&k, &load_sources(&mut conn, &k).unwrap(), Utc::now());
+            let hit = p
+                .findings
+                .iter()
+                .any(|f| f.id == "podSecurity.imageSecrets");
+            (
+                crate::compliance::evaluate(&p)["imageSecrets"].clone(),
+                hit,
+                p.content_hash.clone(),
+            )
+        };
+        let (before, hit, hash) = check(None);
+        assert!(matches!(before, Outcome::Unknown(_)) && !hit);
+        let clean = json!({ "found": [], "complete": true });
+        assert_eq!(check(Some(clean)), (Outcome::Pass, false, hash.clone()));
+        let (partial, hit, _) = check(Some(json!({ "found": [], "complete": false })));
+        assert!(matches!(partial, Outcome::Unknown(_)) && !hit);
+        let found = json!({ "found": [{ "path": "/app/tls.key", "what": "private key" }], "complete": false });
+        assert_eq!(
+            check(Some(found)),
+            (
+                Outcome::Fail("app: private key in /app/tls.key".into()),
+                true,
+                hash
+            )
+        );
+        check(None);
     }
 
     /// `POST /config/secrets` to the profile and the compliance check.

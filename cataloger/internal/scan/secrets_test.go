@@ -63,3 +63,16 @@ func TestSecretsAreBoundedAndAnOSOnlyScanIsNotComplete(t *testing.T) {
 		t.Errorf("got %+v", s)
 	}
 }
+
+// The package list is worth more than the search: with no time left it is
+// sent without one.
+func TestSecretSearchStopsBeforeTheScanIsKilled(t *testing.T) {
+	root := apkRoot(t, []apkPkg{{"busybox", "1", map[string]os.FileMode{"bin/busybox": 0o755}}})
+	write(t, root, "app/.env", "DB_PASSWORD=Hunter2Hunter2\n")
+	o := opts()
+	o.Budgets.ScanTimeoutMS = 1
+	r := runDir(t, root, o)
+	if s := r.Secrets; r.Status != protocol.StatusOK || s == nil || s.Complete || len(s.Found) != 0 {
+		t.Errorf("%s: got %+v", r.Status, s)
+	}
+}

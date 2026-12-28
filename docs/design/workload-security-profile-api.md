@@ -796,6 +796,10 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   and `gap` says why an empty `found` does not mean there are none. With entries it adds the finding
   `podSecurity.configMapSecrets` (high). It does not change `podSecurity.status` or the snapshot hash. Posted to
   `POST /config/secrets` (RBAC scope; `503` without scoped auth) when `evaluator.configMapSecrets.enabled` is on.
+- `imageSecrets` (top level): `null` until the node catalog has searched one of the current images. Then
+  `{ found, gap? }`, where `found` lists entries like `web: private key in /app/tls.key`, never a value. With
+  entries it adds the finding `podSecurity.imageSecrets` (high). It does not change `podSecurity.status` or the
+  snapshot hash.
 - Status: `unknown` with no audit policy (reason `policy_state_unknown`) or no flows (`no_flows`);
   otherwise `warn` when `wouldDeny > 0` (finding `network.wouldDeny`, medium), else `ok`.
 

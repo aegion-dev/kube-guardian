@@ -1243,6 +1243,8 @@ pub struct WireNodeSbom {
     /// os/arch[/variant] cataloged for; else the node's recorded platform.
     #[serde(default)]
     pub platform: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<crate::image_secrets::Found>,
 }
 
 /// Per-scan fields stored on the claim row when the SBOM completes.
@@ -1254,6 +1256,8 @@ pub struct ScanMeta {
     pub stats: serde_json::Value,
     pub platform: Option<String>,
     pub manifest_digest: Option<String>,
+    /// Secrets in the image's files; `None` when it was not searched.
+    pub secrets: Option<crate::image_secrets::Found>,
 }
 
 #[derive(Debug)]
@@ -1413,6 +1417,7 @@ pub fn normalise_upload(
             stats: bound_stats(w.stats),
             platform,
             manifest_digest,
+            secrets: w.secrets.map(crate::image_secrets::bound),
         },
     })
 }
@@ -1572,6 +1577,7 @@ pub fn store_upload(
                     .bind::<Array<Text>, _>(&meta.partial_reasons)
                     .bind::<Text, _>(meta.stats.to_string())
                     .bind::<Nullable<Text>, _>(set_id.as_deref())
+                    .bind::<Nullable<Jsonb>, _>(meta.secrets.as_ref().map(|s| serde_json::json!(s)))
                     .execute(conn)?;
                 if empty {
                     "no_packages_found"
@@ -1602,7 +1608,7 @@ UPDATE node_catalog_claims SET state = 'done', claim_token = NULL, lease_expires
     platform = COALESCE($4, (SELECT p.platform FROM node_catalog_platforms p \
         WHERE p.node = node_catalog_claims.node), platform), \
     manifest_digest = COALESCE($5, manifest_digest), completeness = $6, \
-    partial_reasons = $7, stats = $8::jsonb, sbom_set_id = $9, \
+    partial_reasons = $7, stats = $8::jsonb, sbom_set_id = $9, secrets = $10, \
     content_hash = (SELECT vs.content_hash FROM vuln_sources vs \
         WHERE vs.digest = $1 AND vs.source = 'node' AND vs.kind = 'sbom'), \
     cataloged_at = now(), updated_at = now() \

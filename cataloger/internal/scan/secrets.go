@@ -23,8 +23,9 @@ const (
 )
 
 // findSecrets searches the image's own files. It runs after the drift of the
-// package list was judged, and only on a scan that succeeded.
-func findSecrets(ctx context.Context, res *rootfs.Resolver, resp *protocol.Response) *protocol.Secrets {
+// package list was judged, and only on a scan that succeeded. At killed the
+// parent ends the process, so half of what is left stays for the answer.
+func findSecrets(ctx context.Context, res *rootfs.Resolver, resp *protocol.Response, killed time.Time) *protocol.Secrets {
 	if res == nil {
 		return nil
 	}
@@ -35,7 +36,7 @@ func findSecrets(ctx context.Context, res *rootfs.Resolver, resp *protocol.Respo
 		Complete: resp.Completeness != protocol.CompletenessOSOnly && st.EACCES == 0 && st.DepthLimited == 0 &&
 			!slices.Contains(resp.PartialReasons, protocol.PartialFileBudget),
 	}
-	deadline := time.Now().Add(maxSecretTime)
+	deadline := time.Now().Add(min(maxSecretTime, time.Until(killed)/2))
 	left := int64(maxSecretBytes)
 	res.EachFile(func(p string, md file.Metadata) bool {
 		if md.FileInfo == nil || !secrets.Wanted(p, md.Size(), md.MIMEType) {

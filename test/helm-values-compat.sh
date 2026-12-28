@@ -1694,8 +1694,8 @@ render "node-catalog-on" "${NC_ON[@]}" && {
   grep -A5 'name: BROKER_TOKEN_CATALOG' <<<"$ctl" | tr -d ' ' | tr '\n' ' ' | \
     grep -q 'name:kg key:catalog optional:true' || \
     { echo "FAIL [node-catalog-on]: controller BROKER_TOKEN_CATALOG must be optional key catalog"; fail=1; }
-  grep -A1 'name: NODE_CATALOG_EPOCH' <<<"$ctl" | grep -q 'value: "1"' || \
-    { echo "FAIL [node-catalog-on]: controller NODE_CATALOG_EPOCH must default to 1"; fail=1; }
+  grep -A1 'name: NODE_CATALOG_EPOCH' <<<"$ctl" | grep -q 'value: "2"' || \
+    { echo "FAIL [node-catalog-on]: controller NODE_CATALOG_EPOCH must default to 2"; fail=1; }
   grep -A3 'name: POD_UID' <<<"$ctl" | grep -q 'fieldPath: metadata.uid' || \
     { echo "FAIL [node-catalog-on]: controller POD_UID must come from metadata.uid"; fail=1; }
   grep -q 'name: catalog-socket' <<<"$ctl" || \
