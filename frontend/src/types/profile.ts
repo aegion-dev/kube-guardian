@@ -437,6 +437,8 @@ export interface RbacDimension extends DimensionEnvelope {
       role: string;
       binding: string;
       clusterWide: boolean;
+      /** On a wildcard over resources: ids of the narrower findings it amounts to. */
+      includes?: string[];
     }>;
   } | null;
   /** Some grants were too many to store, so were not checked. */

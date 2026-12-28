@@ -21,7 +21,7 @@
 //! workload's namespace.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A Kubernetes RBAC PolicyRule, as reported for a bound role. Empty vectors
 /// mean "none"; `*` in a vector is the Kubernetes wildcard (all).
@@ -85,6 +85,10 @@ pub struct RbacFinding {
     pub binding: String,
     /// True when the grant is cluster-wide.
     pub cluster_wide: bool,
+    /// On a wildcard over resources: ids of the narrower findings it amounts
+    /// to, which are not listed on their own.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub includes: BTreeSet<&'static str>,
 }
 
 /// The analyser result over one workload's effective RBAC.
@@ -104,41 +108,36 @@ pub struct RbacAnalysis {
 }
 
 const RBAC_API_GROUP: &str = "rbac.authorization.k8s.io";
+const CERTIFICATES_API_GROUP: &str = "certificates.k8s.io";
 
-/// A verb/group list holds `target` **explicitly** (not via the `*` wildcard).
-/// The plain wildcard is deliberately caught by the `wildcard*` / `superuser`
-/// findings instead, so e.g. `get` on `*` resources is reported once as
-/// `wildcardResources`, not also as `secretsAccess`, `podExec`, ... — the
-/// specific detectors fire only on precise, explicit dangerous grants.
-fn covers(list: &[String], target: &str) -> bool {
-    list.iter().any(|v| v == target)
+/// The rule covers `target` in `group`, as the Kubernetes authorizer decides
+/// it (`ResourceMatches`, `APIGroupMatches`): `*`, the resource itself, or for
+/// a subresource `*/subresource`. Another group's resource of the same name
+/// (`secrets` of a CRD) is another resource. A rule without any group is not
+/// valid, so it is taken for one whose group was not reported.
+fn on(r: &PolicyRule, group: &str, target: &str) -> bool {
+    let sub_wildcard = target.split_once('/').map(|(_, sub)| format!("*/{sub}"));
+    (r.api_groups.is_empty() || holds(&r.api_groups, group))
+        && (holds(&r.resources, target) || sub_wildcard.is_some_and(|w| r.resources.contains(&w)))
 }
 
-/// A resource list grants `target`, matching Kubernetes RBAC `ResourceMatches`
-/// for a `resource/subresource` target: the literal `resource/subresource`,
-/// **or** the subresource wildcard `*/subresource` (which the authorizer
-/// honours — a rule on `*/exec` grants exec on every resource). The bare `*`
-/// (all resources) is **not** matched here on purpose — it is reported by the
-/// `wildcard*` / `superuser` findings, not by each specific detector.
-fn covers_resource(list: &[String], target: &str) -> bool {
-    let sub_wildcard = target.split_once('/').map(|(_, sub)| format!("*/{sub}"));
-    list.iter()
-        .any(|v| v == target || sub_wildcard.as_deref() == Some(v.as_str()))
+fn on_any(r: &PolicyRule, group: &str, targets: &[&str]) -> bool {
+    targets.iter().any(|t| on(r, group, t))
+}
+
+/// The list holds `target` or `*`.
+fn holds(list: &[String], target: &str) -> bool {
+    list.iter().any(|v| v == target || v == "*")
+}
+
+/// The rule allows any of `verbs`.
+fn can(r: &PolicyRule, verbs: &[&str]) -> bool {
+    verbs.iter().any(|v| holds(&r.verbs, v))
 }
 
 /// A rule list holds `*`.
 fn has_wildcard(list: &[String]) -> bool {
     list.iter().any(|v| v == "*")
-}
-
-/// Any of `targets` is covered (explicit verb/group match).
-fn covers_any(list: &[String], targets: &[&str]) -> bool {
-    targets.iter().any(|t| covers(list, t))
-}
-
-/// Any of `targets` is granted (Kubernetes resource match, incl. `*/sub`).
-fn covers_resource_any(list: &[String], targets: &[&str]) -> bool {
-    targets.iter().any(|t| covers_resource(list, t))
 }
 
 /// The cluster-admin superuser rule: all verbs on all resources in all groups.
@@ -154,16 +153,29 @@ const RBAC_RESOURCES: [&str; 4] = [
     "clusterrolebindings",
 ];
 
-/// Whether this rule concerns the RBAC API group's resources.
-fn in_rbac_group(r: &PolicyRule) -> bool {
-    covers(&r.api_groups, RBAC_API_GROUP) || has_wildcard(&r.api_groups)
-}
+/// Id, severity, title, detail.
+type Hit = (&'static str, &'static str, &'static str, String);
 
 /// Run every detector over one rule and return the findings it triggers
-/// (without role/binding context, which the caller fills in).
-fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    // (id, severity, title, detail)
-    let mut out: Vec<(&'static str, &'static str, &'static str, String)> = Vec::new();
+/// (without role/binding context, which the caller fills in), with what each
+/// includes. A wildcard over resources is one finding, not one for each thing
+/// it allows; it names those.
+fn detect(r: &PolicyRule) -> Vec<(Hit, BTreeSet<&'static str>)> {
+    let narrow = narrow(r);
+    let mut out: Vec<(Hit, BTreeSet<&'static str>)> = wildcards(r)
+        .into_iter()
+        .map(|hit| (hit, BTreeSet::new()))
+        .collect();
+    if !has_wildcard(&r.resources) {
+        out.extend(narrow.into_iter().map(|hit| (hit, BTreeSet::new())));
+    } else if let Some((_, includes)) = out.first_mut() {
+        includes.extend(narrow.iter().map(|hit| hit.0));
+    }
+    out
+}
+
+fn wildcards(r: &PolicyRule) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
 
     // Wildcards. The caller handles the full superuser rule (`*` verbs + `*`
     // resources + `*` apiGroups) separately, so here a verbs+resources double
@@ -203,12 +215,16 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
         ));
     }
 
+    out
+}
+
+/// What one rule allows, wildcards counted as what they stand for.
+fn narrow(r: &PolicyRule) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+
     // Reading Secrets without a resourceNames restriction = read any Secret in
     // scope (credential theft).
-    if covers_resource(&r.resources, "secrets")
-        && covers_any(&r.verbs, &["get", "list", "watch"])
-        && r.resource_names.is_empty()
-    {
+    if on(r, "", "secrets") && can(r, &["get", "list", "watch"]) && r.resource_names.is_empty() {
         out.push((
             "rbac.secretsAccess",
             "high",
@@ -218,7 +234,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     }
 
     // Privilege escalation via RBAC verbs.
-    if in_rbac_group(r) && covers_any(&r.verbs, &["escalate", "bind"]) {
+    if on_any(r, RBAC_API_GROUP, &["roles", "clusterroles"]) && can(r, &["escalate", "bind"]) {
         out.push((
             "rbac.privilegeEscalationVerb",
             "high",
@@ -226,7 +242,10 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
             "Holds `escalate` or `bind` on RBAC roles — can grant itself permissions it does not already have".into(),
         ));
     }
-    if covers(&r.verbs, "impersonate") {
+    // Named, the verb is taken at its word; `*` means it on these only.
+    if r.verbs.iter().any(|v| v == "impersonate")
+        || (has_wildcard(&r.verbs) && on_any(r, "", &["users", "groups", "serviceaccounts"]))
+    {
         out.push((
             "rbac.impersonate",
             "high",
@@ -236,10 +255,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     }
 
     // Writing RBAC objects.
-    if in_rbac_group(r)
-        && covers_resource_any(&r.resources, &RBAC_RESOURCES)
-        && covers_any(&r.verbs, &WRITE_VERBS)
-    {
+    if on_any(r, RBAC_API_GROUP, &RBAC_RESOURCES) && can(r, &WRITE_VERBS) {
         out.push((
             "rbac.rbacWrite",
             "high",
@@ -249,9 +265,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     }
 
     // pods/exec, pods/attach.
-    if covers_resource_any(&r.resources, &["pods/exec", "pods/attach"])
-        && covers_any(&r.verbs, &["create", "get"])
-    {
+    if on_any(r, "", &["pods/exec", "pods/attach"]) && can(r, &["create", "get"]) {
         out.push((
             "rbac.podExec",
             "high",
@@ -263,9 +277,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     // Injecting an ephemeral (debug) container — like exec, a path into a
     // running pod; granted by update/patch on the pods/ephemeralcontainers
     // subresource.
-    if covers_resource(&r.resources, "pods/ephemeralcontainers")
-        && covers_any(&r.verbs, &["update", "patch", "create"])
-    {
+    if on(r, "", "pods/ephemeralcontainers") && can(r, &["update", "patch", "create"]) {
         out.push((
             "rbac.ephemeralContainers",
             "high",
@@ -274,11 +286,14 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
         ));
     }
 
-    // Approving CSRs / signing.
-    if covers_resource_any(
-        &r.resources,
-        &["certificatesigningrequests/approval", "signers"],
-    ) && covers_any(&r.verbs, &["update", "approve", "sign", "create"])
+    // Approving CSRs / signing. cert-manager has `signers` of its own, for its
+    // own certificates.
+    if (on(
+        r,
+        CERTIFICATES_API_GROUP,
+        "certificatesigningrequests/approval",
+    ) && can(r, &["update", "patch"]))
+        || (on(r, CERTIFICATES_API_GROUP, "signers") && can(r, &["approve", "sign"]))
     {
         out.push((
             "rbac.csrApprove",
@@ -290,7 +305,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     }
 
     // Minting ServiceAccount tokens.
-    if covers_resource(&r.resources, "serviceaccounts/token") && covers(&r.verbs, "create") {
+    if on(r, "", "serviceaccounts/token") && can(r, &["create"]) {
         out.push((
             "rbac.tokenCreate",
             "high",
@@ -301,9 +316,7 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     }
 
     // node / pod proxy subresources.
-    if covers_resource_any(&r.resources, &["nodes/proxy", "pods/proxy"])
-        && covers_any(&r.verbs, &["get", "create"])
-    {
+    if on_any(r, "", &["nodes/proxy", "pods/proxy"]) && can(r, &["get", "create"]) {
         out.push((
             "rbac.proxy",
             "high",
@@ -316,9 +329,9 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
     // a privileged pod on a node). Bare pods only matter on `create`, but a
     // controller's pod template can be swapped with `update`/`patch` too, so
     // those count for controller resources.
-    if (covers_resource(&r.resources, "pods") && covers(&r.verbs, "create"))
-        || (covers_resource_any(&r.resources, &WORKLOAD_CONTROLLERS)
-            && covers_any(&r.verbs, &["create", "update", "patch"]))
+    if (on(r, "", "pods") && can(r, &["create"]))
+        || (WORKLOAD_CONTROLLERS.iter().any(|(g, t)| on(r, g, t))
+            && can(r, &["create", "update", "patch"]))
     {
         out.push((
             "rbac.workloadWrite",
@@ -333,15 +346,32 @@ fn detect(r: &PolicyRule) -> Vec<(&'static str, &'static str, &'static str, Stri
 
 /// Workload controllers whose pod template an attacker can swap to run a
 /// chosen pod. Bare `pods` is handled separately (create only).
-const WORKLOAD_CONTROLLERS: [&str; 7] = [
-    "deployments",
-    "daemonsets",
-    "statefulsets",
-    "replicasets",
-    "replicationcontrollers",
-    "jobs",
-    "cronjobs",
+const WORKLOAD_CONTROLLERS: [(&str, &str); 7] = [
+    ("apps", "deployments"),
+    ("apps", "daemonsets"),
+    ("apps", "statefulsets"),
+    ("apps", "replicasets"),
+    ("", "replicationcontrollers"),
+    ("batch", "jobs"),
+    ("batch", "cronjobs"),
 ];
+
+/// What a wildcard includes, in words.
+fn in_words(id: &str) -> &'static str {
+    match id {
+        "rbac.secretsAccess" => "reading Secrets",
+        "rbac.privilegeEscalationVerb" => "escalating or binding roles",
+        "rbac.impersonate" => "impersonation",
+        "rbac.rbacWrite" => "changing RBAC",
+        "rbac.podExec" => "running commands in pods",
+        "rbac.ephemeralContainers" => "adding ephemeral containers",
+        "rbac.csrApprove" => "approving certificates",
+        "rbac.tokenCreate" => "creating ServiceAccount tokens",
+        "rbac.proxy" => "the node and pod proxy",
+        "rbac.workloadWrite" => "creating pods",
+        _ => "more",
+    }
+}
 
 fn join(list: &[String]) -> String {
     if list.is_empty() {
@@ -408,21 +438,31 @@ pub fn analyse(input: &RbacInput) -> RbacAnalysis {
                     role: role.role.clone(),
                     binding: role.binding.clone(),
                     cluster_wide: role.cluster_wide,
+                    includes: BTreeSet::new(),
                 },
             );
         } else {
             for rule in &role.rules {
-                for (id, severity, title, detail) in detect(rule) {
-                    per_role.entry(id).or_insert_with(|| RbacFinding {
-                        id: id.into(),
-                        severity,
-                        title: title.into(),
-                        detail,
-                        role: role.role.clone(),
-                        binding: role.binding.clone(),
-                        cluster_wide: role.cluster_wide,
-                    });
+                for ((id, severity, title, detail), includes) in detect(rule) {
+                    per_role
+                        .entry(id)
+                        .or_insert_with(|| RbacFinding {
+                            id: id.into(),
+                            severity,
+                            title: title.into(),
+                            detail,
+                            role: role.role.clone(),
+                            binding: role.binding.clone(),
+                            cluster_wide: role.cluster_wide,
+                            includes: BTreeSet::new(),
+                        })
+                        .includes
+                        .extend(includes);
                 }
+            }
+            for f in per_role.values_mut().filter(|f| !f.includes.is_empty()) {
+                let words: Vec<_> = f.includes.iter().map(|id| in_words(id)).collect();
+                f.detail = format!("{}. This includes {}", f.detail, words.join(", "));
             }
         }
         findings.extend(per_role.into_values());
@@ -636,6 +676,90 @@ mod tests {
         // wildcard-resources finding, not a flood of specific ones.
         let star = analyse_one(false, vec![rule(&[""], &["*"], &["get"])]);
         assert_eq!(ids(&star), vec!["rbac.wildcardResources"]);
+        assert!(star.findings[0].includes.contains("rbac.secretsAccess"));
+    }
+
+    /// The same name in another API group is another resource.
+    #[test]
+    fn a_resource_is_one_of_its_group() {
+        for (group, resource, verb, id) in [
+            ("", "secrets", "get", "rbac.secretsAccess"),
+            ("", "pods/exec", "create", "rbac.podExec"),
+            ("", "serviceaccounts/token", "create", "rbac.tokenCreate"),
+            (
+                "certificates.k8s.io",
+                "signers",
+                "approve",
+                "rbac.csrApprove",
+            ),
+            (
+                "certificates.k8s.io",
+                "certificatesigningrequests/approval",
+                "patch",
+                "rbac.csrApprove",
+            ),
+            ("apps", "deployments", "patch", "rbac.workloadWrite"),
+            ("batch", "cronjobs", "create", "rbac.workloadWrite"),
+        ] {
+            let of = |g: &str| ids(&analyse_one(true, vec![rule(&[g], &[resource], &[verb])]));
+            assert_eq!(of(group), [id], "{group}/{resource}");
+            assert_eq!(of("*"), [id], "*/{resource}");
+            assert!(of("cert-manager.io").is_empty(), "{resource}");
+            // Not reported: assume the worst.
+            let none = analyse_one(true, vec![rule(&[], &[resource], &[verb])]);
+            assert_eq!(ids(&none), [id], "?/{resource}");
+        }
+    }
+
+    #[test]
+    fn every_verb_on_a_named_resource_is_what_it_allows() {
+        let of = |g: &str, r: &str| ids(&analyse_one(true, vec![rule(&[g], &[r], &["*"])]));
+        assert_eq!(of("", "configmaps"), ["rbac.wildcardVerbs"]);
+        assert_eq!(
+            of("", "secrets"),
+            ["rbac.secretsAccess", "rbac.wildcardVerbs"]
+        );
+        assert_eq!(
+            of("", "serviceaccounts"),
+            ["rbac.impersonate", "rbac.wildcardVerbs"]
+        );
+        assert_eq!(
+            of(RBAC_API_GROUP, "clusterroles"),
+            [
+                "rbac.privilegeEscalationVerb",
+                "rbac.rbacWrite",
+                "rbac.wildcardVerbs"
+            ]
+        );
+        // In every group, but still only pods.
+        assert_eq!(
+            of("*", "pods"),
+            ["rbac.wildcardVerbs", "rbac.workloadWrite"]
+        );
+    }
+
+    #[test]
+    fn a_wildcard_says_what_it_includes() {
+        let a = analyse_one(
+            true,
+            vec![
+                rule(&["apps"], &["*"], &["get"]),
+                rule(&["", "metrics.k8s.io"], &["*"], &["get", "list"]),
+            ],
+        );
+        assert_eq!(ids(&a), ["rbac.wildcardResources"]);
+        // Of both rules, though the first allows nothing of note.
+        let got: Vec<_> = a.findings[0].includes.iter().copied().collect();
+        assert_eq!(got, ["rbac.podExec", "rbac.proxy", "rbac.secretsAccess"]);
+        assert!(
+            a.findings[0].detail.ends_with(
+                "This includes running commands in pods, the node and pod proxy, reading Secrets"
+            ),
+            "{}",
+            a.findings[0].detail
+        );
+        let harmless = analyse_one(true, vec![rule(&["apps"], &["*"], &["get"])]);
+        assert!(harmless.findings[0].includes.is_empty());
     }
 
     #[test]
@@ -651,7 +775,7 @@ mod tests {
     #[test]
     fn wildcard_verbs_and_resources_are_distinct_from_superuser() {
         // `*` verbs on a named resource (not all resources) -> wildcardVerbs.
-        let a = analyse_one(false, vec![rule(&[""], &["pods"], &["*"])]);
+        let a = analyse_one(false, vec![rule(&[""], &["configmaps"], &["*"])]);
         assert_eq!(ids(&a), vec!["rbac.wildcardVerbs"]);
         // a named verb on `*` resources -> wildcardResources.
         let b = analyse_one(false, vec![rule(&["*"], &["*"], &["get"])]);
