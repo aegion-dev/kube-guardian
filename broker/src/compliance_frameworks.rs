@@ -690,7 +690,7 @@ const NIST_800_53: Framework = Framework {
         cn("CM-11", "Software is not added to running containers", &["unshippedPrograms"], DETECT_ONLY),
         cn("CM-14", "Images are signed", &["imageSignatures"], SIGNED_NOTE),
         cn("RA-5", "Vulnerabilities found by scanning are fixed", &["urgentVulnerabilities"], IMAGES_ONLY),
-        cn("SC-6", "One workload cannot use up a node's memory", &["memoryLimit"], "Memory limits only."),
+        cn("SC-6", "Workloads have a memory limit", &["memoryLimit"], "Memory limits only."),
         cn("SC-7", "Connections to and from workloads are controlled", BOUNDARY, POLICY_NOTE),
         cn("SC-7(5)", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
         c("SC-39", "Containers are isolated from each other and the node", ISOLATION),
