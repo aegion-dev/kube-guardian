@@ -1,0 +1,407 @@
+//! Checks of the nodes' kubelets and of the control plane: ingest, storage and
+//! read. The controller judges the settings on the node and sends one result
+//! per check (`controller/src/node_checks.rs`).
+//!
+//! A check passes only when every node it applies to reported a pass within
+//! two hours. A component nobody reported, such as a managed control plane, is
+//! listed as not seen and never passes.
+
+use actix_web::{get, post, web, Error, HttpResponse};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use diesel::pg::PgConnection;
+use diesel::prelude::*;
+use diesel::r2d2::{ConnectionManager, Pool};
+use diesel::sql_query;
+use diesel::sql_types::{Double, Jsonb, Text, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::rbac_inventory::clamp;
+
+type DbPool = Pool<ConnectionManager<PgConnection>>;
+type DbError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Controllers report every 30 min.
+const STALE_SECS: i64 = 7200;
+/// A node that has not reported for a day is taken to be gone.
+const GONE_SECS: f64 = 86_400.0;
+/// More nodes than Kubernetes supports in one cluster.
+const MAX_NODES: i64 = 10_000;
+/// Nodes named per check.
+const MAX_NAMED: usize = 50;
+
+pub struct Check {
+    pub id: &'static str,
+    pub component: &'static str,
+    pub title: &'static str,
+}
+
+const fn c(component: &'static str, id: &'static str, title: &'static str) -> Check {
+    Check {
+        id,
+        component,
+        title,
+    }
+}
+
+pub const KUBELET: &str = "kubelet";
+const API: &str = "kube-apiserver";
+const MANAGER: &str = "kube-controller-manager";
+const SCHEDULER: &str = "kube-scheduler";
+const ETCD: &str = "etcd";
+
+pub static CHECKS: [Check; 16] = [
+    c(
+        KUBELET,
+        "kubeletAnonymousAuth",
+        "The kubelet refuses anonymous requests",
+    ),
+    c(
+        KUBELET,
+        "kubeletAuthorization",
+        "The kubelet checks what a caller may do",
+    ),
+    c(
+        KUBELET,
+        "kubeletReadOnlyPort",
+        "The kubelet's unauthenticated port is off",
+    ),
+    c(
+        KUBELET,
+        "kubeletClientCA",
+        "The kubelet checks client certificates",
+    ),
+    c(
+        KUBELET,
+        "kubeletFiles",
+        "Only root can change the kubelet's files",
+    ),
+    c(
+        API,
+        "apiServerAnonymousAuth",
+        "The API server refuses anonymous requests",
+    ),
+    c(
+        API,
+        "apiServerAuthorization",
+        "The API server uses RBAC and Node authorization",
+    ),
+    c(API, "apiServerAuditLog", "The API server records requests"),
+    c(
+        API,
+        "apiServerEncryption",
+        "Secrets are encrypted before they are stored",
+    ),
+    c(
+        API,
+        "apiServerNodeRestriction",
+        "A kubelet can change only its own node and pods",
+    ),
+    c(
+        API,
+        "apiServerKubeletCA",
+        "The API server checks kubelet certificates",
+    ),
+    c(
+        MANAGER,
+        "controllerManagerServiceAccounts",
+        "Each controller has its own identity",
+    ),
+    c(
+        MANAGER,
+        "controllerManagerBindAddress",
+        "The controller manager listens locally only",
+    ),
+    c(
+        SCHEDULER,
+        "schedulerBindAddress",
+        "The scheduler listens locally only",
+    ),
+    c(
+        ETCD,
+        "etcdClientAuth",
+        "etcd requires a certificate from clients",
+    ),
+    c(
+        ETCD,
+        "etcdPeerAuth",
+        "etcd requires a certificate from other members",
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Fail,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub status: Status,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Ingest {
+    pub node_name: String,
+    #[serde(default)]
+    pub components: Vec<String>,
+    pub checks: BTreeMap<String, Outcome>,
+}
+
+/// Keeps what is known here. A newer controller may send more.
+fn sanitise(i: Ingest) -> Option<(String, Vec<&'static str>, BTreeMap<&'static str, Outcome>)> {
+    let node = i.node_name.trim();
+    if node.is_empty() || node.len() > 253 {
+        return None;
+    }
+    let mut components: Vec<&'static str> = [KUBELET, API, MANAGER, SCHEDULER, ETCD]
+        .into_iter()
+        .filter(|k| i.components.iter().any(|c| c == k))
+        .collect();
+    components.dedup();
+    let checks = CHECKS
+        .iter()
+        .filter_map(|c| {
+            let o = i.checks.get(c.id)?;
+            Some((
+                c.id,
+                Outcome {
+                    status: o.status,
+                    detail: clamp(&o.detail),
+                },
+            ))
+        })
+        .collect();
+    Some((node.to_string(), components, checks))
+}
+
+fn upsert(
+    conn: &mut PgConnection,
+    node: &str,
+    components: &[&str],
+    checks: &BTreeMap<&'static str, Outcome>,
+) -> Result<(), DbError> {
+    sql_query(
+        "INSERT INTO node_checks (cluster_id, node_name, components, results, updated_at) \
+         VALUES ($1, $2, $3, $4, timezone('UTC', NOW())) \
+         ON CONFLICT (cluster_id, node_name) DO UPDATE SET \
+             components = EXCLUDED.components, results = EXCLUDED.results, \
+             updated_at = EXCLUDED.updated_at",
+    )
+    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+    .bind::<Text, _>(node)
+    .bind::<Jsonb, _>(json!(components))
+    .bind::<Jsonb, _>(json!(checks))
+    .execute(conn)?;
+    sql_query(
+        "DELETE FROM node_checks \
+         WHERE updated_at < timezone('UTC', NOW()) - make_interval(secs => $1)",
+    )
+    .bind::<Double, _>(GONE_SECS)
+    .execute(conn)?;
+    Ok(())
+}
+
+#[post(
+    "/node/checks",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn add_node_checks(
+    pool: web::Data<DbPool>,
+    body: web::Json<Ingest>,
+) -> Result<HttpResponse, Error> {
+    let Some((node, components, checks)) = sanitise(body.into_inner()) else {
+        return Ok(HttpResponse::BadRequest().body("node_name must be 1 to 253 characters"));
+    };
+    web::block(move || {
+        let mut conn = pool.get()?;
+        upsert(&mut conn, &node, &components, &checks)
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(()))
+}
+
+/// One node's last report.
+#[derive(Debug, Clone)]
+pub struct NodeReport {
+    pub node: String,
+    pub components: Vec<String>,
+    pub results: BTreeMap<String, Outcome>,
+    pub updated_at: NaiveDateTime,
+}
+
+pub fn read(conn: &mut PgConnection) -> Result<Vec<NodeReport>, DbError> {
+    #[derive(QueryableByName)]
+    struct R {
+        #[diesel(sql_type = Text)]
+        node_name: String,
+        #[diesel(sql_type = Jsonb)]
+        components: serde_json::Value,
+        #[diesel(sql_type = Jsonb)]
+        results: serde_json::Value,
+        #[diesel(sql_type = Timestamp)]
+        updated_at: NaiveDateTime,
+    }
+    let rows: Vec<R> = sql_query(format!(
+        "SELECT node_name, components, results, updated_at FROM node_checks \
+         WHERE cluster_id = $1 \
+           AND updated_at >= timezone('UTC', NOW()) - make_interval(secs => $2) \
+         ORDER BY node_name LIMIT {MAX_NODES}"
+    ))
+    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+    .bind::<Double, _>(GONE_SECS)
+    .load(conn)?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(NodeReport {
+                node: r.node_name,
+                components: serde_json::from_value(r.components)?,
+                results: serde_json::from_value(r.results)?,
+                updated_at: r.updated_at,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeResult {
+    pub node: String,
+    pub status: Status,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckView {
+    pub id: &'static str,
+    pub component: &'static str,
+    pub title: &'static str,
+    /// `passing`, `failing`, `unknown` or `notSeen`.
+    pub status: &'static str,
+    pub pass: usize,
+    pub fail: usize,
+    pub unknown: usize,
+    /// Failing nodes first, then unknown and passing ones, up to a limit.
+    pub nodes: Vec<NodeResult>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeView {
+    pub name: String,
+    pub components: Vec<String>,
+    pub updated_at: DateTime<Utc>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub nodes: Vec<NodeView>,
+    pub checks: Vec<CheckView>,
+}
+
+/// A report says something about a check if it has a result for it, or runs
+/// its component without one, as from an older controller.
+pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
+    let stale = |r: &NodeReport| (now.naive_utc() - r.updated_at).num_seconds() > STALE_SECS;
+    let checks = CHECKS
+        .iter()
+        .map(|c| {
+            let mut nodes: Vec<NodeResult> = reports
+                .iter()
+                .filter_map(|r| {
+                    let found = r.results.get(c.id);
+                    if found.is_none()
+                        && c.component != KUBELET
+                        && !r.components.iter().any(|x| x == c.component)
+                    {
+                        return None;
+                    }
+                    let (status, detail) = match found {
+                        _ if stale(r) => (
+                            Status::Unknown,
+                            "this node has not reported for over two hours".to_string(),
+                        ),
+                        Some(o) => (o.status, o.detail.clone()),
+                        None => (
+                            Status::Unknown,
+                            "this node's controller does not have this check".to_string(),
+                        ),
+                    };
+                    Some(NodeResult {
+                        node: r.node.clone(),
+                        status,
+                        detail,
+                    })
+                })
+                .collect();
+            let count = |s: Status| nodes.iter().filter(|n| n.status == s).count();
+            let (pass, fail, unknown) = (
+                count(Status::Pass),
+                count(Status::Fail),
+                count(Status::Unknown),
+            );
+            nodes.sort_by_key(|n| match n.status {
+                Status::Fail => 0,
+                Status::Unknown => 1,
+                Status::Pass => 2,
+            });
+            nodes.truncate(MAX_NAMED);
+            CheckView {
+                id: c.id,
+                component: c.component,
+                title: c.title,
+                status: match (pass, fail, unknown) {
+                    (_, 1.., _) => "failing",
+                    (_, _, 1..) => "unknown",
+                    (1.., _, _) => "passing",
+                    _ => "notSeen",
+                },
+                pass,
+                fail,
+                unknown,
+                nodes,
+            }
+        })
+        .collect();
+    View {
+        nodes: reports
+            .iter()
+            .map(|r| NodeView {
+                name: r.node.clone(),
+                components: r.components.clone(),
+                updated_at: r.updated_at.and_utc(),
+                stale: stale(r),
+            })
+            .collect(),
+        checks,
+    }
+}
+
+#[get(
+    "/node/checks",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn get_node_checks(pool: web::Data<DbPool>) -> Result<HttpResponse, Error> {
+    let out = web::block(move || {
+        let mut conn = pool.get()?;
+        Ok::<_, DbError>(view(&read(&mut conn)?, Utc::now()))
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(out))
+}
+
+#[cfg(test)]
+#[path = "node_checks_tests.rs"]
+mod tests;

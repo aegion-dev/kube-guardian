@@ -114,6 +114,7 @@ const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 /// token is here or in [`NOT_LOGGED`]; a test fails for one in neither.
 const LOGGED: &[(&str, &str, &str)] = &[
     ("GET", "/compliance", VIEW),
+    ("GET", "/node/checks", VIEW),
     ("GET", "/compliance/results", VIEW),
     ("GET", "/compliance/history", VIEW),
     ("GET", "/vulnerabilities", VIEW),

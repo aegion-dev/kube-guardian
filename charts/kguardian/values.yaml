@@ -233,6 +233,17 @@ controller:
     # frequent on busy nodes.
     capabilities: false
 
+  nodeChecks:
+    # -- Check how each node's kubelet, and on control plane nodes the API
+    # server, controller manager, scheduler and etcd, are configured. Reads
+    # the arguments of the running processes and the config files they name,
+    # every half hour, and reports a result and a reason per check, never a
+    # value. The API server's encryption config holds keys and is not
+    # opened. Needs no extra permission. Off by default: anyone who can read
+    # the broker can then see where the cluster is weak, so turn on
+    # broker.auth first.
+    enabled: false
+
 # -- Syscall capture tier for the controller's eBPF probe. Sets
 # `SYSCALL_CAPTURE_LEVEL` / `SYSCALL_CUSTOM_LIST` on the controller DaemonSet.
 syscalls:

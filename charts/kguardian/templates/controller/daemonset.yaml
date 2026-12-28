@@ -153,6 +153,11 @@ spec:
             value: {{ $runtimeMode | quote }}
           - name: RUNTIME_INVENTORY_CAPABILITIES
             value: {{ $runtimeCaps | quote }}
+          {{- if (.Values.controller.nodeChecks | default dict).enabled }}
+          # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
+          - name: NODE_CHECKS_ENABLED
+            value: "true"
+          {{- end }}
           {{- $compute := .Values.compute | default dict }}
           {{- if $compute.enabled }}
           # Compute gauges + noisy-neighbour detection (values.yaml `compute`).

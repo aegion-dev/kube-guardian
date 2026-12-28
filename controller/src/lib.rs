@@ -35,6 +35,7 @@ pub mod contention;
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;
 pub mod log;
+pub mod node_checks;
 pub mod node_facts;
 pub mod policy_enforcement;
 /// Capability use per container (P2-7).

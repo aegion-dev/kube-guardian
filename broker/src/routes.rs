@@ -55,6 +55,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_audit_verdicts)
         .service(mark_pod_dead)
         .service(add_node_facts)
+        .service(crate::node_checks::add_node_checks)
+        .service(crate::node_checks::get_node_checks)
         // RBAC over-permission inventory (#1533, rbac dimension): ingest only
         // for now; the dimension reads it directly through the builder.
         .service(add_rbac_spec)
