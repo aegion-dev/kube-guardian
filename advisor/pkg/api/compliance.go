@@ -13,8 +13,10 @@ type ComplianceControl struct {
 	Note   *string  `json:"note"`
 	Checks []string `json:"checks"`
 	Status string   `json:"status"` // passing | failing | accepted | unknown
-	Pass   int      `json:"pass"`
-	Fail   int      `json:"fail"`
+	// Counts is what the numbers count: workloads or nodes.
+	Counts string `json:"counts"`
+	Pass   int    `json:"pass"`
+	Fail   int    `json:"fail"`
 	// Accepted: an exception covers every failure of the workload.
 	Accepted int `json:"accepted"`
 	Unknown  int `json:"unknown"`
@@ -71,7 +73,8 @@ type ComplianceReport struct {
 	Frameworks      []ComplianceFramework `json:"frameworks"`
 }
 
-// ComplianceResult is one workload's checks.
+// ComplianceResult is one workload's checks, or one node's: Kind is then Node
+// and Namespace empty.
 type ComplianceResult struct {
 	Namespace  string  `json:"namespace"`
 	Kind       string  `json:"kind"`

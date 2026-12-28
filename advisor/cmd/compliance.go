@@ -26,9 +26,13 @@ var complianceCmd = &cobra.Command{
 checks kguardian already makes on every workload profile.
 
 Without flags it prints a summary per framework. --framework lists that
-framework's controls, --control the workloads behind one control.
+framework's controls, --control the workloads or nodes behind one control.
 
-A control is "passing" only when every workload passed all of its checks.
+A control is "passing" only when every workload passed all of its checks. The
+controls about the control plane and the kubelets count nodes instead. They
+need controller.nodeChecks.enabled in the chart, and are not assessed without
+it, or for one namespace (-n).
+
 "unknown" means some evidence is missing, or older than a day; it is never a
 pass. Controls kguardian has no evidence for are listed as not assessed.
 "accepted" means every failure is covered by an exception from the chart's
@@ -171,12 +175,12 @@ func complianceSummary(rep *api.ComplianceReport, out io.Writer) error {
 func complianceControls(rep *api.ComplianceReport, f api.ComplianceFramework, out io.Writer) error {
 	_, _ = fmt.Fprintf(out, "%s: %d workloads\n\n", cell(f.Name), rep.Workloads.Total)
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "CONTROL\tSTATUS\tPASS\tFAIL\tACCEPTED\tUNKNOWN\tTITLE")
+	_, _ = fmt.Fprintln(w, "CONTROL\tSTATUS\tPASS\tFAIL\tACCEPTED\tUNKNOWN\tOF\tTITLE")
 	for _, c := range f.Controls {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%s\n", cell(c.ID), cell(c.Status), c.Pass, c.Fail, c.Accepted, c.Unknown, cell(c.Title))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n", cell(c.ID), cell(c.Status), c.Pass, c.Fail, c.Accepted, c.Unknown, countsOf(c), cell(c.Title))
 	}
 	for _, g := range f.NotAssessed {
-		_, _ = fmt.Fprintf(w, "%s\tnot assessed\t-\t-\t-\t-\t%s\n", cell(g.ID), cell(g.Title))
+		_, _ = fmt.Fprintf(w, "%s\tnot assessed\t-\t-\t-\t-\t-\t%s\n", cell(g.ID), cell(g.Title))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -215,14 +219,14 @@ func complianceWorkloads(f api.ComplianceFramework, c api.ComplianceControl, nam
 	}
 	_, _ = fmt.Fprintln(out)
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "WORKLOAD\tCHECK\tSTATUS\tEVIDENCE")
+	_, _ = fmt.Fprintf(w, "%s\tCHECK\tSTATUS\tEVIDENCE\n", strings.ToUpper(strings.TrimSuffix(countsOf(c), "s")))
 	err := eachResult(f.ID, c.ID, namespace, func(r api.ComplianceResult) error {
 		for _, x := range r.Results {
 			ev := orDash(x.Evidence)
 			if e := x.Exception; e != nil {
 				ev += fmt.Sprintf(" (accepted by %s until %s: %s)", e.Owner, e.Expires, e.Reason)
 			}
-			_, _ = fmt.Fprintf(w, "%s/%s/%s\t%s\t%s\t%s\n", cell(r.Namespace), cell(r.Kind), cell(r.Name), cell(x.Check), cell(x.Status), cell(ev))
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", resultName(r), cell(x.Check), cell(x.Status), cell(ev))
 		}
 		return nil
 	})
@@ -230,6 +234,21 @@ func complianceWorkloads(f api.ComplianceFramework, c api.ComplianceControl, nam
 		return err
 	}
 	return w.Flush()
+}
+
+// countsOf is what a control's numbers count. An older broker does not say.
+func countsOf(c api.ComplianceControl) string {
+	if c.Counts == "nodes" {
+		return "nodes"
+	}
+	return "workloads"
+}
+
+func resultName(r api.ComplianceResult) string {
+	if r.Namespace == "" && r.Kind == "Node" {
+		return cell(r.Name)
+	}
+	return cell(r.Namespace) + "/" + cell(r.Kind) + "/" + cell(r.Name)
 }
 
 // csvCell keeps cluster data from running as a formula in a spreadsheet.

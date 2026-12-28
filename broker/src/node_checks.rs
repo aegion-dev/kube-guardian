@@ -140,6 +140,16 @@ pub enum Status {
     Unknown,
 }
 
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Pass => "pass",
+            Status::Fail => "fail",
+            Status::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub status: Status,
@@ -310,41 +320,53 @@ pub struct View {
     pub checks: Vec<CheckView>,
 }
 
-/// A report says something about a check if it has a result for it, or runs
-/// its component without one, as from an older controller.
+pub fn find(id: &str) -> Option<&'static Check> {
+    CHECKS.iter().find(|c| c.id == id)
+}
+
+fn stale(r: &NodeReport, now: DateTime<Utc>) -> bool {
+    (now.naive_utc() - r.updated_at).num_seconds() > STALE_SECS
+}
+
+/// One check on every node it applies to. A report says something about a
+/// check if it has a result for it, or runs its component without one, as from
+/// an older controller. Empty when no node runs the component.
+pub fn per_node(c: &Check, reports: &[NodeReport], now: DateTime<Utc>) -> Vec<NodeResult> {
+    reports
+        .iter()
+        .filter_map(|r| {
+            let found = r.results.get(c.id);
+            if found.is_none()
+                && c.component != KUBELET
+                && !r.components.iter().any(|x| x == c.component)
+            {
+                return None;
+            }
+            let (status, detail) = match found {
+                _ if stale(r, now) => (
+                    Status::Unknown,
+                    "this node has not reported for over two hours".to_string(),
+                ),
+                Some(o) => (o.status, o.detail.clone()),
+                None => (
+                    Status::Unknown,
+                    "this node's controller does not have this check".to_string(),
+                ),
+            };
+            Some(NodeResult {
+                node: r.node.clone(),
+                status,
+                detail,
+            })
+        })
+        .collect()
+}
+
 pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
-    let stale = |r: &NodeReport| (now.naive_utc() - r.updated_at).num_seconds() > STALE_SECS;
     let checks = CHECKS
         .iter()
         .map(|c| {
-            let mut nodes: Vec<NodeResult> = reports
-                .iter()
-                .filter_map(|r| {
-                    let found = r.results.get(c.id);
-                    if found.is_none()
-                        && c.component != KUBELET
-                        && !r.components.iter().any(|x| x == c.component)
-                    {
-                        return None;
-                    }
-                    let (status, detail) = match found {
-                        _ if stale(r) => (
-                            Status::Unknown,
-                            "this node has not reported for over two hours".to_string(),
-                        ),
-                        Some(o) => (o.status, o.detail.clone()),
-                        None => (
-                            Status::Unknown,
-                            "this node's controller does not have this check".to_string(),
-                        ),
-                    };
-                    Some(NodeResult {
-                        node: r.node.clone(),
-                        status,
-                        detail,
-                    })
-                })
-                .collect();
+            let mut nodes = per_node(c, reports, now);
             let count = |s: Status| nodes.iter().filter(|n| n.status == s).count();
             let (pass, fail, unknown) = (
                 count(Status::Pass),
@@ -381,7 +403,7 @@ pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
                 name: r.node.clone(),
                 components: r.components.clone(),
                 updated_at: r.updated_at.and_utc(),
-                stale: stale(r),
+                stale: stale(r, now),
             })
             .collect(),
         checks,

@@ -37,7 +37,10 @@ const SHOWN: Array<{ id: Shown; label: string; why: string }> = [
   { id: 'accepted', label: 'accepted', why: 'What was accepted' },
 ];
 
-/** Workloads behind a control: failing first, then unknown, then accepted. */
+/** What a control counts, as text for `n` of them. */
+const counted = (c: ComplianceControl, n: number) => `${c.counts === 'nodes' ? 'node' : 'workload'}${n === 1 ? '' : 's'}`;
+
+/** Workloads, or nodes, behind a control: failing first, then unknown, then accepted. */
 function Workloads({ framework, control, namespace, titles, api, onOpenWorkload }: { framework: string; control: ComplianceControl; namespace?: string; titles: Map<string, string>; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
   const [status, setStatus] = useState<Shown>(SHOWN.find((s) => control[s.id] > 0)?.id ?? 'unknown');
   const [items, setItems] = useState<ComplianceResult[] | null>(null);
@@ -74,7 +77,7 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
       </ul>
       {control.note && <p className="text-xs text-tertiary">{control.note}</p>}
       {control.fail + control.unknown + control.accepted > 0 && (
-        <div className="flex gap-2" role="group" aria-label="Workloads shown">
+        <div className="flex gap-2" role="group" aria-label={control.counts === 'nodes' ? 'Nodes shown' : 'Workloads shown'}>
           {SHOWN.filter((s) => s.id !== 'accepted' || control.accepted > 0).map((s) => (
             <Button key={s.id} size="sm" variant={status === s.id ? 'primary' : 'secondary'} aria-pressed={status === s.id} disabled={control[s.id] === 0} onClick={() => setStatus(s.id)}>{control[s.id]} {s.label}</Button>
           ))}
@@ -82,13 +85,13 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
       )}
       {Boolean(error) && <p role="alert" className="text-xs text-severity-critical">{vulnErrorMessage(error)}</p>}
       {!items && !error && <SectionSkeleton rows={2} />}
-      {items && items.length === 0 && <p className="text-xs text-secondary">{control.pass > 0 ? `All ${control.pass} workloads passed.` : 'No workloads to show.'}</p>}
+      {items && items.length === 0 && <p className="text-xs text-secondary">{control.pass > 0 ? `All ${control.pass} ${counted(control, control.pass)} passed.` : `No ${counted(control, 2)} to show.`}</p>}
       {items && items.length > 0 && (
         <div className="max-h-96 overflow-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="text-left text-tertiary">
-                {['Workload', 'Check', SHOWN.find((s) => s.id === status)?.why ?? ''].map((h) => <th key={h} scope="col" className="pr-4 py-1.5 font-medium">{h}</th>)}
+                {[control.counts === 'nodes' ? 'Node' : 'Workload', 'Check', SHOWN.find((s) => s.id === status)?.why ?? ''].map((h) => <th key={h} scope="col" className="pr-4 py-1.5 font-medium">{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -96,7 +99,8 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload 
                 w.results.map((r, i) => (
                   <tr key={`${w.namespace}/${w.kind}/${w.name}/${r.check}`} className="border-t border-hubble-border/50 align-top">
                     <td className="pr-4 py-1.5 [overflow-wrap:anywhere]">
-                      {i === 0 && (
+                      {i === 0 && control.counts === 'nodes' && <span className="text-primary">{w.name}</span>}
+                      {i === 0 && control.counts !== 'nodes' && (
                         <button type="button" onClick={() => onOpenWorkload(w.namespace, w.kind, w.name)} className="text-left text-accent-fg hover:underline">
                           {w.namespace}/{w.name} <span className="text-tertiary">{w.kind}</span>
                         </button>
@@ -126,7 +130,7 @@ function Controls({ f, report, namespace, api, onOpenWorkload }: { f: Compliance
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-tertiary">
-              {['Control', 'Status', 'Workloads'].map((h) => <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}
+              {['Control', 'Status', 'Result'].map((h) => <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -141,7 +145,8 @@ function Controls({ f, report, namespace, api, onOpenWorkload }: { f: Compliance
                   </td>
                   <td className="px-4 py-2"><span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS[c.status].cls}`}>{STATUS[c.status].label}</span></td>
                   <td className="px-4 py-2 text-xs text-secondary">
-                    {[c.fail && `${c.fail} failing`, c.unknown && `${c.unknown} unknown`, c.accepted && `${c.accepted} accepted`, c.pass && `${c.pass} passing`].filter(Boolean).join(', ') || 'None'}
+                    {[c.fail && `${c.fail} failing`, c.unknown && `${c.unknown} unknown`, c.accepted && `${c.accepted} accepted`, c.pass && `${c.pass} passing`].filter(Boolean).join(', ') || 'None'}{' '}
+                    <span className="text-tertiary">{counted(c, c.fail + c.unknown + c.accepted + c.pass)}</span>
                   </td>
                 </tr>
                 {open === c.id && <tr><td colSpan={3} className="bg-hubble-darker/40 p-0"><Workloads framework={f.id} control={c} namespace={namespace} titles={titles} api={api} onOpenWorkload={onOpenWorkload} /></td></tr>}
@@ -273,7 +278,7 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
               {w.evaluated < w.total && ` ${w.total - w.evaluated} of them ${w.total - w.evaluated === 1 ? 'has' : 'have'} no current evidence and count${w.total - w.evaluated === 1 ? 's' : ''} as unknown.`}
               {report.oldestEvidenceAt && <> Oldest evidence: <span title={formatTimestamp(report.oldestEvidenceAt)}>{formatAgo(report.oldestEvidenceAt)}</span>.</>}
             </p>
-            {w.truncated && <p className="text-xs text-severity-medium">Only the first {w.total} workloads were read, so no control is shown as passing. Pick a namespace for a full report.</p>}
+            {w.truncated && <p className="text-xs text-severity-medium">Only the first {w.total} workloads were read, so no control about workloads is shown as passing. Pick a namespace for a full report.</p>}
             <Tabs tabs={report.frameworks.map((f) => ({ id: f.id, label: TAB_LABEL[f.id] ?? f.name }))} active={active.id} onChange={onFrameworkChange} label="Frameworks" idPrefix="compliance" />
             <div role="tabpanel" id={`compliance-panel-${active.id}`} aria-labelledby={`compliance-tab-${active.id}`} tabIndex={0} className="space-y-3 focus-visible:outline-none">
               <p className="text-xs text-secondary">

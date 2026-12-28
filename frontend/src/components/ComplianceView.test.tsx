@@ -46,6 +46,18 @@ describe('Compliance', () => {
     expect(screen.getByText('app')).toBeTruthy();
   });
 
+  test('a control about nodes counts and names nodes, which link nowhere', async () => {
+    const r = report();
+    r.frameworks[0].controls = [control({ id: '4.2.1', title: 'Kubelet refuses anonymous requests', checks: ['kubeletAnonymousAuth'], counts: 'nodes', pass: 2, fail: 1, unknown: 0 })];
+    const node: ComplianceResult = { namespace: '', kind: 'Node', name: 'cp-1', computedAt: null, results: [{ check: 'kubeletAnonymousAuth', status: 'fail', evidence: 'they are accepted', exception: null }] };
+    show([answer('GET /compliance', r), answer('GET /compliance/results?framework=cis&control=4.2.1&status=fail&limit=50', { items: [node], nextAfter: null })]);
+    expect((await screen.findByTestId('control-row')).textContent).toContain('1 failing, 2 passing nodes');
+    fireEvent.click(screen.getByRole('button', { name: /Kubelet refuses/ }));
+    expect(await screen.findByText('cp-1')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Node' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /cp-1/ })).toBeNull();
+  });
+
   test('an accepted failure is not passing, and says who accepted it and until when', async () => {
     const r = report({
       exceptions: [
