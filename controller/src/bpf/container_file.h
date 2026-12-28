@@ -58,6 +58,7 @@ struct mount___kg
 {
     struct mount___kg *mnt_parent;
     struct dentry *mnt_mountpoint;
+    struct mnt_namespace *mnt_ns;
     struct vfsmount mnt;
 } __attribute__((preserve_access_index));
 

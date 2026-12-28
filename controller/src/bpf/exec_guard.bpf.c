@@ -15,9 +15,10 @@
 //  - is in the container's writable layer: written, or changed in any way
 //    (a chown too), after the container was created;
 //  - has no name any more: a memfd, or deleted;
-//  - is in /dev or /dev/shm, which the runtime gives every container;
+//  - is in /dev or /dev/shm, or is /etc/hosts, the termination log or the
+//    like, which every container is given;
 //  - is on a filesystem the container mounted itself, in a user namespace of
-//    its own.
+//    its own, or on a tmpfs that it mounted a second time there.
 // Volumes are not judged: init containers often put programs there. Nor can
 // a script be recognised that is passed to an interpreter (`sh x.sh`), and a
 // privileged container can remove this program altogether.
@@ -37,6 +38,9 @@
 
 // Keep in sync with controller/src/exec_guard.rs.
 #define KG_GUARD_BLOCK 2
+#define KG_GUARD_MODE 3
+// The pod is in a user namespace from the start (hostUsers: false).
+#define KG_GUARD_USERNS 4
 
 #define KG_WHY_WRITABLE 1
 #define KG_WHY_UNLINKED 2
@@ -50,7 +54,7 @@
 // One file is reported at once and then at most this often.
 #define KG_REPORT_NS (10ULL * 1000 * 1000 * 1000)
 
-// Pod generation -> 1 (audit) or KG_GUARD_BLOCK. A pod that is not in here is
+// Pod generation -> 1 (audit) or KG_GUARD_BLOCK, and KG_GUARD_USERNS. A pod that is not in here is
 // left alone.
 struct
 {
@@ -141,8 +145,50 @@ static __always_inline bool is_dev(struct mount___kg *m)
            (n[0] == 's' && n[1] == 'h' && n[2] == 'm');
 }
 
+static __always_inline bool named(struct dentry *d, const char *want, __u32 len)
+{
+    char n[16] = {};
+    if (BPF_CORE_READ(d, d_name.len) != len ||
+        bpf_probe_read_kernel_str(n, sizeof(n), BPF_CORE_READ(d, d_name.name)) < 0)
+        return false;
+    for (__u32 i = 0; i < len && i < sizeof(n); i++)
+        if (n[i] != want[i])
+            return false;
+    return true;
+}
+
+// True for a single file that the kubelet or the runtime mounts into every
+// container, to be written to. Told by its place on the host, which a mount
+// under another name does not change: the termination log is
+// <pod>/containers/<name>/<8 characters>. A volume's file mounted by subPath
+// is a volume.
+static __always_inline bool is_given_file(struct file *file, struct mount___kg *m)
+{
+    struct dentry *d = BPF_CORE_READ(file, f_path.dentry);
+    if (!d || d != BPF_CORE_READ(m, mnt.mnt_root))
+        return false;
+    if (named(d, "etc-hosts", 9) || named(d, "hosts", 5) || named(d, "hostname", 8) ||
+        named(d, "resolv.conf", 11))
+        return true;
+    return BPF_CORE_READ(d, d_name.len) == 8 &&
+           named(BPF_CORE_READ(d, d_parent, d_parent), "containers", 10);
+}
+
+// True for a mount the container made, in a user namespace below the pod's: a
+// bind mount gives /dev/shm any name. Also for one that is no longer mounted
+// anywhere, and has no name to go by.
+static __always_inline bool is_own_mount(struct mount___kg *m, __u32 mode)
+{
+    struct mnt_namespace *ns;
+    if (bpf_core_read(&ns, sizeof(ns), &m->mnt_ns) != 0)
+        return false;
+    if (!ns)
+        return true;
+    return BPF_CORE_READ(ns, user_ns, level) > (mode & KG_GUARD_USERNS ? 1 : 0);
+}
+
 // KG_WHY_* when the image did not ship the file, else 0.
-static __always_inline __u32 not_shipped(struct file *file, struct inode *inode)
+static __always_inline __u32 not_shipped(struct file *file, struct inode *inode, __u32 mode)
 {
     // A failed read is not "no links".
     unsigned int nlink;
@@ -156,10 +202,15 @@ static __always_inline __u32 not_shipped(struct file *file, struct inode *inode)
     __u32 magic = (__u32)BPF_CORE_READ(inode, i_sb, s_magic);
     if (magic == KG_OVERLAYFS_MAGIC)
         return overlay_upper(inode) == KG_UPPER_YES ? KG_WHY_WRITABLE : 0;
-    // Any other tmpfs is a volume.
-    if (magic == KG_TMPFS_MAGIC && is_dev(real_mount(BPF_CORE_READ(file, f_path.mnt))))
+    struct mount___kg *m = real_mount(BPF_CORE_READ(file, f_path.mnt));
+    if (is_given_file(file, m))
         return KG_WHY_DEV;
-    return 0;
+    if (magic != KG_TMPFS_MAGIC)
+        return 0;
+    if (is_dev(m))
+        return KG_WHY_DEV;
+    // Any other tmpfs is a volume.
+    return is_own_mount(m, mode) ? KG_WHY_OWN_MOUNT : 0;
 }
 
 // True when the container runtime starts its own sealed copy, a file without
@@ -275,10 +326,10 @@ static __always_inline int judge(struct file *file, __u32 kind)
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode)
         return 0;
-    __u32 why = not_shipped(file, inode);
+    __u32 why = not_shipped(file, inode, *mode);
     if (!why || (why == KG_WHY_UNLINKED && runtime_starts_itself()))
         return 0;
-    bool block = *mode == KG_GUARD_BLOCK;
+    bool block = (*mode & KG_GUARD_MODE) == KG_GUARD_BLOCK;
     report(file, inode, gen, kind, why, block);
     return block ? -KG_EPERM : 0;
 }

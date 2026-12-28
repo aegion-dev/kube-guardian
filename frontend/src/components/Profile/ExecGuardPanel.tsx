@@ -15,7 +15,7 @@ const ORIGIN_TEXT: Record<string, string> = {
   writableLayer: 'written after the container was created',
   memfd: 'only in memory',
   deleted: 'deleted before it was started',
-  dev: 'in /dev',
+  dev: 'in /dev, or another file every container is given',
   ownMount: 'on a filesystem the container mounted',
 };
 

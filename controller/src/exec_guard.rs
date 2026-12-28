@@ -156,9 +156,14 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
     )
 });
 
+/// With the mode in `guard_modes`: the pod has `hostUsers: false`.
+const IN_USERNS: u32 = 4;
+
 struct Guarded {
     pod: PodRuntime,
     mode: Mode,
+    /// `IN_USERNS` or 0. A pod keeps it for life.
+    userns: u32,
     noted: Instant,
     /// `pod` names the owning workload, not just the pod.
     resolved: bool,
@@ -177,7 +182,7 @@ struct Registry {
 
 impl Registry {
     /// `Off` is remembered too: no other pod may then claim the generation.
-    fn set(&mut self, generation: u32, mut pod: PodRuntime, mode: Mode) {
+    fn set(&mut self, generation: u32, mut pod: PodRuntime, mode: Mode, userns: u32) {
         let holder = self.pods.get(&generation).map(|b| b.pod.uid.as_str());
         if holder.is_some_and(|h| !may_take(generation, h, &pod.uid)) {
             return;
@@ -192,9 +197,10 @@ impl Registry {
         let guarded = Guarded {
             pod,
             mode,
+            userns,
             noted: Instant::now(),
             resolved,
-            listed: !changed || self.write(generation, mode),
+            listed: !changed || self.write(generation, mode, userns),
         };
         self.pods.insert(generation, guarded);
     }
@@ -213,7 +219,7 @@ impl Registry {
     }
 
     /// Whether the kernel has it now, or will when it is attached.
-    fn write(&self, generation: u32, mode: Mode) -> bool {
+    fn write(&self, generation: u32, mode: Mode, userns: u32) -> bool {
         let Some(map) = &self.kernel else {
             return true;
         };
@@ -223,7 +229,7 @@ impl Registry {
         }
         let written = map.update(
             &generation.to_ne_bytes(),
-            &mode.in_kernel().to_ne_bytes(),
+            &(mode.in_kernel() | userns).to_ne_bytes(),
             MapFlags::ANY,
         );
         if let Err(e) = &written {
@@ -235,9 +241,13 @@ impl Registry {
     /// From here on `map` follows the registry.
     fn attach(&mut self, map: MapHandle) {
         self.kernel = Some(map);
-        let modes: Vec<(u32, Mode)> = self.pods.iter().map(|(g, p)| (*g, p.mode)).collect();
-        for (g, mode) in modes {
-            let listed = self.write(g, mode);
+        let modes: Vec<(u32, Mode, u32)> = self
+            .pods
+            .iter()
+            .map(|(g, p)| (*g, p.mode, p.userns))
+            .collect();
+        for (g, mode, userns) in modes {
+            let listed = self.write(g, mode, userns);
             if let Some(p) = self.pods.get_mut(&g) {
                 p.listed = listed;
             }
@@ -259,13 +269,25 @@ pub fn note_pod(pod: &Pod, tracked: bool) {
     }
 }
 
+fn userns(pod: &Pod) -> u32 {
+    let own = pod
+        .spec
+        .as_ref()
+        .is_some_and(|s| s.host_users == Some(false));
+    if own {
+        IN_USERNS
+    } else {
+        0
+    }
+}
+
 fn note(reg: &mut Registry, config: &Config, pod: &Pod, tracked: bool) {
     let Some(rt) = pod_runtime(pod, None) else {
         return;
     };
     let mode = config.mode_of(pod, tracked);
     for g in generations(pod, &rt.uid) {
-        reg.set(g, rt.clone(), mode);
+        reg.set(g, rt.clone(), mode, userns(pod));
     }
 }
 

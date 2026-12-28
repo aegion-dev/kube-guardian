@@ -395,14 +395,14 @@ impl<'a> Watch<'a> {
 }
 
 fn list(loaded: &Loaded, uid: &str, mode: Mode) {
+    list_as(loaded, uid, mode.in_kernel());
+}
+
+fn list_as(loaded: &Loaded, uid: &str, value: u32) {
     let map = MapHandle::try_from(&loaded.skel.maps.guard_modes).unwrap();
     let g = pod_flags::generation_for_uid(Some(uid));
-    map.update(
-        &g.to_ne_bytes(),
-        &mode.in_kernel().to_ne_bytes(),
-        MapFlags::ANY,
-    )
-    .unwrap();
+    map.update(&g.to_ne_bytes(), &value.to_ne_bytes(), MapFlags::ANY)
+        .unwrap();
 }
 
 /// A copy of /bin/true in a memfd, and the path to run it by.
@@ -422,6 +422,8 @@ fn run_memfd(cg: &Cgroup) -> std::io::Result<bool> {
     cg.run(&["/bin/sh", "-c", &format!("{path}; exit $?")], &[])
 }
 
+/// Not on a root that is a tmpfs: `/bin/sh` is then on one that `unshare -m`
+/// mounts again.
 #[test]
 #[ignore = "needs root, cgroup v2, overlayfs and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
 fn a_program_the_image_did_not_ship_is_refused() {
@@ -429,7 +431,7 @@ fn a_program_the_image_did_not_ship_is_refused() {
     std::fs::create_dir_all(base).unwrap();
     mount("none", base, "tmpfs", "");
     for d in [
-        "lower", "upper", "work", "merged", "shm", "dev", "volume", "own",
+        "lower", "upper", "work", "merged", "shm", "dev", "volume", "own", "host",
     ] {
         std::fs::create_dir(base.join(d)).unwrap();
     }
@@ -464,6 +466,26 @@ fn a_program_the_image_did_not_ship_is_refused() {
     for d in ["merged", "shm", "dev", "volume"] {
         std::fs::copy("/bin/true", base.join(d).join("dropped")).unwrap();
     }
+    for f in ["bound", "detached"] {
+        std::fs::copy("/bin/true", base.join("shm").join(f)).unwrap();
+    }
+    // Single files mounted from the host: what every container is given, and a
+    // volume's by subPath.
+    for (src, at) in [
+        ("containers/app/0a1b2c3d", "termination-log"),
+        ("etc-hosts", "hosts"),
+        ("volume/abcdefgh", "entrypoint"),
+    ] {
+        let (src, at) = (base.join("host").join(src), merged.join(at));
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/true", &src).unwrap();
+        std::fs::write(&at, "").unwrap();
+        let ok = std::process::Command::new("mount")
+            .arg("--bind")
+            .args([&src, &at])
+            .status();
+        assert!(ok.unwrap().success(), "{at:?}");
+    }
     std::fs::copy(&libc, merged.join("unpacked.so")).unwrap();
     let script = merged.join("script");
     std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
@@ -489,10 +511,13 @@ fn a_program_the_image_did_not_ship_is_refused() {
         (at("merged/chowned"), "writableLayer"),
         (at("shm/dropped"), "dev"),
         (at("dev/dropped"), "dev"),
+        (at("merged/termination-log"), "dev"),
+        (at("merged/hosts"), "dev"),
     ];
     let fine = [
         vec![at("merged/shipped")],
         vec![at("volume/dropped")],
+        vec![at("merged/entrypoint")],
         vec![its_loader.clone(), at("merged/shipped")],
         vec!["/bin/sh".into(), at("merged/script")],
     ];
@@ -561,6 +586,19 @@ fn a_program_the_image_did_not_ship_is_refused() {
         );
         let ran = cg.run(&["/usr/bin/unshare", "-Urm", "/bin/sh", "-c", &sh], &[]);
         check(ran, "/own/x", "ownMount", "sh");
+        // /dev/shm under another name, and under none at all.
+        let shm = at("shm");
+        for (file, then) in [
+            ("bound", format!("{own}/bound")),
+            (
+                "detached",
+                format!("exec 3<{own}/detached; umount -l {own}; /proc/self/fd/3"),
+            ),
+        ] {
+            let sh = format!("mount --bind {shm} {own} || exit 0; {then}; exit $?");
+            let ran = cg.run(&["/usr/bin/unshare", "-Urm", "/bin/sh", "-c", &sh], &[]);
+            check(ran, &format!("/{file}"), "ownMount", "sh");
+        }
         // Its second name, as the first is still being counted.
         std::fs::hard_link(at("merged/dropped"), at("merged/dropped2")).unwrap();
         let second = at("merged/dropped2");
@@ -578,6 +616,13 @@ fn a_program_the_image_did_not_ship_is_refused() {
         }
         assert_eq!(watch.take(), [], "within ten seconds");
     }
+    // A pod with hostUsers: false has its volumes in a namespace like that.
+    list_as(&loaded, UID_BLOCK, Mode::Block.in_kernel() | IN_USERNS);
+    let volume = at("volume/dropped");
+    assert!(block
+        .run(&["/usr/bin/unshare", "-Urm", &volume], &[])
+        .unwrap());
+    assert_eq!(watch.take(), [], "a volume");
     std::thread::sleep(Duration::from_secs(10));
     assert!(block.run(&[&judged[0].0], &[]).is_err());
     assert_eq!(watch.take()[0].1.count, 21, "the twenty before are in it");
@@ -597,7 +642,15 @@ fn a_program_the_image_did_not_ship_is_refused() {
     drop(loaded);
     assert!(block.run(&[&judged[0].0], &[]).unwrap());
 
-    for d in ["merged", "shm", "dev", "volume", ""] {
+    let given = [
+        "merged/termination-log",
+        "merged/hosts",
+        "merged/entrypoint",
+    ];
+    for d in given
+        .into_iter()
+        .chain(["merged", "shm", "dev", "volume", ""])
+    {
         unmount(&base.join(d));
     }
 }
