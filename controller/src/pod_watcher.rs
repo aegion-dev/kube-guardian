@@ -1628,15 +1628,20 @@ pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
     resource_spec_from(from_spec)
 }
 
-/// A static pod's cgroup path carries its config hash, not the mirror
-/// pod's UID. Returns the generation of that hash (which the probe maps to
-/// the registered generation), or 0 for any other pod.
+/// The generation of [`static_pod_hash`] (which the probe maps to the
+/// registered generation), or 0 for a pod that is not static.
+pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
+    static_pod_hash(pod).map_or(0, |h| pod_flags::generation_for_uid(Some(h)))
+}
+
+/// A static pod's config hash. Its cgroup path carries this and not the UID
+/// of the pod the API server shows. None for any other pod.
 ///
 /// Anyone who can create a pod can write this annotation, also with a value
-/// that gives another pod's generation. So the pod must be a node's, and have
-/// a container: the kubelet runs no pod with this annotation but its own, and
-/// is the one that reports containers.
-pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
+/// that is another pod's. So the pod must be a node's, and have a container:
+/// the kubelet runs no pod with this annotation but its own, and is the one
+/// that reports containers.
+pub(crate) fn static_pod_hash(pod: &Pod) -> Option<&str> {
     let of_a_node = pod
         .metadata
         .owner_references
@@ -1649,15 +1654,14 @@ pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
         .flat_map(|s| s.container_statuses.iter().flatten())
         .any(|c| c.container_id.as_deref().is_some_and(|id| !id.is_empty()));
     if !of_a_node || !runs {
-        return 0;
+        return None;
     }
-    pod.metadata
+    let hash = pod
+        .metadata
         .annotations
-        .as_ref()
-        .and_then(|a| a.get("kubernetes.io/config.mirror"))
-        .filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|h| pod_flags::generation_for_uid(Some(h)))
-        .unwrap_or(0)
+        .as_ref()?
+        .get("kubernetes.io/config.mirror")?;
+    (hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// True once none of the pod's containers can still run: a terminal
