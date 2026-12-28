@@ -22,7 +22,9 @@ kubectl kguardian profile export <namespace>/<kind>/<name> --format pss
 
 `kind` is case-sensitive and is the owning workload's kind: `Deployment`,
 `StatefulSet`, `DaemonSet`, `CronJob`, `Job`, or `Pod` for a pod with no
-owner. A ReplicaSet's pods are profiled under their Deployment.
+owner. A ReplicaSet's pods are profiled under their Deployment. A Job that no
+CronJob owns is named without the timestamp, UUID or `generateName` suffix that
+changes on every run.
 
 <Warning>
 **unknown is not a pass.** When kguardian has no data for a dimension, or the

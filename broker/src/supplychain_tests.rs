@@ -771,6 +771,41 @@ fn live_database_paged_sbom_assembles_out_of_order_with_duplicates() {
 
 #[test]
 #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_a_run_of_a_job_joins_by_tag() {
+    let mut conn = live_conn();
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../test/fixtures/contracts/job-runs.json")).unwrap();
+    // (a run in a report, the workload, whether it is a run of it)
+    let mut cases = vec![];
+    for t in table["runs"].as_array().unwrap() {
+        let run = t["job"].as_str().unwrap();
+        cases.push((run, t["workload"].as_str().unwrap(), true));
+    }
+    cases.extend([
+        ("nas-other-job", "nas", false),
+        ("nasty-x7k2p", "nas", false),
+        ("nas-20261229-030000-other-job", "nas", false),
+    ]);
+    for (i, (run, workload, joins)) in (0u32..).zip(cases) {
+        for (k, kind) in [(0, "Job"), (1, "CronJob")] {
+            let (image, payload) = (d(100 + 2 * i + k), d(200 + 2 * i + k));
+            let repo = format!("example/{}{i}", kind.to_lowercase());
+            let full = format!("ghcr.io/{repo}");
+            seed_inventory(&mut conn, &image, &full, "1", kind, workload, "main", 0);
+            let mut v = vulns_json(&payload, "2026-09-20T08:00:00Z", &[]);
+            v["image"]["repository"] = json!(repo);
+            v["image"]["tag"] = json!("1");
+            v["observed_in"] =
+                json!([{"namespace": NS, "kind": "Job", "name": run, "container": "main"}]);
+            store_v(&mut conn, v);
+            let link = (payload, image, "workload_tag".to_string());
+            assert_eq!(links(&mut conn).contains(&link), joins, "{run} {kind}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
 fn live_database_joins_by_image_id_then_platform_manifest_then_workload_tag() {
     let mut conn = live_conn();
     // 1. image_id: the kubelet reported the payload's own digest.

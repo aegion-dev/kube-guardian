@@ -42,7 +42,7 @@ spec:
   # acceptedRevision: 4  # add once you've reviewed a revision
 ```
 
-`workloadRef` uses the broker's workload key. `kind` is case-sensitive and the field is immutable: to point at another workload, create another resource. Only one resource per workload is reported. If two name the same workload, the older one wins and the other gets `ProfileAvailable=False` with reason `DuplicateWorkloadRef`.
+`workloadRef` uses the broker's workload key. A Job that no CronJob owns goes by the part of its name that its runs share: `nas-20261229030000` is `nas`, and a Job made with `generateName: etl-` is `etl`. `kind` is case-sensitive and the field is immutable: to point at another workload, create another resource. Only one resource per workload is reported. If two name the same workload, the older one wins and the other gets `ProfileAvailable=False` with reason `DuplicateWorkloadRef`.
 
 ```text
 $ kubectl get asp -n payments
