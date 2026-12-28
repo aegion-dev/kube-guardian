@@ -150,6 +150,11 @@ fn repeats_are_counted_and_strangers_choose_no_words() {
     l.note(s);
     assert_eq!(entries(&l)[0].0.method, "OTHER");
     let mut s = seen("/compliance", 200, Some("read"));
+    s.query = "namespace=%20shop%20";
+    let l = on();
+    l.note(s);
+    assert_eq!(entries(&l)[0].0.target, "/compliance?namespace=shop");
+    let mut s = seen("/compliance", 200, Some("read"));
     s.query = "namespace=Not%20one";
     let l = on();
     l.note(s);
@@ -185,6 +190,21 @@ fn a_components_views_are_one_entry_a_day() {
     }
     assert_eq!(entries(&l).len(), 6);
     assert_eq!(listed(&l, |k| k.credential == ADMIN && k.user == "ann"), 2);
+    // One address posing as it leaves room for the real one.
+    let l2 = on();
+    for i in 0..MAX_ENTRIES {
+        let path = format!("/x/{i}");
+        let mut s = seen("/compliance", 200, Some("read"));
+        (s.path, s.component) = (&path, Some(&b"evaluator"[..]));
+        l2.note_at(s, day);
+    }
+    let mut s = seen("/compliance", 200, Some("read"));
+    (s.component, s.client) = (Some(&b"evaluator"[..]), "real".into());
+    l2.note_at(s, day);
+    assert_eq!(listed(&l2, |k| k.client == "real"), 1);
+    assert_eq!(listed(&l2, |k| k.bucket >= DAILY), MAX_ADDRESS + 1);
+    // Beyond that it has what everyone has.
+    assert_eq!(listed(&l2, |k| k.bucket < DAILY), MAX_CALLER_VIEWS);
     // Any other name is ignored.
     let mut s = seen("/compliance", 200, Some("read"));
     s.component = Some(b"else");

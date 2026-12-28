@@ -960,7 +960,7 @@ broker:
     # client addresses, and names or email addresses with frontend.sso.enabled.
     enabled: false
     # -- Delete entries older than this many days, also after turning the log
-    # off. From 800,000 entries on, fewer kinds are listed.
+    # off. From 300,000 entries on, fewer kinds are listed.
     retentionDays: 365
 
   compliance:

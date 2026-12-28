@@ -79,19 +79,21 @@ reads with its own connection and no user.
 - Entries are written every five seconds. If the Broker is killed, the last few
   seconds are lost.
 - Each Broker lists at most 2000 different entries per five minutes. One user
-  gets 500 of them, 400 for views, and one address 1000. Views cannot take the
-  room kept for exports, changes and the admin token. What does not fit is
-  counted in a `lost` entry that names the caller where it can, and the CLI
-  warns.
-- Without SSO everyone in the UI is the same user to the Broker, so they share
-  one user's room.
-- A component's views are limited to 1400 different ones a day, about 700
-  application security profiles.
+  gets 500 of them, 400 for views, and one address 1000, or 1200 with exports
+  and changes. Views cannot take the room kept for exports, changes and the
+  admin token. What does not fit is counted in a `lost` entry that names the
+  caller where it can, and the CLI warns.
+- Everyone in the UI reaches the Broker from the frontend's address, so they
+  share that limit. Without SSO they are also one user to the Broker, and share
+  that one.
+- A component gets one entry a day for its first 1000 different views, about 500
+  application security profiles. Further ones count as anyone's.
 - The table is limited too. From 300,000 entries on, requests without a valid
-  token are only counted, from 800,000 views as well, and from a million
-  everything but changes. That lasts until old entries expire: they are never
-  dropped to make room. A profile page left open writes 288 entries a day, so
-  lower `retentionDays` if you have many readers.
+  token are only counted, from 800,000 views as well, from a million everything
+  but changes, and from 1.2 million everything not done with the admin token.
+  That lasts until old entries expire: they are never dropped to make room. A
+  profile page left open writes 288 entries a day, so lower `retentionDays` if
+  you have many readers.
 
 Watch `kguardian_access_log_rows` and `kguardian_access_log_lost_total` on the
 Broker's `/metrics`. If the second rises or the first nears a limit, the log is

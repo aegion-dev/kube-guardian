@@ -62,7 +62,7 @@ const MAX_EXPORTS: usize = 1700;
 const MAX_CHANGES: usize = 1850;
 const MAX_ENTRIES: usize = 2000;
 /// Of those, one caller's, the admin token aside. Views get least and refusals
-/// less, so nobody can hide an export behind their own.
+/// less, so nobody can hide an export behind those.
 const MAX_CALLER: usize = 500;
 const MAX_CALLER_REFUSED: usize = 450;
 const MAX_CALLER_VIEWS: usize = 400;
@@ -338,9 +338,9 @@ impl Sizes {
                 && self.strangers < MAX_STRANGERS
                 && from_there < MAX_STRANGER;
         }
-        // All of a component's day is one caller's.
+        // A component's day.
         if k.bucket >= DAILY {
-            return self.all < MAX_VIEWS;
+            return self.all < MAX_VIEWS && from_there < MAX_ADDRESS;
         }
         let (all, own) = match k.action {
             VIEW => (MAX_VIEWS, MAX_CALLER_VIEWS),
@@ -447,7 +447,8 @@ impl AccessLog {
                 let ns = web::Query::<HashMap<String, String>>::from_query(s.query)
                     .ok()
                     .and_then(|q| q.get("namespace").cloned())
-                    .filter(|n| s.method == Method::GET && !n.trim().is_empty());
+                    .map(|n| n.trim().to_string()) // as the handlers do
+                    .filter(|n| s.method == Method::GET && !n.is_empty());
                 let target = match ns {
                     Some(n) if is_namespace(&n) => format!("{}?namespace={n}", s.path),
                     Some(_) => format!("{}?namespace=(invalid)", s.path),
@@ -492,9 +493,16 @@ impl AccessLog {
         );
     }
 
-    fn add(&self, key: Key, now: DateTime<Utc>) {
+    fn add(&self, mut key: Key, now: DateTime<Utc>) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
+        // No room left in the day: list it like anyone's.
+        if key.bucket >= DAILY
+            && !st.entries.contains_key(&key)
+            && !st.sizes.entry(key.bucket).or_default().fits(&key)
+        {
+            key.bucket = now.timestamp().div_euclid(BUCKET_SECS);
+        }
         let sizes = st.sizes.entry(key.bucket).or_default();
         let key = if st.entries.contains_key(&key) {
             key
@@ -504,7 +512,7 @@ impl AccessLog {
         } else if st.rows < key.most_rows() && sizes.fits(&key) {
             sizes.count(&key);
             key
-        } else if key.credential == NOBODY || st.rows >= MAX_ROWS {
+        } else if key.credential == NOBODY || st.rows >= VIEW_ROWS {
             // Strangers must not use up the named ones, nor any the disk.
             Key::lost(key.bucket)
         } else {
@@ -729,9 +737,12 @@ pub fn spawn(pool: DbPool, log: AccessLog) {
     if log.enabled() {
         let p = pool.clone();
         actix_web::rt::spawn(async move {
-            for n in 0u64.. {
-                log.pass(&p, n % 60 == 0).await;
-                tokio::time::sleep(Duration::from_secs(FLUSH_SECS)).await;
+            loop {
+                // The table is counted once per sixty writes.
+                for n in 0..60 {
+                    log.pass(&p, n == 0).await;
+                    tokio::time::sleep(Duration::from_secs(FLUSH_SECS)).await;
+                }
             }
         });
     }
