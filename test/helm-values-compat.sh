@@ -2072,7 +2072,7 @@ fi
 AP=(--kube-version 1.34 --set admissionPolicies.enabled=true)
 render admission-off --kube-version 1.34 && assert_absent admission-off "ValidatingAdmissionPolicy"
 if render admission-on "${AP[@]}"; then
-  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 3 ] || { echo "FAIL [admission-on]: expected 3 policies"; fail=1; }
+  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-on]: expected 4 policies"; fail=1; }
   assert_has admission-on 'validationActions: \["Warn","Audit"\]'
   assert_has admission-on 'kguardian privileged:'
   assert_absent admission-on 'kguardian runAsNonRoot:'
@@ -2081,6 +2081,8 @@ if render admission-on "${AP[@]}"; then
 fi
 render admission-deny "${AP[@]}" --set admissionPolicies.action=Deny --set 'admissionPolicies.checks={runAsNonRoot}' && {
   assert_has admission-deny 'validationActions: \["Deny","Audit"\]'; assert_absent admission-deny 'kguardian privileged:'; }
+# No check can judge a debug container: no policy with nothing in it.
+render admission-pod-only "${AP[@]}" --set 'admissionPolicies.checks={hostPID,memoryLimit}' && assert_absent admission-pod-only 'ephemeralcontainers'
 assert_render_fails admission-old-kubernetes "Kubernetes 1.30" --kube-version 1.29 --set admissionPolicies.enabled=true
 assert_render_fails admission-unknown-check "unknown check" "${AP[@]}" --set 'admissionPolicies.checks={nope}'
 assert_render_fails admission-action "action" "${AP[@]}" --set admissionPolicies.action=Block

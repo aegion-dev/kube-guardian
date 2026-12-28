@@ -78,6 +78,7 @@ Changing a label or the number of replicas of a failing workload is always allow
 
 `excludedNamespaces` holds `kube-system`, `kube-public` and `kube-node-lease` by default, and
 kguardian's own namespace is always left alone, since its Controller has to be privileged.
-Containers added with `kubectl debug` are not checked.
+A container added with `kubectl debug` is checked by itself, so a Pod that fails a check can
+still be debugged.
 
 `action: Audit` neither warns nor blocks. It only writes to the API server's audit log.

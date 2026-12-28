@@ -38,8 +38,19 @@ cannot stop a deployment. The checks are in files/admission-checks.yaml.
   (dict "name" "workloads" "rules" (list $apps $jobs) "template" "object.spec.template")
   (dict "name" "cronjobs" "rules" (list $cron) "template" "object.spec.jobTemplate.spec.template")
 -}}
+{{- /* A debug container can be judged only by checks about a container. It
+cannot have a memory limit. */ -}}
+{{- $debugChecks := list -}}
+{{- range $id := $checks -}}
+{{- if and (get $all $id).container (not (get $all $id).mainContainersOnly) -}}{{- $debugChecks = append $debugChecks $id -}}{{- end -}}
+{{- end -}}
+{{- if $debugChecks -}}
+{{- $debug := dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "UPDATE") "resources" (list "pods/ephemeralcontainers") -}}
+{{- $shapes = append $shapes (dict "name" "debug" "rules" (list $debug) "template" "object" "debug" true) -}}
+{{- end -}}
 {{- $name := printf "%s-%s" (include "kguardian.name" .) (.Release.Namespace) | trunc 200 | trimSuffix "-" -}}
 {{- range $s := $shapes }}
+{{- $checks := ternary $debugChecks $checks ($s.debug | default false) }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -54,7 +65,7 @@ spec:
   matchConstraints:
     resourceRules:
       {{- toYaml $s.rules | nindent 6 }}
-  {{- if ne $s.name "pods" }}
+  {{- if hasPrefix "object.spec" $s.template }}
   # A change that leaves the pods as they are, such as a new label or a
   # replica count, is not judged: what already runs can still be managed.
   matchConditions:
@@ -67,7 +78,12 @@ spec:
     - name: annotations
       expression: {{ $s.template }}.?metadata.?annotations.orValue({})
     - name: containers
+      {{- if $s.debug }}
+      # The added ones only: a pod that fails a check can still be debugged.
+      expression: object.spec.?ephemeralContainers.orValue([]).filter(c, !oldObject.spec.?ephemeralContainers.orValue([]).exists(o, o.name == c.name))
+      {{- else }}
       expression: variables.spec.containers + variables.spec.?initContainers.orValue([])
+      {{- end }}
     {{- if has "memoryLimit" $checks }}
     - name: podMemoryLimit
       expression: variables.spec.?resources.?limits[?'memory'].hasValue()
@@ -85,7 +101,7 @@ spec:
     {{- $c := get $all $id }}
     {{- $text := printf "kguardian %s: %s" $id $c.message }}
     {{- $ok := list }}
-    {{- with $c.pod }}{{ $ok = append $ok (printf "!(%s)" .) }}{{ end }}
+    {{- with ternary "" $c.pod ($s.debug | default false) }}{{ $ok = append $ok (printf "!(%s)" .) }}{{ end }}
     {{- if $c.container }}{{ $ok = append $ok (printf "variables.%s.size() == 0" $id) }}{{ end }}
     - expression: {{ join " && " $ok | quote }}
       message: {{ $text | quote }}

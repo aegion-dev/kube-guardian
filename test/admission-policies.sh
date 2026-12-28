@@ -144,6 +144,20 @@ got=$(object Deployment "$BAD" '{}' kg-admission-off | judge)
 got=$(object Deployment "$GOOD" '{}' default | judge)
 [ "$got" = defaultNamespace ] || bad "the default namespace: got '$got'"
 
+# kubectl debug: the added container is judged, the pod it is added to is not.
+object Pod "$BAD" | kubectl create -f - >/dev/null 2>&1 || bad "no pod to debug"
+debug() { # <securityContext>
+  kubectl patch pod t -n kg-admission --subresource=ephemeralcontainers --dry-run=server -p \
+    "{\"spec\":{\"ephemeralContainers\":[{\"name\":\"shell\",\"image\":\"a\",\"securityContext\":$1}]}}" >"$LAST" 2>&1 || true
+}
+SAFE='"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}'
+debug "{$SAFE}"
+grep -q kguardian "$LAST" && bad "a good debug container: $(cat "$LAST")"
+grep -q patched "$LAST" || bad "a good debug container: $(cat "$LAST")"
+debug "{\"runAsUser\":0,$SAFE}"
+grep -q 'kguardian runAsUser: .*(container shell)' "$LAST" || bad "a bad debug container: $(cat "$LAST")"
+kubectl delete pod t -n kg-admission --wait=false --grace-period=0 --force >/dev/null 2>&1 || true
+
 # The API server's own opinion of the expressions, where it has a controller
 # manager to form one.
 kubectl get validatingadmissionpolicy -o json |
