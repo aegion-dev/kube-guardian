@@ -7,7 +7,7 @@
 //! evaluator says where pods run (`POST /pod/locations`): the agents' own word
 //! for that is what is being checked.
 //!
-//! Nothing is refused. Each write is judged after it was stored and counted in
+//! Nothing is refused or held up. Each write is judged on the side and counted in
 //! `kguardian_agent_writes_total{result}`; one about another node is logged.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -50,6 +50,16 @@ const MAX_TOKEN: usize = 8 * 1024;
 const SECOND_LOOK: Duration = Duration::from_secs(90);
 /// Writes being judged at once. The rest are counted as `skipped`.
 const MAX_WAITING: usize = 256;
+/// Database lookups at once. They share the pool the writes use.
+const MAX_LOOKUPS: usize = 2;
+/// Second looks waiting, for one node and in all. Past that the first look
+/// counts, so that no node can use up what the others need.
+const MAX_LATER: usize = 64;
+const MAX_LATER_ALL: usize = 4096;
+/// Pods of one write that are looked up.
+const MAX_PODS: usize = 1000;
+/// The longest name Kubernetes allows.
+const MAX_NAME: usize = 253;
 const MAX_LOCATIONS: usize = 50_000;
 
 /// A location is written again when it is this old, and used for an hour.
@@ -64,6 +74,9 @@ pub enum Verdict {
     Own,
     /// About a pod or node elsewhere.
     Other,
+    /// About an own pod whose name a pod elsewhere has too. Most tables are
+    /// keyed by the name alone, so the write may touch the other one's data.
+    Shared,
     /// The evaluator has not said where the pod runs.
     Unlocated,
     /// No node token came with it.
@@ -79,9 +92,10 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    const ALL: [(Verdict, &'static str); 8] = [
+    const ALL: [(Verdict, &'static str); 9] = [
         (Verdict::Own, "own_node"),
         (Verdict::Other, "other_node"),
+        (Verdict::Shared, "shared_name"),
         (Verdict::Unlocated, "unlocated"),
         (Verdict::NoToken, "no_token"),
         (Verdict::BadToken, "bad_token"),
@@ -91,7 +105,7 @@ impl Verdict {
     ];
 }
 
-static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
 fn count(v: Verdict) {
     COUNTS[v as usize].fetch_add(1, Ordering::Relaxed);
@@ -205,6 +219,35 @@ impl Reviewer {
 
 static REVIEWER: OnceLock<Reviewer> = OnceLock::new();
 static WAITING: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(MAX_WAITING)));
+static LOOKUPS: Semaphore = Semaphore::const_new(MAX_LOOKUPS);
+static LATER: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// A place among the second looks.
+struct Later(String);
+
+impl Later {
+    fn take(node: &str) -> Option<Self> {
+        let mut later = LATER.lock().unwrap();
+        let mine = later.get(node).copied().unwrap_or(0);
+        if mine >= MAX_LATER || later.values().sum::<usize>() >= MAX_LATER_ALL {
+            return None;
+        }
+        later.insert(node.to_string(), mine + 1);
+        Some(Later(node.to_string()))
+    }
+}
+
+impl Drop for Later {
+    fn drop(&mut self) {
+        let mut later = LATER.lock().unwrap();
+        match later.get_mut(&self.0) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                later.remove(&self.0);
+            }
+        }
+    }
+}
 
 /// Turns the check on when `NODE_IDENTITY_ACCOUNT` names the agents'
 /// ServiceAccount (`system:serviceaccount:<namespace>:<name>`).
@@ -246,9 +289,9 @@ pub fn init() -> Result<(), String> {
 #[derive(Debug, Clone, Default)]
 pub struct About {
     node: Option<String>,
-    /// Namespace and name.
+    /// Namespace and name. The namespace is empty when the write has none.
     pods: BTreeSet<(String, String)>,
-    /// A pod came without its namespace.
+    /// It is also about pods that cannot be looked up.
     unnamed: bool,
 }
 
@@ -262,11 +305,15 @@ impl About {
     pub fn pods<'a>(pods: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>) -> Self {
         let mut a = About::default();
         for (ns, name) in pods {
-            match (ns, name) {
-                (Some(ns), Some(name)) if !ns.is_empty() && !name.is_empty() => {
-                    a.pods.insert((ns.to_string(), name.to_string()));
-                }
-                _ => a.unnamed = true,
+            let (ns, name) = (ns.unwrap_or(""), name.unwrap_or(""));
+            if name.is_empty() || name.len() > MAX_NAME || ns.len() > MAX_NAME {
+                a.unnamed = true;
+                continue;
+            }
+            a.pods.insert((ns.to_string(), name.to_string()));
+            if a.pods.len() > MAX_PODS {
+                a.pods.pop_last();
+                a.unnamed = true;
             }
         }
         a
@@ -304,23 +351,30 @@ impl Agent {
             return count(Verdict::NoToken);
         };
         let Ok(permit) = WAITING.clone().try_acquire_owned() else {
+            if worth_logging("") {
+                warn!("too many agent writes to check at once; some are not checked");
+            }
             return count(Verdict::Skipped);
         };
         let (pool, about) = (pool.clone(), about());
         actix_web::rt::spawn(async move {
-            let _permit = permit;
             let node = match reviewer.identify(&token).await {
                 Identity::Node(n) => n,
                 Identity::Not(v) => return count(v),
             };
             let (mut verdict, mut others) = judge(&pool, &node, &about).await;
-            if verdict == Verdict::Other && about.node.as_deref().is_none_or(|n| n == node) {
+            drop(permit);
+            // The evaluator may not have reported a new pod yet. Another
+            // node's name stays wrong.
+            let may_change = matches!(verdict, Verdict::Other | Verdict::Unlocated)
+                && about.node.as_deref().is_none_or(|n| n == node);
+            if let Some(_place) = may_change.then(|| Later::take(&node)).flatten() {
                 tokio::time::sleep(SECOND_LOOK).await;
                 (verdict, others) = judge(&pool, &node, &about).await;
             }
             count(verdict);
             if verdict == Verdict::Other && worth_logging(&node) {
-                warn!(from = %node, about = %others, "an agent wrote about another node");
+                warn!(from = %node, about = ?others, "an agent wrote about another node");
             }
         });
     }
@@ -340,6 +394,7 @@ fn worth_logging(node: &str) -> bool {
 
 async fn judge(pool: &web::Data<DbPool>, node: &str, about: &About) -> (Verdict, String) {
     if let Some(n) = about.node.as_deref().filter(|n| *n != node) {
+        let n: String = n.chars().take(MAX_NAME).collect();
         return (Verdict::Other, format!("node {n}"));
     }
     if about.pods.is_empty() {
@@ -351,22 +406,42 @@ async fn judge(pool: &web::Data<DbPool>, node: &str, about: &About) -> (Verdict,
         return (v, String::new());
     }
     let (pool, node, a) = (pool.clone(), node.to_string(), about.clone());
+    let Ok(_lookup) = LOOKUPS.acquire().await else {
+        return (Verdict::Unavailable, String::new());
+    };
     let found = web::block(move || locate(&mut *pool.get()?, &node, &a.pods)).await;
     let Ok(Ok(found)) = found else {
         return (Verdict::Unavailable, String::new());
     };
-    let others: Vec<String> = found
-        .iter()
-        .filter(|f| f.known && !f.here)
-        .map(|f| format!("pod {}/{}", f.namespace, f.name))
-        .collect();
-    let verdict = if !others.is_empty() {
-        Verdict::Other
-    } else if about.unnamed || found.iter().any(|f| !f.known) {
+    let mut verdict = if about.unnamed {
         Verdict::Unlocated
     } else {
         Verdict::Own
     };
+    let mut others: Vec<String> = Vec::new();
+    for f in &found {
+        let v = match f {
+            f if !f.reporting => Verdict::Unlocated,
+            f if f.here && f.elsewhere => Verdict::Shared,
+            f if f.here => Verdict::Own,
+            // Also when only a pod in another namespace has the name: that is
+            // the one whose data a made-up namespace would reach.
+            f if f.known || f.elsewhere => Verdict::Other,
+            _ => Verdict::Unlocated,
+        };
+        if v == Verdict::Other {
+            others.push(format!("pod {}/{}", f.namespace, f.name));
+        }
+        let rank = |v| match v {
+            Verdict::Other => 3,
+            Verdict::Shared => 2,
+            Verdict::Unlocated => 1,
+            _ => 0,
+        };
+        if rank(v) > rank(verdict) {
+            verdict = v;
+        }
+    }
     let mut names = others[..others.len().min(3)].join(", ");
     if others.len() > 3 {
         names.push_str(&format!(" and {} more", others.len() - 3));
@@ -374,17 +449,25 @@ async fn judge(pool: &web::Data<DbPool>, node: &str, about: &About) -> (Verdict,
     (verdict, names)
 }
 
+/// Where the pods of a name are, going by the last hour.
 #[derive(Debug, QueryableByName)]
 struct Located {
     #[diesel(sql_type = Text)]
     namespace: String,
     #[diesel(sql_type = Text)]
     name: String,
-    /// Seen on some node in the last hour.
+    /// The evaluator is reporting at all.
+    #[diesel(sql_type = Bool)]
+    reporting: bool,
+    /// This pod, or without a namespace any of the name, was on some node.
     #[diesel(sql_type = Bool)]
     known: bool,
+    /// It was on the agent's node.
     #[diesel(sql_type = Bool)]
     here: bool,
+    /// One of the name in another namespace was not on the agent's node.
+    #[diesel(sql_type = Bool)]
+    elsewhere: bool,
 }
 
 fn locate(
@@ -396,12 +479,15 @@ fn locate(
         pods.iter().map(|(a, b)| (a.as_str(), b.as_str())).unzip();
     Ok(sql_query(
         "SELECT q.namespace, q.name, \
-                COALESCE(bool_or(l.node = $3), false) AS here, \
-                count(l.node) > 0 AND EXISTS (SELECT 1 FROM pod_locations \
-                    WHERE seen_at > timezone('UTC', NOW()) - make_interval(secs => $5)) AS known \
+                EXISTS (SELECT 1 FROM pod_locations \
+                    WHERE seen_at > timezone('UTC', NOW()) - make_interval(secs => $5)) AS reporting, \
+                COALESCE(bool_or(q.namespace IN ('', l.namespace)), false) AS known, \
+                COALESCE(bool_or(l.here AND q.namespace IN ('', l.namespace)), false) AS here, \
+                COALESCE(bool_or(NOT l.here AND q.namespace <> l.namespace), false) AS elsewhere \
          FROM unnest($1, $2) AS q(namespace, name) \
-         LEFT JOIN pod_locations l ON l.namespace = q.namespace AND l.name = q.name \
-              AND l.seen_at > timezone('UTC', NOW()) - make_interval(secs => $4) \
+         LEFT JOIN (SELECT namespace, name, bool_or(node = $3) AS here FROM pod_locations \
+              WHERE name = ANY($2) AND seen_at > timezone('UTC', NOW()) - make_interval(secs => $4) \
+              GROUP BY 1, 2) l ON l.name = q.name \
          GROUP BY 1, 2",
     )
     .bind::<Array<Text>, _>(ns)

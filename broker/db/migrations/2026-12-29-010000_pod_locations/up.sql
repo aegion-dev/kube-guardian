@@ -8,4 +8,5 @@ CREATE TABLE IF NOT EXISTS pod_locations (
     seen_at   TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
     PRIMARY KEY (namespace, name, node)
 );
+CREATE INDEX IF NOT EXISTS idx_pod_locations_name ON pod_locations (name);
 CREATE INDEX IF NOT EXISTS idx_pod_locations_seen_at ON pod_locations (seen_at);

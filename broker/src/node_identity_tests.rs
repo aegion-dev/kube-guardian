@@ -98,6 +98,63 @@ fn every_verdict_has_its_own_counter() {
 }
 
 #[test]
+fn one_node_cannot_take_every_second_look() {
+    let mine: Vec<_> = (0..MAX_LATER).map(|_| Later::take("later-a")).collect();
+    assert!(mine.iter().all(Option::is_some));
+    assert!(Later::take("later-a").is_none());
+    assert!(Later::take("later-b").is_some());
+    drop(mine);
+    assert!(Later::take("later-a").is_some());
+    let left = LATER.lock().unwrap();
+    assert!(!left.contains_key("later-a") && !left.contains_key("later-b"));
+}
+
+#[test]
+fn what_cannot_be_looked_up_is_not_called_the_nodes_own() {
+    let long = "x".repeat(MAX_NAME + 1);
+    for name in [None, Some(""), Some(long.as_str())] {
+        let a = About::pods([(Some("ns"), name)].into_iter());
+        assert!(a.unnamed && a.pods.is_empty());
+    }
+    let names: Vec<String> = (0..MAX_PODS + 5).map(|i| format!("p{i}")).collect();
+    let a = About::pods(names.iter().map(|n| (Some("ns"), Some(n.as_str()))));
+    assert!(a.unnamed && a.pods.len() == MAX_PODS);
+}
+
+/// A new route for agents has to be put in one of these on purpose.
+#[test]
+fn every_agent_write_is_checked_or_left_out_on_purpose() {
+    const CHECKED: [&str; 7] = [
+        "/pod/traffic/batch",
+        "/pod/spec",
+        "/pod/mark_dead",
+        "/pod/syscalls",
+        "/node/facts",
+        "/node/checks",
+        "/node/packages",
+    ];
+    // Listed in the docs as not checked.
+    const NOT: [&str; 11] = [
+        "/svc/spec",
+        "/pod/compute/batch",
+        "/pod/compute/history/batch",
+        "/seccomp/node-status",
+        "/seccomp/denials",
+        "/runtime/executables",
+        "/runtime/coverage",
+        "/runtime/capabilities",
+        "/runtime/guard",
+        "/seccomp/crs/{namespace}/{name}",
+        "/seccomp/crs/{namespace}/{name}",
+    ];
+    let mut routes = crate::auth::agent_routes();
+    let mut known: Vec<&str> = CHECKED.iter().chain(&NOT).copied().collect();
+    routes.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(routes, known);
+}
+
+#[test]
 fn one_node_cannot_fill_the_log() {
     assert!(worth_logging("log-a"));
     assert!(!worth_logging("log-a"));
@@ -142,22 +199,37 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
         say(&mut conn, "n1", &["shop/web", "shop/db", "nonsense", "/x"]),
         2
     );
-    say(&mut conn, "n2", &["bank/web"]);
     assert_eq!(
         judge(&data, "n1", &about(&["shop/web", "shop/db"])).await.0,
         Verdict::Own
     );
-    // The same name in another namespace is another pod.
+    say(&mut conn, "n2", &["bank/web", "bank/only-n2"]);
+    // A pod of the same name is elsewhere, and most tables know only names.
+    assert_eq!(
+        judge(&data, "n1", &about(&["shop/web"])).await.0,
+        Verdict::Shared
+    );
+    // A made-up namespace, or none, does not hide whose name it is.
+    for ns in [Some("nowhere"), None] {
+        let forged = About::pods([(ns, Some("only-n2"))].into_iter());
+        assert_eq!(judge(&data, "n1", &forged).await.0, Verdict::Other);
+        assert_eq!(
+            judge(&data, "n2", &forged).await.0,
+            if ns.is_none() {
+                Verdict::Own
+            } else {
+                Verdict::Unlocated
+            }
+        );
+    }
     let (v, which) = judge(&data, "n1", &about(&["shop/web", "bank/web"])).await;
     assert_eq!((v, which.as_str()), (Verdict::Other, "pod bank/web"));
     assert_eq!(
-        judge(&data, "n1", &about(&["shop/web", "shop/new"]))
-            .await
-            .0,
+        judge(&data, "n1", &about(&["shop/db", "shop/new"])).await.0,
         Verdict::Unlocated
     );
     let nameless = About::pods([(None, Some("web"))].into_iter());
-    assert_eq!(judge(&data, "n1", &nameless).await.0, Verdict::Unlocated);
+    assert_eq!(judge(&data, "n1", &nameless).await.0, Verdict::Shared);
     assert_eq!(
         judge(&data, "n1", &About::node("n2")).await.0,
         Verdict::Other
@@ -168,17 +240,15 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
     assert_eq!(judge(&data, "n1", &claim).await.0, Verdict::Other);
 
     // It moves: both nodes may still write about it.
-    say(&mut conn, "n2", &["shop/web"]);
-    assert_eq!(
-        judge(&data, "n1", &about(&["shop/web"])).await.0,
-        Verdict::Own
-    );
-    assert_eq!(
-        judge(&data, "n2", &about(&["shop/web"])).await.0,
-        Verdict::Own
-    );
+    say(&mut conn, "n2", &["shop/db"]);
+    for node in ["n1", "n2"] {
+        assert_eq!(
+            judge(&data, node, &about(&["shop/db"])).await.0,
+            Verdict::Own
+        );
+    }
     // Said again at once: nothing to write.
-    assert_eq!(say(&mut conn, "n2", &["shop/web"]), 0);
+    assert_eq!(say(&mut conn, "n2", &["shop/db"]), 0);
 
     // The evaluator stops: old locations do not make anyone wrong.
     run(

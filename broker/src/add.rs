@@ -556,8 +556,12 @@ pub struct MarkDeadRequest {
 )]
 pub async fn mark_pod_dead(
     pool: web::Data<DbPool>,
+    agent: Agent,
     form: web::Json<MarkDeadRequest>,
 ) -> Result<HttpResponse, Error> {
+    agent.check(&pool, || {
+        About::pods([(None, Some(form.pod_name.trim()))].into_iter())
+    });
     debug!("Marking pod {} as dead", form.pod_name);
     let MarkDeadRequest { pod_name, pod_ip } = form.into_inner();
     let result = web::block(move || {
@@ -1529,7 +1533,6 @@ pub async fn add_node_facts(
     if fact.node_name.trim().is_empty() {
         return Ok(HttpResponse::BadRequest().body("node_name must not be empty"));
     }
-    agent.check(&pool, || About::node(&fact.node_name));
     // Enum fields are short fixed strings; anything oversized is junk
     // (the broker API is in-cluster but unauthenticated by default).
     let fields = [
@@ -1554,6 +1557,7 @@ pub async fn add_node_facts(
     {
         return Ok(HttpResponse::BadRequest().body("field too long"));
     }
+    agent.check(&pool, || About::node(&fact.node_name));
     web::block(move || -> Result<(), DbError> {
         use schema::node_facts::dsl::*;
         let mut conn = pool.get()?;
