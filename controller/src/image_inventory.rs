@@ -13,8 +13,8 @@
 
 use crate::plain_secrets;
 use k8s_openapi::api::core::v1::{
-    AppArmorProfile, ContainerPort, ContainerStatus, Lifecycle, Pod, PodSecurityContext, Probe,
-    SELinuxOptions, SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
+    AppArmorProfile, ContainerPort, ContainerStatus, Lifecycle, Pod, PodSecurityContext, PodSpec,
+    Probe, SELinuxOptions, SeccompProfile, SecurityContext, Volume, WindowsSecurityContextOptions,
 };
 use serde::Serialize;
 use serde_derive::Deserialize;
@@ -223,6 +223,11 @@ pub struct PodSecurity {
     pub service_account_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automount_service_account_token: Option<bool>,
+    /// Whether a container has the ServiceAccount's token at the usual path.
+    /// The API server adds it unless the pod or its ServiceAccount says no,
+    /// so this is the answer when the pod leaves the field above unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account_token_mounted: Option<bool>,
     #[serde(default, rename = "hostPID", skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<bool>,
     #[serde(default, rename = "hostIPC", skip_serializing_if = "Option::is_none")]
@@ -586,6 +591,30 @@ pub fn manifest(pod: &Pod) -> serde_json::Value {
     out
 }
 
+/// Whether a container mounts a ServiceAccount token where client libraries
+/// look for one. Another volume at that path (an `emptyDir` put there to
+/// hide the token) is none.
+fn token_mounted(spec: &PodSpec) -> bool {
+    const PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+    let holds_token = |name: &str| {
+        spec.volumes.iter().flatten().any(|v| {
+            v.name == name
+                && (v.secret.is_some()
+                    || v.projected.as_ref().is_some_and(|p| {
+                        p.sources
+                            .iter()
+                            .flatten()
+                            .any(|s| s.service_account_token.is_some())
+                    }))
+        })
+    };
+    spec.containers
+        .iter()
+        .chain(spec.init_containers.iter().flatten())
+        .flat_map(|c| c.volume_mounts.iter().flatten())
+        .any(|m| m.mount_path.trim_end_matches('/') == PATH && holds_token(&m.name))
+}
+
 /// Pod-level posture fields.
 pub fn pod_security(pod: &Pod) -> PodSecurity {
     let Some(spec) = pod.spec.as_ref() else {
@@ -601,6 +630,7 @@ pub fn pod_security(pod: &Pod) -> PodSecurity {
             .or_else(|| spec.service_account.clone())
             .filter(|s| !s.is_empty()),
         automount_service_account_token: spec.automount_service_account_token,
+        service_account_token_mounted: Some(token_mounted(spec)),
         host_pid: spec.host_pid,
         host_ipc: spec.host_ipc,
         host_network: spec.host_network,
@@ -1061,6 +1091,46 @@ mod tests {
         assert_eq!(v["securityContext"]["runAsNonRoot"], json!(true));
         // Unset fields are omitted, not sent as null.
         assert!(v.get("hostUsers").is_none());
+    }
+
+    #[test]
+    fn a_token_counts_when_a_container_can_read_it() {
+        let mounted = |volume: serde_json::Value, path: &str| {
+            let mut v = volume;
+            v["name"] = json!("t");
+            let p = pod(json!({
+                "metadata": {"name": "x"},
+                "spec": {
+                    "volumes": [v, {"name": "other", "projected": {"sources": [{"serviceAccountToken": {"path": "vault"}}]}}],
+                    "containers": [
+                        {"name": "a", "image": "a", "volumeMounts": [{"name": "other", "mountPath": "/vault"}]},
+                        {"name": "b", "image": "b", "volumeMounts": [{"name": "t", "mountPath": path}]},
+                    ]
+                }
+            }));
+            pod_security(&p).service_account_token_mounted
+        };
+        const PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+        // As the API server adds it.
+        let injected = json!({"projected": {"defaultMode": 420, "sources": [
+            {"serviceAccountToken": {"expirationSeconds": 3607, "path": "token"}},
+            {"configMap": {"name": "kube-root-ca.crt"}},
+        ]}});
+        assert_eq!(mounted(injected.clone(), PATH), Some(true));
+        assert_eq!(mounted(injected.clone(), &format!("{PATH}/")), Some(true));
+        // As it did before 1.21.
+        assert_eq!(
+            mounted(json!({"secret": {"secretName": "x-token-1"}}), PATH),
+            Some(true)
+        );
+        // Hidden behind an empty directory, or for something else.
+        assert_eq!(mounted(json!({"emptyDir": {}}), PATH), Some(false));
+        assert_eq!(mounted(injected, "/elsewhere"), Some(false));
+        let none = pod(
+            json!({"metadata": {"name": "x"}, "spec": {"containers": [{"name": "a", "image": "a"}]}}),
+        );
+        let s = serde_json::to_value(pod_security(&none)).unwrap();
+        assert_eq!(s["serviceAccountTokenMounted"], json!(false));
     }
 
     #[test]

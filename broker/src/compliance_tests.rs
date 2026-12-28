@@ -212,8 +212,20 @@ fn pod_settings() {
         assert_eq!(status(&p, id), "fail", "{id}");
     }
     assert_eq!(evaluate(&p)["privileged"], Fail("container app".into()));
-    // Unset may still be turned off on the ServiceAccount.
-    assert_eq!(status(&p, "tokenAutomount"), "unknown");
+    // Unset may still be turned off on the ServiceAccount: what is mounted
+    // tells, if it was reported.
+    for (mounted, want) in [
+        (None, "unknown"),
+        (Some(true), "fail"),
+        (Some(false), "pass"),
+    ] {
+        p.dimensions
+            .pod_security
+            .analysis
+            .pod
+            .service_account_token_mounted = mounted;
+        assert_eq!(status(&p, "tokenAutomount"), want);
+    }
     assert_eq!(status(&p, "hostPID"), "pass");
 
     // A container nobody reported may fail anything; what fails still does.

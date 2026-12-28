@@ -4991,6 +4991,7 @@ mod tests {
         let max_pod = PodSecurity {
             service_account_name: Some(s(253)),
             automount_service_account_token: Some(true),
+            service_account_token_mounted: Some(true),
             host_pid: Some(true),
             host_ipc: Some(true),
             host_network: Some(true),
