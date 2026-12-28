@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+use std::os::fd::FromRawFd;
 
 struct Tmp(PathBuf);
 impl Tmp {
@@ -213,5 +214,36 @@ fn vendor_builds_are_the_version_they_were_built_from() {
     assert_eq!(
         containerd_purl("1.7.20"),
         "pkg:golang/github.com/containerd/containerd@v1.7.20"
+    );
+}
+
+/// Needs CAP_SYS_ADMIN, for example `unshare -Urm`.
+#[test]
+#[ignore = "needs CAP_SYS_ADMIN (run with --ignored as root)"]
+fn the_directory_handed_over_has_no_way_up() {
+    let t = Tmp::new();
+    fs::write(t.0.join("staging/in"), "x").unwrap();
+    let fd = detached_dir(&t.0.join("staging")).unwrap();
+    let open = |p: &std::ffi::CStr, flags: i32| {
+        // SAFETY: valid fd and NUL-terminated path.
+        let n = unsafe { libc::openat(fd.as_raw_fd(), p.as_ptr(), flags | libc::O_CLOEXEC, 0o600) };
+        if n < 0 {
+            return Err(io::Error::last_os_error().raw_os_error());
+        }
+        // SAFETY: a new fd from the kernel.
+        Ok(unsafe { OwnedFd::from_raw_fd(n) })
+    };
+    assert!(open(c"in", libc::O_RDONLY).is_ok());
+    assert!(
+        open(c"../in", libc::O_RDONLY).is_ok(),
+        "'..' stays where it is"
+    );
+    assert_eq!(
+        open(c"../proc", libc::O_PATH).err(),
+        Some(Some(libc::ENOENT))
+    );
+    assert_eq!(
+        open(c"new", libc::O_WRONLY | libc::O_CREAT).err(),
+        Some(Some(libc::EROFS))
     );
 }

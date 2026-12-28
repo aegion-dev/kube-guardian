@@ -111,7 +111,8 @@ So is containerd, unless it was installed as a package.
 
 The package database is parsed by the cataloger, which has no access to the node.
 The Controller copies the database and `os-release` to a temporary volume, hands
-over that copy and deletes it. Nothing else of the node is read.
+over that copy read-only and deletes it. Nothing else of the node is read. This
+needs Linux 5.12 or later; on an older kernel the node is marked `partial`.
 
 The Controller looks for changes every hour and reports at least every six
 hours. Nodes with the same packages are compared once.

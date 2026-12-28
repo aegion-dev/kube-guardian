@@ -3,8 +3,8 @@
 //!
 //! The package database is parsed by the cataloger worker, never here and
 //! never on the host: the few files it needs are copied into an empty
-//! directory and only that directory is handed over. The worker sees no other
-//! file of the node.
+//! directory and only that directory is handed over, as a mount of its own that
+//! has no way up. The worker sees no other file of the node.
 //!
 //! Talos has no package database. It ships a list of its components, which is
 //! read here instead.
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use crate::catalog::post::{self, Outcome};
-use crate::catalog::root::{open_host_root, openat2_in_root};
+use crate::catalog::root::{detached_dir, open_host_root, openat2_in_root};
 use crate::catalog::worker::{self, PeerPolicy};
 use crate::catalog::Config;
 
@@ -216,14 +216,12 @@ struct Worker {
 
 impl Cataloger for Worker {
     fn scan(&self, dir: &Path) -> Scanned {
-        let c = CString::new(dir.as_os_str().as_encoded_bytes())
-            .map_err(|_| Failed::No("bad staging directory".into()))?;
-        let root = openat2_in_root(
-            File::open("/").map_err(|e| io_failed("/", e))?.as_raw_fd(),
-            &c,
-            (libc::O_PATH | libc::O_DIRECTORY) as u64,
-        )
-        .map_err(|e| io_failed("the staging directory", e))?;
+        let root = detached_dir(dir).map_err(|e| {
+            Failed::No(format!(
+                "the package database could not be handed over safely, which needs Linux 5.12: {}",
+                e.kind()
+            ))
+        })?;
         // The worker drops files changed after this moment. The copies are
         // all older than now.
         let now = std::time::SystemTime::now()
