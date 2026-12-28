@@ -26,6 +26,7 @@ pub const FEED_CAPACITY: usize = 1024;
 /// One running container this node could catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningContainer {
+    /// As the pod's cgroup has it: a static pod's is its config hash.
     pub pod_uid: String,
     pub namespace: String,
     pub pod: String,
@@ -116,6 +117,7 @@ pub fn running_containers(pod: &Pod) -> Vec<RunningContainer> {
     let Some(uid) = pod.metadata.uid.clone().filter(|u| !u.is_empty()) else {
         return Vec::new();
     };
+    let uid = crate::pod_watcher::static_pod_hash(pod).map_or(uid, str::to_string);
     let namespace = pod.metadata.namespace.clone().unwrap_or_default();
     let pod_name = pod.metadata.name.clone().unwrap_or_default();
     let sandboxed = is_sandboxed(pod);
@@ -494,6 +496,34 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    /// Else the control plane's images are never cataloged: their processes
+    /// look like another pod's.
+    #[test]
+    fn a_static_pod_is_known_by_what_its_cgroup_says() {
+        const HASH: &str = "0123456789abcdef0123456789abcdef";
+        let image = format!("registry.k8s.io/kube-apiserver@{}", digest('a'));
+        let mut p = pod("u1", vec![status("api", "c1", &image, true)], vec![]);
+        let hash = [("kubernetes.io/config.mirror".to_string(), HASH.to_string())];
+        p.metadata.annotations = Some(hash.into());
+        assert_eq!(running_containers(&p)[0].pod_uid, "u1", "only claims to be");
+        p.metadata.owner_references = serde_json::from_value(serde_json::json!([{
+            "apiVersion": "v1", "kind": "Node", "name": "n", "uid": "n", "controller": true,
+        }]))
+        .unwrap();
+        let offered = &running_containers(&p)[0];
+        assert_eq!(offered.pod_uid, HASH);
+        let cgroup = format!("0::/kubepods/burstable/pod{HASH}/{}\n", "c".repeat(64));
+        let (uid, _) = crate::runtime_inventory::process_container(&cgroup).unwrap();
+        assert_eq!(uid, offered.pod_uid);
+        // The pod is still followed by the UID its events carry.
+        let mut inv = Inventory::default();
+        inv.apply(FeedMsg::Pod {
+            uid: "u1".into(),
+            containers: running_containers(&p),
+        });
+        assert_eq!(inv.candidates(&digest('a')).len(), 1);
     }
 
     #[test]
