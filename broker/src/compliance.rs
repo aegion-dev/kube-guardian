@@ -445,29 +445,19 @@ fn rbac_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     // Truncated or stale: a missing grant is not proof of no grant.
     let incomplete = (d.env.coverage.level != "full")
         .then_some("the ServiceAccount's permissions were cut short or not reported recently");
-    // `get` on `*` is reported once, as a wildcard: it may well include the
-    // Secrets, exec or tokens the narrower checks look for.
-    let wildcard = a
-        .findings
-        .iter()
-        .any(|f| f.id.starts_with("rbac.wildcard"))
-        .then_some("a wildcard permission may include this");
     for (check, ids) in RBAC {
         let mut fails: Vec<String> = a
             .findings
             .iter()
-            .filter(|f| ids.contains(&f.id.as_str()))
+            // `get` on `*` is one finding, which names what it includes.
+            .filter(|f| ids.contains(&f.id.as_str()) || f.includes.iter().any(|i| ids.contains(i)))
             // A namespace's own admin is a wildcard, not cluster-admin.
             .filter(|f| check != "rbacClusterAdmin" || f.cluster_wide)
             .map(|f| format!("{} via {}", f.role, f.binding))
             .collect();
         fails.sort();
         fails.dedup();
-        let narrower = !matches!(check, "rbacClusterAdmin" | "rbacWildcards");
-        out.insert(
-            check,
-            decide(fails, incomplete.or(wildcard.filter(|_| narrower))),
-        );
+        out.insert(check, decide(fails, incomplete));
     }
 }
 

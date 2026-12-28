@@ -1102,6 +1102,9 @@ What the ServiceAccount the workload runs as is allowed to do:
   128 KiB in all), so some were not evaluated. Findings from the rest still count; `coverage.level` is
   `partial`.
 - Profile findings have `dimension: "rbac"` and `id` `<analysis id>/<cluster|namespace>/<role>/<binding>`.
+- `analysis.findings[].includes` (absent when empty): on a wildcard over resources, the ids of the narrower
+  findings it amounts to (`get` on `*` includes `rbac.secretsAccess`). Those are not listed on their own.
+- A resource only counts in its own API group. `signers` of `cert-manager.io` are not those of Kubernetes.
 - Not in the snapshot: RBAC changes do not create a version or drift.
 
 The evaluator lists the cluster's RBAC and posts each ServiceAccount a pod runs as to `POST /rbac/spec`

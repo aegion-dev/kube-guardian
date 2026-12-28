@@ -254,11 +254,15 @@ fn permissions() {
     with_role(&mut p, &["*"], &["*"], &["*"], false);
     assert_eq!(status(&p, "rbacClusterAdmin"), "pass");
     assert_eq!(status(&p, "rbacSecrets"), "fail");
-    // `get` on every resource reads Secrets, but is reported as a wildcard.
+    // `get` on every resource reads Secrets, but creates no tokens.
     with_role(&mut p, &["get"], &[""], &["*"], true);
     assert_eq!(status(&p, "rbacWildcards"), "fail");
-    assert_eq!(status(&p, "rbacSecrets"), "unknown");
+    assert_eq!(status(&p, "rbacSecrets"), "fail");
+    assert_eq!(status(&p, "rbacTokens"), "pass");
     assert_eq!(status(&p, "rbacClusterAdmin"), "pass");
+    with_role(&mut p, &["*"], &[""], &["configmaps"], true);
+    assert_eq!(status(&p, "rbacWildcards"), "fail");
+    assert_eq!(status(&p, "rbacSecrets"), "pass");
 }
 
 #[test]
