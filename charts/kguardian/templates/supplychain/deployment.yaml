@@ -257,8 +257,8 @@ spec:
                (4 GB unpacked, over 8 GB during a refresh). */}}
           {{- $res := deepCopy ($g.resources | default dict) }}
           {{- if not $g.persistence.enabled }}
-          {{- $_ := set $res "requests" (merge (dict "ephemeral-storage" "9Gi") (get $res "requests" | default dict)) }}
-          {{- $_ := set $res "limits" (merge (dict "ephemeral-storage" "13Gi") (get $res "limits" | default dict)) }}
+          {{- $_ := set $res "requests" (merge (get $res "requests" | default dict) (dict "ephemeral-storage" "9Gi")) }}
+          {{- $_ := set $res "limits" (merge (get $res "limits" | default dict) (dict "ephemeral-storage" "13Gi")) }}
           {{- end }}
           {{- with $res }}
           resources:
