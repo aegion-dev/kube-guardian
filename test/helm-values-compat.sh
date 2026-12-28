@@ -2086,6 +2086,25 @@ render admission-pod-only "${AP[@]}" --set 'admissionPolicies.checks={hostPID,me
 assert_render_fails admission-old-kubernetes "Kubernetes 1.30" --kube-version 1.29 --set admissionPolicies.enabled=true
 assert_render_fails admission-unknown-check "unknown check" "${AP[@]}" --set 'admissionPolicies.checks={nope}'
 assert_render_fails admission-action "action" "${AP[@]}" --set admissionPolicies.action=Block
+# Images: its own switch, a list only the evaluator may change, and nothing
+# that could hold up a deployment when the list is missing.
+AI=(--kube-version 1.34 --set admissionPolicies.images.enabled=true)
+render admission-images-off --kube-version 1.34 && assert_absent admission-images-off "admission-images"
+if render admission-images-on "${AI[@]}"; then
+  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: expected 4 policies"; fail=1; }
+  [ "$(grep -c 'parameterNotFoundAction: Allow' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: a missing list must be allowed"; fail=1; }
+  assert_has admission-images-on 'validationActions: \["Warn","Audit"\]'
+  assert_has admission-images-on 'kguardian exploitedVulnerabilities:'
+  assert_absent admission-images-on 'kguardian u'
+  assert_has admission-images-on 'name: ADMISSION_IMAGES_CONFIGMAP'
+  assert_has admission-images-on 'resourceNames: \["kguardian-admission-images"\]'
+  assert_absent admission-images-on 'ADMISSION_IMAGES_CI_SCANS'
+fi
+render admission-images-ci "${AI[@]}" --set admissionPolicies.images.ciScans=true && assert_has admission-images-ci 'ADMISSION_IMAGES_CI_SCANS'
+assert_render_fails admission-images-old-kubernetes "Kubernetes 1.30" --kube-version 1.29 --set admissionPolicies.images.enabled=true
+assert_render_fails admission-images-evaluator "requires evaluator.enabled" "${AI[@]}" --set evaluator.enabled=false
+assert_render_fails admission-images-check "unknown check" "${AI[@]}" --set 'admissionPolicies.images.checks={nope}'
+assert_render_fails admission-images-action "action" "${AI[@]}" --set admissionPolicies.images.action=Block
 
 if [ "$fail" -ne 0 ]; then
   echo "G4 values-compatibility check FAILED"

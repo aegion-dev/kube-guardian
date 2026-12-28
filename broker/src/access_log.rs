@@ -120,6 +120,7 @@ const LOGGED: &[(&str, &str, &str)] = &[
     ("GET", "/compliance/results", VIEW),
     ("GET", "/compliance/history", VIEW),
     ("GET", "/vulnerabilities", VIEW),
+    ("GET", "/admission/images", VIEW),
     ("GET", "/vulnerabilities/{id}/exposure", VIEW),
     ("GET", "/images/{digest}/vulnerabilities", VIEW),
     ("GET", "/images/{digest}/sbom", VIEW),

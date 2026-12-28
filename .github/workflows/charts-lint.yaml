@@ -66,7 +66,9 @@ jobs:
       # the kind cluster's API server, then removes the policies again.
       - name: Admission policies
         if: steps.list-changed.outputs.changed == 'true'
-        run: ./test/admission-policies.sh
+        run: |
+          ./test/admission-policies.sh
+          ./test/admission-images.sh
 
       # A chart bump PR typically references images whose release builds
       # are still running — release-please cuts the tag minutes before
