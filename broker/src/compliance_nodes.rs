@@ -59,6 +59,11 @@ fn doubt(n: &NodeView, now: DateTime<Utc>) -> Option<String> {
             "{} of {} packages could not be compared",
             n.not_compared, n.packages
         ))
+    } else if let Some(k) = &n.newer_kernel {
+        // Only what is installed was compared.
+        Some(format!(
+            "kernel {k} is installed but not running, and nothing is known about the one that is"
+        ))
     } else {
         None
     }
