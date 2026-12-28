@@ -46,10 +46,10 @@ The same request repeated within five minutes is one entry with a count. A
 status of 499 means the caller hung up before the answer; a change may have
 happened anyway.
 
-kguardian's components also read profiles on a timer. Those show as one `view`
-per route, with a user such as `component:evaluator` or a component's token, and
-not which workloads. Someone who holds a Broker token can pose as a component
-to leave out the workload, but not to stay out of the log.
+kguardian's components read profiles on a timer. Those views are one entry per
+workload and day, with the user `component:evaluator` or a component's own
+token. Someone who holds a Broker token can pose as the evaluator: the entry
+then has their address and the day, but not each time.
 
 A CSV file saved from the UI is made in the browser from a report it already
 has, so it shows as a `view`.
@@ -78,13 +78,25 @@ reads with its own connection and no user.
 
 - Entries are written every five seconds. If the Broker is killed, the last few
   seconds are lost.
-- Each Broker lists at most 2000 different entries per five minutes. One caller
-  can use 500 of them, 400 for views, and views cannot take the room kept for
-  exports and changes. What does not fit is counted in a `lost` entry that names the
-  caller where it can, and the CLI warns.
-- At a million entries only changes are still listed until old ones expire;
-  everything else is counted as `lost`. Older entries are never dropped to make
-  room. The Broker logs a warning.
+- Each Broker lists at most 2000 different entries per five minutes. One user
+  gets 500 of them, 400 for views, and one address 1000. Views cannot take the
+  room kept for exports, changes and the admin token. What does not fit is
+  counted in a `lost` entry that names the caller where it can, and the CLI
+  warns.
+- Without SSO everyone in the UI is the same user to the Broker, so they share
+  one user's room.
+- A component's views are limited to 1400 different ones a day, about 700
+  application security profiles.
+- The table is limited too. From 300,000 entries on, requests without a valid
+  token are only counted, from 800,000 views as well, and from a million
+  everything but changes. That lasts until old entries expire: they are never
+  dropped to make room. A profile page left open writes 288 entries a day, so
+  lower `retentionDays` if you have many readers.
+
+Watch `kguardian_access_log_rows` and `kguardian_access_log_lost_total` on the
+Broker's `/metrics`. If the second rises or the first nears a limit, the log is
+leaving things out.
+
 - Turning the log off stops new entries. Existing ones stay until they are
   older than `retentionDays`. With Broker auth off the log cannot be read.
 - Whoever can write to the database can change the log. To keep a copy they

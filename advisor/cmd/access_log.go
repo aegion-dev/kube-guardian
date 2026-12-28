@@ -81,7 +81,7 @@ func accessLog(since time.Time, action, user string, limit int, output string, o
 			}
 			var ae *api.BrokerAuthError
 			if errors.As(err, &ae) {
-				return errors.New("reading the access log needs the broker's admin token (the \"admin\" key of the broker auth Secret), and it was not given or not accepted; pass it with --broker-token-file or set KGUARDIAN_BROKER_TOKEN")
+				return errors.New("reading the access log needs the broker's admin token (the \"admin\" key of the broker auth Secret), and it was not given or not accepted, or broker auth is off; pass it with --broker-token-file or set KGUARDIAN_BROKER_TOKEN")
 			}
 			return fmt.Errorf("reading the access log: %w", err)
 		}

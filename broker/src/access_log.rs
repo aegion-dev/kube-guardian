@@ -12,7 +12,7 @@
 //!
 //! The same request repeated within [`BUCKET_SECS`] is one entry with a count:
 //! the UI refreshes its pages. kguardian's own components read on a timer, so
-//! their views are one entry per route, without which workload.
+//! their views are one entry a day.
 //!
 //! Different entries are limited per bucket and broker, and in all
 //! ([`MAX_ROWS`]), so a flood cannot fill the disk. The limits are in steps
@@ -23,6 +23,7 @@
 //! killed.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,27 +54,46 @@ pub const COMPONENT_HEADER: &str = "x-kguardian-component";
 const BUCKET_SECS: i64 = 300;
 const FLUSH_SECS: u64 = 5;
 const DEFAULT_KEEP_DAYS: i64 = 365;
-/// Different entries per bucket: views and refusals stop at the first,
-/// exports at the second, and changes and the admin token have the rest.
+/// Different entries per bucket: views and refusals without a token stop at
+/// the first, exports and other refusals at the second, and changes at the
+/// third. The admin token has the rest.
 const MAX_VIEWS: usize = 1400;
 const MAX_EXPORTS: usize = 1700;
+const MAX_CHANGES: usize = 1850;
 const MAX_ENTRIES: usize = 2000;
-/// Of those, one caller's, the admin token aside. Views get less, so nobody
-/// can hide an export or a refusal behind their own views.
+/// Of those, one caller's, the admin token aside. Views get least and refusals
+/// less, so nobody can hide an export behind their own.
 const MAX_CALLER: usize = 500;
+const MAX_CALLER_REFUSED: usize = 450;
 const MAX_CALLER_VIEWS: usize = 400;
 /// Refusals without a valid token, in all and from one address.
-const MAX_STRANGERS: usize = 250;
-const MAX_STRANGER: usize = 50;
-/// Callers with a [`LOST`] entry of their own; the rest share one.
+const MAX_STRANGERS: usize = 100;
+const MAX_STRANGER: usize = 20;
+/// One token's from one address, whatever users it names; exports and changes
+/// get some on top, for the same reason.
+const MAX_ADDRESS: usize = 1000;
+const MAX_ADDRESS_MORE: usize = 200;
+/// Callers with a [`LOST`] entry of their own. As many again get one without
+/// the user, and the rest share one.
 const MAX_NAMED_LOST: usize = 100;
+/// Buckets from here on are days since 1970, not five minutes.
+const DAILY: i64 = 1 << 40;
 /// In memory, for when the database is away.
 const MAX_WAITING: usize = 4 * MAX_ENTRIES;
-/// In the database. Beyond it only changes are listed: older entries are not
-/// dropped for new ones, or a flood could erase what came before it.
+/// In the database. From each of these on, less is listed: no refusals without
+/// a valid token, no views, only changes, and only what the admin token does.
+/// Older entries are not dropped for new ones, or a flood could erase what
+/// came before it.
+const STRANGER_ROWS: i64 = 300_000;
+const VIEW_ROWS: i64 = 800_000;
 const MAX_ROWS: i64 = 1_000_000;
+const HARD_MAX_ROWS: i64 = 1_200_000;
 /// The status of a request whose caller hung up before the answer.
 pub const ABANDONED: u16 = 499;
+static ON: AtomicBool = AtomicBool::new(false);
+static ROWS: AtomicI64 = AtomicI64::new(0);
+static LOST_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 const MAX_KEEP_DAYS: i64 = 3660;
 /// Bytes; they are part of a unique index, whose rows must stay under 2700.
 const MAX_TARGET: usize = 512;
@@ -189,6 +209,21 @@ fn action(method: &Method, route: &str, status: StatusCode, admin: bool) -> Opti
         .or_else(|| admin.then_some(if method == Method::GET { VIEW } else { CHANGE }))
 }
 
+/// Whether `n` can be a namespace. Anything else is not worth storing.
+fn is_namespace(n: &str) -> bool {
+    n.len() <= 63
+        && n.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether a bucket is over.
+fn over(bucket: i64, now: DateTime<Utc>) -> bool {
+    match bucket.checked_sub(DAILY) {
+        Some(day) if day >= 0 => day < now.timestamp().div_euclid(86_400),
+        _ => bucket < now.timestamp().div_euclid(BUCKET_SECS),
+    }
+}
+
 /// The method, or `OTHER`: callers can make them up.
 fn known_method(m: &Method) -> &'static str {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -250,6 +285,17 @@ struct Entry {
 }
 
 impl Key {
+    /// How full the table may be for this to be listed.
+    fn most_rows(&self) -> i64 {
+        match (self.credential, self.action) {
+            (ADMIN, _) => i64::MAX,
+            (NOBODY, _) => STRANGER_ROWS,
+            (_, VIEW) => VIEW_ROWS,
+            (_, CHANGE) => HARD_MAX_ROWS,
+            _ => MAX_ROWS,
+        }
+    }
+
     /// The entry that counts what is not listed. `target` says as what it
     /// would have been.
     fn lost(bucket: i64) -> Self {
@@ -275,36 +321,50 @@ struct Sizes {
     strangers: usize,
     /// By token, reported user and address.
     callers: HashMap<(&'static str, String, String), usize>,
+    /// By token and address: what the broker knows itself.
+    addresses: HashMap<(&'static str, String), usize>,
     named_lost: usize,
 }
 
 impl Sizes {
     fn fits(&self, k: &Key) -> bool {
-        let admin = k.credential == ADMIN;
-        let most = match k.action {
-            CHANGE => MAX_ENTRIES,
-            _ if admin => MAX_ENTRIES,
-            EXPORT => MAX_EXPORTS,
-            _ => MAX_VIEWS,
+        if k.credential == ADMIN {
+            return self.all < MAX_ENTRIES;
+        }
+        let address = (k.credential, k.client.clone());
+        let from_there = self.addresses.get(&address).copied().unwrap_or_default();
+        if k.credential == NOBODY {
+            return self.all < MAX_VIEWS
+                && self.strangers < MAX_STRANGERS
+                && from_there < MAX_STRANGER;
+        }
+        // All of a component's day is one caller's.
+        if k.bucket >= DAILY {
+            return self.all < MAX_VIEWS;
+        }
+        let (all, own) = match k.action {
+            VIEW => (MAX_VIEWS, MAX_CALLER_VIEWS),
+            REFUSED => (MAX_EXPORTS, MAX_CALLER_REFUSED),
+            EXPORT => (MAX_EXPORTS, MAX_CALLER),
+            _ => (MAX_CHANGES, MAX_CALLER),
+        };
+        let address_most = match k.action {
+            EXPORT | CHANGE => MAX_ADDRESS + MAX_ADDRESS_MORE,
+            _ => MAX_ADDRESS,
         };
         let caller = (k.credential, k.user.clone(), k.client.clone());
-        let used = self.callers.get(&caller).copied().unwrap_or_default();
-        let stranger = k.credential == NOBODY;
-        let own = match k.action {
-            _ if stranger => MAX_STRANGER,
-            VIEW => MAX_CALLER_VIEWS,
-            _ => MAX_CALLER,
-        };
-        self.all < most && (admin || used < own) && (!stranger || self.strangers < MAX_STRANGERS)
+        self.all < all
+            && from_there < address_most
+            && self.callers.get(&caller).copied().unwrap_or_default() < own
     }
 
     fn count(&mut self, k: &Key) {
         self.all += 1;
         self.strangers += usize::from(k.credential == NOBODY);
-        *self
-            .callers
-            .entry((k.credential, k.user.clone(), k.client.clone()))
-            .or_default() += 1;
+        let address = (k.credential, k.client.clone());
+        *self.addresses.entry(address).or_default() += 1;
+        let caller = (k.credential, k.user.clone(), k.client.clone());
+        *self.callers.entry(caller).or_default() += 1;
     }
 }
 
@@ -314,8 +374,8 @@ struct State {
     sizes: HashMap<i64, Sizes>,
     /// The bucket of the [`LOST`] entry while memory is full.
     overflow: Option<i64>,
-    /// The table holds [`MAX_ROWS`].
-    table_full: bool,
+    /// Rows in the table when last counted, up to [`MAX_ROWS`].
+    rows: i64,
 }
 
 /// Cloned into each worker; the entries are shared.
@@ -380,34 +440,42 @@ impl AccessLog {
             return;
         };
         // Without a valid token the caller chose every word: keep the route.
-        let part_of_us = s
-            .component
-            .map(|c| format!("component:{}", String::from_utf8_lossy(c)));
         let (target, user) = match s.credential {
             None => (String::new(), String::new()),
-            // They read everything, on a timer. These tokens are not for people.
-            Some(c)
-                if action == VIEW
-                    && (part_of_us.is_some()
-                        || matches!(c, "ingest" | "supplychain" | "catalog" | "rbac")) =>
-            {
-                let user = part_of_us.unwrap_or_default();
-                (String::new(), tidy(&user, MAX_USER))
-            }
             Some(_) => {
+                // Only a read uses it; elsewhere it could be anything.
                 let ns = web::Query::<HashMap<String, String>>::from_query(s.query)
                     .ok()
                     .and_then(|q| q.get("namespace").cloned())
-                    .filter(|n| !n.trim().is_empty());
+                    .filter(|n| s.method == Method::GET && !n.trim().is_empty());
                 let target = match ns {
-                    Some(n) => format!("{}?namespace={n}", s.path),
+                    Some(n) if is_namespace(&n) => format!("{}?namespace={n}", s.path),
+                    Some(_) => format!("{}?namespace=(invalid)", s.path),
                     None => s.path.to_string(),
                 };
                 let user = String::from_utf8_lossy(s.user.unwrap_or_default());
                 (tidy(&target, MAX_TARGET), tidy(&user, MAX_USER))
             }
         };
-        let bucket = now.timestamp().div_euclid(BUCKET_SECS);
+        // kguardian's components read the same things on a timer: their views
+        // are one entry a day. Anyone with a token can pose as one, and gets
+        // no more out of it than that.
+        let evaluator = s.component == Some(b"evaluator") && !s.admin;
+        let component = evaluator
+            || matches!(
+                s.credential,
+                Some("ingest" | "supplychain" | "catalog" | "rbac")
+            );
+        let user = if evaluator && s.credential.is_some() {
+            "component:evaluator".to_string()
+        } else {
+            user
+        };
+        let bucket = if component && action == VIEW {
+            DAILY + now.timestamp().div_euclid(86_400)
+        } else {
+            now.timestamp().div_euclid(BUCKET_SECS)
+        };
         self.add(
             Key {
                 bucket,
@@ -433,11 +501,12 @@ impl AccessLog {
         } else if st.entries.len() >= MAX_WAITING {
             // One for all of an outage, so these cannot add up.
             Key::lost(*st.overflow.get_or_insert(key.bucket))
-        } else if st.table_full && key.action != CHANGE {
-            Key::lost(key.bucket)
-        } else if sizes.fits(&key) {
+        } else if st.rows < key.most_rows() && sizes.fits(&key) {
             sizes.count(&key);
             key
+        } else if key.credential == NOBODY || st.rows >= MAX_ROWS {
+            // Strangers must not use up the named ones, nor any the disk.
+            Key::lost(key.bucket)
         } else {
             let named = Key {
                 target: key.action.to_string(),
@@ -446,15 +515,27 @@ impl AccessLog {
                 client: key.client,
                 ..Key::lost(key.bucket)
             };
+            let address = Key {
+                user: String::new(),
+                ..named.clone()
+            };
             if st.entries.contains_key(&named) {
                 named
             } else if sizes.named_lost < MAX_NAMED_LOST {
                 sizes.named_lost += 1;
                 named
+            } else if st.entries.contains_key(&address) {
+                address
+            } else if sizes.named_lost < 2 * MAX_NAMED_LOST {
+                sizes.named_lost += 1;
+                address
             } else {
                 Key::lost(key.bucket)
             }
         };
+        if key.action == LOST {
+            LOST_TOTAL.fetch_add(1, Ordering::Relaxed);
+        }
         let e = st.entries.entry(key).or_insert(Entry {
             first: now,
             last: now,
@@ -479,19 +560,24 @@ impl AccessLog {
         // The same order in every broker, so two cannot deadlock.
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         let mut bad = Vec::new();
+        let mut trouble = None;
         if let Err(e) = conn.transaction(|c| rows.iter().try_for_each(|(k, e)| write(c, k, e))) {
             // One entry the database cannot hold must not stop the others.
-            // When none can be written it is the database.
-            let (ok, failed): (Vec<_>, Vec<_>) = rows
-                .into_iter()
-                .partition(|(k, e)| conn.transaction(|c| write(c, k, e)).is_ok());
-            if ok.is_empty() {
-                return Err(e.into());
+            // Any other trouble does: it can pass, so the rest stay pending.
+            let mut ok = Vec::new();
+            for (k, e) in rows {
+                match conn.transaction(|c| write(c, &k, &e)) {
+                    Ok(()) => ok.push((k, e)),
+                    Err(err) if refused(&err) => bad.push((k, e)),
+                    Err(err) => {
+                        trouble = Some(err);
+                        break;
+                    }
+                }
             }
-            warn!(error = %e, entries = failed.len(), "access log entries the database refused; counted as lost");
-            (rows, bad) = (ok, failed);
+            warn!(error = %e, refused = bad.len(), "could not write the access log in one go; entries the database refused are counted as lost");
+            rows = ok;
         }
-        let current = now.timestamp().div_euclid(BUCKET_SECS);
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
         for (k, e) in rows.iter().chain(&bad) {
@@ -505,36 +591,44 @@ impl AccessLog {
                 .entry(Key::lost(k.bucket))
                 .or_insert(Entry { pending: 0, ..*e });
             l.pending += e.pending;
+            LOST_TOTAL.fetch_add(e.pending as u64, Ordering::Relaxed);
         }
         // This bucket's stay, so its limits count what is already written.
         st.entries
-            .retain(|k, e| e.pending > 0 || k.bucket >= current);
-        st.sizes.retain(|b, _| *b >= current);
+            .retain(|k, e| e.pending > 0 || !over(k.bucket, now));
+        st.sizes.retain(|b, _| !over(*b, now));
         if st.entries.len() < MAX_WAITING {
             st.overflow = None;
         }
-        Ok(rows.len())
+        trouble.map_or(Ok(rows.len()), |e| Err(e.into()))
     }
 
     /// See whether the table has room.
-    fn measure(&self, conn: &mut PgConnection, max: i64) -> Result<(), DbError> {
+    fn measure(&self, conn: &mut PgConnection) -> Result<(), DbError> {
         #[derive(QueryableByName)]
         struct N {
             #[diesel(sql_type = BigInt)]
             n: i64,
         }
         let n: N = sql_query("SELECT COUNT(*) AS n FROM (SELECT 1 FROM access_log LIMIT $1) t")
-            .bind::<BigInt, _>(max)
+            .bind::<BigInt, _>(HARD_MAX_ROWS)
             .get_result(conn)?;
-        let full = n.n >= max;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if full && !st.table_full {
-            warn!(
-                rows = max,
-                "the access log is full: only changes are listed until old entries expire; lower ACCESS_LOG_DAYS to make room"
-            );
+        for (limit, what) in [
+            (STRANGER_ROWS, "refusals without a valid token are"),
+            (VIEW_ROWS, "views are too"),
+            (MAX_ROWS, "everything but changes is"),
+            (HARD_MAX_ROWS, "everything not done with the admin token is"),
+        ] {
+            if n.n >= limit && st.rows < limit {
+                warn!(
+                    rows = n.n,
+                    "the access log is filling up: {what} only counted until old entries expire; lower ACCESS_LOG_DAYS to make room"
+                );
+            }
         }
-        st.table_full = full;
+        st.rows = n.n;
+        ROWS.store(n.n, Ordering::Relaxed);
         Ok(())
     }
 
@@ -551,7 +645,7 @@ impl AccessLog {
         let r = tokio::task::spawn_blocking(move || -> Result<usize, DbError> {
             let mut conn = pool.get()?;
             if measure {
-                log.measure(&mut conn, MAX_ROWS)?;
+                log.measure(&mut conn)?;
             }
             log.flush(&mut conn, Utc::now())
         })
@@ -562,6 +656,34 @@ impl AccessLog {
             Err(e) => warn!(error = %e, "access log task panicked"),
         }
     }
+}
+
+/// Whether the database will never take this entry: a constraint, or a
+/// character its encoding does not have.
+fn refused(e: &diesel::result::Error) -> bool {
+    use diesel::result::{DatabaseErrorKind as K, Error::DatabaseError};
+    match e {
+        DatabaseError(K::CheckViolation | K::NotNullViolation, _) => true,
+        DatabaseError(K::Unknown, i) => i.message().contains("encoding"),
+        _ => false,
+    }
+}
+
+/// For `/metrics`: a log that fills up or leaves things out should be seen.
+pub fn render_metrics() -> String {
+    if !ON.load(Ordering::Relaxed) {
+        return String::new();
+    }
+    format!(
+        "# HELP kguardian_access_log_rows Entries in the access log, counted up to {HARD_MAX_ROWS}\n\
+         # TYPE kguardian_access_log_rows gauge\n\
+         kguardian_access_log_rows {}\n\
+         # HELP kguardian_access_log_lost_total Requests counted but not listed in the access log\n\
+         # TYPE kguardian_access_log_lost_total counter\n\
+         kguardian_access_log_lost_total {}\n",
+        ROWS.load(Ordering::Relaxed),
+        LOST_TOTAL.load(Ordering::Relaxed)
+    )
 }
 
 fn write(conn: &mut PgConnection, k: &Key, e: &Entry) -> QueryResult<()> {
@@ -603,6 +725,7 @@ fn prune(conn: &mut PgConnection, days: i64) -> QueryResult<usize> {
 pub fn spawn(pool: DbPool, log: AccessLog) {
     info!(enabled = log.enabled(), days = log.keep_days, "access log");
     let days = log.keep_days;
+    ON.store(log.enabled(), Ordering::Relaxed);
     if log.enabled() {
         let p = pool.clone();
         actix_web::rt::spawn(async move {

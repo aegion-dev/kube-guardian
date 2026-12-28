@@ -522,6 +522,9 @@ impl Note {
 
 impl Drop for Note {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.status = StatusCode::INTERNAL_SERVER_ERROR;
+        }
         self.log.note(Seen {
             method: &self.method,
             route: &self.pattern,

@@ -149,30 +149,47 @@ fn repeats_are_counted_and_strangers_choose_no_words() {
     let l = on();
     l.note(s);
     assert_eq!(entries(&l)[0].0.method, "OTHER");
-    // A component reads everything: one entry, and it says who.
+    let mut s = seen("/compliance", 200, Some("read"));
+    s.query = "namespace=Not%20one";
     let l = on();
-    for path in ["/a", "/b"] {
-        let mut s = seen("/compliance", 200, Some("read"));
-        (s.path, s.component) = (path, Some(&b"evaluator"[..]));
-        l.note(s);
-        let mut s = seen("/compliance", 200, Some("ingest"));
-        s.path = path;
-        l.note(s);
-    }
-    let got: Vec<_> = entries(&l)
-        .into_iter()
-        .map(|(k, n)| (k.credential, k.user, k.target, n))
-        .collect();
-    assert_eq!(
-        got,
-        [
-            ("ingest", String::new(), String::new(), 2),
-            ("read", "component:evaluator".into(), String::new(), 2),
-        ]
-    );
+    l.note(s);
+    assert_eq!(entries(&l)[0].0.target, "/compliance?namespace=(invalid)");
     // Whole characters, within the bytes the index can hold.
     assert_eq!(tidy(&"é".repeat(300), 11).len(), 10);
     assert_eq!(tidy("a\u{202e}b\u{200b}", 20), "a?b?");
+}
+
+/// Posing as a component must not hide anything but the time of day.
+#[test]
+fn a_components_views_are_one_entry_a_day() {
+    let l = on();
+    let day = DateTime::from_timestamp(86_400 * 20_000, 0).unwrap();
+    let hour = |h: i64| day + chrono::Duration::hours(h);
+    let ask = |credential, admin, status, at| {
+        let mut s = seen("/compliance", status, Some(credential));
+        (s.component, s.user, s.admin) = (Some(&b"evaluator"[..]), Some(&b"ann"[..]), admin);
+        l.note_at(s, at);
+    };
+    for h in [0, 5, 23, 24] {
+        ask("read", false, 200, hour(h));
+    }
+    let got = entries(&l);
+    assert_eq!(got.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [3, 1]);
+    assert_eq!(got[0].0.target, "/compliance");
+    assert_eq!(got[0].0.user, "component:evaluator");
+    assert!(!over(got[0].0.bucket, hour(23)) && over(got[0].0.bucket, hour(24)));
+    // Not what was refused, and never the admin token.
+    for h in [25, 26] {
+        ask("read", false, 403, hour(h));
+        ask("admin", true, 200, hour(h));
+    }
+    assert_eq!(entries(&l).len(), 6);
+    assert_eq!(listed(&l, |k| k.credential == ADMIN && k.user == "ann"), 2);
+    // Any other name is ignored.
+    let mut s = seen("/compliance", 200, Some("read"));
+    s.component = Some(b"else");
+    l.note_at(s, hour(25));
+    assert_eq!(listed(&l, |k| k.user.is_empty() && k.bucket < DAILY), 1);
 }
 
 /// One request, different for each `i`.
@@ -215,9 +232,24 @@ fn a_flood_is_bounded_and_says_whose() {
     // Their own flood does not hide what they were refused.
     hit(&l, 0, 403, Some("read"), "mallory", now);
     assert_eq!(listed(&l, |k| k.action == REFUSED), 1);
+    // Nor do refusals hide an export, or a query string a change.
+    for i in 1..MAX_CALLER {
+        hit(&l, i, 403, Some("read"), "mallory", now);
+    }
+    let post = Method::POST;
+    for query in ["namespace=a", "namespace=b"] {
+        let mut s = seen("/ci/scans", 201, Some("ci"));
+        (s.method, s.query) = (&post, query);
+        l.note_at(s, now);
+    }
+    let mut s = seen("/images/{digest}/sbom/cyclonedx", 200, Some("read"));
+    s.client = "mallory".into();
+    l.note_at(s, now);
+    assert_eq!(listed(&l, |k| k.action == EXPORT), 1);
+    assert_eq!(listed(&l, |k| k.action == CHANGE), 1);
     let lost: Vec<_> = entries(&l)
         .into_iter()
-        .filter(|(k, _)| k.action == LOST)
+        .filter(|(k, _)| k.action == LOST && k.target == VIEW)
         .collect();
     assert_eq!(lost.len(), 1);
     assert_eq!(
@@ -239,6 +271,24 @@ fn a_flood_is_bounded_and_says_whose() {
     }
     assert_eq!(listed(&l, |k| k.client == "s0"), MAX_STRANGER);
     assert_eq!(listed(&l, |k| k.credential == NOBODY), MAX_STRANGERS);
+    // Naming many users does not get one address all the room.
+    let l2 = on();
+    for i in 0..2 * MAX_ENTRIES {
+        let user = format!("u{i}");
+        let mut s = seen("/compliance", 200, Some("read"));
+        s.user = Some(user.as_bytes());
+        l2.note_at(s, now);
+    }
+    assert_eq!(listed(&l2, |_| true), MAX_ADDRESS);
+    hit(&l2, 0, 200, Some("read"), "ann", now);
+    assert_eq!(listed(&l2, |k| k.client == "ann"), 1);
+    // Past the first users, the address is still named.
+    let at_address = |k: &Key| k.action == LOST && k.user.is_empty() && k.client == "10.0.0.1";
+    assert_eq!(
+        entries(&l2).iter().filter(|(k, _)| at_address(k)).count(),
+        1
+    );
+
     // However many callers one poses as, exports and changes have theirs.
     for c in 0..MAX_ENTRIES {
         hit(&l, c, 200, Some("read"), &format!("c{c}"), now);
@@ -247,13 +297,14 @@ fn a_flood_is_bounded_and_says_whose() {
     let mut s = seen("/images/{digest}/sbom/cyclonedx", 200, Some("read"));
     s.client = "ann".into();
     l.note_at(s, now);
-    assert_eq!(listed(&l, |k| k.action == EXPORT), 1);
+    assert_eq!(listed(&l, |k| k.action == EXPORT), 2);
     hit(&l, 1, 200, Some("admin"), "op", now);
     assert_eq!(listed(&l, |k| k.credential == ADMIN), 1);
     // Every request is counted somewhere, in a bounded number of entries.
-    assert!(entries(&l).len() <= MAX_ENTRIES + MAX_NAMED_LOST + 1);
+    assert!(entries(&l).len() <= MAX_ENTRIES + 2 * MAX_NAMED_LOST + 1);
     let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
-    let sent = MAX_CALLER_VIEWS + 7 + 1 + 1 + 20 * (MAX_STRANGER + 5) + MAX_ENTRIES + 2;
+    let sent =
+        MAX_CALLER_VIEWS + 7 + MAX_CALLER + 3 + 1 + 20 * (MAX_STRANGER + 5) + MAX_ENTRIES + 2;
     assert_eq!(total as usize, sent);
 }
 
@@ -271,15 +322,53 @@ fn an_outage_and_a_full_table_are_bounded() {
     let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
     assert_eq!(total as usize, 50 * MAX_ENTRIES);
 
-    let l = on();
-    l.state.lock().unwrap().table_full = true;
-    hit(&l, 0, 200, Some("read"), "ann", now);
     let post = Method::POST;
-    let mut s = seen("/ci/scans", 201, Some("ci"));
-    s.method = &post;
-    l.note_at(s, now);
-    let got: Vec<_> = entries(&l).iter().map(|(k, _)| k.action).collect();
-    assert_eq!(got, [CHANGE, LOST]);
+    let when = |rows| {
+        let l = on();
+        l.state.lock().unwrap().rows = rows;
+        hit(&l, 0, 200, Some("read"), "ann", now);
+        hit(&l, 0, 401, None, "x", now);
+        hit(&l, 0, 403, Some("read"), "ann", now);
+        l.note_at(
+            seen("/images/{digest}/sbom/cyclonedx", 200, Some("read")),
+            now,
+        );
+        let mut s = seen("/ci/scans", 201, Some("ci"));
+        s.method = &post;
+        l.note_at(s, now);
+        let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
+        assert_eq!(total, 5);
+        let mut listed: Vec<_> = entries(&l)
+            .iter()
+            .map(|(k, _)| k.action)
+            .filter(|a| *a != LOST)
+            .collect();
+        listed.sort();
+        listed
+    };
+    assert_eq!(when(STRANGER_ROWS - 1).len(), 5);
+    assert_eq!(when(STRANGER_ROWS), [CHANGE, EXPORT, REFUSED, VIEW]);
+    assert_eq!(when(VIEW_ROWS), [CHANGE, EXPORT, REFUSED]);
+    assert_eq!(when(MAX_ROWS), [CHANGE]);
+    assert!(when(HARD_MAX_ROWS).is_empty());
+    let l = on();
+    l.state.lock().unwrap().rows = HARD_MAX_ROWS;
+    hit(&l, 0, 200, Some("admin"), "op", now);
+    assert_eq!(listed(&l, |_| true), 1);
+
+    // Trouble that can pass is not held against an entry.
+    use diesel::result::{DatabaseErrorKind as K, Error};
+    let err = |k, m: &str| Error::DatabaseError(k, Box::new(m.to_string()));
+    assert!(refused(&err(K::CheckViolation, "x")));
+    assert!(refused(&err(
+        K::Unknown,
+        "invalid byte sequence for encoding \"UTF8\""
+    )));
+    assert!(!refused(&err(
+        K::Unknown,
+        "canceling statement due to statement timeout"
+    )));
+    assert!(!refused(&err(K::ClosedConnection, "x")));
 }
 
 /// The caller hangs up while the handler works.
@@ -388,10 +477,8 @@ fn live_database_access_log_is_written_once_and_pruned() {
     f.since = Some(now + chrono::Duration::hours(1));
     assert_eq!(lost(&mut c, &f).unwrap(), 0);
 
-    a.measure(&mut c, 5).unwrap();
-    assert!(!a.state.lock().unwrap().table_full);
-    a.measure(&mut c, 4).unwrap();
-    assert!(a.state.lock().unwrap().table_full);
+    a.measure(&mut c).unwrap();
+    assert_eq!(a.state.lock().unwrap().rows, 4);
 
     // Once its bucket is over, a written entry leaves memory.
     a.flush(&mut c, now + chrono::Duration::seconds(BUCKET_SECS))

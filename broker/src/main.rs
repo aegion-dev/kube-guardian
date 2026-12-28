@@ -808,6 +808,7 @@ pub async fn metrics(
     body.push_str(&api::leader::render_metrics());
     // Atomic loads (alerts.rs).
     body.push_str(&api::render_alert_metrics());
+    body.push_str(&api::access_log::render_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
 
