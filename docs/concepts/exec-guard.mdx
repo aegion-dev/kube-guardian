@@ -25,10 +25,14 @@ container="web" path="/tmp/.x/miner" origin="writableLayer" process="sh" by_load
 `count` is how often it was tried since the last report. The first try is reported at once,
 and after that at most one report comes every ten seconds for each program.
 
+The workload's page shows the same programs under **Exec guard**, with how the workload is
+guarded now, and each container that tried one gets a finding. A finding is sent as an alert
+where [alerts](/guides/alerts) are set up.
+
 ## Block
 
 Leave `audit` on until every workload has done all it normally does: a full day at least,
-and a backup, a restart and a scheduled job where it has them. Then block where the log
+and a backup, a restart and a scheduled job where it has them. Then block where the list
 stayed empty:
 
 ```yaml
@@ -94,5 +98,7 @@ everything is allowed again until it is back.
 ## Requirements
 
 Linux 5.17 or later with BTF, and on arm64 Linux 6.0 or later. It is tested on 6.1, 6.6,
-6.12 and 6.18. The kernel does not need `bpf` in its list of security modules. On a node where the guard cannot be loaded the
-Controller logs `exec guard not available on this node` and carries on without it.
+6.12 and 6.18. The kernel does not need `bpf` in its list of security modules.
+
+On a node where the guard cannot be loaded the Controller logs `exec guard not available on
+this node` and carries on without it. The page of each workload it runs then says so.

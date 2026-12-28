@@ -1401,6 +1401,33 @@ Programs the current containers ran that point at an intrusion, from the runtime
   of the `paths` places it ran from.
 - Not in the snapshot: a detection does not create a version.
 
+### 2.11 `execGuard` (v1.16; not a dimension, never sets posture)
+
+Programs its images did not ship, refused or reported as they started (`controller.execGuard`). `null` when
+the exec guard never covered the workload.
+
+```json
+{
+  "mode": "block",
+  "programs": [{
+    "container": "web", "path": "/tmp/x", "origin": "writableLayer", "process": "sh", "byLoader": false,
+    "blocked": true, "count": 5, "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "programsTotal": 1,
+  "programsComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or not all of it),
+  `audit` (only reports) or `block`. `null` when none reported. Empty `programs` means nothing was tried only
+  with `audit` or `block`.
+- `blocked: false`: it ran. `count` is a minimum.
+- `programs`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and
+  those reported each. `programsComplete` is `false` when there were more.
+- Findings, for programs tried in the last 7 days: `runtime.blockedProgram/<container>`, and
+  `runtime.unshippedProgram/<container>` for one that ran and that `drift.unshippedExecutable/<container>`
+  does not list. Both are high.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -2077,6 +2104,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-28 (**v1.16**, exec guard; additive):
+  - New `execGuard` in the profile (section 2.11), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
 - 2026-12-28 (**v1.15**, applied network policies; additive):
   - `network.policy.enforced` is filled when the evaluator's network policy inventory is on (section 2.4).
     Still `null` otherwise.

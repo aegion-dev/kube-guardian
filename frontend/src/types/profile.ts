@@ -496,8 +496,35 @@ export interface WorkloadProfile {
   };
   /** Absent from a broker without drift (contract v1.4+; notEvaluated v1.7). */
   drift?: ProfileDrift;
+  /** Null when the exec guard never covered it; absent before contract v1.16. */
+  execGuard?: ProfileExecGuard | null;
   /** Observed capability use and its evidence (P2-7); absent from an older broker. */
   capabilities?: ProfileCapabilities;
+}
+
+/** A program the image did not ship, refused or reported as it started (contract section 2.11). */
+export interface ExecGuardProgram {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  path: string;
+  /** writableLayer | memfd | deleted | dev | ownMount */
+  origin: string;
+  process: string;
+  byLoader: boolean;
+  /** false: it ran. */
+  blocked: boolean;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileExecGuard {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'block' | 'audit' | 'unavailable' | null;
+  programs: ExecGuardProgram[];
+  programsTotal: number;
+  programsComplete: boolean;
 }
 
 /** A drift check that could not run for a container (null = the workload), and why. */
