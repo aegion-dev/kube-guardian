@@ -10,7 +10,8 @@ export interface ComplianceControl {
   note: string | null;
   checks: string[];
   status: ControlStatus;
-  /** Workloads. */
+  /** What the numbers count. Absent from an older Broker: workloads. */
+  counts?: 'workloads' | 'nodes';
   pass: number;
   fail: number;
   /** Every failure is covered by an exception. Never a pass. */

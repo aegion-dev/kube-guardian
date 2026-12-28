@@ -75,12 +75,16 @@ fn every_check_is_evaluated_and_every_mapping_names_a_real_one() {
         for c in f.controls {
             assert!(!c.checks.is_empty(), "{} {}", f.id, c.id);
             for k in c.checks {
-                assert!(known.binary_search(k).is_ok(), "{} {}: {k}", f.id, c.id);
+                let real = match c.nodes() {
+                    true => node_checks::find(k).is_some(),
+                    false => known.binary_search(k).is_ok(),
+                };
+                assert!(real, "{} {}: {k}", f.id, c.id);
             }
         }
     }
     // Every check is evidence for something.
-    for k in known {
+    for k in every_check() {
         assert!(
             FRAMEWORKS
                 .iter()
@@ -276,7 +280,15 @@ fn queries_name_real_controls() {
     assert!(wanted(&q("control=5.3.1"), cis).is_err());
     assert!(wanted(&q("control=5.2.2"), None).is_err());
     assert!(wanted(&q("check=nope"), None).is_err());
-    assert_eq!(wanted(&q(""), None).unwrap().len(), CHECKS.len());
+    assert_eq!(wanted(&q(""), None).unwrap().len(), every_check().count());
+    assert_eq!(parse_cursor("node/n1"), Some(After::Node("n1".into())));
+    // A namespace can be called node.
+    let key = ("node".into(), "Deployment".into(), "a".into());
+    assert_eq!(
+        parse_cursor("node/Deployment/a"),
+        Some(After::Workload(key))
+    );
+    assert_eq!(parse_cursor("node"), None);
     assert!(find_framework(Some("iso".into())).is_err());
 }
 
@@ -538,4 +550,156 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
     };
     assert_eq!(t.status(false), "accepted");
     assert_eq!(t.status(true), "unknown");
+}
+
+fn node(name: &str, components: &[&str], results: Value) -> NodeReport {
+    NodeReport {
+        node: name.into(),
+        components: components.iter().map(|c| c.to_string()).collect(),
+        results: serde_json::from_value(results).unwrap(),
+        updated_at: Utc::now().naive_utc(),
+    }
+}
+
+fn node_tally(control: &str, reports: &[NodeReport]) -> (usize, usize, usize) {
+    let f = framework("nist-800-53").unwrap();
+    let mut t = vec![vec![Tally::default(); f.controls.len()]];
+    count_nodes(&[f], &mut t, reports, Utc::now());
+    let i = f.controls.iter().position(|c| c.id == control).unwrap();
+    // Nothing about the nodes is counted for a workload's control.
+    assert!(f
+        .controls
+        .iter()
+        .zip(&t[0])
+        .all(|(c, t)| c.nodes() || t.is_empty()));
+    (t[0][i].pass, t[0][i].fail, t[0][i].unknown)
+}
+
+#[test]
+fn kubelets_alone_do_not_pass_for_the_control_plane() {
+    let ok = json!({ "status": "pass" });
+    let worker = |n| node(n, &["kubelet"], json!({ "kubeletAuthorization": ok }));
+    assert_eq!(node_tally("AC-3", &[]), (0, 0, 0));
+    // A managed control plane: one unknown beside the nodes that pass.
+    assert_eq!(node_tally("AC-3", &[worker("a"), worker("b")]), (2, 0, 1));
+    let both = json!({ "kubeletAuthorization": ok, "apiServerAuthorization": ok });
+    let plane = node("p", &["kubelet", "kube-apiserver"], both);
+    assert_eq!(node_tally("AC-3", &[worker("a"), plane]), (2, 0, 0));
+    let bad = json!({ "kubeletAuthorization": ok, "apiServerAuthorization": { "status": "fail" } });
+    let plane = node("p", &["kubelet", "kube-apiserver"], bad);
+    assert_eq!(node_tally("AC-3", &[worker("a"), plane]), (1, 1, 0));
+    // Only the control plane's own check: nobody saw it, so it is not assessed.
+    assert_eq!(node_tally("AU-12", &[worker("a")]), (0, 0, 0));
+}
+
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_node_controls_are_reported_listed_and_kept() {
+    use diesel_migrations::MigrationHarness;
+    const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("db/migrations");
+    let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+    let mut c = PgConnection::establish(&url).expect("connect");
+    c.run_pending_migrations(MIGRATIONS).expect("migrations");
+    c.begin_test_transaction().unwrap();
+    c.batch_execute(
+        "DELETE FROM node_checks; DELETE FROM compliance_history; \
+         INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
+           VALUES ('nc-1', '10.99.0.9', 'kg-nc', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'nc');",
+    )
+    .unwrap();
+    let (none, now) = (Exceptions::default(), Utc::now());
+    let cis = framework("cis").unwrap();
+    let gap = |v: &Value, id: &str| -> Option<String> {
+        let l = v["frameworks"][0]["notAssessed"].as_array().unwrap();
+        l.iter()
+            .find(|g| g["id"] == id)
+            .map(|g| g["reason"].to_string())
+    };
+    let control = |v: &Value, id: &str| -> Value {
+        let l = v["frameworks"][0]["controls"].as_array().unwrap();
+        l.iter()
+            .find(|x| x["id"] == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let off = report(&mut c, None, Some(cis), &none, now).unwrap();
+    assert!(gap(&off, "4.2.1").unwrap().contains("nodeChecks.enabled"));
+    assert_eq!(control(&off, "4.2.1"), Value::Null);
+    for (n, st) in [("n1", "pass"), ("n2", "fail"), ("n3", "fail")] {
+        sql_query(format!(
+            "INSERT INTO node_checks VALUES ('primary', '{n}', '[\"kubelet\"]', \
+             '{{\"kubeletAnonymousAuth\": {{\"status\": \"{st}\", \"detail\": \"why\"}}}}', timezone('UTC', NOW()))"
+        ))
+        .execute(&mut c)
+        .unwrap();
+    }
+    let on = report(&mut c, None, Some(cis), &none, now).unwrap();
+    let k = control(&on, "4.2.1");
+    assert_eq!(
+        (&k["status"], &k["counts"]),
+        (&json!("failing"), &json!("nodes"))
+    );
+    assert_eq!((&k["pass"], &k["fail"]), (&json!(1), &json!(2)));
+    assert_eq!(control(&on, "5.2.2")["counts"], "workloads");
+    assert!(gap(&on, "1.2.1").unwrap().contains("provider"));
+    let one = report(&mut c, Some("kg-nc"), Some(cis), &none, now).unwrap();
+    assert!(gap(&one, "4.2.1").unwrap().contains("all namespaces"));
+
+    // Pages: the failing ones of a control, then everything, workloads first.
+    let ids = cis
+        .controls
+        .iter()
+        .find(|x| x.id == "4.2.1")
+        .unwrap()
+        .checks;
+    let mut ask =
+        |ns: Option<&str>, ids: &[&'static str], st, as_one, after: Option<&str>, limit| {
+            let after = after.map(|a| parse_cursor(a).unwrap());
+            all_results(&mut c, ns, ids, st, as_one, after, limit, &none, now).unwrap()
+        };
+    let p = ask(None, ids, Some("fail"), true, None, 1);
+    assert_eq!(
+        (&p["items"][0]["name"], &p["nextAfter"]),
+        (&json!("n2"), &json!("node/n2"))
+    );
+    let p = ask(None, ids, Some("fail"), true, Some("node/n2"), 1);
+    assert_eq!(
+        (&p["items"][0]["name"], &p["nextAfter"]),
+        (&json!("n3"), &Value::Null)
+    );
+    assert_eq!(
+        ask(Some("kg-nc"), ids, None, true, None, 9)["items"],
+        json!([])
+    );
+    let every: Vec<&'static str> = every_check().collect();
+    let (mut after, mut names) = (None::<String>, vec![]);
+    loop {
+        let p = ask(None, &every, None, false, after.as_deref(), 1);
+        for i in p["items"].as_array().unwrap() {
+            names.push(format!(
+                "{}/{}",
+                i["namespace"].as_str().unwrap(),
+                i["name"].as_str().unwrap()
+            ));
+        }
+        match p["nextAfter"].as_str() {
+            Some(a) => after = Some(a.into()),
+            None => break,
+        }
+    }
+    let nodes: Vec<&String> = names.iter().filter(|n| n.starts_with('/')).collect();
+    assert_eq!(nodes, ["/(not seen)", "/n1", "/n2", "/n3"]);
+    assert!(names.contains(&"kg-nc/nc".to_string()));
+
+    // History: with the cluster, not with a namespace.
+    crate::compliance_history::record(&mut c, &none, now, 400).unwrap();
+    let mut day = |ns| {
+        let h = crate::compliance_history::history(&mut c, ns, cis, 9, now.date_naive()).unwrap();
+        h["days"][0]["controls"].clone()
+    };
+    assert_eq!(day(None)["4.2.1"]["fail"], 2);
+    assert_eq!(day(None)["1.2.1"], Value::Null);
+    let ns = day(Some("kg-nc"));
+    assert_eq!((&ns["4.2.1"], ns["5.2.2"].is_null()), (&Value::Null, false));
 }

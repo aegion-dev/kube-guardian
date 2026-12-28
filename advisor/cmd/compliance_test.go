@@ -139,3 +139,22 @@ func TestComplianceHistoryEmptyAndOld(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestComplianceNodes(t *testing.T) {
+	report := strings.NewReplacer(`"id":"5.2.2"`, `"counts":"nodes","id":"4.2.1"`).Replace(complianceJSON)
+	results := `{"items":[{"namespace":"","kind":"Node","name":"cp-1","computedAt":null,"results":[{"check":"privileged","status":"fail","evidence":"why"}]}],"nextAfter":null}`
+	run := func(control string) string {
+		startFakeBroker(t, map[string]string{"/compliance": report, "/compliance/results": results})
+		var out, errOut bytes.Buffer
+		if err := complianceReport("cis", control, "", "table", &out, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if out := run(""); !strings.Contains(out, "nodes") || !strings.Contains(out, "workloads  Not in default") {
+		t.Errorf("controls:\n%s", out)
+	}
+	if out := run("4.2.1"); !strings.Contains(out, "NODE") || !strings.Contains(out, "\ncp-1 ") {
+		t.Errorf("nodes:\n%s", out)
+	}
+}

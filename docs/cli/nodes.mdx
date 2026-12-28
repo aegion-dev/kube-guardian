@@ -55,6 +55,9 @@ A setting that is not given counts as its Kubernetes default. Two defaults fail
 here on many clusters: the API server accepts anonymous requests, which kubeadm
 relies on for its health checks, and it does not check kubelet certificates.
 
+The [compliance report](/cli/compliance) uses these checks for the controls about
+the control plane and the kubelets.
+
 ## Reading the result
 
 - `passing`: every node the check applies to passed.

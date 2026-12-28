@@ -6,12 +6,16 @@
 //! check is `pass` only on complete evidence; what was not reported, was cut
 //! short, or is older than [`STALE_HOURS`] is `unknown`, never `pass`.
 //!
+//! Controls about the nodes and the control plane count nodes instead, from
+//! [`crate::node_checks`]. One that no node reported on is not assessed.
+//!
 //! The report is evidence for an assessment, not its result: it has no score
 //! and never calls anything compliant.
 
 use crate::compliance_exceptions::{Exception, Exceptions};
 use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::node_checks::{self, NodeReport};
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::workload_profile::{alive_sql, error, utc, Profile};
 use actix_web::http::StatusCode;
@@ -633,6 +637,9 @@ impl Tally {
             _ => self.unknown += 1,
         }
     }
+    pub fn is_empty(&self) -> bool {
+        self.pass + self.fail + self.accepted + self.unknown == 0
+    }
     /// `passing` only when every workload passed, and there is one;
     /// `accepted` when all that failed was.
     pub fn status(&self, truncated: bool) -> &'static str {
@@ -728,12 +735,64 @@ fn has_evidence(got: &BTreeMap<&str, &str>) -> bool {
 fn count(chosen: &[&'static Framework], controls: &mut [Vec<Tally>], got: &BTreeMap<&str, &str>) {
     for (f, tallies) in chosen.iter().zip(controls) {
         for (control, t) in f.controls.iter().zip(tallies) {
+            if control.nodes() {
+                continue;
+            }
             t.add(worst(control.checks.iter().map(|c| got[c])));
         }
     }
 }
 
+/// The row for a component that no node was seen running.
+const NOT_SEEN: &str = "(not seen)";
+
+/// The results of node checks, by node. A component that was not seen, such as
+/// a managed control plane, is a row of its own once anything else was: the
+/// kubelets alone must not pass for it.
+fn node_results(
+    checks: &[&'static str],
+    reports: &[NodeReport],
+    now: DateTime<Utc>,
+) -> BTreeMap<String, Vec<(&'static str, &'static str, String)>> {
+    let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    let mut unseen = vec![];
+    for c in checks.iter().filter_map(|c| node_checks::find(c)) {
+        let found = node_checks::per_node(c, reports, now);
+        if found.is_empty() {
+            let why = format!("no node runs {} as a process of its own", c.component);
+            unseen.push((c.id, "unknown", why));
+        }
+        for n in found {
+            out.entry(n.node)
+                .or_default()
+                .push((c.id, n.status.as_str(), n.detail));
+        }
+    }
+    if !out.is_empty() && !unseen.is_empty() {
+        out.insert(NOT_SEEN.to_string(), unseen);
+    }
+    out
+}
+
+fn count_nodes(
+    chosen: &[&'static Framework],
+    controls: &mut [Vec<Tally>],
+    reports: &[NodeReport],
+    now: DateTime<Utc>,
+) {
+    for (f, tallies) in chosen.iter().zip(controls) {
+        for (control, t) in f.controls.iter().zip(tallies) {
+            if control.nodes() {
+                for r in node_results(control.checks, reports, now).values() {
+                    t.add(worst(r.iter().map(|x| x.1)));
+                }
+            }
+        }
+    }
+}
+
 /// Workloads per control of every framework, in the order of [`FRAMEWORKS`].
+/// Nodes for the controls about them, in the whole cluster's only.
 pub(crate) struct Counts {
     pub total: usize,
     pub evaluated: usize,
@@ -780,6 +839,8 @@ pub(crate) fn count_all(
             c.truncated = true;
         }
     }
+    let nodes = node_checks::read(conn)?;
+    count_nodes(&all, &mut cluster.controls, &nodes, now);
     Ok((cluster, by_ns))
 }
 
@@ -819,6 +880,19 @@ fn report_within(
         }
         count(&chosen, &mut controls, &got);
     })?;
+    // The nodes are not evidence for one namespace.
+    let nodes = match ns {
+        Some(_) => vec![],
+        None => node_checks::read(conn)?,
+    };
+    count_nodes(&chosen, &mut controls, &nodes, now);
+    let not_seen = match (ns, nodes.is_empty()) {
+        (Some(_), _) => "About the nodes, not a namespace. See the report for all namespaces.",
+        (None, true) => "No node was checked. Turn on controller.nodeChecks.enabled in the chart.",
+        (None, false) => {
+            "No node runs this component as a process of its own. A provider may run it for you."
+        }
+    };
     let frameworks: Vec<Value> = chosen
         .iter()
         .zip(&controls)
@@ -829,31 +903,45 @@ fn report_within(
                 ("accepted", 0),
                 ("unknown", 0),
             ]);
+            let mut gaps: Vec<Value> = vec![];
             let list: Vec<Value> = f
                 .controls
                 .iter()
                 .zip(tallies)
+                .filter(|(c, t)| {
+                    let seen = !c.nodes() || !t.is_empty();
+                    if !seen {
+                        gaps.push(json!({ "id": c.id, "title": c.title, "reason": not_seen }));
+                    }
+                    seen
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
                 .map(|(c, t)| {
-                    let status = t.status(truncated);
+                    let status = t.status(truncated && !c.nodes());
                     *summary.entry(status).or_insert(0) += 1;
                     json!({
                         "id": c.id, "title": c.title, "note": c.note, "checks": c.checks,
+                        "counts": if c.nodes() { "nodes" } else { "workloads" },
                         "status": status, "pass": t.pass, "fail": t.fail,
                         "accepted": t.accepted, "unknown": t.unknown,
                     })
                 })
                 .collect();
+            gaps.extend(
+                f.gaps
+                    .iter()
+                    .map(|g| json!({ "id": g.id, "title": g.title, "reason": g.reason })),
+            );
             json!({
                 "id": f.id, "name": f.name, "reference": f.reference,
                 "summary": {
                     "passing": summary["passing"], "failing": summary["failing"],
                     "accepted": summary["accepted"],
-                    "unknown": summary["unknown"], "notAssessed": f.gaps.len(),
+                    "unknown": summary["unknown"], "notAssessed": gaps.len(),
                 },
                 "controls": list,
-                "notAssessed": f.gaps.iter().map(|g| json!({
-                    "id": g.id, "title": g.title, "reason": g.reason,
-                })).collect::<Vec<_>>(),
+                "notAssessed": gaps,
             })
         })
         .collect();
@@ -867,7 +955,13 @@ fn report_within(
         "checks": CHECKS.iter().map(|(id, title)| {
             let t = checks[id];
             json!({ "id": id, "title": title, "pass": t.pass, "fail": t.fail, "accepted": t.accepted, "unknown": t.unknown })
-        }).collect::<Vec<_>>(),
+        }).chain(node_checks::CHECKS.iter().map(|c| {
+            let mut t = Tally::default();
+            for n in node_checks::per_node(c, &nodes, now) {
+                t.add(n.status.as_str());
+            }
+            json!({ "id": c.id, "title": c.title, "pass": t.pass, "fail": t.fail, "accepted": 0, "unknown": t.unknown })
+        })).collect::<Vec<_>>(),
         "exceptions": ex.listed(ns, &used, now),
         "exceptionsError": ex.error,
         "frameworks": frameworks,
@@ -959,6 +1053,13 @@ pub struct ResultsQuery {
     after: Option<String>,
 }
 
+fn every_check() -> impl Iterator<Item = &'static str> {
+    CHECKS
+        .iter()
+        .map(|c| c.0)
+        .chain(node_checks::CHECKS.iter().map(|c| c.id))
+}
+
 fn some(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -1012,6 +1113,93 @@ pub async fn get_compliance(
     Ok(HttpResponse::Ok().json(v))
 }
 
+/// Where a list of results goes on: after a workload, or after a node. The
+/// nodes come last.
+#[derive(Debug, PartialEq)]
+enum After {
+    Workload(RowKey),
+    /// Empty for the first one.
+    Node(String),
+}
+
+/// `node/<name>`, or a workload's key, which has three parts.
+fn parse_cursor(s: &str) -> Option<After> {
+    match s.strip_prefix("node/") {
+        Some(n) if !n.contains('/') && n.len() <= 253 => Some(After::Node(n.to_string())),
+        _ => crate::workload_profile::parse_after(s).map(After::Workload),
+    }
+}
+
+/// Results of the workloads, then of the nodes, in pages.
+#[allow(clippy::too_many_arguments)]
+fn all_results(
+    conn: &mut PgConnection,
+    ns: Option<&str>,
+    checks: &[&'static str],
+    status: Option<&str>,
+    as_one: bool,
+    after: Option<After>,
+    limit: usize,
+    ex: &Exceptions,
+    now: DateTime<Utc>,
+) -> Result<Value, DbError> {
+    let (on_nodes, on_workloads): (Vec<&'static str>, Vec<&'static str>) =
+        checks.iter().partition(|c| node_checks::find(c).is_some());
+    let (row, start) = match after {
+        Some(After::Node(n)) => (None, Some(n)),
+        Some(After::Workload(k)) => (Some(k), None),
+        None => (None, None),
+    };
+    let mut page = json!({ "items": [], "nextAfter": null });
+    if start.is_none() && !on_workloads.is_empty() {
+        page = results(conn, ns, &on_workloads, status, as_one, row, limit, ex, now)?;
+    }
+    if !page["nextAfter"].is_null() || on_nodes.is_empty() || ns.is_some() {
+        return Ok(page);
+    }
+    let reports = node_checks::read(conn)?;
+    let at: BTreeMap<&str, DateTime<Utc>> = reports
+        .iter()
+        .map(|r| (r.node.as_str(), r.updated_at.and_utc()))
+        .collect();
+    let start = start.unwrap_or_default();
+    let items = page["items"].as_array_mut().expect("a list");
+    let mut last = start.clone();
+    let mut more = false;
+    for (node, all) in node_results(&on_nodes, &reports, now) {
+        if node <= start {
+            continue;
+        }
+        let whole = worst(all.iter().map(|x| x.1));
+        if as_one && status.is_some_and(|s| s != whole) {
+            continue;
+        }
+        let found: Vec<Value> = all
+            .into_iter()
+            .filter(|x| status.is_none_or(|s| s == x.1))
+            .map(|(c, st, why)| {
+                json!({ "check": c, "status": st, "evidence": why, "exception": null })
+            })
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        if items.len() >= limit {
+            more = true;
+            break;
+        }
+        items.push(json!({
+            "namespace": "", "kind": "Node", "name": node,
+            "computedAt": at.get(node.as_str()), "results": found,
+        }));
+        last = node;
+    }
+    if more {
+        page["nextAfter"] = json!(format!("node/{last}"));
+    }
+    Ok(page)
+}
+
 /// The checks a results query asks for: one check, a control's, a
 /// framework's, or all of them.
 fn wanted(
@@ -1019,10 +1207,9 @@ fn wanted(
     f: Option<&'static Framework>,
 ) -> Result<Vec<&'static str>, &'static str> {
     if let Some(c) = some(q.check.clone()) {
-        return CHECKS
-            .iter()
-            .find(|x| x.0 == c)
-            .map(|x| vec![x.0])
+        return every_check()
+            .find(|x| *x == c)
+            .map(|x| vec![x])
             .ok_or("no such check");
     }
     match (f, some(q.control.clone())) {
@@ -1033,12 +1220,10 @@ fn wanted(
             .find(|x| x.id == c)
             .map(|x| x.checks.to_vec())
             .ok_or("the framework has no such control, or kguardian does not assess it"),
-        (Some(f), None) => Ok(CHECKS
-            .iter()
-            .map(|x| x.0)
+        (Some(f), None) => Ok(every_check()
             .filter(|c| f.controls.iter().any(|x| x.checks.contains(c)))
             .collect()),
-        (None, None) => Ok(CHECKS.iter().map(|x| x.0).collect()),
+        (None, None) => Ok(every_check().collect()),
     }
 }
 
@@ -1069,7 +1254,7 @@ pub async fn get_compliance_results(
     }
     let after = match some(q.after) {
         None => None,
-        Some(a) => match crate::workload_profile::parse_after(&a) {
+        Some(a) => match parse_cursor(&a) {
             Some(k) => Some(k),
             None => return Ok(bad("after must be the nextAfter value of a previous page")),
         },
@@ -1087,7 +1272,7 @@ pub async fn get_compliance_results(
     };
     let v = web::block(move || {
         let mut conn = pool.get()?;
-        results(
+        all_results(
             &mut conn,
             ns.as_deref(),
             &checks,

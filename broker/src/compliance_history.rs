@@ -65,6 +65,8 @@ fn stored(c: &Counts) -> Value {
                 .controls
                 .iter()
                 .zip(tallies)
+                // Not a namespace's, or no node was checked.
+                .filter(|(c, t)| !(c.nodes() && t.is_empty()))
                 .map(|(c, t)| {
                     (
                         c.id.to_string(),
@@ -240,8 +242,9 @@ pub(crate) fn history(
                 .iter()
                 .filter_map(|c| {
                     let t = tally(r.controls.get(c.id)?);
-                    *summary.entry(t.status(r.truncated)).or_insert(0) += 1;
-                    Some((c.id.to_string(), shown(&t, r.truncated)))
+                    let cut = r.truncated && !c.nodes();
+                    *summary.entry(t.status(cut)).or_insert(0) += 1;
+                    Some((c.id.to_string(), shown(&t, cut)))
                 })
                 .collect();
             json!({
@@ -258,7 +261,10 @@ pub(crate) fn history(
             .controls
             .iter()
             .filter_map(|c| {
-                let of = |r: &Row| Some(shown(&tally(r.controls.get(c.id)?), r.truncated));
+                let of = |r: &Row| {
+                    let cut = r.truncated && !c.nodes();
+                    Some(shown(&tally(r.controls.get(c.id)?), cut))
+                };
                 let (from, to) = (of(a), of(b));
                 let moved = match (&from, &to) {
                     (Some(x), Some(y)) => x["status"] != y["status"] || x["fail"] != y["fail"],

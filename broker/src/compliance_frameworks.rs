@@ -18,8 +18,8 @@
 //!
 //! A framework is only here if the checks are real evidence for its controls.
 //! Left out: HIPAA (which workloads hold health data is not known), the DISA
-//! Kubernetes STIG (mostly control plane and node settings), and NIS2, DORA
-//! and GDPR (mostly governance). A control that asks for scanning alone is a
+//! Kubernetes STIG (most of its control plane and node settings are not read
+//! yet), and NIS2, DORA and GDPR (mostly governance). A control that asks for scanning alone is a
 //! gap: a vulnerability found does not show how often anyone looks.
 //!
 //! `gaps` name what kguardian has no evidence for. They are part of the
@@ -33,6 +33,16 @@ pub struct Control {
     pub checks: &'static [&'static str],
     /// What the checks do not show.
     pub note: Option<&'static str>,
+}
+
+impl Control {
+    /// Whether it is about the nodes and the control plane instead of the
+    /// workloads. One control never mixes the two.
+    pub fn nodes(&self) -> bool {
+        self.checks
+            .iter()
+            .any(|c| crate::node_checks::find(c).is_some())
+    }
 }
 
 pub struct Gap {
@@ -81,7 +91,20 @@ const NAMES_ONLY: &str = "Recognises known program names. It does not scan files
 const POLICY_NOTE: &str =
     "Shows that a policy restricts each workload, not that its rules are the right ones.";
 const NOT_READ: &str = "Not read by kguardian.";
-const NODE_CONFIG: &str = "Control plane and node configuration is not read by kguardian.";
+const NODE_CONFIG: &str = "This part of the node's configuration is not read by kguardian.";
+const AUDIT_NOTE: &str =
+    "Shows that an audit policy and somewhere to send the log are set, not what is recorded or how long it is kept.";
+const ENCRYPTION_NOTE: &str =
+    "Fails when no encryption is set up in Kubernetes. It never passes: the config holds the keys, so kguardian does not open it. Encrypted disks and etcd's own files are not read.";
+/// Certificates between the API server, kubelets and etcd.
+const IDENTITIES: &[&str] = &[
+    "kubeletClientCA",
+    "apiServerKubeletCA",
+    "etcdClientAuth",
+    "etcdPeerAuth",
+];
+const IDENTITIES_NOTE: &str =
+    "Certificates between the API server, kubelets and etcd. Users and workloads are not covered.";
 const PROCESS: &str = "An organisational process, not visible from the cluster.";
 
 const NSA: Framework = Framework {
@@ -174,24 +197,46 @@ const NSA: Framework = Framework {
             &["runtimeThreats", "unshippedPrograms"],
             NAMES_ONLY,
         ),
+        c(
+            "control-plane",
+            "Control plane and kubelets check who may do what",
+            &[
+                "apiServerAuthorization",
+                "apiServerNodeRestriction",
+                "kubeletAuthorization",
+                "kubeletFiles",
+            ],
+        ),
+        c(
+            "etcd",
+            "etcd accepts only clients and members with a certificate",
+            &["etcdClientAuth", "etcdPeerAuth"],
+        ),
+        c(
+            "authentication",
+            "Anonymous access is off",
+            &[
+                "apiServerAnonymousAuth",
+                "kubeletAnonymousAuth",
+                "kubeletReadOnlyPort",
+            ],
+        ),
+        cn(
+            "audit-logging",
+            "API server requests are recorded",
+            &["apiServerAuditLog"],
+            AUDIT_NOTE,
+        ),
+        cn(
+            "secrets",
+            "Secrets are encrypted at rest",
+            &["apiServerEncryption"],
+            ENCRYPTION_NOTE,
+        ),
     ],
     gaps: &[
-        g(
-            "control-plane",
-            "Control plane, etcd and kubeconfig protection",
-            NODE_CONFIG,
-        ),
-        g(
-            "secrets",
-            "Encryption of Secrets and data in transit",
-            NOT_READ,
-        ),
-        g(
-            "authentication",
-            "User authentication and anonymous access",
-            NOT_READ,
-        ),
-        g("audit-logging", "API server audit logging", NODE_CONFIG),
+        g("users", "How users sign in", NOT_READ),
+        g("transit", "Encryption between workloads", NOT_READ),
         g("upgrades", "Upgrades and unused components", NOT_READ),
     ],
 };
@@ -277,9 +322,17 @@ const MITRE: Framework = Framework {
             &["runtimeThreats", "memoryLimit"],
             NAMES_ONLY,
         ),
+        c(
+            "T1133",
+            "External Remote Services",
+            &[
+                "apiServerAnonymousAuth",
+                "kubeletAnonymousAuth",
+                "kubeletReadOnlyPort",
+            ],
+        ),
     ],
     gaps: &[
-        g("T1133", "External Remote Services", NOT_READ),
         g(
             "T1525",
             "Implant Internal Image",
@@ -312,7 +365,7 @@ const MITRE: Framework = Framework {
 
 const CIS: Framework = Framework {
     id: "cis",
-    name: "CIS Kubernetes Benchmark v1.12, section 5",
+    name: "CIS Kubernetes Benchmark v1.12",
     reference: "https://www.cisecurity.org/benchmark/kubernetes",
     controls: &[
         cn(
@@ -434,13 +487,25 @@ const CIS: Framework = Framework {
             "Nothing runs in the default namespace",
             &["defaultNamespace"],
         ),
+        c("1.2.1", "The API server refuses anonymous requests", &["apiServerAnonymousAuth"]),
+        c("1.2.5", "The API server checks kubelet certificates", &["apiServerKubeletCA"]),
+        c("1.2.6-1.2.8", "The API server uses Node and RBAC authorization", &["apiServerAuthorization"]),
+        c("1.2.14", "A kubelet can change only its own node and pods", &["apiServerNodeRestriction"]),
+        cn("1.2.27", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
+        c("1.3.3", "Each controller has its own identity", &["controllerManagerServiceAccounts"]),
+        c("1.3.7", "The controller manager listens locally only", &["controllerManagerBindAddress"]),
+        c("1.4.2", "The scheduler listens locally only", &["schedulerBindAddress"]),
+        c("2.2", "etcd clients need a certificate", &["etcdClientAuth"]),
+        c("2.5", "etcd members need a certificate", &["etcdPeerAuth"]),
+        cn("3.2.1", "The API server has an audit policy", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("4.1.5-4.1.6", "Only root can use the kubelet's kubeconfig", &["kubeletFiles"], "Also fails when users other than root can change the kubelet's config files."),
+        c("4.2.1", "The kubelet refuses anonymous requests", &["kubeletAnonymousAuth"]),
+        c("4.2.2", "The kubelet checks what a caller may do", &["kubeletAuthorization"]),
+        c("4.2.3", "The kubelet checks client certificates", &["kubeletClientCA"]),
+        c("4.2.4", "The kubelet's unauthenticated port is off", &["kubeletReadOnlyPort"]),
     ],
     gaps: &[
-        g(
-            "1-4",
-            "Control plane, etcd, authentication, logging and worker nodes",
-            NODE_CONFIG,
-        ),
+        g("1-4", "Every other setting in sections 1 to 4", "Only the most important control plane and kubelet settings are read."),
         g("5.1.7", "Members of system:masters", NOT_READ),
         g("5.1.9", "Permission to create PersistentVolumes", NOT_READ),
         g(
@@ -550,6 +615,7 @@ const PCI: Framework = Framework {
             &["runtimeThreats", "unshippedPrograms"],
             NAMES_ONLY,
         ),
+        cn("10.2.1", "Access through the API server is recorded", &["apiServerAuditLog"], AUDIT_NOTE),
     ],
     gaps: &[
         g("3", "Protection of stored account data", NOT_READ),
@@ -561,11 +627,7 @@ const PCI: Framework = Framework {
         ),
         g("8", "User identification and authentication", NOT_READ),
         g("9", "Physical access", PROCESS),
-        g(
-            "10",
-            "Audit logs",
-            "API server and application logs are not read.",
-        ),
+        g("10", "Every other requirement for audit logs", LOGS),
         g(
             "11.5.2",
             "Change detection on critical files",
@@ -697,17 +759,20 @@ const NIST_800_53: Framework = Framework {
         cn("SI-2", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("SI-4", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes are not monitored."),
+        c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
+        c("AC-14", "Little can be done without signing in", &["apiServerAnonymousAuth", "kubeletAnonymousAuth", "kubeletReadOnlyPort"]),
+        cn("AU-12", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("IA-9", "Cluster components prove who they are", IDENTITIES, IDENTITIES_NOTE),
+        cn("SC-28", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
     ],
     gaps: &[
         g("AC-2", "Account management", NOT_READ),
-        g("AC-3", "API server authorization", NODE_CONFIG),
-        g("AU", "Audit and accountability", LOGS),
+        g("AU", "Every other audit control", LOGS),
         g("CM-3, CM-5", "Change control", PROCESS),
         g("CP", "Contingency planning and backups", NOT_READ),
-        g("IA", "Identification and authentication", NOT_READ),
+        g("IA", "Every other identification control", NOT_READ),
         g("SC-8", "Encryption in transit", NOT_READ),
         g("SC-12, SC-13", "Cryptography and key management", NOT_READ),
-        g("SC-28", "Encryption at rest", NOT_READ),
         g("SI-3", "Malicious code protection", NOT_AV),
         g("AT, CA, IR, MA, MP, PE, PL, PM, PS, PT, SA", "Organisational and physical control families", PROCESS),
         g("other", "Every other control in the catalogue", OTHER),
@@ -775,6 +840,12 @@ const NIST_800_190: Framework = Framework {
             "Containers do not mount the node's file system",
             &["hostPathVolumes"],
         ),
+        cn(
+            "4.3.5",
+            "Nodes and cluster components prove who they are",
+            IDENTITIES,
+            IDENTITIES_NOTE,
+        ),
     ],
     gaps: &[
         g("4.1.3", "Malware inside images", NOT_AV),
@@ -790,7 +861,6 @@ const NIST_800_190: Framework = Framework {
             "Separate nodes for each sensitivity level",
             "Sensitivity levels are not known.",
         ),
-        g("4.3.5", "Trust between nodes", NODE_CONFIG),
         g(
             "4.4.1",
             "Vulnerabilities in the container runtime",
@@ -824,17 +894,19 @@ const NIST_800_171: Framework = Framework {
         cn("3.13.6", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
         cn("3.14.1", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("3.14.6", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
+        cn("3.1.1", "The API server and kubelets refuse unknown callers", &["apiServerAnonymousAuth", "apiServerAuthorization", "kubeletAnonymousAuth", "kubeletAuthorization", "kubeletReadOnlyPort"], "Which users have access is not read."),
+        cn("3.3.1", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("3.5.2", "Cluster components prove who they are", IDENTITIES, IDENTITIES_NOTE),
+        cn("3.13.16", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
     ],
     gaps: &[
-        g("3.1.1", "Access limited to authorised users and devices", NOT_READ),
         g("3.2", "Awareness and training", PROCESS),
-        g("3.3", "Audit and accountability", LOGS),
-        g("3.5", "Identification and authentication", NOT_READ),
+        g("3.3", "Every other audit requirement", LOGS),
+        g("3.5", "Every other identification requirement", NOT_READ),
         g("3.6-3.10", "Incident response, maintenance, media, personnel and physical protection", PROCESS),
         g("3.11.2", "Regular vulnerability scans", "Whether scans are run on your schedule is not recorded."),
         g("3.12", "Security assessment", PROCESS),
         g("3.13.8", "Encryption in transit", NOT_READ),
-        g("3.13.16", "Encryption at rest", NOT_READ),
         g("3.14.2", "Protection from malicious code", NOT_AV),
         g("other", "Every other requirement", OTHER),
     ],
@@ -891,6 +963,24 @@ const NIST_CSF: Framework = Framework {
             RUNTIME,
             NAMES_ONLY,
         ),
+        cn(
+            "PR.AA-03",
+            "Cluster components prove who they are",
+            IDENTITIES,
+            IDENTITIES_NOTE,
+        ),
+        cn(
+            "PR.DS-01",
+            "Secrets are encrypted at rest",
+            &["apiServerEncryption"],
+            ENCRYPTION_NOTE,
+        ),
+        cn(
+            "PR.PS-04",
+            "Requests to the API server are recorded",
+            &["apiServerAuditLog"],
+            AUDIT_NOTE,
+        ),
     ],
     gaps: &[
         g("GV", "Governance", PROCESS),
@@ -900,13 +990,12 @@ const NIST_CSF: Framework = Framework {
             "kguardian lists running workloads and images, but does not judge the inventory.",
         ),
         g(
-            "PR.AA-01-PR.AA-04",
+            "PR.AA-01, PR.AA-02, PR.AA-04",
             "Identities and authentication",
             NOT_READ,
         ),
         g("PR.AT", "Awareness and training", PROCESS),
-        g("PR.DS", "Encryption and backups", NOT_READ),
-        g("PR.PS-04", "Log records", LOGS),
+        g("PR.DS", "Every other data security outcome", NOT_READ),
         g(
             "DE.CM-01",
             "Network monitoring",
@@ -930,17 +1019,17 @@ const ISO_27001: Framework = Framework {
         cn("A.8.19", "Only approved software is installed", &["imageSignatures", "readOnlyRootFilesystem", "unshippedPrograms"], DETECT_ONLY),
         cn("A.8.20", "Networks are secured", BOUNDARY, POLICY_NOTE),
         cn("A.8.22", "Networks are separated", FLOWS, "Shows that a policy restricts each workload. Which groups should be kept apart is not known."),
+        cn("A.8.5", "The API server and kubelets refuse anonymous callers", &["apiServerAnonymousAuth", "kubeletAnonymousAuth", "kubeletReadOnlyPort"], "How users sign in is not read."),
+        cn("A.8.15", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
+        cn("A.8.24", "Secrets are encrypted at rest", &["apiServerEncryption"], ENCRYPTION_NOTE),
     ],
     gaps: &[
         g("4-10", "The management system itself", PROCESS),
         g("A.5", "Organisational controls", PROCESS),
         g("A.6", "People", PROCESS),
         g("A.7", "Physical security", PROCESS),
-        g("A.8.5", "Authentication", NOT_READ),
         g("A.8.7", "Anti-malware", NOT_AV),
         g("A.8.13", "Backups", NOT_READ),
-        g("A.8.15", "Logging", LOGS),
-        g("A.8.24", "Cryptography", NOT_READ),
         g("A.8.25-A.8.34", "Secure development, change and testing", PROCESS),
         g("other", "Every other control in A.8", OTHER),
     ],

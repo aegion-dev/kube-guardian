@@ -20,7 +20,7 @@ kubectl kguardian compliance --framework cis --control 5.2.2
 |---|---|
 | `nsa-cisa` | NSA/CISA Kubernetes Hardening Guidance v1.2 |
 | `mitre-attack` | MITRE ATT&CK for Containers |
-| `cis` | CIS Kubernetes Benchmark v1.12, section 5 (policies) |
+| `cis` | CIS Kubernetes Benchmark v1.12: section 5 (policies) and the main settings of sections 1 to 4 |
 | `pci-dss` | PCI DSS v4.0 |
 | `soc2` | SOC 2 Trust Services Criteria, security |
 | `iso-27001` | ISO/IEC 27001:2022, Annex A |
@@ -31,8 +31,8 @@ kubectl kguardian compliance --framework cis --control 5.2.2
 
 A framework is listed only when kguardian's checks are real evidence for its
 controls. HIPAA is not, because kguardian does not know which workloads hold
-health data. Neither is the DISA Kubernetes STIG, which is mostly about control
-plane and node settings, nor NIS2, DORA and GDPR, which are mostly about
+health data. Neither is the DISA Kubernetes STIG, because kguardian does not
+read most of the control plane and node settings it asks for, nor NIS2, DORA and GDPR, which are mostly about
 governance. If your auditor accepts a mapping from one of those to NIST SP
 800-53 or ISO 27001, export that framework instead.
 
@@ -62,9 +62,28 @@ policy inventory below. The CLI
 warns when workloads have no current evidence.
 
 Controls list what they leave out. Permission checks, for example, cover the
-ServiceAccounts of running workloads, not users and groups. kguardian does not
-read the control plane's configuration, so those controls are listed as not
-assessed.
+ServiceAccounts of running workloads, not users and groups.
+
+## Control plane and kubelets
+
+Some controls are about the control plane and the kubelets, such as audit logs
+and anonymous access. They count nodes instead of workloads, and need the
+[node checks](/cli/nodes):
+
+```yaml
+controller:
+  nodeChecks:
+    enabled: true
+```
+
+These controls are listed as not assessed when the node checks are off, when no
+node runs the component, as with a managed control plane, and when you report
+one namespace. If a control covers both the kubelets and a control plane nobody
+can see, the part that was not seen counts as one unknown, so the kubelets alone
+never make it pass.
+
+Encryption of Secrets at rest is never `passing`: kguardian does not open the
+file that holds the keys. Exceptions do not cover node checks.
 
 ## Network policies
 
