@@ -877,6 +877,13 @@ pub struct CoverageView {
     pub observed_since: Option<NaiveDateTime>,
     #[diesel(sql_type = Nullable<Text>)]
     pub reason: Option<String>,
+    /// `kg_runtime_exec_coverage`: the same for programs alone.
+    #[serde(skip)]
+    #[diesel(sql_type = Nullable<Bool>)]
+    pub programs_covered: Option<bool>,
+    #[serde(skip)]
+    #[diesel(sql_type = Nullable<Text>)]
+    pub programs_reason: Option<String>,
     #[diesel(sql_type = diesel::sql_types::Integer)]
     pub window_hours: i32,
 }
@@ -892,7 +899,8 @@ pub(crate) fn clamp_window(raw: Option<i32>) -> i32 {
 
 const WORKLOAD_COVERAGE_SQL: &str = "\
 SELECT g.container_name, g.image_digest, g.instances, g.last_heartbeat, g.mode, \
-    g.libraries_tracked, k.covered, k.observed_since, k.reason, $5::integer AS window_hours \
+    g.libraries_tracked, k.covered, k.observed_since, k.reason, \
+    x.covered AS programs_covered, x.reason AS programs_reason, $5::integer AS window_hours \
 FROM ( \
     SELECT container_name, image_digest, count(*) AS instances, \
         max(last_heartbeat) AS last_heartbeat, \
@@ -905,6 +913,8 @@ FROM ( \
     ORDER BY container_name, image_digest \
     LIMIT $6) g \
 LEFT JOIN LATERAL kg_runtime_coverage($1, $2, $3, $4, g.container_name, g.image_digest, $5) k \
+    ON true \
+LEFT JOIN LATERAL kg_runtime_exec_coverage($1, $2, $3, $4, g.container_name, g.image_digest, $5) x \
     ON true";
 
 /// Coverage of every (container, digest) of a workload heartbeating in
@@ -1756,6 +1766,32 @@ mod tests {
 
     fn ts(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap()
+    }
+
+    /// Programs need everything files do, except the libraries.
+    #[test]
+    fn exec_coverage_is_the_same_function_without_the_library_condition() {
+        let body = |sql: &str, name: &str| {
+            let from = sql
+                .find(&format!("CREATE OR REPLACE FUNCTION {name}("))
+                .unwrap();
+            let len = sql[from..].find("$fn$;").unwrap();
+            sql[from..from + len].replace(name, "f")
+        };
+        let files = body(
+            include_str!("../db/migrations/2026-09-29-100000_runtime_executables/up.sql"),
+            "kg_runtime_coverage",
+        );
+        let programs = body(
+            include_str!("../db/migrations/2026-12-28-170000_runtime_exec_coverage/up.sql"),
+            "kg_runtime_exec_coverage",
+        );
+        let without: String = files
+            .split_inclusive('\n')
+            .filter(|l| !l.contains("libraries_not_tracked"))
+            .collect();
+        assert_ne!(files, without);
+        assert_eq!(programs, without);
     }
 
     #[test]

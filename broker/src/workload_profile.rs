@@ -3256,14 +3256,12 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         s,
     );
     findings.extend(drift_findings);
-    // Detections read the same capture as the unshipped-files check, so the
-    // same containers can be vouched for.
+    // Detections are about programs, so libraries need not be tracked.
     let (detections, detected) = crate::runtime_threats::detect(
         &s.programs,
         drift
-            .not_evaluated
+            .programs_not_evaluated
             .iter()
-            .filter(|n| n.kind == "unshippedExecutable")
             .map(|n| crate::profile_drift::NotEvaluated {
                 kind: "runtime",
                 ..n.clone()
@@ -6509,6 +6507,8 @@ mod tests {
             covered,
             observed_since: None,
             reason: reason.map(String::from),
+            programs_covered: covered,
+            programs_reason: reason.map(String::from),
             window_hours: 24,
         }
     }

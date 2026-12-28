@@ -297,6 +297,10 @@ pub struct DriftView {
     pub evaluated: Vec<&'static str>,
     /// Per container, the checks that could not run and why (v1.7).
     pub not_evaluated: Vec<NotEvaluated>,
+    /// Why program starts alone cannot be vouched for. Libraries need not be
+    /// tracked, unlike for `unshippedExecutable`.
+    #[serde(skip)]
+    pub programs_not_evaluated: Vec<NotEvaluated>,
     pub items: Vec<DriftItem>,
 }
 
@@ -498,11 +502,12 @@ fn unshipped_severity(origins: &BTreeSet<&str>) -> &'static str {
 /// The `unshippedExecutable` check. One item per current container with
 /// unshipped files on a digest it runs now. `evaluated` only when every
 /// current running container is covered; otherwise `notEvaluated`
-/// entries (a workload with no running container is one, too).
+/// entries (a workload with no running container is one, too). The last
+/// list is those entries for programs alone.
 fn unshipped_check(
     containers: &[ImageContainerView],
     rt: Option<&RuntimeDriftInput>,
-) -> (bool, Vec<NotEvaluated>, Vec<DriftItem>) {
+) -> (bool, Vec<NotEvaluated>, Vec<DriftItem>, Vec<NotEvaluated>) {
     const T: &str = "unshippedExecutable";
     let whole = |reason: &str| NotEvaluated {
         kind: T,
@@ -514,16 +519,19 @@ fn unshipped_check(
         .filter(|c| !c.stale && !c.running.is_empty())
         .collect();
     let Some(rt) = rt else {
-        return (false, vec![whole("no_inventory")], Vec::new());
+        let not = vec![whole("no_inventory")];
+        return (false, not.clone(), Vec::new(), not);
     };
     if current.is_empty() {
-        return (false, vec![whole("no_running_containers")], Vec::new());
+        let not = vec![whole("no_running_containers")];
+        return (false, not.clone(), Vec::new(), not);
     }
     let mut items = Vec::new();
     let mut not = Vec::new();
     if rt.pairs_truncated {
         not.push(whole("truncated"));
     }
+    let mut programs_not = not.clone();
     for c in &current {
         let digests: BTreeSet<&str> = c.running.iter().map(|d| d.digest.as_str()).collect();
         // Positive evidence first: this container's running digests.
@@ -569,21 +577,24 @@ fn unshipped_check(
             });
         }
         // Can "nothing unshipped" be claimed for this container?
-        let reason = if !rt.has_inventory {
-            Some("no_inventory".to_string())
-        } else if rt.coverage_unavailable {
-            Some("coverage_unavailable".to_string())
-        } else {
+        let reason = |answer: fn(
+            &crate::runtime_inventory::CoverageView,
+        ) -> (Option<bool>, &Option<String>)| {
+            if !rt.has_inventory {
+                return Some("no_inventory".to_string());
+            }
+            if rt.coverage_unavailable {
+                return Some("coverage_unavailable".to_string());
+            }
             digests.iter().find_map(|d| {
-                match rt
+                let view = rt
                     .coverage
                     .iter()
-                    .find(|v| v.container_name == c.name && v.image_digest == *d)
-                {
-                    Some(v) if v.covered == Some(true) => None,
-                    Some(v) => Some(
-                        v.reason
-                            .clone()
+                    .find(|v| v.container_name == c.name && v.image_digest == *d);
+                match view.map(answer) {
+                    Some((Some(true), _)) => None,
+                    Some((_, r)) => Some(
+                        r.clone()
                             .filter(|r| !r.is_empty())
                             .unwrap_or_else(|| "capture_gap".into()),
                     ),
@@ -591,16 +602,16 @@ fn unshipped_check(
                 }
             })
         };
-        if let Some(reason) = reason {
-            not.push(NotEvaluated {
-                kind: T,
-                container: Some(c.name.clone()),
-                reason,
-            });
-        }
+        let gap = |reason| NotEvaluated {
+            kind: T,
+            container: Some(c.name.clone()),
+            reason,
+        };
+        not.extend(reason(|v| (v.covered, &v.reason)).map(gap));
+        programs_not.extend(reason(|v| (v.programs_covered, &v.programs_reason)).map(gap));
     }
     let evaluated = not.is_empty();
-    (evaluated, not, items)
+    (evaluated, not, items, programs_not)
 }
 
 // ---------------------------------------------------------------------
@@ -729,7 +740,7 @@ pub fn detect(
     let mut evaluated: Vec<&'static str> = Vec::new();
 
     // --- unshipped executables (runtime inventory) ---------------------------
-    let (unshipped_ok, mut not_evaluated, unshipped_items) =
+    let (unshipped_ok, mut not_evaluated, unshipped_items, programs_not_evaluated) =
         unshipped_check(containers, s.runtime.as_ref());
     // Every check that does not run says so (never silently "no drift").
     let workload_gap = |kind: &'static str, reason: &str| NotEvaluated {
@@ -1021,6 +1032,7 @@ pub fn detect(
             },
             evaluated,
             not_evaluated,
+            programs_not_evaluated,
             items,
         },
         findings,
@@ -1496,6 +1508,37 @@ mod live_tests {
         ri::upsert_rows(&mut conn, &ok.rows).unwrap();
         let p = profile(&mut conn);
         assert_eq!(p.drift.not_evaluated[0].reason, "no_runtime_data");
+
+        // Mode exec: files cannot be vouched for, programs can.
+        let runtime_checks = |p: &crate::workload_profile::Profile| {
+            let all = crate::compliance::evaluate(p);
+            ["runtimeThreats", "unshippedPrograms"].map(|c| all[c].clone())
+        };
+        let mut exec = heartbeat();
+        (exec.mode, exec.lib_probe) = ("exec".into(), false);
+        ri::upsert_coverage(&mut conn, &[exec.clone()]).unwrap();
+        let p = profile(&mut conn);
+        assert_eq!(p.drift.not_evaluated[0].reason, "libraries_not_tracked");
+        assert!(p.detections.evaluated, "{:?}", p.detections);
+        use crate::compliance::Outcome;
+        assert_eq!(runtime_checks(&p), [Outcome::Pass, Outcome::Pass]);
+        // A gap the missing libraries would hide still counts.
+        exec.heartbeat_at += chrono::Duration::seconds(1);
+        exec.events_dropped = 1;
+        ri::upsert_coverage(&mut conn, &[exec]).unwrap();
+        let p = profile(&mut conn);
+        assert_eq!(p.drift.not_evaluated[0].reason, "libraries_not_tracked");
+        assert_eq!(p.detections.not_evaluated[0].reason, "events_dropped");
+        for o in runtime_checks(&p) {
+            assert!(
+                matches!(&o, Outcome::Unknown(e) if e.contains("events were lost")),
+                "{o:?}"
+            );
+        }
+        super::sql_query("DELETE FROM runtime_coverage WHERE pod_namespace = $1")
+            .bind::<super::Text, _>(NS)
+            .execute(&mut conn)
+            .unwrap();
 
         // Covered: evaluated, no drift.
         ri::upsert_coverage(&mut conn, &[heartbeat()]).unwrap();
