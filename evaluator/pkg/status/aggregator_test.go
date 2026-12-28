@@ -572,3 +572,31 @@ func TestPatchStatus_BodyShape(t *testing.T) {
 		t.Error("expected top-level `status` key in merge patch")
 	}
 }
+
+// Every denied flow of a port scan is a different one.
+func TestDeniedFlowsAreBounded(t *testing.T) {
+	a := New(nil, logrus.New())
+	deny := func(src string, port int32) {
+		a.Record("ns", "p", src, "ns/db", "TCP", "Ingress", port, true, 1)
+	}
+	for range 3 {
+		deny("ns/regular", 5432)
+	}
+	const scanned = 3 * maxTuples
+	for port := range int32(scanned) {
+		deny("ns/scanner", port)
+	}
+	deny("ns/regular", 5432)
+
+	agg := a.counts[policyKey{"ns", "p"}]
+	if len(agg.tuples) > maxTuples {
+		t.Errorf("%d flows held, at most %d wanted", len(agg.tuples), maxTuples)
+	}
+	if want := int64(scanned + 4); agg.flowsWouldDeny != want {
+		t.Errorf("total %d, want %d", agg.flowsWouldDeny, want)
+	}
+	top := topOffenders(agg.tuples, 1)
+	if len(top) != 1 || top[0].Count != 4 {
+		t.Errorf("the flow denied most often was lost: %+v", top)
+	}
+}
