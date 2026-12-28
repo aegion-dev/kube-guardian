@@ -31,9 +31,13 @@ type IncomingHeaders = Record<string, string | string[] | undefined>
  */
 export function applyUser(headers: IncomingHeaders, env: NodeJS.ProcessEnv = process.env): void {
   delete headers[USER_HEADER]
+  // Set by kguardian's own components, whose reads are logged in less detail.
+  delete headers['x-kguardian-component']
   const from = env.SSO_USER_HEADER?.trim().toLowerCase()
   const user = from ? headers[from] : undefined
-  if (typeof user === 'string' && user.trim()) headers[USER_HEADER] = user.trim().slice(0, 256)
+  // Passed on as it is: Node gives UTF-8 a byte per character, so trimming or
+  // cutting it here could break one. The broker does both.
+  if (typeof user === 'string' && user) headers[USER_HEADER] = user
 }
 
 interface HeaderSink {

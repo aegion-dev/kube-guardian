@@ -25,8 +25,10 @@ type AccessEntry struct {
 
 // AccessLogPage is GET /access-log, newest first.
 type AccessLogPage struct {
-	Enabled    bool          `json:"enabled"`
-	KeptDays   int           `json:"keptDays"`
+	Enabled  bool `json:"enabled"`
+	KeptDays int  `json:"keptDays"`
+	// Lost requests are not listed. All in that time, whatever the filter.
+	Lost       int64         `json:"lost"`
 	Items      []AccessEntry `json:"items"`
 	NextBefore *int64        `json:"nextBefore"`
 }

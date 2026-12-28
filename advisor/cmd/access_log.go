@@ -85,7 +85,10 @@ func accessLog(since time.Time, action, user string, limit int, output string, o
 			}
 			return fmt.Errorf("reading the access log: %w", err)
 		}
-		all.Enabled, all.KeptDays, all.NextBefore = p.Enabled, p.KeptDays, p.NextBefore
+		if before == 0 {
+			all.Enabled, all.KeptDays, all.Lost = p.Enabled, p.KeptDays, p.Lost
+		}
+		all.NextBefore = p.NextBefore
 		all.Items = append(all.Items, p.Items...)
 		if p.NextBefore == nil || len(all.Items) >= limit {
 			break
@@ -104,14 +107,8 @@ func accessLog(since time.Time, action, user string, limit int, output string, o
 	if all.NextBefore != nil {
 		_, _ = fmt.Fprintf(errOut, "warning: there may be more: showing the newest %d, raise --limit\n", len(all.Items))
 	}
-	var lost int64
-	for _, e := range all.Items {
-		if e.Action == "lost" {
-			lost += e.Count
-		}
-	}
-	if lost > 0 {
-		_, _ = fmt.Fprintf(errOut, "warning: %d requests came in too fast to list; they show as lost\n", lost)
+	if all.Lost > 0 {
+		_, _ = fmt.Fprintf(errOut, "warning: the log had no room for %d requests in that time; --action lost shows whose, where known\n", all.Lost)
 	}
 	switch output {
 	case "json", "yaml":

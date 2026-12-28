@@ -959,7 +959,8 @@ broker:
     # an `admin` key in the auth Secret to read it. It holds personal data:
     # client addresses, and names or email addresses with frontend.sso.enabled.
     enabled: false
-    # -- Delete entries older than this many days.
+    # -- Delete entries older than this many days, also after turning the log
+    # off. At a million entries only changes are still listed.
     retentionDays: 365
 
   compliance:
@@ -1775,7 +1776,7 @@ frontend:
     headersToBackend:
       - x-auth-request-user
       - x-auth-request-email
-    # -- Which of those headers names the user in broker.accessLog. The proxy
+    # -- Which one of those headers names the user in broker.accessLog. The proxy
     # must always set it (oauth2-proxy: --set-xauthrequest): if it does not, a
     # visitor can send their own.
     userHeader: x-auth-request-email

@@ -268,10 +268,11 @@ spec:
               value: /etc/kguardian/compliance/exceptions.json
             {{- end }}
             {{- $accessLog := .Values.broker.accessLog | default dict }}
-            {{- if $accessLog.enabled }}
+            - name: ACCESS_LOG_ENABLED
+              value: {{ if $accessLog.enabled }}"true"{{ else }}"false"{{ end }}
+            {{- /* Also when off: it deletes what was logged before. */}}
             - name: ACCESS_LOG_DAYS
               value: {{ $accessLog.retentionDays | default 365 | int | quote }}
-            {{- end }}
             {{- $ciScans := .Values.broker.ciScans | default dict }}
             {{- if $ciScans.enabled }}
             - name: CI_SCANS_RETENTION_DAYS

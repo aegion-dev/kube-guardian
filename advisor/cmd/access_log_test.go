@@ -10,7 +10,7 @@ import (
 )
 
 func TestAccessLog(t *testing.T) {
-	startFakeBroker(t, map[string]string{"/access-log": `{"enabled":true,"keptDays":365,"nextBefore":null,"items":[
+	startFakeBroker(t, map[string]string{"/access-log": `{"enabled":true,"keptDays":365,"lost":7,"nextBefore":null,"items":[
 {"id":3,"firstAt":"2026-12-28T10:00:00Z","lastAt":"2026-12-28T10:04:00.123Z","count":12,"action":"view","method":"GET","route":"/compliance","target":"/compliance?namespace=shop","status":200,"credential":"read","reportedUser":"=ann\u001b[31m","client":"10.0.0.1"},
 {"id":2,"firstAt":"2026-12-28T10:00:00Z","lastAt":"2026-12-28T10:00:00Z","count":2,"action":"refused","method":"GET","route":"/images/{digest}","target":"","status":401,"credential":"none","reportedUser":"","client":"10.0.0.9"},
 {"id":1,"firstAt":"2026-12-28T10:00:00Z","lastAt":"2026-12-28T10:00:00Z","count":7,"action":"lost","method":"","route":"","target":"","status":0,"credential":"none","reportedUser":"","client":""}]}`})

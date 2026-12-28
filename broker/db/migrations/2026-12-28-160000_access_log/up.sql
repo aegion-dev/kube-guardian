@@ -1,6 +1,6 @@
 -- Who read a report, exported something, changed something or was refused
 -- (src/access_log.rs). Repeats within five minutes are one row with a count.
--- Pruned by age. Off unless ACCESS_LOG_DAYS is set.
+-- Pruned by age. Off unless ACCESS_LOG_ENABLED.
 CREATE TABLE IF NOT EXISTS access_log (
     id            BIGSERIAL PRIMARY KEY,
     bucket        BIGINT    NOT NULL,   -- unix time / 300
@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS access_log (
     action        VARCHAR   NOT NULL,   -- view, export, change, refused, lost
     method        VARCHAR   NOT NULL,
     route         VARCHAR   NOT NULL,
-    target        VARCHAR   NOT NULL,   -- '' when the caller had no valid token
-    status        INTEGER   NOT NULL,
+    target        VARCHAR   NOT NULL,   -- '' for no valid token or a component
+    status        INTEGER   NOT NULL,   -- 499: the caller hung up
     credential    VARCHAR   NOT NULL,   -- which token, never the token
     reported_user VARCHAR   NOT NULL,   -- as the frontend said, not verified
     client        VARCHAR   NOT NULL,

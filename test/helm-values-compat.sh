@@ -1195,8 +1195,11 @@ assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broke
 
 # 12h. Access log: off by default, needs scoped auth; the user only with SSO.
 AL_ON=(--set broker.accessLog.enabled=true --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth)
-render "access-log-default-off" && assert_absent "access-log-default-off" "ACCESS_LOG_DAYS" && \
+render "access-log-default-off" && {
   assert_absent "access-log-default-off" "SSO_USER_HEADER"
+  grep -A1 'name: ACCESS_LOG_ENABLED' <<<"$OUT" | grep -q '"false"' || { echo "FAIL [access-log-default-off]: must be off"; fail=1; }
+  grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q '"365"' || { echo "FAIL [access-log-default-off]: old entries must still expire"; fail=1; }
+}
 render "access-log-on" "${AL_ON[@]}" --set broker.accessLog.retentionDays=1000000 --set frontend.sso.enabled=true \
   --set frontend.sso.httpRouteName=r --set 'frontend.sso.hostnames[0]=kg.example.com' && {
   grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q 'value: "1000000"' || \
@@ -1204,6 +1207,8 @@ render "access-log-on" "${AL_ON[@]}" --set broker.accessLog.retentionDays=100000
   grep -A1 'name: SSO_USER_HEADER' <<<"$(workload Deployment kguardian-frontend)" | grep -q 'x-auth-request-email' || \
     { echo "FAIL [access-log-on]: the frontend must know the user header"; fail=1; }
 }
+assert_render_fails "access-log-user-header" "must be one of frontend.sso.headersToBackend" "${AL_ON[@]}" \
+  --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set frontend.sso.userHeader=x-other
 assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.accessLog.enabled=true
 assert_render_fails "access-log-shared-auth" "broker.auth.mode=scoped" "${AL_ON[@]}" --set broker.auth.mode=shared
 for d in 0 -1; do

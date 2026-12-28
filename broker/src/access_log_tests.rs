@@ -7,7 +7,7 @@ const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
     diesel_migrations::embed_migrations!("./db/migrations");
 
 fn on() -> AccessLog {
-    AccessLog::new(Some("30"), true)
+    AccessLog::new(true, Some("30"), true)
 }
 
 fn seen<'a>(route: &'a str, status: u16, credential: Option<&'static str>) -> Seen<'a> {
@@ -20,6 +20,7 @@ fn seen<'a>(route: &'a str, status: u16, credential: Option<&'static str>) -> Se
         credential,
         admin: false,
         user: None,
+        component: None,
         client: "10.0.0.1".into(),
     }
 }
@@ -88,20 +89,23 @@ fn what_is_logged_and_as_what() {
 }
 
 #[test]
-fn it_needs_days_and_tokens() {
-    assert!(on().enabled());
-    for (days, auth) in [
-        (None, true),
-        (Some(""), true),
-        (Some("0"), true),
-        (Some("-1"), true),
-        (Some("x"), true),
-        (Some("30"), false),
+fn it_needs_to_be_on_and_tokens() {
+    for (on, auth, want) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
     ] {
-        let l = AccessLog::new(days, auth);
-        assert!(!l.enabled(), "{days:?} {auth}");
+        let l = AccessLog::new(on, None, auth);
         l.note(seen("/compliance", 200, Some("read")));
-        assert!(entries(&l).is_empty());
+        assert_eq!((l.enabled(), entries(&l).len()), (want, usize::from(want)));
+    }
+    for (days, want) in [
+        (None, 365),
+        (Some("30"), 30),
+        (Some("0"), 365),
+        (Some("x"), 365),
+    ] {
+        assert_eq!(AccessLog::new(false, days, true).keep_days, want);
     }
 }
 
@@ -138,55 +142,179 @@ fn repeats_are_counted_and_strangers_choose_no_words() {
         ),
         ("/images/{digest}", "", "", "none")
     );
+    // Nor through an invented method.
+    let made_up = Method::from_bytes(b"ROOT-WAS-HERE").unwrap();
+    let mut s = seen("/compliance", 401, None);
+    s.method = &made_up;
+    let l = on();
+    l.note(s);
+    assert_eq!(entries(&l)[0].0.method, "OTHER");
+    // A component reads everything: one entry, and it says who.
+    let l = on();
+    for path in ["/a", "/b"] {
+        let mut s = seen("/compliance", 200, Some("read"));
+        (s.path, s.component) = (path, Some(&b"evaluator"[..]));
+        l.note(s);
+        let mut s = seen("/compliance", 200, Some("ingest"));
+        s.path = path;
+        l.note(s);
+    }
+    let got: Vec<_> = entries(&l)
+        .into_iter()
+        .map(|(k, n)| (k.credential, k.user, k.target, n))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("ingest", String::new(), String::new(), 2),
+            ("read", "component:evaluator".into(), String::new(), 2),
+        ]
+    );
     // Whole characters, within the bytes the index can hold.
     assert_eq!(tidy(&"é".repeat(300), 11).len(), 10);
     assert_eq!(tidy("a\u{202e}b\u{200b}", 20), "a?b?");
 }
 
+/// One request, different for each `i`.
+fn hit(
+    l: &AccessLog,
+    i: usize,
+    status: u16,
+    who: Option<&'static str>,
+    client: &str,
+    at: DateTime<Utc>,
+) {
+    let path = format!("/x/{i}");
+    let route = if who.is_none() {
+        path.as_str()
+    } else {
+        "/ci/scans/{id}"
+    };
+    let mut s = seen(route, status, who);
+    s.path = &path;
+    s.admin = who == Some("admin");
+    s.client = client.into();
+    l.note_at(s, at);
+}
+
+fn listed(l: &AccessLog, f: impl Fn(&Key) -> bool) -> usize {
+    entries(l)
+        .iter()
+        .filter(|(k, _)| k.action != LOST && f(k))
+        .count()
+}
+
 #[test]
-fn a_flood_is_bounded_and_says_so() {
+fn a_flood_is_bounded_and_says_whose() {
     let l = on();
     let now = Utc::now();
-    let note = |i: usize, status: u16| {
-        let path = format!("/x/{i}");
-        let mut s = seen("/ci/scans/{id}", status, Some("read"));
-        s.path = &path;
-        l.note_at(s, now);
-    };
-    for i in 0..MAX_REFUSED + 7 {
-        note(i, 403);
+    for i in 0..MAX_CALLER_VIEWS + 7 {
+        hit(&l, i, 200, Some("read"), "mallory", now);
     }
-    let lost = |l: &AccessLog| {
-        entries(l)
-            .iter()
-            .filter(|(k, _)| k.action == LOST)
-            .map(|(_, n)| *n)
-            .sum::<i64>()
-    };
-    assert_eq!((entries(&l).len(), lost(&l)), (MAX_REFUSED + 1, 7));
-    // Refusals leave room for the rest.
-    note(0, 200);
-    assert_eq!(lost(&l), 7);
-    for i in 0..MAX_ENTRIES {
-        note(i, 200);
-    }
-    // And the entry that says how many are missing.
-    assert_eq!(entries(&l).len(), MAX_ENTRIES + 1);
-    let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
-    assert_eq!(total as usize, MAX_REFUSED + 7 + 1 + MAX_ENTRIES);
-
-    // The database is away for hours.
-    for b in 0..50i64 {
-        for i in 0..MAX_ENTRIES {
-            let path = format!("/x/{i}");
-            let mut s = seen("/ci/scans/{id}", 200, Some("read"));
-            s.path = &path;
-            l.note_at(s, now + chrono::Duration::seconds(b * BUCKET_SECS));
+    assert_eq!(listed(&l, |k| k.client == "mallory"), MAX_CALLER_VIEWS);
+    // Their own flood does not hide what they were refused.
+    hit(&l, 0, 403, Some("read"), "mallory", now);
+    assert_eq!(listed(&l, |k| k.action == REFUSED), 1);
+    let lost: Vec<_> = entries(&l)
+        .into_iter()
+        .filter(|(k, _)| k.action == LOST)
+        .collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(
+        (
+            lost[0].0.client.as_str(),
+            lost[0].0.credential,
+            lost[0].0.target.as_str(),
+            lost[0].1
+        ),
+        ("mallory", "read", VIEW, 7)
+    );
+    // Others still have room, and strangers little of it.
+    hit(&l, 0, 200, Some("read"), "ann", now);
+    assert_eq!(listed(&l, |k| k.client == "ann"), 1);
+    for c in 0..20 {
+        for i in 0..MAX_STRANGER + 5 {
+            hit(&l, i, 401, None, &format!("s{c}"), now);
         }
     }
-    assert!(entries(&l).len() <= 4 * MAX_ENTRIES + 4);
+    assert_eq!(listed(&l, |k| k.client == "s0"), MAX_STRANGER);
+    assert_eq!(listed(&l, |k| k.credential == NOBODY), MAX_STRANGERS);
+    // However many callers one poses as, exports and changes have theirs.
+    for c in 0..MAX_ENTRIES {
+        hit(&l, c, 200, Some("read"), &format!("c{c}"), now);
+    }
+    assert_eq!(listed(&l, |_| true), MAX_VIEWS);
+    let mut s = seen("/images/{digest}/sbom/cyclonedx", 200, Some("read"));
+    s.client = "ann".into();
+    l.note_at(s, now);
+    assert_eq!(listed(&l, |k| k.action == EXPORT), 1);
+    hit(&l, 1, 200, Some("admin"), "op", now);
+    assert_eq!(listed(&l, |k| k.credential == ADMIN), 1);
+    // Every request is counted somewhere, in a bounded number of entries.
+    assert!(entries(&l).len() <= MAX_ENTRIES + MAX_NAMED_LOST + 1);
     let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
-    assert_eq!(total as usize, MAX_REFUSED + 7 + 1 + 51 * MAX_ENTRIES);
+    let sent = MAX_CALLER_VIEWS + 7 + 1 + 1 + 20 * (MAX_STRANGER + 5) + MAX_ENTRIES + 2;
+    assert_eq!(total as usize, sent);
+}
+
+#[test]
+fn an_outage_and_a_full_table_are_bounded() {
+    let l = on();
+    let now = Utc::now();
+    for b in 0..50i64 {
+        for i in 0..MAX_ENTRIES {
+            let at = now + chrono::Duration::seconds(b * BUCKET_SECS);
+            hit(&l, i, 200, Some("read"), &format!("c{}", i % 9), at);
+        }
+    }
+    assert!(entries(&l).len() <= MAX_WAITING + 1);
+    let total: i64 = entries(&l).iter().map(|(_, n)| n).sum();
+    assert_eq!(total as usize, 50 * MAX_ENTRIES);
+
+    let l = on();
+    l.state.lock().unwrap().table_full = true;
+    hit(&l, 0, 200, Some("read"), "ann", now);
+    let post = Method::POST;
+    let mut s = seen("/ci/scans", 201, Some("ci"));
+    s.method = &post;
+    l.note_at(s, now);
+    let got: Vec<_> = entries(&l).iter().map(|(k, _)| k.action).collect();
+    assert_eq!(got, [CHANGE, LOST]);
+}
+
+/// The caller hangs up while the handler works.
+#[actix_web::test]
+async fn an_abandoned_request_is_logged() {
+    let auth = AuthConfig::from_lookup(|k| {
+        (k == "BROKER_TOKEN_READ").then(|| "read-token-0123456789".into())
+    })
+    .unwrap();
+    let log = on();
+    let app = atest::init_service(
+        App::new()
+            .wrap(from_fn(crate::auth::authenticate))
+            .app_data(web::Data::new(auth))
+            .app_data(web::Data::new(log.clone()))
+            .service(
+                web::resource("/compliance")
+                    .wrap(from_fn(crate::auth::authorize))
+                    .route(web::get().to(std::future::pending::<HttpResponse>)),
+            ),
+    )
+    .await;
+    let req = atest::TestRequest::get()
+        .uri("/compliance")
+        .insert_header(("authorization", "Bearer read-token-0123456789"))
+        .to_request();
+    let call = atest::try_call_service(&app, req);
+    assert!(tokio::time::timeout(Duration::from_millis(50), call)
+        .await
+        .is_err());
+    let got = entries(&log);
+    assert_eq!(
+        (got.len(), got[0].0.action, got[0].0.status),
+        (1, VIEW, 499)
+    );
 }
 
 fn live() -> PgConnection {
@@ -217,7 +345,7 @@ fn live_database_access_log_is_written_once_and_pruned() {
     let long: String = (0..3000u32)
         .map(|i| char::from_u32(0x4e00 + (i * 7919) % 20000).unwrap())
         .collect();
-    let mut s = seen("/ci/scans/{id}", 200, Some("supplychain"));
+    let mut s = seen("/ci/scans/{id}", 200, Some("read"));
     (s.path, s.user) = (&long, Some(long.as_bytes()));
     a.note_at(s, now);
     a.flush(&mut c, now).unwrap();
@@ -242,6 +370,28 @@ fn live_database_access_log_is_written_once_and_pruned() {
         2
     );
     assert_eq!(n(q(&|q| q.before = Some(all[0].id))), 1);
+
+    // One the database refuses does not stop the others, and is not silent.
+    let mut bad = seen(path, 200, Some("read"));
+    bad.client = "bad".into();
+    a.note_at(bad, now);
+    a.note_at(seen("/vulnerabilities", 200, Some("read")), now);
+    sql_query("ALTER TABLE access_log ADD CONSTRAINT kg_test CHECK (client <> 'bad')")
+        .execute(&mut c)
+        .unwrap();
+    assert_eq!(lost(&mut c, &LogQuery::default()).unwrap(), 0);
+    assert_eq!(a.flush(&mut c, now).unwrap(), 1);
+    a.flush(&mut c, now).unwrap();
+    // Said whatever the filter.
+    let mut f = q(&|q| q.user = Some("ann".into()));
+    assert_eq!(lost(&mut c, &f).unwrap(), 1);
+    f.since = Some(now + chrono::Duration::hours(1));
+    assert_eq!(lost(&mut c, &f).unwrap(), 0);
+
+    a.measure(&mut c, 5).unwrap();
+    assert!(!a.state.lock().unwrap().table_full);
+    a.measure(&mut c, 4).unwrap();
+    assert!(a.state.lock().unwrap().table_full);
 
     // Once its bucket is over, a written entry leaves memory.
     a.flush(&mut c, now + chrono::Duration::seconds(BUCKET_SECS))
@@ -346,6 +496,18 @@ async fn live_database_access_log_records_requests_through_auth() {
     );
     assert_eq!(body["items"][0]["reportedUser"], "kg-ann");
     assert!(!body.to_string().contains(read));
+    // Auth was turned off later: what was logged is not for everyone.
+    let open = atest::init_service(
+        App::new()
+            .wrap(from_fn(crate::auth::authenticate))
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(AuthConfig::default()))
+            .app_data(web::Data::new(ReadBudget::from_env()))
+            .configure(crate::routes::configure),
+    )
+    .await;
+    let req = atest::TestRequest::get().uri("/access-log").to_request();
+    assert_eq!(atest::call_service(&open, req).await.status(), 403);
     sql_query("DELETE FROM access_log WHERE client = '10.1.2.3'")
         .execute(&mut pool.get().unwrap())
         .unwrap();

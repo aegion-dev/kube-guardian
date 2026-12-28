@@ -2,19 +2,25 @@
 //!
 //! [`crate::auth`] knows which token a request carried and how it ended, so it
 //! notes the request here; a task writes the notes to the database every few
-//! seconds. Off unless `ACCESS_LOG_DAYS` (how long entries are kept) is above
-//! 0, and it needs tokens: without them there is nobody to tell apart.
+//! seconds. Off unless `ACCESS_LOG_ENABLED` is true, and it needs tokens:
+//! without them there is nobody to tell apart. Entries go after
+//! `ACCESS_LOG_DAYS` (default 365), also once the log is turned off.
 //!
 //! What an entry proves is the token. Everyone in the UI shares the frontend's
 //! read token, so the user is what the frontend says ([`USER_HEADER`]): any
 //! holder of a token can send that header. It is stored and shown as reported.
 //!
 //! The same request repeated within [`BUCKET_SECS`] is one entry with a count:
-//! the UI refreshes its pages. At most [`MAX_ENTRIES`] different ones are kept
-//! per bucket and broker, of which refusals can take [`MAX_REFUSED`], so a
-//! flood cannot fill the disk or crowd out the rest. What does not fit is
-//! counted in an entry of its own ([`LOST`]): the log never looks complete
-//! when it is not. Entries not yet written are lost if the broker is killed.
+//! the UI refreshes its pages. kguardian's own components read on a timer, so
+//! their views are one entry per route, without which workload.
+//!
+//! Different entries are limited per bucket and broker, and in all
+//! ([`MAX_ROWS`]), so a flood cannot fill the disk. The limits are in steps
+//! ([`Sizes`]): one caller cannot use up the others' room, and views cannot
+//! use up that of exports and changes. What does not fit is counted in a
+//! [`LOST`] entry that names the caller where it can: the log never looks
+//! complete when it is not. Entries not yet written are lost if the broker is
+//! killed.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{info, warn};
 
+use crate::auth::AuthConfig;
 use crate::read_budget::{cost_kib, ReadBudget};
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
@@ -40,10 +47,33 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 /// The signed-in user, set by the frontend when SSO is on.
 pub const USER_HEADER: &str = "x-kguardian-user";
 
+/// The kguardian component asking, set by it. Not from the UI.
+pub const COMPONENT_HEADER: &str = "x-kguardian-component";
+
 const BUCKET_SECS: i64 = 300;
 const FLUSH_SECS: u64 = 5;
+const DEFAULT_KEEP_DAYS: i64 = 365;
+/// Different entries per bucket: views and refusals stop at the first,
+/// exports at the second, and changes and the admin token have the rest.
+const MAX_VIEWS: usize = 1400;
+const MAX_EXPORTS: usize = 1700;
 const MAX_ENTRIES: usize = 2000;
-const MAX_REFUSED: usize = 500;
+/// Of those, one caller's, the admin token aside. Views get less, so nobody
+/// can hide an export or a refusal behind their own views.
+const MAX_CALLER: usize = 500;
+const MAX_CALLER_VIEWS: usize = 400;
+/// Refusals without a valid token, in all and from one address.
+const MAX_STRANGERS: usize = 250;
+const MAX_STRANGER: usize = 50;
+/// Callers with a [`LOST`] entry of their own; the rest share one.
+const MAX_NAMED_LOST: usize = 100;
+/// In memory, for when the database is away.
+const MAX_WAITING: usize = 4 * MAX_ENTRIES;
+/// In the database. Beyond it only changes are listed: older entries are not
+/// dropped for new ones, or a flood could erase what came before it.
+const MAX_ROWS: i64 = 1_000_000;
+/// The status of a request whose caller hung up before the answer.
+pub const ABANDONED: u16 = 499;
 const MAX_KEEP_DAYS: i64 = 3660;
 /// Bytes; they are part of a unique index, whose rows must stay under 2700.
 const MAX_TARGET: usize = 512;
@@ -55,6 +85,9 @@ pub const CHANGE: &str = "change";
 pub const REFUSED: &str = "refused";
 /// Requests that did not fit and are not listed.
 pub const LOST: &str = "lost";
+/// [`crate::auth`]'s name for the admin token, and the one for no valid token.
+const ADMIN: &str = "admin";
+const NOBODY: &str = "none";
 const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 
 /// The routes that are logged for every token. A route that takes the read
@@ -79,9 +112,15 @@ const LOGGED: &[(&str, &str, &str)] = &[
     ),
     (
         "GET",
+        "/workloads/{namespace}/{kind}/{name}/profile/versions/{revision}",
+        VIEW,
+    ),
+    (
+        "GET",
         "/workloads/{namespace}/{kind}/{name}/profile/diff",
         VIEW,
     ),
+    ("GET", "/seccomp/profiles/{namespace}/{kind}/{name}", VIEW),
     ("GET", "/workloads/{namespace}/{kind}/{name}/export", EXPORT),
     (
         "GET",
@@ -119,7 +158,6 @@ const NOT_LOGGED: &[&str] = &[
     "/version",
     "/cluster/environment",
     "/seccomp/profiles",
-    "/seccomp/profiles/{namespace}/{kind}/{name}",
     "/seccomp/profile-file/{namespace}/{kind}/{name}/{hash}",
     "/seccomp/denials",
     "/images",
@@ -129,8 +167,6 @@ const NOT_LOGGED: &[&str] = &[
     "/workloads/{namespace}/{kind}/{name}/capabilities",
     "/images/{digest}/runtime",
     "/workloads",
-    // The evaluator reads this one on a timer.
-    "/workloads/{namespace}/{kind}/{name}/profile/versions/{revision}",
     "/images/{digest}/attestation",
     "/attestations",
     "/attestations/running",
@@ -151,6 +187,14 @@ fn action(method: &Method, route: &str, status: StatusCode, admin: bool) -> Opti
         .map(|(_, _, a)| *a)
         // A person holds the admin token, so all it does is logged.
         .or_else(|| admin.then_some(if method == Method::GET { VIEW } else { CHANGE }))
+}
+
+/// The method, or `OTHER`: callers can make them up.
+fn known_method(m: &Method) -> &'static str {
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+        .into_iter()
+        .find(|k| *k == m.as_str())
+        .unwrap_or("OTHER")
 }
 
 /// At most `max` bytes, without control or invisible formatting characters.
@@ -180,6 +224,7 @@ pub struct Seen<'a> {
     pub credential: Option<&'static str>,
     pub admin: bool,
     pub user: Option<&'a [u8]>,
+    pub component: Option<&'a [u8]>,
     pub client: String,
 }
 
@@ -187,7 +232,7 @@ pub struct Seen<'a> {
 struct Key {
     bucket: i64,
     action: &'static str,
-    method: String,
+    method: &'static str,
     route: String,
     target: String,
     status: i32,
@@ -204,53 +249,123 @@ struct Entry {
     pending: i64,
 }
 
+impl Key {
+    /// The entry that counts what is not listed. `target` says as what it
+    /// would have been.
+    fn lost(bucket: i64) -> Self {
+        Key {
+            bucket,
+            action: LOST,
+            method: "",
+            route: String::new(),
+            target: String::new(),
+            status: 0,
+            credential: "none",
+            user: String::new(),
+            client: String::new(),
+        }
+    }
+}
+
+/// How many different entries a bucket has. A [`LOST`] one is not counted in
+/// `all`.
+#[derive(Default)]
+struct Sizes {
+    all: usize,
+    strangers: usize,
+    /// By token, reported user and address.
+    callers: HashMap<(&'static str, String, String), usize>,
+    named_lost: usize,
+}
+
+impl Sizes {
+    fn fits(&self, k: &Key) -> bool {
+        let admin = k.credential == ADMIN;
+        let most = match k.action {
+            CHANGE => MAX_ENTRIES,
+            _ if admin => MAX_ENTRIES,
+            EXPORT => MAX_EXPORTS,
+            _ => MAX_VIEWS,
+        };
+        let caller = (k.credential, k.user.clone(), k.client.clone());
+        let used = self.callers.get(&caller).copied().unwrap_or_default();
+        let stranger = k.credential == NOBODY;
+        let own = match k.action {
+            _ if stranger => MAX_STRANGER,
+            VIEW => MAX_CALLER_VIEWS,
+            _ => MAX_CALLER,
+        };
+        self.all < most && (admin || used < own) && (!stranger || self.strangers < MAX_STRANGERS)
+    }
+
+    fn count(&mut self, k: &Key) {
+        self.all += 1;
+        self.strangers += usize::from(k.credential == NOBODY);
+        *self
+            .callers
+            .entry((k.credential, k.user.clone(), k.client.clone()))
+            .or_default() += 1;
+    }
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<Key, Entry>,
-    /// Different entries per bucket, and how many of them are refusals. Not
-    /// the [`LOST`] one.
-    sizes: HashMap<i64, (usize, usize)>,
-    /// The bucket of the [`LOST`] entry while there is no room at all.
+    sizes: HashMap<i64, Sizes>,
+    /// The bucket of the [`LOST`] entry while memory is full.
     overflow: Option<i64>,
+    /// The table holds [`MAX_ROWS`].
+    table_full: bool,
 }
 
 /// Cloned into each worker; the entries are shared.
 #[derive(Clone, Default)]
 pub struct AccessLog {
+    on: bool,
     keep_days: i64,
     state: Arc<Mutex<State>>,
+    /// Held while writing: two at once would write the same entries twice.
+    writing: Arc<Mutex<()>>,
 }
 
 impl AccessLog {
     /// `auth` is whether tokens are configured.
     pub fn from_env(auth: bool) -> Self {
-        let days = std::env::var("ACCESS_LOG_DAYS").ok();
-        Self::new(days.as_deref(), auth)
+        let var = |k: &str| std::env::var(k).ok();
+        Self::new(
+            var("ACCESS_LOG_ENABLED").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
+            var("ACCESS_LOG_DAYS").as_deref(),
+            auth,
+        )
     }
 
-    pub(crate) fn new(days: Option<&str>, auth: bool) -> Self {
-        let keep_days = match days.map(str::trim).filter(|d| !d.is_empty()) {
-            None => 0,
-            Some(d) => d.parse::<i64>().unwrap_or_else(|_| {
-                warn!(
-                    value = d,
-                    "ACCESS_LOG_DAYS is not a number; the access log is off"
-                );
-                0
-            }),
-        }
-        .clamp(0, MAX_KEEP_DAYS);
-        if keep_days > 0 && !auth {
+    pub(crate) fn new(on: bool, days: Option<&str>, auth: bool) -> Self {
+        if on && !auth {
             warn!("the access log is off: it needs broker tokens, and none is configured");
         }
+        let keep_days = match days.map(str::trim).filter(|d| !d.is_empty()) {
+            None => DEFAULT_KEEP_DAYS,
+            Some(d) => match d.parse::<i64>() {
+                Ok(n) if n >= 1 => n.min(MAX_KEEP_DAYS),
+                _ => {
+                    warn!(
+                        value = d,
+                        default = DEFAULT_KEEP_DAYS,
+                        "ACCESS_LOG_DAYS is not a number of days; using the default"
+                    );
+                    DEFAULT_KEEP_DAYS
+                }
+            },
+        };
         Self {
-            keep_days: if auth { keep_days } else { 0 },
-            state: Arc::default(),
+            on: on && auth,
+            keep_days,
+            ..Self::default()
         }
     }
 
     pub fn enabled(&self) -> bool {
-        self.keep_days > 0
+        self.on
     }
 
     pub fn note(&self, s: Seen<'_>) {
@@ -265,8 +380,20 @@ impl AccessLog {
             return;
         };
         // Without a valid token the caller chose every word: keep the route.
+        let part_of_us = s
+            .component
+            .map(|c| format!("component:{}", String::from_utf8_lossy(c)));
         let (target, user) = match s.credential {
             None => (String::new(), String::new()),
+            // They read everything, on a timer. These tokens are not for people.
+            Some(c)
+                if action == VIEW
+                    && (part_of_us.is_some()
+                        || matches!(c, "ingest" | "supplychain" | "catalog" | "rbac")) =>
+            {
+                let user = part_of_us.unwrap_or_default();
+                (String::new(), tidy(&user, MAX_USER))
+            }
             Some(_) => {
                 let ns = web::Query::<HashMap<String, String>>::from_query(s.query)
                     .ok()
@@ -285,11 +412,11 @@ impl AccessLog {
             Key {
                 bucket,
                 action,
-                method: tidy(s.method.as_str(), 16),
+                method: known_method(s.method),
                 route: s.route.to_string(),
                 target,
                 status: s.status.as_u16().into(),
-                credential: s.credential.unwrap_or("none"),
+                credential: s.credential.unwrap_or(NOBODY),
                 user,
                 client: tidy(&s.client, 64),
             },
@@ -300,36 +427,33 @@ impl AccessLog {
     fn add(&self, key: Key, now: DateTime<Utc>) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
-        let known = st.entries.contains_key(&key);
-        let refused = key.action == REFUSED;
-        let (all, refusals) = st.sizes.get(&key.bucket).copied().unwrap_or_default();
-        // With the database away nothing leaves, so the whole is bounded too.
-        let no_room = st.entries.len() >= 4 * MAX_ENTRIES;
-        let key = if known {
+        let sizes = st.sizes.entry(key.bucket).or_default();
+        let key = if st.entries.contains_key(&key) {
             key
-        } else if no_room || all >= MAX_ENTRIES || (refused && refusals >= MAX_REFUSED) {
-            // One entry for all of an outage, so these cannot add up.
-            let bucket = if no_room {
-                *st.overflow.get_or_insert(key.bucket)
-            } else {
-                key.bucket
-            };
-            Key {
-                bucket,
-                action: LOST,
-                method: String::new(),
-                route: String::new(),
-                target: String::new(),
-                status: 0,
-                credential: "none",
-                user: String::new(),
-                client: String::new(),
-            }
+        } else if st.entries.len() >= MAX_WAITING {
+            // One for all of an outage, so these cannot add up.
+            Key::lost(*st.overflow.get_or_insert(key.bucket))
+        } else if st.table_full && key.action != CHANGE {
+            Key::lost(key.bucket)
+        } else if sizes.fits(&key) {
+            sizes.count(&key);
+            key
         } else {
-            let n = st.sizes.entry(key.bucket).or_default();
-            n.0 += 1;
-            n.1 += usize::from(refused);
-            key
+            let named = Key {
+                target: key.action.to_string(),
+                credential: key.credential,
+                user: key.user,
+                client: key.client,
+                ..Key::lost(key.bucket)
+            };
+            if st.entries.contains_key(&named) {
+                named
+            } else if sizes.named_lost < MAX_NAMED_LOST {
+                sizes.named_lost += 1;
+                named
+            } else {
+                Key::lost(key.bucket)
+            }
         };
         let e = st.entries.entry(key).or_insert(Entry {
             first: now,
@@ -340,8 +464,10 @@ impl AccessLog {
         e.pending += 1;
     }
 
-    /// Write what is pending. On an error it stays pending.
+    /// Write what is pending. On an error it stays pending. (If a commit
+    /// succeeds but its answer is lost, those entries are counted twice.)
     fn flush(&self, conn: &mut PgConnection, now: DateTime<Utc>) -> Result<usize, DbError> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut rows: Vec<(Key, Entry)> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.entries
@@ -352,59 +478,82 @@ impl AccessLog {
         };
         // The same order in every broker, so two cannot deadlock.
         rows.sort_by(|a, b| a.0.cmp(&b.0));
-        conn.transaction::<_, DbError, _>(|conn| {
-            for (k, e) in &rows {
-                sql_query(
-                    "INSERT INTO access_log (bucket, first_at, last_at, count, action, method, \
-                         route, target, status, credential, reported_user, client) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-                     ON CONFLICT (bucket, action, method, route, target, status, credential, \
-                         reported_user, client) DO UPDATE SET \
-                         count = access_log.count + EXCLUDED.count, \
-                         first_at = LEAST(access_log.first_at, EXCLUDED.first_at), \
-                         last_at = GREATEST(access_log.last_at, EXCLUDED.last_at)",
-                )
-                .bind::<BigInt, _>(k.bucket)
-                .bind::<Timestamp, _>(e.first.naive_utc())
-                .bind::<Timestamp, _>(e.last.naive_utc())
-                .bind::<BigInt, _>(e.pending)
-                .bind::<Text, _>(k.action)
-                .bind::<Text, _>(&k.method)
-                .bind::<Text, _>(&k.route)
-                .bind::<Text, _>(&k.target)
-                .bind::<Integer, _>(k.status)
-                .bind::<Text, _>(k.credential)
-                .bind::<Text, _>(&k.user)
-                .bind::<Text, _>(&k.client)
-                .execute(conn)?;
+        let mut bad = Vec::new();
+        if let Err(e) = conn.transaction(|c| rows.iter().try_for_each(|(k, e)| write(c, k, e))) {
+            // One entry the database cannot hold must not stop the others.
+            // When none can be written it is the database.
+            let (ok, failed): (Vec<_>, Vec<_>) = rows
+                .into_iter()
+                .partition(|(k, e)| conn.transaction(|c| write(c, k, e)).is_ok());
+            if ok.is_empty() {
+                return Err(e.into());
             }
-            Ok(())
-        })?;
+            warn!(error = %e, entries = failed.len(), "access log entries the database refused; counted as lost");
+            (rows, bad) = (ok, failed);
+        }
         let current = now.timestamp().div_euclid(BUCKET_SECS);
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for (k, e) in &rows {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let st = &mut *guard;
+        for (k, e) in rows.iter().chain(&bad) {
             if let Some(m) = st.entries.get_mut(k) {
                 m.pending -= e.pending;
             }
+        }
+        for (k, e) in &bad {
+            let l = st
+                .entries
+                .entry(Key::lost(k.bucket))
+                .or_insert(Entry { pending: 0, ..*e });
+            l.pending += e.pending;
         }
         // This bucket's stay, so its limits count what is already written.
         st.entries
             .retain(|k, e| e.pending > 0 || k.bucket >= current);
         st.sizes.retain(|b, _| *b >= current);
-        if st.entries.len() < 4 * MAX_ENTRIES {
+        if st.entries.len() < MAX_WAITING {
             st.overflow = None;
         }
         Ok(rows.len())
     }
 
+    /// See whether the table has room.
+    fn measure(&self, conn: &mut PgConnection, max: i64) -> Result<(), DbError> {
+        #[derive(QueryableByName)]
+        struct N {
+            #[diesel(sql_type = BigInt)]
+            n: i64,
+        }
+        let n: N = sql_query("SELECT COUNT(*) AS n FROM (SELECT 1 FROM access_log LIMIT $1) t")
+            .bind::<BigInt, _>(max)
+            .get_result(conn)?;
+        let full = n.n >= max;
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if full && !st.table_full {
+            warn!(
+                rows = max,
+                "the access log is full: only changes are listed until old entries expire; lower ACCESS_LOG_DAYS to make room"
+            );
+        }
+        st.table_full = full;
+        Ok(())
+    }
+
     /// Write what is pending now, for a shutdown.
     pub async fn flush_now(&self, pool: &DbPool) {
+        self.pass(pool, false).await;
+    }
+
+    async fn pass(&self, pool: &DbPool, measure: bool) {
         if !self.enabled() {
             return;
         }
         let (log, pool) = (self.clone(), pool.clone());
         let r = tokio::task::spawn_blocking(move || -> Result<usize, DbError> {
-            log.flush(&mut *pool.get()?, Utc::now())
+            let mut conn = pool.get()?;
+            if measure {
+                log.measure(&mut conn, MAX_ROWS)?;
+            }
+            log.flush(&mut conn, Utc::now())
         })
         .await;
         match r {
@@ -413,6 +562,33 @@ impl AccessLog {
             Err(e) => warn!(error = %e, "access log task panicked"),
         }
     }
+}
+
+fn write(conn: &mut PgConnection, k: &Key, e: &Entry) -> QueryResult<()> {
+    sql_query(
+        "INSERT INTO access_log (bucket, first_at, last_at, count, action, method, \
+             route, target, status, credential, reported_user, client) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         ON CONFLICT (bucket, action, method, route, target, status, credential, \
+             reported_user, client) DO UPDATE SET \
+             count = access_log.count + EXCLUDED.count, \
+             first_at = LEAST(access_log.first_at, EXCLUDED.first_at), \
+             last_at = GREATEST(access_log.last_at, EXCLUDED.last_at)",
+    )
+    .bind::<BigInt, _>(k.bucket)
+    .bind::<Timestamp, _>(e.first.naive_utc())
+    .bind::<Timestamp, _>(e.last.naive_utc())
+    .bind::<BigInt, _>(e.pending)
+    .bind::<Text, _>(k.action)
+    .bind::<Text, _>(k.method)
+    .bind::<Text, _>(&k.route)
+    .bind::<Text, _>(&k.target)
+    .bind::<Integer, _>(k.status)
+    .bind::<Text, _>(k.credential)
+    .bind::<Text, _>(&k.user)
+    .bind::<Text, _>(&k.client)
+    .execute(conn)
+    .map(drop)
 }
 
 fn prune(conn: &mut PgConnection, days: i64) -> QueryResult<usize> {
@@ -425,18 +601,18 @@ fn prune(conn: &mut PgConnection, days: i64) -> QueryResult<usize> {
 
 /// Spawn the writer (every broker) and the hourly prune (leader only).
 pub fn spawn(pool: DbPool, log: AccessLog) {
-    info!(days = log.keep_days, "access log (days=0 means off)");
-    if !log.enabled() {
-        return;
-    }
+    info!(enabled = log.enabled(), days = log.keep_days, "access log");
     let days = log.keep_days;
-    let p = pool.clone();
-    actix_web::rt::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(FLUSH_SECS)).await;
-            log.flush_now(&p).await;
-        }
-    });
+    if log.enabled() {
+        let p = pool.clone();
+        actix_web::rt::spawn(async move {
+            for n in 0u64.. {
+                log.pass(&p, n % 60 == 0).await;
+                tokio::time::sleep(Duration::from_secs(FLUSH_SECS)).await;
+            }
+        });
+    }
+    // Also when off: what it holds is personal data.
     actix_web::rt::spawn(async move {
         let mut cadence = crate::leader::Cadence::new("access log", Duration::from_secs(3600));
         loop {
@@ -526,6 +702,24 @@ fn list(conn: &mut PgConnection, q: &LogQuery, limit: i64) -> QueryResult<Vec<Ro
     .load(conn)
 }
 
+/// Requests in that time that are not listed, whatever else is asked for: a
+/// filtered list must not look complete either.
+fn lost(conn: &mut PgConnection, q: &LogQuery) -> QueryResult<i64> {
+    #[derive(QueryableByName)]
+    struct N {
+        #[diesel(sql_type = BigInt)]
+        n: i64,
+    }
+    sql_query(
+        "SELECT COALESCE(SUM(count), 0)::bigint AS n FROM access_log WHERE action = 'lost' \
+           AND ($1 IS NULL OR last_at >= $1) AND ($2 IS NULL OR last_at < $2)",
+    )
+    .bind::<Nullable<Timestamp>, _>(q.since.map(|t| t.naive_utc()))
+    .bind::<Nullable<Timestamp>, _>(q.until.map(|t| t.naive_utc()))
+    .get_result::<N>(conn)
+    .map(|r| r.n)
+}
+
 /// The log, for the admin token only: it says what other people looked at.
 #[get(
     "/access-log",
@@ -535,8 +729,18 @@ pub async fn get_access_log(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     log: Option<web::Data<AccessLog>>,
+    auth: Option<web::Data<AuthConfig>>,
     query: web::Query<LogQuery>,
 ) -> actix_web::Result<impl Responder> {
+    // With auth off the middleware lets everyone through, and the table can
+    // still hold what was logged before.
+    if !auth.is_some_and(|a| a.enabled()) {
+        return Ok(crate::workload_profile::error(
+            StatusCode::FORBIDDEN,
+            "auth_disabled",
+            "the access log is only readable with the admin token, and broker auth is off",
+        ));
+    }
     let q = query.into_inner();
     let bad = |m: &str| crate::workload_profile::error(StatusCode::BAD_REQUEST, "bad_request", m);
     if q.action.as_deref().is_some_and(|a| !ACTIONS.contains(&a)) {
@@ -550,14 +754,16 @@ pub async fn get_access_log(
         Ok(p) => p,
         Err(shed) => return Ok(shed.into_response()),
     };
-    let items =
-        web::block(move || -> Result<_, DbError> { Ok(list(&mut *pool.get()?, &q, limit)?) })
-            .await?
-            .map_err(crate::db_error_response)?;
+    let (items, lost) = web::block(move || -> Result<_, DbError> {
+        let mut conn = pool.get()?;
+        Ok((list(&mut conn, &q, limit)?, lost(&mut conn, &q)?))
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
     let next = (items.len() as i64 == limit).then(|| items.last().map(|r| r.id));
-    let days = log.map_or(0, |l| l.keep_days);
+    let (on, days) = log.map_or((false, 0), |l| (l.enabled(), l.keep_days));
     Ok(HttpResponse::Ok().json(json!({
-        "enabled": days > 0, "keptDays": days, "items": items, "nextBefore": next.flatten(),
+        "enabled": on, "keptDays": days, "lost": lost, "items": items, "nextBefore": next.flatten(),
     })))
 }
 

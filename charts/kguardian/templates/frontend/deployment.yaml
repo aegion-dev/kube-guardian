@@ -60,8 +60,13 @@ spec:
             {{- /* The header the SSO proxy names the user in, for the broker's
                    access log. Only behind SSO: else anyone could send it. */}}
             {{- if .Values.frontend.sso.enabled }}
+            {{- $userHeader := .Values.frontend.sso.userHeader | default "x-auth-request-email" }}
+            {{- $log := .Values.broker.accessLog | default dict }}
+            {{- if and $log.enabled (not (has (lower $userHeader) (splitList "," (lower (join "," (.Values.frontend.sso.headersToBackend | default list)))))) }}
+            {{- fail (printf "frontend.sso.userHeader %q must be one of frontend.sso.headersToBackend: the gateway replaces only those, so a visitor could send any other and choose the name in the access log." $userHeader) }}
+            {{- end }}
             - name: SSO_USER_HEADER
-              value: {{ .Values.frontend.sso.userHeader | default "x-auth-request-email" | quote }}
+              value: {{ $userHeader | quote }}
             {{- end }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the

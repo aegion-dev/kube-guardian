@@ -42,7 +42,14 @@ Everything done with the admin token is logged. Reads of pods, traffic, images
 and other lists are not, unless they are refused: the UI and kguardian's own
 components fetch those all the time.
 
-The same request repeated within five minutes is one entry with a count.
+The same request repeated within five minutes is one entry with a count. A
+status of 499 means the caller hung up before the answer; a change may have
+happened anyway.
+
+kguardian's components also read profiles on a timer. Those show as one `view`
+per route, with a user such as `component:evaluator` or a component's token, and
+not which workloads. Someone who holds a Broker token can pose as a component
+to leave out the workload, but not to stay out of the log.
 
 A CSV file saved from the UI is made in the browser from a report it already
 has, so it shows as a `view`.
@@ -71,8 +78,14 @@ reads with its own connection and no user.
 
 - Entries are written every five seconds. If the Broker is killed, the last few
   seconds are lost.
-- Each Broker keeps at most 2000 different entries per five minutes, 500 of
-  them refusals, so a flood cannot fill the disk. What does not fit is counted
-  in a `lost` entry, and the CLI warns.
+- Each Broker lists at most 2000 different entries per five minutes. One caller
+  can use 500 of them, 400 for views, and views cannot take the room kept for
+  exports and changes. What does not fit is counted in a `lost` entry that names the
+  caller where it can, and the CLI warns.
+- At a million entries only changes are still listed until old ones expire;
+  everything else is counted as `lost`. Older entries are never dropped to make
+  room. The Broker logs a warning.
+- Turning the log off stops new entries. Existing ones stay until they are
+  older than `retentionDays`. With Broker auth off the log cannot be read.
 - Whoever can write to the database can change the log. To keep a copy they
   cannot reach, export it on a schedule with `-o json`.

@@ -58,7 +58,7 @@ use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse};
 use tracing::{error, warn};
 
-use crate::access_log::{AccessLog, Seen, USER_HEADER};
+use crate::access_log::{AccessLog, Seen, ABANDONED, COMPONENT_HEADER, USER_HEADER};
 
 /// A permission a token can carry and a route can require.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,13 +478,18 @@ struct Granted(u8, &'static str);
 
 /// What the access log needs of a request (access_log.rs). A copy: actix
 /// panics when a resource adds its own data to a request someone still holds.
+///
+/// Dropped before [`Note::ended`] it is logged as abandoned: a caller who hangs
+/// up stops the handler, but not a write it has already started.
 struct Note {
     log: web::Data<AccessLog>,
+    status: StatusCode,
     method: Method,
     pattern: String,
     path: String,
     query: String,
     user: Option<Vec<u8>>,
+    component: Option<Vec<u8>>,
     client: String,
     granted: Option<Granted>,
 }
@@ -493,16 +498,16 @@ impl Note {
     /// `None` when the log is off.
     fn of(req: &ServiceRequest, pattern: &str, granted: Option<Granted>) -> Option<Self> {
         let log = req.app_data::<web::Data<AccessLog>>()?;
+        let header = |name: &str| Some(req.headers().get(name)?.as_bytes().to_vec());
         log.enabled().then(|| Note {
             log: log.clone(),
+            status: StatusCode::from_u16(ABANDONED).expect("a valid status"),
             method: req.method().clone(),
             pattern: pattern.to_string(),
             path: req.match_info().as_str().to_string(),
             query: req.query_string().to_string(),
-            user: req
-                .headers()
-                .get(USER_HEADER)
-                .map(|v| v.as_bytes().to_vec()),
+            user: header(USER_HEADER),
+            component: header(COMPONENT_HEADER),
             client: req
                 .peer_addr()
                 .map_or_else(String::new, |a| a.ip().to_string()),
@@ -510,17 +515,24 @@ impl Note {
         })
     }
 
-    fn ended(self, status: StatusCode) {
+    fn ended(mut self, status: StatusCode) {
+        self.status = status;
+    }
+}
+
+impl Drop for Note {
+    fn drop(&mut self) {
         self.log.note(Seen {
             method: &self.method,
             route: &self.pattern,
             path: &self.path,
             query: &self.query,
-            status,
+            status: self.status,
             credential: self.granted.map(|g| g.1),
             admin: self.granted.is_some_and(|g| g.1 == Scope::Admin.as_str()),
             user: self.user.as_deref(),
-            client: self.client,
+            component: self.component.as_deref(),
+            client: std::mem::take(&mut self.client),
         });
     }
 }
@@ -950,7 +962,7 @@ mod tests {
                             .max_age(3600),
                     )
                     .app_data(web::Data::new($cfg))
-                    .app_data(web::Data::new(AccessLog::new(Some("1"), true)))
+                    .app_data(web::Data::new(AccessLog::new(true, None, true)))
                     .configure(crate::routes::configure)
                     .service(
                         web::resource("/health")

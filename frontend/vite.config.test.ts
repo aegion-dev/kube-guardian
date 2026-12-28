@@ -69,7 +69,14 @@ describe('the signed-in user', () => {
     const sso = { SSO_USER_HEADER: 'X-Auth-Request-Email' }
     expect(pass({ 'x-auth-request-email': 'ann@example.com', [USER_HEADER]: 'root' }, sso)).toBe('ann@example.com')
     expect(pass({ [USER_HEADER]: 'root' }, sso)).toBeUndefined()
-    expect(pass({ 'x-auth-request-email': 'x'.repeat(5000) }, sso)).toHaveLength(256)
+    // 'josà' as Node hands it over: its last byte is a space to trim().
+    expect(pass({ 'x-auth-request-email': 'jos\u00c3\u00a0' }, sso)).toBe('jos\u00c3\u00a0')
+  })
+
+  it('cannot be hidden by posing as a component', () => {
+    const headers: Record<string, string> = { 'x-kguardian-component': 'evaluator' }
+    pass(headers, {})
+    expect(headers).toEqual({})
   })
 
   it('is left out without SSO', () => {
