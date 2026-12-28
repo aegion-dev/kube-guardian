@@ -34,6 +34,8 @@ pub mod contention;
 /// Startup syscall capture: containers that run before the pod watcher
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;
+/// Programs the image did not ship: reported or refused.
+pub mod exec_guard;
 pub mod log;
 pub mod node_checks;
 pub mod node_facts;

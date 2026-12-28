@@ -67,7 +67,7 @@ pub fn signal_ebpf_shutdown() {
 
 /// True once any send-failure handler has tripped the flag.
 #[inline]
-fn ebpf_shutdown_requested() -> bool {
+pub(crate) fn ebpf_shutdown_requested() -> bool {
     EBPF_SHUTDOWN.load(Ordering::Relaxed)
 }
 
@@ -504,7 +504,7 @@ fn kernel_symbol(sym: &str) -> Option<Option<String>> {
 /// kallsyms, the load still fails, and trusting kallsyms alone would
 /// crash-loop the controller. So a module symbol is only trusted when
 /// /sys/kernel/btf/<module> exists.
-fn kernel_can_fentry(sym: &str) -> bool {
+pub(crate) fn kernel_can_fentry(sym: &str) -> bool {
     match kernel_symbol(sym) {
         None => false,
         Some(None) => true,
@@ -1264,7 +1264,7 @@ pub fn ebpf_handle(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
@@ -1473,6 +1473,11 @@ mod tests {
             RUNTIME_CAP_SYMBOLS.iter().any(|s| kernel_can_fentry(s)),
             "capability program attached where a hook is traceable"
         );
+
+        let mut storage = MaybeUninit::uninit();
+        crate::exec_guard::load(&mut storage)
+            .map(drop)
+            .expect("exec guard");
 
         let mut storage = MaybeUninit::uninit();
         crate::contention::sched_contention_skel::SchedContentionSkelBuilder::default()
@@ -2781,13 +2786,13 @@ mod tests {
     /// static release binaries (checksum-verified by the caller). A tmpfs
     /// holds the rootfs (this test binary and its libraries), the bundles
     /// and the runtimes' state; everything is removed on drop.
-    struct RealRuntimes {
-        base: std::path::PathBuf,
-        rootfs: std::path::PathBuf,
+    pub(crate) struct RealRuntimes {
+        pub(crate) base: std::path::PathBuf,
+        pub(crate) rootfs: std::path::PathBuf,
         /// Pod-level cgroup path below /sys/fs/cgroup, e.g. /kubepods/besteffort/pod<uid>.
         pods: Vec<String>,
         cgroups: Vec<String>,
-        runtimes: Vec<(&'static str, std::path::PathBuf)>,
+        pub(crate) runtimes: Vec<(&'static str, std::path::PathBuf)>,
     }
 
     const HELPER_ARGS: [&str; 5] = [
@@ -2799,7 +2804,7 @@ mod tests {
     ];
 
     impl RealRuntimes {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             use std::path::PathBuf;
             let wanted: Vec<(&'static str, PathBuf)> = [("runc", "KG_RUNC"), ("crun", "KG_CRUN")]
                 .into_iter()
@@ -2869,7 +2874,7 @@ mod tests {
 
         /// A container cgroup `pod`/`cid`, created now so its id is known
         /// before the runtime (which joins an existing cgroup) removes it.
-        fn cgroup(&mut self, pod: &str, cid: &str) -> u64 {
+        pub(crate) fn cgroup(&mut self, pod: &str, cid: &str) -> u64 {
             use std::os::unix::fs::MetadataExt;
             let dir = format!("/sys/fs/cgroup{pod}/{cid}");
             std::fs::create_dir_all(&dir).unwrap();
@@ -2883,7 +2888,13 @@ mod tests {
         /// A bundle whose process runs the helper in `mode`, in cgroup
         /// `pod`/`cid`, sharing this netns, with hostname set (so setup
         /// calls sethostname) and three capabilities.
-        fn bundle(&self, name: &str, pod: &str, cid: &str, mode: &str) -> std::path::PathBuf {
+        pub(crate) fn bundle(
+            &self,
+            name: &str,
+            pod: &str,
+            cid: &str,
+            mode: &str,
+        ) -> std::path::PathBuf {
             let dir = self.base.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let caps = ["CAP_NET_BIND_SERVICE", "CAP_KILL", "CAP_AUDIT_WRITE"];
@@ -2915,7 +2926,7 @@ mod tests {
             dir
         }
 
-        fn command(&self, name: &str, args: &[&str]) -> std::process::Command {
+        pub(crate) fn command(&self, name: &str, args: &[&str]) -> std::process::Command {
             let bin = &self.runtimes.iter().find(|r| r.0 == name).unwrap().1;
             let mut cmd = std::process::Command::new(bin);
             // The runtime's output, and a detached container's (it inherits
@@ -2937,12 +2948,12 @@ mod tests {
         }
 
         /// What runtime `name` and its containers wrote.
-        fn log(&self, name: &str) -> String {
+        pub(crate) fn log(&self, name: &str) -> String {
             std::fs::read_to_string(self.base.join(format!("{name}.log"))).unwrap_or_default()
         }
 
         /// Run runtime `name` with `args` (after its --root); must succeed.
-        fn run(&self, name: &str, args: &[&str]) {
+        pub(crate) fn run(&self, name: &str, args: &[&str]) {
             let st = self.command(name, args).status().expect("runtime");
             assert!(st.success(), "{name} {args:?}");
         }
@@ -2966,7 +2977,7 @@ mod tests {
         /// The way containerd and CRI-O drive a runtime: `create` (the
         /// runtime sets the container up and exits), `start`, wait for the
         /// command (the helper in the bundle's mode) to finish, `delete`.
-        fn run_container(&self, name: &str, id: &str, bundle: &std::path::Path) {
+        pub(crate) fn run_container(&self, name: &str, id: &str, bundle: &std::path::Path) {
             self.run(name, &["create", "--bundle", bundle.to_str().unwrap(), id]);
             self.run(name, &["start", id]);
             self.wait_stopped(name, id);
@@ -2990,7 +3001,7 @@ mod tests {
         /// A foreground `run`: the runtime stays the parent of the
         /// container's command (the helper in the bundle's mode) until it
         /// exits.
-        fn run_foreground(&self, name: &str, id: &str, bundle: &std::path::Path) {
+        pub(crate) fn run_foreground(&self, name: &str, id: &str, bundle: &std::path::Path) {
             self.run(name, &["run", "--bundle", bundle.to_str().unwrap(), id]);
         }
     }

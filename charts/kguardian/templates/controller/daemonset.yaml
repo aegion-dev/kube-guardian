@@ -153,6 +153,18 @@ spec:
             value: {{ $runtimeMode | quote }}
           - name: RUNTIME_INVENTORY_CAPABILITIES
             value: {{ $runtimeCaps | quote }}
+          {{- $guard := .Values.controller.execGuard | default dict }}
+          {{- $guardMode := $guard.mode | default "off" | toString | lower }}
+          {{- if not (has $guardMode (list "off" "audit" "block")) }}
+          {{- fail (printf "controller.execGuard.mode must be one of off, audit, block (got %q)" $guardMode) }}
+          {{- end }}
+          {{- if ne $guardMode "off" }}
+          # Programs the image did not ship (values.yaml `controller.execGuard`).
+          - name: EXEC_GUARD
+            value: {{ $guardMode | quote }}
+          - name: EXEC_GUARD_NAMESPACES
+            value: {{ join "," ($guard.namespaces | default list) | quote }}
+          {{- end }}
           {{- if (.Values.controller.nodeChecks | default dict).enabled }}
           # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
           - name: NODE_CHECKS_ENABLED

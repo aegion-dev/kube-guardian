@@ -233,6 +233,18 @@ controller:
     # frequent on busy nodes.
     capabilities: false
 
+  # Programs a container starts that are not part of its image: written after
+  # it started, held in memory only, or under /dev. See
+  # https://docs.kguardian.dev/concepts/exec-guard for what that misses.
+  execGuard:
+    # -- `audit` logs each such program, `block` also refuses to start it.
+    # `off` loads nothing. A pod can choose for itself with the annotation
+    # `kguardian.dev/exec-guard: off|audit|block`. Use `audit` first: images
+    # that install something or run `chown -R` when they start would break.
+    mode: "off"
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
   nodeChecks:
     # -- Check how each node's kubelet, and on control plane nodes the API
     # server, controller manager, scheduler and etcd, are configured. Reads

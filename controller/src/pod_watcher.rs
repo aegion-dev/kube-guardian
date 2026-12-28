@@ -803,6 +803,7 @@ async fn resync_pods(
                 crate::early_capture::retain_known_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
+                crate::exec_guard::retain_pods(&live, listed_at);
                 crate::catalog::feed::retain_pods(&live);
                 // Pods deleted between resyncs never reach the terminal
                 // branch (the watch decodes deletions away): retire
@@ -926,6 +927,11 @@ async fn process_pod(
         }
         return Processed::default();
     }
+    // Before anything that waits: the pod's first program may be next.
+    crate::exec_guard::note_pod(
+        pod,
+        should_process_pod(&pod.metadata.namespace, excluded_namespaces),
+    );
     // Startup capture needs to know the pod long before it is Ready (and
     // registered): a known pod's pending cgroups wait longer, and its
     // container ids tell app containers from the sandbox. Only pods in
@@ -1619,12 +1625,31 @@ pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
 /// A static pod's cgroup path carries its config hash, not the mirror
 /// pod's UID. Returns the generation of that hash (which the probe maps to
 /// the registered generation), or 0 for any other pod.
+///
+/// Anyone who can create a pod can write this annotation, also with a value
+/// that gives another pod's generation. So the pod must be a node's, and have
+/// a container: the kubelet runs no pod with this annotation but its own, and
+/// is the one that reports containers.
 pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
+    let of_a_node = pod
+        .metadata
+        .owner_references
+        .iter()
+        .flatten()
+        .any(|o| o.kind == "Node" && o.controller == Some(true));
+    let runs = pod
+        .status
+        .iter()
+        .flat_map(|s| s.container_statuses.iter().flatten())
+        .any(|c| c.container_id.as_deref().is_some_and(|id| !id.is_empty()));
+    if !of_a_node || !runs {
+        return 0;
+    }
     pod.metadata
         .annotations
         .as_ref()
         .and_then(|a| a.get("kubernetes.io/config.mirror"))
-        .filter(|h| !h.is_empty() && Some(h.as_str()) != pod.metadata.uid.as_deref())
+        .filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|h| pod_flags::generation_for_uid(Some(h)))
         .unwrap_or(0)
 }
