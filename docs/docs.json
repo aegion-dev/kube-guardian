@@ -68,6 +68,7 @@
               "cli/gen-seccomp",
               "cli/compute-findings",
               "cli/profile",
+              "cli/compliance",
               "cli/images",
               "cli/vulns"
             ]

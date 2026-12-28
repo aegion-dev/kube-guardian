@@ -41,7 +41,7 @@ export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broke
 Without it, the CLI stops with `broker requires authentication (HTTP 401)`.
 It won't carry on and treat every peer as unknown.
 
-The broker read commands (`profile`, `images` and `vulns`) normally
+The broker read commands (`profile`, `compliance`, `images` and `vulns`) normally
 open a port-forward to the broker. To use a broker you already reach
 another way (an Ingress, your own port-forward), set its URL and no
 port-forward is opened:
@@ -74,6 +74,9 @@ port-forward.
   </Card>
   <Card title="profile" icon="shield-halved" href="/cli/profile">
     Show a workload's security posture, diff profile revisions, and print a recommended securityContext patch. Read-only.
+  </Card>
+  <Card title="compliance" icon="clipboard-check" href="/cli/compliance">
+    Report what the checks show for CIS, NSA/CISA, MITRE ATT&CK, PCI DSS and SOC 2, with a CSV export. Read-only.
   </Card>
   <Card title="images" icon="box" href="/cli/images">
     List the image digests workloads run, their vulnerabilities (with a CI gate) and SBOMs. Read-only.
