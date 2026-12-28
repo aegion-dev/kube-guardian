@@ -21,12 +21,14 @@ const show = (...extra: ReturnType<typeof answer>[]) =>
 test('a node that was not compared is unknown, never zero, and sorts above a clean one', async () => {
   const clean = node({ name: 'a-clean', counts: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0, kev: 0, urgent: 0 } });
   const waiting = node({ name: 'waiting', counts: null, complete: false, reason: 'no package database' });
-  show(answer('GET /node/packages', { nodes: [clean, waiting, node({ name: 'bad', notCompared: 35 })] }));
+  show(answer('GET /node/packages', { nodes: [clean, waiting, node({ name: 'bad', notCompared: 35, newerKernel: '6.1.0-28' })] }));
   const rows = await screen.findAllByTestId('node-row');
   expect(rows.map((r) => within(r).getByRole('button').textContent)).toEqual(['bad', 'waiting', 'a-clean']);
   expect(within(rows[1]).getByText('Unknown')).toBeTruthy();
   expect(within(rows[1]).getByText('Not compared yet')).toBeTruthy();
   expect(within(rows[1]).getByText('no package database')).toBeTruthy();
+  expect(within(rows[0]).getByText(/^Kernel 6\.1\.0-28 is installed but not running/)).toBeTruthy();
+  expect(within(rows[1]).queryByText(/not running/)).toBeNull();
   expect(within(rows[0]).getByText('35 of 90 packages could not be compared')).toBeTruthy();
 });
 

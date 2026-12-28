@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn node(name: &str, urgent: Option<usize>) -> NodeView {
     NodeView {
+        newer_kernel: None,
         name: name.into(),
         os: serde_json::from_value(json!({})).unwrap(),
         kernel: String::new(),

@@ -24,6 +24,7 @@ function caveats(n: NodePackages): string[] {
   const out: string[] = [];
   if (n.stale) out.push('Has not reported for over 13 hours');
   if (!n.complete) out.push(n.reason || 'Some packages may be missing');
+  if (n.newerKernel) out.push(`Kernel ${n.newerKernel} is installed but not running. Its fixes apply after a restart.`);
   if (n.notCompared > 0) out.push(`${n.notCompared} of ${plural(n.packages, 'package')} could not be compared`);
   return out;
 }

@@ -1,4 +1,5 @@
 use super::*;
+use diesel::connection::SimpleConnection;
 
 fn body(node: &str, packages: Value) -> Ingest {
     serde_json::from_value(json!({
@@ -87,10 +88,7 @@ fn only_a_secure_link_is_kept() {
     assert_eq!(f[0].url, "");
 }
 
-#[test]
-#[ignore = "needs KG_TEST_DATABASE_URL"]
-fn live_database_node_packages_are_stored_and_compared_once() {
-    use diesel::connection::SimpleConnection;
+fn live_conn() -> PgConnection {
     use diesel_migrations::MigrationHarness;
     let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
     let mut conn = PgConnection::establish(&url).expect("connect");
@@ -100,6 +98,76 @@ fn live_database_node_packages_are_stored_and_compared_once() {
     conn.begin_test_transaction().unwrap();
     conn.batch_execute("DELETE FROM node_packages; DELETE FROM node_package_lists;")
         .unwrap();
+    conn
+}
+
+#[test]
+fn a_newer_kernel_that_does_not_run_is_named() {
+    let newer = |running: &str, installed: &[(&str, &str)]| {
+        let installed: Vec<_> = installed
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        newer_kernel(running, &installed)
+    };
+    let some = |s: &str| Some(s.to_string());
+    let deb = [
+        ("linux-image-6.1.0-9-amd64", "6.1.27-1"),
+        ("linux-image-6.1.0-28-amd64", "6.1.119-1"),
+        ("linux-image-6.1.0-10-amd64", "6.1.38-1"),
+        ("linux-image-6.1.0-31-cloud-amd64", "6.1.128-1"),
+    ];
+    assert_eq!(newer("6.1.0-9-amd64", &deb), some("6.1.0-28-amd64"));
+    assert_eq!(newer("6.1.0-28-amd64", &deb), None);
+    assert_eq!(newer("6.1.0-32-amd64", &deb), None, "one that was removed");
+    let ubuntu = [("linux-image-unsigned-6.8.0-51-generic", "6.8.0-51.52")];
+    assert_eq!(newer("6.8.0-45-generic", &ubuntu), some("6.8.0-51-generic"));
+    let rpm = [
+        ("kernel-core", "5.14.0-427.el9"),
+        ("kernel-core", "0:5.14.0-427.13.1.el9_4"),
+    ];
+    assert_eq!(
+        newer("5.14.0-427.el9.x86_64", &rpm),
+        some("5.14.0-427.13.1.el9_4")
+    );
+    assert_eq!(newer("5.14.0-427.13.1.el9_4.x86_64", &rpm), None);
+    assert_eq!(newer("5.14.0-427.el9.aarch64+64k", &rpm), None);
+    let amazon = [("kernel", "6.1.119-129.201.amzn2023")];
+    assert_eq!(
+        newer("6.1.79-99.164.amzn2023.x86_64", &amazon),
+        some("6.1.119-129.201.amzn2023")
+    );
+    // Nothing to go by.
+    assert_eq!(newer("", &deb), None);
+    assert_eq!(newer("6.12.4-talos", &[]), None);
+}
+
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_a_kernel_that_waits_for_a_restart() {
+    let mut conn = live_conn();
+    let c = &mut conn;
+    let mut put = |node: &str, kernel: &str| {
+        let p = json!([
+            { "name": "linux-image-6.1.0-28-amd64", "version": "6.1.119-1" },
+            { "name": "linux-image-amd64", "version": "6.1.200-1" },
+            { "name": "kernel-headers", "version": "9.9.9-1" },
+        ]);
+        let mut b = body(node, p);
+        b.kernel = kernel.into();
+        store(c, &sanitise(b).unwrap()).unwrap()
+    };
+    put("n1", "6.1.0-9-amd64");
+    put("n2", "6.1.0-28-amd64");
+    let n = read(c, None, Utc::now()).unwrap();
+    assert_eq!(n[0].newer_kernel.as_deref(), Some("6.1.0-28-amd64"));
+    assert_eq!(n[1].newer_kernel, None);
+}
+
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_node_packages_are_stored_and_compared_once() {
+    let mut conn = live_conn();
     let c = &mut conn;
     let put = |c: &mut PgConnection, node: &str, p: Value| {
         store(c, &sanitise(body(node, p)).unwrap()).unwrap()

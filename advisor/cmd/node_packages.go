@@ -54,6 +54,12 @@ func init() {
 	nodePackagesCmd.Flags().StringVarP(&nodePackagesOutput, "output", "o", "table", "Output format: table, json, yaml or csv")
 }
 
+func warnKernel(errOut io.Writer, n api.NodePackages) {
+	if n.NewerKernel != "" {
+		_, _ = fmt.Fprintf(errOut, "warning: %s: kernel %s is installed but not running; its fixes apply after a restart\n", cell(n.Name), cell(n.NewerKernel))
+	}
+}
+
 func listState(n api.NodePackages) string {
 	switch {
 	case n.Stale:
@@ -113,6 +119,7 @@ func nodePackages(output string, out, errOut io.Writer) error {
 		if !n.Complete {
 			_, _ = fmt.Fprintf(errOut, "warning: %s: %s\n", cell(n.Name), cell(n.Reason))
 		}
+		warnKernel(errOut, n)
 	}
 	return writeRows(output, out,
 		[]string{"NODE", "OS", "KERNEL", "LIST", "PACKAGES", "NOT COMPARED", "URGENT", "KEV", "CRITICAL", "HIGH", "MEDIUM", "LOW", "UNRATED"}, rows)
@@ -135,6 +142,7 @@ func nodePackageDetail(node, output string, out, errOut io.Writer) error {
 	if !r.Complete {
 		_, _ = fmt.Fprintf(errOut, "warning: there may be packages that are not listed: %s\n", cell(r.Reason))
 	}
+	warnKernel(errOut, r.NodePackages)
 	if r.NotCompared > 0 {
 		_, _ = fmt.Fprintf(errOut, "warning: %d packages could not be compared; -o json names them\n", r.NotCompared)
 	}
