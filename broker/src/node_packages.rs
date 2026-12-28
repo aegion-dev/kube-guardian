@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthConfig;
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::in_use::{tier, InUse, Tier, TierInput, TierSettings};
 use crate::rbac_inventory::clamp;
 use crate::supplychain::{self, PrepareError};
 
@@ -310,6 +311,10 @@ pub struct Finding {
     pub kev: bool,
     pub epss: Option<f64>,
     pub url: String,
+    /// P0 or P1 by the rule for images: used in attacks or likely to be,
+    /// critical, or high with a fix. What a node exposes is not known.
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +326,21 @@ pub struct Counts {
     pub unknown: usize,
     /// Known to be used in attacks, whatever the severity.
     pub kev: usize,
+    /// Absent if stored before these were counted.
+    #[serde(default)]
+    pub urgent: Option<usize>,
+}
+
+fn is_urgent(f: &Finding) -> bool {
+    let factors = TierInput {
+        in_use: InUse::Unknown,
+        severity_rank: 5 - rank(&f.severity) as i16,
+        kev: f.kev,
+        epss: f.epss,
+        exposed: Some(false),
+        fixable: !f.fixed_version.is_empty(),
+    };
+    tier(&factors, &TierSettings::from_env()) <= Tier::P1
 }
 
 fn rank(severity: &str) -> usize {
@@ -341,7 +361,7 @@ fn settle(found: Vec<WireFinding>) -> (Counts, Vec<Finding>) {
                 "none" => "low".into(),
                 _ => "unknown".into(),
             };
-            Finding {
+            let mut out = Finding {
                 id: clamp(&f.id),
                 package: clamp(&f.package.name),
                 version: clamp(&f.package.version),
@@ -352,17 +372,21 @@ fn settle(found: Vec<WireFinding>) -> (Counts, Vec<Finding>) {
                 url: Some(clamp(&f.primary_url))
                     .filter(|u| u.starts_with("https://"))
                     .unwrap_or_default(),
-            }
+                urgent: false,
+            };
+            out.urgent = is_urgent(&out);
+            out
         })
         .collect();
     out.sort_by(|a, b| {
-        let key = |f: &Finding| (!f.kev, rank(&f.severity));
+        let key = |f: &Finding| (!f.kev, !f.urgent, rank(&f.severity));
         key(a)
             .cmp(&key(b))
             .then(b.epss.unwrap_or(0.0).total_cmp(&a.epss.unwrap_or(0.0)))
             .then_with(|| (&a.id, &a.package, &a.version).cmp(&(&b.id, &b.package, &b.version)))
     });
     out.dedup_by(|a, b| (&a.id, &a.package, &a.version) == (&b.id, &b.package, &b.version));
+    let mut urgent = 0;
     for f in &out {
         *match rank(&f.severity) {
             0 => &mut c.critical,
@@ -372,7 +396,9 @@ fn settle(found: Vec<WireFinding>) -> (Counts, Vec<Finding>) {
             _ => &mut c.unknown,
         } += 1;
         c.kev += usize::from(f.kev);
+        urgent += usize::from(f.urgent);
     }
+    c.urgent = Some(urgent);
     (c, out)
 }
 

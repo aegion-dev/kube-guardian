@@ -19,13 +19,15 @@ import { catalogPending, notAssessable } from '../utils/nodeCatalog';
 import { ImageDrawer } from './Vulns/ImageDrawer';
 import { SupplyChainTab } from './Vulns/SupplyChainTab';
 import { CiScansTab } from './Vulns/CiScansTab';
+import { NodesTab } from './Vulns/NodesTab';
 
-export type ImagesTab = 'vulns' | 'images' | 'supply' | 'ci';
+export type ImagesTab = 'vulns' | 'images' | 'supply' | 'ci' | 'nodes';
 const TABS: readonly { id: ImagesTab; label: string }[] = [
   { id: 'vulns', label: 'Vulnerabilities' },
   { id: 'images', label: 'Images' },
   { id: 'supply', label: 'Supply chain' },
   { id: 'ci', label: 'CI scans' },
+  { id: 'nodes', label: 'Nodes' },
 ];
 
 interface ImagesViewProps {
@@ -317,6 +319,8 @@ export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cvePa
           {tab === 'supply' && <SupplyChainTab namespace={ns} scopeLabel={scopeLabel} refreshTick={refreshTick} api={api} onOpenWorkload={onOpenWorkload} />}
 
           {tab === 'ci' && <CiScansTab refreshTick={refreshTick} api={api} />}
+
+          {tab === 'nodes' && <NodesTab refreshTick={refreshTick} api={api} />}
         </div>
       </div>
 

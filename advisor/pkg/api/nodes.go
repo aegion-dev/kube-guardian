@@ -49,6 +49,8 @@ type SeverityCounts struct {
 	Low      int `json:"low"`
 	Unknown  int `json:"unknown"`
 	KEV      int `json:"kev"`
+	// Urgent is nil when the broker did not count them.
+	Urgent *int `json:"urgent"`
 }
 
 // NodePackages is one node of GET /node/packages.

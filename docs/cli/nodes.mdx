@@ -98,6 +98,9 @@ supplychain:
 The first part needs what the [node catalog](/reference/node-catalog) needs.
 Without `supplychain` the packages are listed but not compared with anything.
 
+The UI shows the same under **Images**, on the **Nodes** tab, and the
+[compliance report](/cli/compliance) counts nodes with an urgent vulnerability.
+
 | Node | Where the list comes from |
 |---|---|
 | Debian, Ubuntu | The dpkg database |
@@ -119,6 +122,8 @@ hours. Nodes with the same packages are compared once.
 
 ### Reading the result
 
+- `URGENT`: used in attacks or likely to be, critical, or high with a fix. This is
+  the rule for P0 and P1 on images, for something that is not exposed.
 - `?` in the severity columns: the packages were not compared yet. It does not
   mean that nothing was found.
 - `NOT COMPARED`: packages without an exact name in the advisories. On Talos

@@ -41,7 +41,7 @@ impl Control {
     pub fn nodes(&self) -> bool {
         self.checks
             .iter()
-            .any(|c| crate::node_checks::find(c).is_some())
+            .any(|c| crate::compliance_nodes::find(c).is_some())
     }
 }
 
@@ -575,6 +575,12 @@ const PCI: Framework = Framework {
             &["urgentVulnerabilities"],
         ),
         cn(
+            "6.3.3 (nodes)",
+            "No node has an urgent known vulnerability",
+            NODE_VULNS,
+            NODE_SOFTWARE,
+        ),
+        cn(
             "7.2.2",
             "Access is given by least privilege",
             &[
@@ -650,6 +656,7 @@ const SOC2: Framework = Framework {
         cn("CC6.6", "Connections to workloads are limited", &["networkIngress", "hostNetwork", "hostPorts"], POLICY_NOTE),
         cn("CC6.8", "Unauthorised software is prevented or detected", &["imageSignatures", "readOnlyRootFilesystem", "runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
         c("CC7.1", "New vulnerabilities are found and handled", &["urgentVulnerabilities"]),
+        cn("CC7.1 (nodes)", "New vulnerabilities in the nodes are found and handled", NODE_VULNS, NODE_SOFTWARE),
         cn("CC7.2", "Running workloads are watched for anomalies", &["runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
     ],
     gaps: &[
@@ -728,7 +735,10 @@ const BOUNDARY: &[&str] = &[
 const FLOWS: &[&str] = &["networkIngress", "networkEgress"];
 const RUNTIME: &[&str] = &["runtimeThreats", "unshippedPrograms"];
 const IMAGES_ONLY: &str =
-    "Urgent known vulnerabilities in running container images. Nodes and other systems are not scanned, and deadlines are not tracked.";
+    "Urgent known vulnerabilities in running container images. Nodes are a control of their own, other systems are not scanned, and deadlines are not tracked.";
+const NODE_VULNS: &[&str] = &["nodeVulnerabilities"];
+const NODE_SOFTWARE: &str =
+    "The operating system, container runtime and kubelet of each node. Deadlines are not tracked.";
 const HARDENING_NOTE: &str =
     "Uses the Pod Security Standards as the baseline. Your own may differ.";
 const SIGNED_NOTE: &str =
@@ -757,6 +767,7 @@ const NIST_800_53: Framework = Framework {
         cn("SC-7(5)", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
         c("SC-39", "Containers are isolated from each other and the node", ISOLATION),
         cn("SI-2", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
+        cn("SI-2 (nodes)", "Known flaws in the nodes are corrected", NODE_VULNS, NODE_SOFTWARE),
         cn("SI-4", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes are not monitored."),
         c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
@@ -846,6 +857,12 @@ const NIST_800_190: Framework = Framework {
             IDENTITIES,
             IDENTITIES_NOTE,
         ),
+        cn(
+            "4.5.3",
+            "Nodes have no urgent known vulnerability",
+            NODE_VULNS,
+            NODE_SOFTWARE,
+        ),
     ],
     gaps: &[
         g("4.1.3", "Malware inside images", NOT_AV),
@@ -864,14 +881,18 @@ const NIST_800_190: Framework = Framework {
         g(
             "4.4.1",
             "Vulnerabilities in the container runtime",
-            "Nodes are not scanned.",
+            "Counted with the rest of the node in 4.5.3, not on its own.",
         ),
         g(
             "4.4.5",
             "Separate environments and a record of who deployed",
             PROCESS,
         ),
-        g("4.5.1-4.5.4", "Node operating system", NODE_CONFIG),
+        g(
+            "4.5.1-4.5.2, 4.5.4",
+            "How the node's operating system is set up",
+            NODE_CONFIG,
+        ),
         g("4.6", "Hardware root of trust", NOT_READ),
     ],
 };
@@ -893,6 +914,7 @@ const NIST_800_171: Framework = Framework {
         c("3.13.4", "Containers do not share the node's resources", ISOLATION),
         cn("3.13.6", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
         cn("3.14.1", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
+        cn("3.14.1 (nodes)", "Known flaws in the nodes are corrected", NODE_VULNS, NODE_SOFTWARE),
         cn("3.14.6", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("3.1.1", "The API server and kubelets refuse unknown callers", &["apiServerAnonymousAuth", "apiServerAuthorization", "kubeletAnonymousAuth", "kubeletAuthorization", "kubeletReadOnlyPort"], "Which users have access is not read."),
         cn("3.3.1", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
@@ -946,6 +968,12 @@ const NIST_CSF: Framework = Framework {
             "Software is kept up to date by risk",
             &["urgentVulnerabilities"],
             IMAGES_ONLY,
+        ),
+        cn(
+            "PR.PS-02 (nodes)",
+            "The nodes' software is kept up to date by risk",
+            NODE_VULNS,
+            NODE_SOFTWARE,
         ),
         cn(
             "PR.PS-05",
@@ -1014,6 +1042,7 @@ const ISO_27001: Framework = Framework {
         cn("A.8.2", "Privileged access is restricted", &["rbacClusterAdmin", "rbacWildcards", "rbacEscalate", "rbacCreatePods", "rbacNodeProxy", "rbacCertificates"], OWN_SA),
         cn("A.8.3", "Access to Secrets and workloads is restricted", &["rbacSecrets", "rbacTokens", "rbacExec", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
         cn("A.8.8", "Known vulnerabilities are handled", &["urgentVulnerabilities"], IMAGES_ONLY),
+        cn("A.8.8 (nodes)", "Known vulnerabilities in the nodes are handled", NODE_VULNS, NODE_SOFTWARE),
         cn("A.8.9", "Workloads are configured securely", POD_STANDARDS, HARDENING_NOTE),
         cn("A.8.16", "Running workloads are watched for anomalies", RUNTIME, NAMES_ONLY),
         cn("A.8.19", "Only approved software is installed", &["imageSignatures", "readOnlyRootFilesystem", "unshippedPrograms"], DETECT_ONLY),
