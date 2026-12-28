@@ -3479,43 +3479,16 @@ mod tests {
 
     #[test]
     fn the_runs_of_a_job_share_a_name() {
-        let named = |n| job_base_name(n, None);
-        for (run, base) in [
-            ("nas-20261229030000", "nas"),
-            ("nas-20261229-030000", "nas"),
-            ("nas-20261229t0300z", "nas"),
-            ("report-20261229", "report"),
-            ("backup-1767000000", "backup"),
-            ("backup-1767000000123", "backup"),
-            (
-                "snapdel-repo-3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab",
-                "snapdel-repo",
-            ),
-        ] {
-            assert_eq!(named(run), base);
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/contracts/job-runs.json"))
+                .unwrap();
+        for list in ["runs", "kept"] {
+            for t in table[list].as_array().unwrap() {
+                let job = t["job"].as_str().unwrap();
+                let want = t["workload"].as_str().unwrap_or(job);
+                assert_eq!(job_base_name(job, t["generateName"].as_str()), want, "{t}");
+            }
         }
-        // Nothing here says that it changes from run to run.
-        for n in [
-            "migrate",
-            "migrate-v2",
-            "migrate-42",
-            "db-5432",
-            "postgres-16-upgrade",
-            "etl-abcde",
-            "import-19991231",
-            "20261229030000",
-            "3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab",
-        ] {
-            assert_eq!(named(n), n);
-        }
-        assert_eq!(job_base_name("etl-x7k2p", Some("etl-")), "etl");
-        assert_eq!(
-            job_base_name("etl-20261229-x7k2p", Some("etl-20261229-")),
-            "etl"
-        );
-        // Copied from another Job, or nothing but a separator.
-        assert_eq!(job_base_name("etl-copy", Some("load-")), "etl-copy");
-        assert_eq!(job_base_name("-x7k2p", Some("-")), "-x7k2p");
     }
 
     #[test]
