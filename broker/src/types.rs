@@ -260,6 +260,9 @@ pub struct AuditVerdict {
     Debug, Clone, Serialize, Deserialize, Queryable, Insertable, AsChangeset, Identifiable,
 )]
 #[diesel(table_name = crate::schema::node_facts)]
+// The row is what the last report said: a value it no longer has is cleared,
+// so an old one cannot pass for current under a fresh time stamp.
+#[diesel(treat_none_as_null = true)]
 #[diesel(primary_key(node_name))]
 pub struct NodeFact {
     pub node_name: String,

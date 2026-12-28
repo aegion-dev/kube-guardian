@@ -218,7 +218,15 @@ pub fn read(
     .bind::<Array<Text>, _>(live_pods)
     .bind::<Double, _>(FACTS_STALE_SECS)
     .load(conn)?;
-    let agents = nodes.iter().map(|n| n.policy_agent.clone()).collect();
+    // Only an enforcing node has something that enforces.
+    let agents = nodes
+        .iter()
+        .map(|n| {
+            n.policy_agent
+                .clone()
+                .filter(|_| n.policy_enforcement.as_deref() == Some("enforced"))
+        })
+        .collect();
     let nodes: Vec<Option<String>> = nodes.into_iter().map(|e| e.policy_enforcement).collect();
     let groups: Vec<Group> = serde_json::from_value(row.groups)?;
     let reported: usize = groups.iter().map(|g| g.pods.len()).sum();

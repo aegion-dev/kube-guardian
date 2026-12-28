@@ -8,6 +8,7 @@
 use k8s_openapi::api::core::v1::Pod;
 use serde_json::Value;
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::debug;
 
 pub const ENFORCED: &str = "enforced";
@@ -65,8 +66,12 @@ fn calico(pod: &Pod) -> &'static str {
             .find(|e| e.name == name)
             .map(|e| e.value.as_deref().unwrap_or_default())
     };
+    let etcd = ["FELIX_ETCDADDR", "FELIX_ETCDENDPOINTS"]
+        .iter()
+        .any(|k| env(k).is_some_and(|v| !v.is_empty()));
     let kubernetes = env("DATASTORE_TYPE") == Some("kubernetes")
-        && matches!(env("FELIX_DATASTORETYPE"), None | Some("kubernetes"));
+        && matches!(env("FELIX_DATASTORETYPE"), None | Some("kubernetes"))
+        && !etcd;
     if ready(pod) && kubernetes {
         ENFORCED
     } else {
@@ -107,6 +112,28 @@ fn cilium(running: &Value) -> &'static str {
     }
 }
 
+/// When a process started, to the second.
+fn started(host_proc: &Path, process: &Path) -> Option<SystemTime> {
+    let stat = std::fs::read_to_string(process.join("stat")).ok()?;
+    // Field 22, in ticks since boot. The name before it can hold spaces.
+    let ticks: u64 = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()?;
+    let boot: u64 = std::fs::read_to_string(host_proc.join("stat"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // Linux reports ticks of 10 ms whatever the kernel's own rate is.
+    Some(UNIX_EPOCH + Duration::from_secs(boot + ticks / 100))
+}
+
 /// What the Cilium agent of this pod runs with, read through its process.
 /// The process is matched by the pod's UID in its cgroup: a name is not proof.
 fn cilium_running(host_proc: &Path, pod: &Pod) -> Option<Value> {
@@ -123,6 +150,11 @@ fn cilium_running(host_proc: &Path, pod: &Pod) -> Option<Value> {
     let file = found
         .path()
         .join("root/run/cilium/state/agent-runtime-config.json");
+    // It outlives the agent, so right after a restart it can be the last one's.
+    let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+    if written < started(host_proc, &found.path())? {
+        return None;
+    }
     let text = std::fs::read(&file)
         .inspect_err(|e| debug!(error = %e, file = %file.display(), "could not read the Cilium agent's settings"))
         .ok()?;
@@ -219,6 +251,10 @@ mod tests {
             let d = proc.join(pid);
             std::fs::create_dir_all(d.join("root/run/cilium/state")).unwrap();
             std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+            let mut after_name = vec!["0"; 19];
+            after_name[0] = "S";
+            let stat = format!("{pid} (a b) c) {} 6000 0\n", after_name.join(" "));
+            std::fs::write(d.join("stat"), stat).unwrap();
             std::fs::write(d.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
             std::fs::write(
                 d.join("root/run/cilium/state/agent-runtime-config.json"),
@@ -226,6 +262,8 @@ mod tests {
             )
             .unwrap();
         };
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::write(proc.join("stat"), "cpu 1\nbtime 1000\n").unwrap();
         let pods = [agent("cilium", "True", json!([]))];
         let ask = |pods: &[Pod]| resolve(UNKNOWN, "cilium", pods, &proc);
         // Another pod's process of the same name says nothing.
@@ -247,6 +285,15 @@ mod tests {
         );
         process("20", "cilium-agent", &slice, audit);
         assert_eq!(ask(&pods), (UNENFORCED, None));
+        // The file of an agent that ran before this one.
+        process("20", "cilium-agent", &slice, running());
+        assert_eq!(ask(&pods), (ENFORCED, Some(CILIUM)));
+        let soon = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(proc.join("stat"), format!("cpu 1\nbtime {soon}\n")).unwrap();
+        assert_eq!(ask(&pods), (UNKNOWN, None));
         let _ = std::fs::remove_dir_all(&proc);
         assert_eq!(ask(&pods), (UNKNOWN, None));
     }
@@ -276,6 +323,12 @@ mod tests {
                 "calico-node",
                 "True",
                 json!([{ "name": "DATASTORE_TYPE", "value": "kubernetes" }, { "name": "FELIX_DATASTORETYPE", "value": "etcdv3" }]),
+                (UNKNOWN, None),
+            ),
+            (
+                "calico-node",
+                "True",
+                json!([{ "name": "DATASTORE_TYPE", "value": "kubernetes" }, { "name": "FELIX_ETCDADDR", "value": "x" }]),
                 (UNKNOWN, None),
             ),
             ("calico-node", "False", env("kubernetes"), (UNKNOWN, None)),

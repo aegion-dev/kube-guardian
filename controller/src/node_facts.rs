@@ -408,14 +408,20 @@ pub fn derive_facts(node_name: &str, node: &Node, agent_pods: &[Pod]) -> NodeFac
     let provider = provider_from_id(provider_id);
     let agent = cni_agent_facts(agent_pods);
     let annotated = cni(node);
+    let distro = distro(node, provider);
     let (cni_name, enforcement) = match agent {
         Some(a) => (a.cni, a.policy_enforcement),
+        // k3s and RKE2 can run flannel with a policy controller of their own
+        // inside the node process, and nothing shows whether it is on.
+        None if annotated == "flannel" && matches!(distro, "k3s" | "rke2") => {
+            (annotated, policy_enforcement::UNKNOWN)
+        }
         None => (annotated, annotated_cni_enforcement(annotated)),
     };
     NodeFacts {
         node_name: node_name.to_string(),
         provider: provider.to_string(),
-        distro: distro(node, provider).to_string(),
+        distro: distro.to_string(),
         cni: cni_name.to_string(),
         ip_family: ip_family(node).to_string(),
         node_os: node_os(node).to_string(),
@@ -827,6 +833,27 @@ mod tests {
             ),
             ("baremetal", "k3s", "calico", "ubuntu")
         );
+    }
+
+    /// k3s enforces policies itself, on top of its default flannel.
+    #[test]
+    fn flannel_is_unenforced_except_where_k3s_may_enforce() {
+        let flannel = [("flannel.alpha.coreos.com/backend-type", "vxlan")];
+        for (kubelet, want) in [("v1.34.1", "unenforced"), ("v1.34.1+k3s1", "unknown")] {
+            let n = node(
+                None,
+                &[],
+                &flannel,
+                kubelet,
+                "Ubuntu 24.04",
+                &["10.42.0.0/24"],
+            );
+            assert_eq!(
+                derive_facts("n1", &n, &[]).policy_enforcement,
+                want,
+                "{kubelet}"
+            );
+        }
     }
 
     #[test]

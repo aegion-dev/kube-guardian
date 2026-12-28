@@ -91,7 +91,7 @@ Whether policies are enforced is checked on every node, every half hour:
 | Cilium | the settings the agent is running with leave policy enforcement on, not in audit mode, with the default identity labels |
 | Calico, or Canal | the agent is ready and reads policies from the Kubernetes API |
 | AWS VPC CNI | its network policy agent is switched on, or Cilium or Calico runs on top of it |
-| flannel | never on its own |
+| flannel | never on its own; `unknown` on k3s and RKE2, which can enforce policies themselves |
 
 For any other CNI it is `unknown`, and so is a workload a policy covers. The
 agents are looked for in the `kube-system`, `calico-system`, `cilium` and
