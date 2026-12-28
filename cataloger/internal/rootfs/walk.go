@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path"
-	"slices"
 	"sort"
 
 	"golang.org/x/sys/unix"
@@ -67,7 +66,8 @@ func (w *walker) dir(fd int, at string, depth int) error {
 		return nil
 	}
 	var subs []string
-	var seen map[string]bool
+	// What had which name. Another file can take the name of one that was seen.
+	seen := make(map[string]uint64, len(names))
 	gone, rounds := false, 1
 	for i := 0; ; i++ {
 		if i == len(names) {
@@ -80,18 +80,10 @@ func (w *walker) dir(fd int, at string, depth int) error {
 				r.Stats.Swapped.Add(1)
 				break
 			}
-			if seen == nil {
-				seen = map[string]bool{}
-			}
-			for _, n := range names {
-				seen[n] = true
-			}
-			now, err := w.names(fd)
-			if err != nil {
+			if names, err = w.names(fd); err != nil {
 				r.Stats.EACCES.Add(1)
 				break
 			}
-			names = slices.DeleteFunc(now, func(n string) bool { return seen[n] })
 			gone, i = false, -1
 			continue
 		}
@@ -114,6 +106,10 @@ func (w *walker) dir(fd int, at string, depth int) error {
 			}
 			continue
 		}
+		if ino, ok := seen[name]; ok && ino == st.Ino {
+			continue
+		}
+		seen[name] = st.Ino
 		if st.Mnt_id != r.mntID {
 			r.Stats.MountSkipped.Add(1)
 			continue

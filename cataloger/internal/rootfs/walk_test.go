@@ -43,6 +43,27 @@ func TestWalkFindsAFileThatIsRenamedMeanwhile(t *testing.T) {
 	}
 }
 
+// Another file takes the name of one that was seen already.
+func TestWalkFindsAFileUnderANameItKnows(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []int64
+	walkRoot(t, dir, Options{}, func(f File) error {
+		got = append(got, int64(f.Path[1]))
+		if f.Path == "/b" && len(got) == 2 {
+			return os.Rename(filepath.Join(dir, "c"), filepath.Join(dir, "a"))
+		}
+		return nil
+	})
+	if !slices.Equal(got, []int64{'a', 'b', 'a'}) {
+		t.Errorf("got %c", got)
+	}
+}
+
 // One that keeps moving is said to be missing.
 func TestWalkGivesUpOnAFileThatKeepsMoving(t *testing.T) {
 	dir := t.TempDir()
