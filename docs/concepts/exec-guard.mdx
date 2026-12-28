@@ -65,8 +65,8 @@ for it.
 | `writableLayer` | was written after the container was created, or is a file of the image that was changed |
 | `memfd` | exists only in memory |
 | `deleted` | was deleted before it was started |
-| `dev` | is in `/dev` or `/dev/shm` |
-| `ownMount` | is on a filesystem the container mounted itself, in a user namespace it made |
+| `dev` | is in `/dev` or `/dev/shm`, or is another file every container is given: `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` or the termination log |
+| `ownMount` | is on a filesystem the container mounted itself, in a user namespace it made. A memory-backed volume or `/dev/shm` it mounts again there counts too |
 
 A script that is started by its own path counts as a program. So does a program handed to
 the dynamic loader, as in `/lib64/ld-linux-x86-64.so.2 /tmp/x`, which is shown with
@@ -89,7 +89,8 @@ Better than `off` is to move these steps into the image build.
   there on purpose.
 - Code that an interpreter of the image reads: `sh script.sh`, `python x.py`, or a library
   named in `LD_PRELOAD`.
-- A privileged container, or one that may load eBPF programs. It can remove the guard.
+- A privileged container, or one that may load eBPF programs. It can remove the guard. One
+  with `CAP_SYS_ADMIN` can mount `/dev/shm` under another name and run programs from there.
 - What a pod started before the Controller did, and pods in `controller.excludedNamespaces`.
 
 The guard only exists while the Controller runs. During an upgrade, or if it crashes,
