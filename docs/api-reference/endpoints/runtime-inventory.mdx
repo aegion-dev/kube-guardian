@@ -276,6 +276,8 @@ the workload container and image:
 Otherwise `covered` is false, and `reason` is the first failing check in
 this order: `no_runtime_data`, `probes_missing`, `libraries_not_tracked`,
 `events_dropped`, `events_pending`, `incomplete_paths`, `capture_gap`.
+The malware and attack tool detections, and the compliance checks about
+programs, do not need the libraries, so mode `exec` is enough for them.
 A late heartbeat or a probe or mode change restarts the gap-free run at
 the heartbeat that ended it. A lost event keeps every window containing
 it uncovered.

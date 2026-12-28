@@ -467,11 +467,24 @@ fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcom
         .map(|f| f.title.clone())
         .collect();
     threats.dedup();
-    let blind = "program starts were not recorded for the whole workload";
-    out.insert(
-        "runtimeThreats",
-        decide(threats, (!p.detections.evaluated).then_some(blind)),
-    );
+    // The unshipped-files check also needs the libraries; these are about programs.
+    let blind = p.drift.programs_not_evaluated.first().map(|n| {
+        format!(
+            "program starts were not recorded without gaps: {}",
+            match n.reason.as_str() {
+                "no_inventory" | "no_runtime_data" => "nothing was reported",
+                "no_running_containers" => "no container is running",
+                "probes_missing" => "the probe is not loaded",
+                "events_dropped" => "events were lost in the last 24 hours",
+                "events_pending" => "some are still on their way",
+                "incomplete_paths" => "some paths are incomplete",
+                "capture_gap" => "recording was interrupted or began in the last 24 hours",
+                "truncated" => "too many images to read",
+                _ => "coverage is not known",
+            }
+        )
+    });
+    out.insert("runtimeThreats", decide(threats, blind.as_deref()));
     const UNSHIPPED: &str = "unshippedExecutable";
     out.insert(
         "unshippedPrograms",
@@ -485,7 +498,7 @@ fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcom
                     format!("container {name}")
                 })
                 .collect(),
-            (!p.drift.evaluated.contains(&UNSHIPPED)).then_some(blind),
+            blind.as_deref(),
         ),
     );
 }
