@@ -206,6 +206,13 @@ type ProfileSupplyChain struct {
 		SAN        string `json:"san"`
 		KeyName    string `json:"keyName"`
 	} `json:"signers"`
+	Digests []struct {
+		Container string `json:"container"`
+		// Provenance is verified, invalid, none or unknown; empty from a
+		// broker before contract v1.18.
+		Provenance string `json:"provenance"`
+	} `json:"digests"`
+	Truncated bool `json:"truncated"`
 }
 
 // SupplyChain decodes images.supplyChain; nil when absent, null (a broker

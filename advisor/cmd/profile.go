@@ -347,6 +347,9 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 	}
 	if sc := p.SupplyChain(); sc != nil {
 		fmt.Fprintf(&b, "Signature:  %s\n", fmtSupplyChain(sc))
+		if s := fmtProvenance(sc); s != "" {
+			fmt.Fprintf(&b, "Provenance: %s\n", s)
+		}
 		if it := sc.ImageTrust; it != nil {
 			fmt.Fprintf(&b, "Image trust: %s\n", fmtImageTrust(it))
 		}
@@ -493,6 +496,40 @@ func fmtSupplyChain(sc *api.ProfileSupplyChain) string {
 		return s + " on every current digest (valid, not a trust decision)"
 	}
 	return s + ", worst on container " + cell(sc.Container) + " " + cell(d)
+}
+
+// fmtProvenance says which containers' images have a signed record of how
+// they were built; "" when the broker does not say.
+func fmtProvenance(sc *api.ProfileSupplyChain) string {
+	verified := 0
+	by := map[string][]string{}
+	for _, d := range sc.Digests {
+		switch d.Provenance {
+		case "":
+			return ""
+		case "verified":
+			verified++
+		case "none", "invalid":
+			by[d.Provenance] = append(by[d.Provenance], cell(d.Container))
+		default:
+			by["unknown"] = append(by["unknown"], cell(d.Container))
+		}
+	}
+	if len(sc.Digests) == 0 {
+		return ""
+	}
+	s := fmt.Sprintf("signed build record for %d of %d current digests", verified, len(sc.Digests))
+	if sc.Truncated {
+		s += " listed"
+	}
+	for _, k := range []struct{ state, text string }{
+		{"none", "none in the registry"}, {"invalid", "does not verify"}, {"unknown", "unknown"},
+	} {
+		if c := by[k.state]; len(c) > 0 {
+			s += "; " + k.text + ": " + strings.Join(c, ", ")
+		}
+	}
+	return s
 }
 
 // fmtImageTrust summarises which ImageTrustPolicies would deny the

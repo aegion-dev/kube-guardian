@@ -570,6 +570,15 @@ test("trimProfile: images.supplyChain (v1.8) keeps the worst verdict and caps di
     supplyChain: { ...supplyChain, digests: [{ ...digests[1], signersOmitted: 4 }] } } } }) as any;
   assert.equal(withBroker.dimensions.images.supplyChain.digests[0].signersOmitted, 9);
   assert.equal(sc.digests[0].verdict, null, "not checked stays null");
+  // Build records (v1.18): the state is kept, the records are capped.
+  const built = trimProfile({ ...base, dimensions: { ...base.dimensions, images: { ...base.dimensions.images,
+    supplyChain: { ...supplyChain, digests: [
+      { ...digests[1], provenance: "verified", builds: signers.map((s) => ({ ...s, builderId: "https://github.com/example/app" })) },
+      { ...digests[2], provenance: "none", builds: [] },
+    ] } } } }) as any;
+  const [first, second] = built.dimensions.images.supplyChain.digests;
+  assert.deepEqual([first.provenance, first.builds.length, first.buildsOmitted], ["verified", 3, 5]);
+  assert.deepEqual([second.provenance, "builds" in second], ["none", false]);
   assert.match(got.note, /not_checked = never checked\) is never signed or unsigned/);
   // A broker before v1.8 sends null: kept as null (unknown).
   const old = trimProfile(base) as any;

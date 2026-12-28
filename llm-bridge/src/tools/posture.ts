@@ -241,8 +241,9 @@ function trimSupplyChain(sc: unknown): unknown {
   capSigners(out, sc);
   capInto(out, sc, "digests", PROFILE_CAPS.supplyChainDigests, (x) => {
     if (!isRecord(x)) return x;
-    const o = pick(x, ["container", "digest", "verdict", "reason", "checkedAt"]);
+    const o = pick(x, ["container", "digest", "verdict", "reason", "checkedAt", "provenance"]);
     capSigners(o, x);
+    if (Array.isArray(x.builds) && x.builds.length > 0) capInto(o, x, "builds", PROFILE_CAPS.signersPerDigest);
     return o;
   });
   return out;

@@ -106,7 +106,7 @@ function SupplyChainPanel({ sig, workload, api, supplyChain, containers }: { sig
       ) : (
         <>
           <ul className="divide-y divide-hubble-border">
-            {sig.rows.map((r) => <DigestRow key={r.digest} r={r} />)}
+            {sig.rows.map((r) => <DigestRow key={r.digest} r={r} build={supplyChain?.digests?.find((d) => d.digest === r.digest)} />)}
           </ul>
           <NotTrustedNote className="px-4 py-2.5 border-t border-hubble-border" />
         </>
