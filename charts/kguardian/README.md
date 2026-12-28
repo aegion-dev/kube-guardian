@@ -399,7 +399,7 @@ The following table lists the configurable parameters of the kguardian chart and
 | frontend.sso.oauth2Proxy | object | `{"authPath":"/oauth2/auth","name":"oauth2-proxy","namespace":"network-system","port":80}` | The identity-aware proxy providing ext-auth + the /oauth2 endpoints |
 | frontend.sso.oauth2Proxy.authPath | string | `"/oauth2/auth"` | ext-auth check path on the proxy |
 | frontend.sso.parentRefs | list | `[]` | Gateway parentRefs the /oauth2 route attaches to |
-| frontend.sso.userHeader | string | `"x-auth-request-email"` | Which one of those headers names the user in broker.accessLog. The proxy must always set it (oauth2-proxy: --set-xauthrequest): if it does not, a visitor can send their own. |
+| frontend.sso.userHeader | string | `""` | Which header names the user in broker.accessLog. Empty is x-auth-request-email with sso.enabled, and none without. Set it too when you put your own SSO proxy in front of the UI. The proxy must always set or remove the header (oauth2-proxy: --set-xauthrequest): if it does not, a visitor can send their own. |
 | frontend.startupProbe | object | `{}` | Startup probe. Empty by default — opt in when slow startup is expected. |
 | frontend.tolerations | list | `[]` | Tolerations for the kguardian frontend pod assignment |
 | frontend.topologySpreadConstraints | list | `[]` | Topology spread constraints applied to frontend pods. |

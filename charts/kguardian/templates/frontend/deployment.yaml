@@ -58,11 +58,12 @@ spec:
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
             {{- /* The header the SSO proxy names the user in, for the broker's
-                   access log. Only behind SSO: else anyone could send it. */}}
-            {{- if .Values.frontend.sso.enabled }}
-            {{- $userHeader := .Values.frontend.sso.userHeader | default "x-auth-request-email" }}
-            {{- $log := .Values.broker.accessLog | default dict }}
-            {{- if and $log.enabled (not (has (lower $userHeader) (splitList "," (lower (join "," (.Values.frontend.sso.headersToBackend | default list)))))) }}
+                   access log. Only behind SSO, the chart's or your own: else
+                   anyone could send it. */}}
+            {{- $sso := .Values.frontend.sso | default dict }}
+            {{- $userHeader := $sso.userHeader | default (ternary "x-auth-request-email" "" (eq (toString $sso.enabled) "true")) }}
+            {{- if $userHeader }}
+            {{- if and $sso.enabled (.Values.broker.accessLog | default dict).enabled (not (has (lower $userHeader) (splitList "," (lower (join "," ($sso.headersToBackend | default list)))))) }}
             {{- fail (printf "frontend.sso.userHeader %q must be one of frontend.sso.headersToBackend: the gateway replaces only those, so a visitor could send any other and choose the name in the access log." $userHeader) }}
             {{- end }}
             - name: SSO_USER_HEADER

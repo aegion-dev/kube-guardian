@@ -62,8 +62,10 @@ has, so it shows as a `view`.
 | `USER (REPORTED)` | What the frontend said. Anyone who holds a Broker token can send any name |
 | `CLIENT` | The address that connected. For the UI that is the frontend pod, not the person |
 
-The user comes from the header named in `frontend.sso.userHeader`, and only
-with `frontend.sso.enabled`. For the names to mean something:
+The user comes from a header your SSO proxy sets. With `frontend.sso.enabled`
+that is `x-auth-request-email`. With a proxy of your own, name the header in
+`frontend.sso.userHeader`. Without either there are no names. For them to mean
+something:
 
 - Make sure the proxy always sets that header. For oauth2-proxy that is
   `--set-xauthrequest`. If it does not, a visitor can send their own.

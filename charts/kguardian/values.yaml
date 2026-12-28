@@ -1776,10 +1776,12 @@ frontend:
     headersToBackend:
       - x-auth-request-user
       - x-auth-request-email
-    # -- Which one of those headers names the user in broker.accessLog. The proxy
-    # must always set it (oauth2-proxy: --set-xauthrequest): if it does not, a
-    # visitor can send their own.
-    userHeader: x-auth-request-email
+    # -- Which header names the user in broker.accessLog. Empty is
+    # x-auth-request-email with sso.enabled, and none without. Set it too when
+    # you put your own SSO proxy in front of the UI. The proxy must always set
+    # or remove the header (oauth2-proxy: --set-xauthrequest): if it does not,
+    # a visitor can send their own.
+    userHeader: ""
 # AI assistant switch. The assistant is a single workload (llm-bridge) that
 # runs the tools and the NetworkPolicy / seccomp generation in-process — the
 # former mcp-server and advisor-serve components are retired. `ai.enabled`

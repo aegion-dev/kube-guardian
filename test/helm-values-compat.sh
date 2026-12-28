@@ -1207,6 +1207,11 @@ render "access-log-on" "${AL_ON[@]}" --set broker.accessLog.retentionDays=100000
   grep -A1 'name: SSO_USER_HEADER' <<<"$(workload Deployment kguardian-frontend)" | grep -q 'x-auth-request-email' || \
     { echo "FAIL [access-log-on]: the frontend must know the user header"; fail=1; }
 }
+render "access-log-own-sso" "${AL_ON[@]}" --set frontend.sso.userHeader=x-forwarded-user && {
+  grep -A1 'name: SSO_USER_HEADER' <<<"$OUT" | grep -q 'x-forwarded-user' || \
+    { echo "FAIL [access-log-own-sso]: a header set for one's own proxy must reach the frontend"; fail=1; }
+}
+render "access-log-no-sso" "${AL_ON[@]}" && assert_absent "access-log-no-sso" "SSO_USER_HEADER"
 assert_render_fails "access-log-user-header" "must be one of frontend.sso.headersToBackend" "${AL_ON[@]}" \
   --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set frontend.sso.userHeader=x-other
 assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.accessLog.enabled=true
