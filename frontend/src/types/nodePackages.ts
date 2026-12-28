@@ -15,6 +15,8 @@ export interface NodePackages {
   name: string;
   os: { id: string; version: string; name: string };
   kernel: string;
+  /** Installed but not running, so its fixes do not apply yet. */
+  newerKernel?: string | null;
   /** False: there may be packages that are not listed; `reason` says why. */
   complete: boolean;
   reason: string;

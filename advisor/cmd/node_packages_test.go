@@ -32,6 +32,14 @@ func runNodePackages(t *testing.T, status int, body string, f func(out, errOut i
 	return out.String(), errOut.String(), err
 }
 
+func TestNodePackagesNamesAKernelThatDoesNotRun(t *testing.T) {
+	body := `{"nodes":[{"name":"n1","complete":true,"kernel":"6.1.0-9","newerKernel":"6.1.0-28"},{"name":"n2","complete":true,"newerKernel":null}]}`
+	_, warn, err := runNodePackages(t, 200, body, func(o, e io.Writer) error { return nodePackages("table", o, e) })
+	if err != nil || !strings.Contains(warn, "n1: kernel 6.1.0-28 is installed but not running") || strings.Contains(warn, "n2: kernel") {
+		t.Fatalf("%v %s", err, warn)
+	}
+}
+
 func TestNodePackages(t *testing.T) {
 	list := func(o, e io.Writer) error { return nodePackages("table", o, e) }
 	out, warn, err := runNodePackages(t, 200, nodePackagesBody, list)

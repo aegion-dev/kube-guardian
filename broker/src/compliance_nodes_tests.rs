@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn node(name: &str, urgent: Option<usize>) -> NodeView {
     NodeView {
+        newer_kernel: None,
         name: name.into(),
         os: serde_json::from_value(json!({})).unwrap(),
         kernel: String::new(),
@@ -31,7 +32,7 @@ fn status(n: NodeView) -> Status {
 fn only_a_complete_current_comparison_passes() {
     assert_eq!(status(node("a", Some(0))), Status::Pass);
     assert_eq!(status(node("a", Some(2))), Status::Fail);
-    let cases: [fn(&mut NodeView); 8] = [
+    let cases: [fn(&mut NodeView); 9] = [
         |n| n.stale = true,
         |n| n.counts = None,
         // Stored by a version that did not count them.
@@ -41,6 +42,7 @@ fn only_a_complete_current_comparison_passes() {
         |n| n.complete = false,
         |n| n.packages = 0,
         |n| n.not_compared = 1,
+        |n| n.newer_kernel = Some("6.1.0-28".into()),
     ];
     for (i, change) in cases.iter().enumerate() {
         let mut n = node("a", Some(0));

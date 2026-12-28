@@ -10,6 +10,8 @@
 //! none: `counts` is null until then. A package without a package URL cannot
 //! be compared at all and is counted as `notCompared`.
 
+use std::collections::HashMap;
+
 use actix_web::{get, web, Error, HttpRequest, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -503,6 +505,10 @@ pub struct NodeView {
     pub name: String,
     pub os: Os,
     pub kernel: String,
+    /// A newer kernel that is installed but not running: its fixes only apply
+    /// after a restart, and the vulnerabilities of the one that runs may not be
+    /// listed. Null when none is known.
+    pub newer_kernel: Option<String>,
     pub source: String,
     /// False when the node may have packages that are not listed; `reason`
     /// says why.
@@ -522,6 +528,81 @@ pub struct NodeView {
     pub list_id: String,
 }
 
+/// A kernel release split into what orders it and what it is built for:
+/// `6.1.0-28` and `cloud-amd64`. A number behind the first letter is not
+/// compared, so a release that differs only there does not count as newer.
+fn release(r: &str) -> (Vec<u64>, &str) {
+    let at = r.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(r.len());
+    let (version, build) = r.split_at(at);
+    let numbers = version.split(|c: char| !c.is_ascii_digit());
+    (numbers.filter_map(|n| n.parse().ok()).collect(), build)
+}
+
+/// The newest kernel among `installed`, as (package, version), when that is
+/// newer than the one that runs. Debian and Ubuntu have the release in the
+/// package's name, the others in its version.
+fn newer_kernel(running: &str, installed: &[(String, String)]) -> Option<String> {
+    let bare = running
+        .trim_end_matches(".x86_64")
+        .trim_end_matches(".aarch64");
+    let mut newest = release(running).0;
+    let build = release(running).1;
+    // A variant of its own package, such as 64k pages or real time.
+    let variant = bare.contains('+') || bare.contains(".rt");
+    let mut found = None;
+    if newest.len() < 3 {
+        return None;
+    }
+    for (package, version) in installed {
+        let name = package
+            .strip_prefix("linux-image-unsigned-")
+            .or_else(|| package.strip_prefix("linux-image-"));
+        let other = match name {
+            Some(r) if release(r).1 == build => r,
+            Some(_) => continue,
+            None if variant => continue,
+            // Without the epoch.
+            None => version.rsplit(':').next().unwrap_or_default(),
+        };
+        let numbers = release(other).0;
+        if numbers.len() >= 3 && numbers > newest {
+            newest = numbers;
+            found = Some(other.to_string());
+        }
+    }
+    found
+}
+
+/// The kernel packages of each list. SUSE is left out: the release of a kernel
+/// there is not the version of its package.
+fn installed_kernels(
+    conn: &mut PgConnection,
+    lists: Vec<&str>,
+) -> QueryResult<HashMap<String, Vec<(String, String)>>> {
+    #[derive(QueryableByName)]
+    struct K {
+        #[diesel(sql_type = Text)]
+        id: String,
+        #[diesel(sql_type = Text)]
+        name: String,
+        #[diesel(sql_type = Text)]
+        version: String,
+    }
+    let rows: Vec<K> = sql_query(
+        "SELECT l.id, p->>'name' AS name, COALESCE(p->>'version', '') AS version \
+         FROM node_package_lists l, jsonb_array_elements(l.packages) p \
+         WHERE l.id = ANY($1) \
+           AND p->>'name' ~ '^(linux-image-(unsigned-)?[0-9]|kernel(-core|[0-9.]+)?$)'",
+    )
+    .bind::<diesel::sql_types::Array<Text>, _>(lists)
+    .load(conn)?;
+    let mut by: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for k in rows {
+        by.entry(k.id).or_default().push((k.name, k.version));
+    }
+    Ok(by)
+}
+
 pub fn read(
     conn: &mut PgConnection,
     node: Option<&str>,
@@ -539,9 +620,15 @@ pub fn read(
     .bind::<Nullable<Text>, _>(node)
     .bind::<Double, _>(GONE_SECS)
     .load(conn)?;
+    let mut lists: Vec<&str> = rows.iter().map(|r| r.list_id.as_str()).collect();
+    lists.sort_unstable();
+    lists.dedup();
+    let kernels = installed_kernels(conn, lists)?;
     rows.into_iter()
         .map(|r| {
+            let installed = kernels.get(&r.list_id).map_or(&[][..], Vec::as_slice);
             Ok(NodeView {
+                newer_kernel: newer_kernel(&r.kernel, installed),
                 name: r.node_name,
                 os: serde_json::from_value(r.os)?,
                 kernel: r.kernel,

@@ -132,6 +132,11 @@ hours. Nodes with the same packages are compared once.
   does not have, so kguardian does not.
 - `partial`: there may be packages that are not listed. A warning says why.
 - `out of date`: the node has not reported for 13 hours.
+- A warning names a kernel that is installed but not running. The node is only
+  protected by its fixes after a restart, and the vulnerabilities of the kernel
+  that does run may be missing from the list, so the compliance report counts
+  the node as unknown until then, or as failing. This is known for Debian, Ubuntu,
+  Amazon Linux, RHEL and Fedora.
 
 A distribution often fixes a vulnerability without changing the version it shows.
 For its own packages kguardian uses the distribution's advisories, which know

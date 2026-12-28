@@ -60,7 +60,10 @@ fn doubt(n: &NodeView, now: DateTime<Utc>) -> Option<String> {
             n.not_compared, n.packages
         ))
     } else {
-        None
+        // Only what is installed was compared.
+        n.newer_kernel.as_ref().map(|k| {
+            format!("kernel {k} is installed but not running, and nothing is known about the one that is")
+        })
     }
 }
 

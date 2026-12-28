@@ -61,7 +61,9 @@ type NodePackages struct {
 		Version string `json:"version"`
 		Name    string `json:"name"`
 	} `json:"os"`
-	Kernel      string `json:"kernel"`
+	Kernel string `json:"kernel"`
+	// NewerKernel is installed but not running. Empty when none is known.
+	NewerKernel string `json:"newerKernel"`
 	Source      string `json:"source"`
 	Complete    bool   `json:"complete"`
 	Reason      string `json:"reason"`
