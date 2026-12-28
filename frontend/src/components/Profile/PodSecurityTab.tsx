@@ -89,7 +89,7 @@ export function PodSecurityTab({ dim, capabilities }: { dim: PodSecurityDimensio
             <dl className="divide-y divide-hubble-border">
               <Fact label="ServiceAccount"><span className="font-mono">{pod.serviceAccountName ?? 'unset'}</span></Fact>
               <Fact label="automountServiceAccountToken">
-                <span className="font-mono">{pod.automountServiceAccountToken === null ? 'unset (token assumed mounted)' : String(pod.automountServiceAccountToken)}</span>
+                <span className="font-mono">{pod.automountServiceAccountToken === null ? `unset (${pod.serviceAccountTokenMounted === false ? 'no token mounted' : pod.serviceAccountTokenMounted ? 'token mounted' : 'token assumed mounted'})` : String(pod.automountServiceAccountToken)}</span>
               </Fact>
               <Fact label="hostNetwork / hostPID / hostIPC">
                 <span className="font-mono">{[pod.hostNetwork, pod.hostPID, pod.hostIPC].map(fieldValue).join(' / ')}</span>

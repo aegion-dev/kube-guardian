@@ -165,6 +165,8 @@ export interface PodSecurityDimension extends DimensionEnvelope {
     failing: FailingCheck[];
     serviceAccountName: string | null;
     automountServiceAccountToken: boolean | null;
+    /** Decides when the one above is unset. Absent from an older Broker, null from an older Controller. */
+    serviceAccountTokenMounted?: boolean | null;
     hostNetwork: boolean | null;
     hostPID: boolean | null;
     hostIPC: boolean | null;

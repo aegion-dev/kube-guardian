@@ -248,6 +248,7 @@ pub struct PodView {
     pub known: bool,
     pub service_account_name: Option<String>,
     pub automount_service_account_token: Option<bool>,
+    pub service_account_token_mounted: Option<bool>,
     pub host_network: Option<bool>,
     #[serde(rename = "hostPID")]
     pub host_pid: Option<bool>,
@@ -914,13 +915,21 @@ pub fn findings(pod: &PodSecurity, pod_known: bool, containers: &[ContainerInput
             "spec.securityContext.seccompProfile.type: Unconfined disables syscall filtering for every container that does not override it.".into(),
         ));
     }
-    if pod_known && pod.automount_service_account_token != Some(false) {
+    let token = match pod.automount_service_account_token {
+        None => pod.service_account_token_mounted,
+        set => set,
+    };
+    if pod_known && token != Some(false) {
         out.push(finding(
             "podSecurity.automountToken".into(),
             "low",
             None,
             "Service account token is mounted".into(),
-            "automountServiceAccountToken is not false on the pod. The ServiceAccount's own setting is not visible to kguardian, so the token is assumed mounted; set it false if the app does not call the Kubernetes API.".into(),
+            if token.is_some() {
+                "The pod gets a token for the Kubernetes API. Set automountServiceAccountToken: false on the pod if the app does not call the Kubernetes API.".into()
+            } else {
+                "automountServiceAccountToken is not false on the pod, and the Controller did not report whether a token is mounted, so it is assumed mounted; set it false if the app does not call the Kubernetes API.".into()
+            },
         ));
     }
     for c in containers {
@@ -1489,6 +1498,7 @@ pub fn analyse(
             known: pod_known,
             service_account_name: pod.service_account_name.clone(),
             automount_service_account_token: pod.automount_service_account_token,
+            service_account_token_mounted: pod.service_account_token_mounted,
             host_network: pod.host_network,
             host_pid: pod.host_pid,
             host_ipc: pod.host_ipc,
@@ -2421,6 +2431,16 @@ mod tests {
             ..Default::default()
         };
         assert!(findings(&clean, true, &[input("app", "regular", restricted_sc())]).is_empty());
+
+        // Unset on the pod: what is mounted decides.
+        for (mounted, found) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let p = PodSecurity {
+                service_account_token_mounted: mounted,
+                ..Default::default()
+            };
+            let f = findings(&p, true, &[]);
+            assert_eq!(!f.is_empty(), found, "{mounted:?}");
+        }
 
         let maybe = ContainerSecurity {
             run_as_non_root: None,

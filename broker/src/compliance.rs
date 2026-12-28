@@ -373,9 +373,16 @@ fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
             (Some(g), _) => Unknown(g.into()),
             (None, Some(false)) => Pass,
             (None, Some(true)) => Fail("automountServiceAccountToken: true".into()),
-            (None, None) => Unknown(
-                "not set on the pod, and the ServiceAccount's own setting is not visible".into(),
-            ),
+            (None, None) => match a.pod.service_account_token_mounted {
+                Some(true) => Fail(
+                    "a token is mounted, and automountServiceAccountToken is not set on the pod"
+                        .into(),
+                ),
+                Some(false) => Pass,
+                None => Unknown(
+                    "not set on the pod, and not reported whether a token is mounted".into(),
+                ),
+            },
         },
     );
     out.insert(

@@ -277,6 +277,10 @@ pub struct PodSecurity {
     pub service_account_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automount_service_account_token: Option<bool>,
+    /// A container has the ServiceAccount's token. Decides when the field
+    /// above is unset. Absent from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account_token_mounted: Option<bool>,
     #[serde(default, rename = "hostPID", skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<bool>,
     #[serde(default, rename = "hostIPC", skip_serializing_if = "Option::is_none")]
@@ -1784,6 +1788,7 @@ mod tests {
         let ps = PodSecurity {
             service_account_name: Some(long.clone()),
             automount_service_account_token: Some(true),
+            service_account_token_mounted: Some(true),
             host_pid: Some(true),
             host_ipc: Some(true),
             host_network: Some(true),

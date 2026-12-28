@@ -567,6 +567,7 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
     "known": true,
     "serviceAccountName": "node-exporter",
     "automountServiceAccountToken": false,
+    "serviceAccountTokenMounted": false,
     "hostNetwork": true,
     "hostPID": true,
     "hostIPC": null,
@@ -667,8 +668,10 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
 - `pod.known`: see above. When `false` every other `pod` field is `null` and `pod.failing` is `[]`.
 - `staleContainers[]`: `{name, kind, digest, lastSeen}` (see "Which containers count").
 - `securityContext` values are exactly what the controller reported: `null` = not set in the spec.
-- `automountServiceAccountToken: null` = not set on the pod; the ServiceAccount's own setting is not
-  visible, so the token is assumed mounted (finding `podSecurity.automountToken`).
+- `automountServiceAccountToken: null` = not set on the pod. `serviceAccountTokenMounted` then decides
+  (finding `podSecurity.automountToken`): whether a container has a token at the usual path, which the
+  API server adds unless the ServiceAccount says no. `null` = an older Controller did not report it, and
+  the token is assumed mounted.
 - `recommendation`: a minimal strategic-merge patch with only the fields that fail evaluated checks, under
   the kind's template path (`spec.template.spec`; `spec.jobTemplate.spec.template.spec` for CronJob;
   `spec` for a bare Pod). Always `recommendation: true`. It is **`null`** when nothing evaluated fails,
@@ -2104,6 +2107,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-28 (**v1.17**, mounted tokens; additive):
+  - New `dimensions.podSecurity.pod.serviceAccountTokenMounted`. No `podSecurity.automountToken` finding
+    any more when the ServiceAccount turned the token off.
 - 2026-12-28 (**v1.16**, exec guard; additive):
   - New `execGuard` in the profile (section 2.11), with findings under `dimension: "runtime"`. Outside
     posture, readiness and the snapshot hash.
