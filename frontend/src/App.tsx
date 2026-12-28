@@ -40,6 +40,7 @@ const PolicyBuilderModal = lazyRetry(() =>
 const WorkloadsView = lazyRetry(() => import('./components/WorkloadsView'));
 const WorkloadView = lazyRetry(() => import('./components/WorkloadView'));
 const ImagesView = lazyRetry(() => import('./components/ImagesView'));
+const ClustersView = lazyRetry(() => import('./components/ClustersView'));
 const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
@@ -195,7 +196,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance') || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'clusters') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -512,6 +513,7 @@ function App() {
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
     ];
+    if (isMultiCluster) list.push({ id: 'view-clusters', group: 'Views', label: 'Clusters', icon: Boxes, keywords: 'fleet all overview', run: () => setView('clusters') });
     if (assistantHere) list.push({ id: 'tool-ai', group: 'Tools', label: 'AI Assistant', icon: Bot, keywords: 'chat ask', run: () => setIsAIAssistantOpen(true) });
     namespaces.forEach((ns) =>
       list.push({ id: `ns-${ns}`, group: 'Namespaces', label: ns, icon: Boxes, keywords: 'namespace switch', run: () => setNamespace(ns) }),
@@ -535,7 +537,7 @@ function App() {
         );
     }
     return list;
-  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere]);
+  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere, isMultiCluster]);
 
   // ⌘K jumps from what was typed: a CVE id opens its drawer, a full digest
   // its image.
@@ -555,6 +557,11 @@ function App() {
   );
 
   const navItems: NavItem[] = [
+    ...(isMultiCluster ? [{
+      id: 'clusters', label: 'Clusters', icon: Boxes, group: 'Views' as const,
+      hint: 'All clusters side by side',
+      active: view === 'clusters', onClick: () => setView('clusters'),
+    }] : []),
     {
       id: 'risks', label: 'Risks', icon: TriangleAlert, group: 'Views',
       hint: 'Prioritized runtime-security signals',
@@ -602,7 +609,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', clusters: 'Clusters' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -674,16 +681,18 @@ function App() {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="text-sm font-semibold text-primary truncate">{sectionTitle}</h1>
-              {isMultiCluster && (
+              {isMultiCluster && view !== 'clusters' && (
                 <span data-testid="header-cluster" title="Cluster" className="shrink-0 max-w-40 truncate rounded-md border border-hubble-border px-1.5 py-px text-[11px] text-secondary">{activeCluster.name}</span>
               )}
-              <div className="hidden @2xl/content:block shrink-0">
-                <ScopeChip
-                  namespace={effectiveNamespace}
-                  allNamespaces={allNamespaces}
-                  onShowAll={CLUSTER_SCOPED_VIEWS.has(view) ? showAllNamespaces : undefined}
-                />
-              </div>
+              {view !== 'clusters' && (
+                <div className="hidden @2xl/content:block shrink-0">
+                  <ScopeChip
+                    namespace={effectiveNamespace}
+                    allNamespaces={allNamespaces}
+                    onShowAll={CLUSTER_SCOPED_VIEWS.has(view) ? showAllNamespaces : undefined}
+                  />
+                </div>
+              )}
             </div>
             {sectionSubtitle && <p className="text-xs text-tertiary truncate">{sectionSubtitle}</p>}
           </div>
@@ -698,12 +707,14 @@ function App() {
               <span className="text-xs">Search</span>
               <kbd className="text-[10px] font-mono border border-hubble-border rounded px-1 py-0.5 leading-none">{cmdKey}</kbd>
             </button>
-            <NamespaceSelector
-              selectedNamespace={allNamespaces ? '' : effectiveNamespace}
-              onNamespaceChange={(ns) => (ns === '' ? showAllNamespaces() : setNamespace(ns))}
-              namespaces={namespaces}
-              allOption={CLUSTER_SCOPED_VIEWS.has(view)}
-            />
+            {view !== 'clusters' && (
+              <NamespaceSelector
+                selectedNamespace={allNamespaces ? '' : effectiveNamespace}
+                onNamespaceChange={(ns) => (ns === '' ? showAllNamespaces() : setNamespace(ns))}
+                namespaces={namespaces}
+                allOption={CLUSTER_SCOPED_VIEWS.has(view)}
+              />
+            )}
             <Button
               variant="secondary"
               leftIcon={RefreshCw}
@@ -783,6 +794,10 @@ function App() {
               onShowOnMap={(ns) => navigate('map', { ns, lens: 'vulns' })}
               onAskAI={assistantHere ? askAI : undefined}
             />
+          </Suspense>
+        ) : view === 'clusters' ? (
+          <Suspense fallback={null}>
+            <ClustersView refreshTick={refreshTick} />
           </Suspense>
         ) : view === 'compliance' ? (
           <Suspense fallback={null}>

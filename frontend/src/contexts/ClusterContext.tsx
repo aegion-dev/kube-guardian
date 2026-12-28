@@ -30,8 +30,8 @@ function parse(body: unknown): Cluster[] | null {
 }
 
 function switchTo(id: string) {
-  // The same view over there, but none of this cluster's namespaces or pods.
-  const view = window.location.hash.split('?')[0].replace(/^#\/?workload$/, '#/workloads');
+  // The same view over there (the overview is the same everywhere), but none of this cluster's namespaces or pods.
+  const view = window.location.hash.split('?')[0].replace(/^#\/?(workload|clusters)$/, '#/workloads');
   window.location.assign(clusterHref(id, view));
 }
 
