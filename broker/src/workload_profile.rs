@@ -3301,9 +3301,12 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         now,
     );
     findings.extend(detected);
-    let exec_guard = crate::exec_guard::view(&s.exec_guard, now);
-    let guarded = crate::exec_guard::findings(&s.exec_guard, &findings, now);
-    findings.extend(guarded);
+    let exec_guard = crate::exec_guard::view(&s.exec_guard, &drift.items, now);
+    findings.extend(crate::exec_guard::findings(
+        &s.exec_guard,
+        &drift.items,
+        now,
+    ));
     // Not in the snapshot either: a ConfigMap is not part of the pod's spec.
     let config_secrets = s
         .config_secrets

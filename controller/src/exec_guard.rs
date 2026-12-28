@@ -60,6 +60,8 @@ const MAX_UNSENT: usize = 20;
 const MAX_TRIES: u32 = 60;
 /// How long an event waits for its container's name.
 const NAME_WAIT_SECS: i64 = 60;
+/// How long a pod that is gone can still be named.
+const GONE_KEPT: Duration = Duration::from_secs(300);
 /// Workloads per POST.
 const MAX_GUARDED: usize = 1_000;
 
@@ -160,12 +162,16 @@ struct Guarded {
     noted: Instant,
     /// `pod` names the owning workload, not just the pod.
     resolved: bool,
+    /// The kernel has the mode.
+    listed: bool,
 }
 
 /// The pods to judge by generation, and the kernel's copy once it is loaded.
 #[derive(Default)]
 struct Registry {
     pods: HashMap<u32, Guarded>,
+    /// Pods forgotten lately, whose reports may still be on their way.
+    gone: HashMap<u32, (Guarded, Instant)>,
     kernel: Option<MapHandle>,
 }
 
@@ -177,7 +183,7 @@ impl Registry {
             return;
         }
         let before = self.pods.get(&generation).filter(|b| b.pod.uid == pod.uid);
-        let changed = before.map(|b| b.mode) != Some(mode);
+        let changed = before.is_none_or(|b| b.mode != mode || !b.listed);
         let resolved = before.is_some_and(|b| b.resolved);
         if let Some(b) = before.filter(|b| b.resolved) {
             pod.workload_kind.clone_from(&b.pod.workload_kind);
@@ -188,44 +194,53 @@ impl Registry {
             mode,
             noted: Instant::now(),
             resolved,
+            listed: !changed || self.write(generation, mode),
         };
         self.pods.insert(generation, guarded);
-        if changed {
-            self.write(generation, mode);
-        }
     }
 
     fn remove(&mut self, generation: u32, uid: &str) {
         if self.pods.get(&generation).is_none_or(|p| p.pod.uid != uid) {
             return;
         }
-        if self.pods.remove(&generation).is_some() {
+        if let Some(p) = self.pods.remove(&generation) {
+            self.gone.retain(|_, (_, at)| at.elapsed() < GONE_KEPT);
+            self.gone.insert(generation, (p, Instant::now()));
             if let Some(map) = &self.kernel {
                 let _ = map.delete(&generation.to_ne_bytes());
             }
         }
     }
 
-    fn write(&self, generation: u32, mode: Mode) {
-        let Some(map) = &self.kernel else { return };
+    /// Whether the kernel has it now, or will when it is attached.
+    fn write(&self, generation: u32, mode: Mode) -> bool {
+        let Some(map) = &self.kernel else {
+            return true;
+        };
         if mode == Mode::Off {
             let _ = map.delete(&generation.to_ne_bytes());
-            return;
+            return true;
         }
-        if let Err(e) = map.update(
+        let written = map.update(
             &generation.to_ne_bytes(),
             &mode.in_kernel().to_ne_bytes(),
             MapFlags::ANY,
-        ) {
+        );
+        if let Err(e) = &written {
             warn!(error = %e, "exec guard: a pod could not be listed and is not guarded");
         }
+        written.is_ok()
     }
 
     /// From here on `map` follows the registry.
     fn attach(&mut self, map: MapHandle) {
         self.kernel = Some(map);
-        for (g, p) in &self.pods {
-            self.write(*g, p.mode);
+        let modes: Vec<(u32, Mode)> = self.pods.iter().map(|(g, p)| (*g, p.mode)).collect();
+        for (g, mode) in modes {
+            let listed = self.write(g, mode);
+            if let Some(p) = self.pods.get_mut(&g) {
+                p.listed = listed;
+            }
         }
     }
 }
@@ -270,6 +285,25 @@ fn name(reg: &mut Registry, pod: &Pod, workload: Option<(&str, &str)>) {
         if let Some(p) = reg.pods.get_mut(&g).filter(|p| p.pod.uid == rt.uid) {
             p.pod = rt.clone();
             p.resolved = true;
+        }
+    }
+}
+
+/// The last word on a guarded pod that has ended or is ending: its containers'
+/// names may only be known now.
+pub fn note_ended(pod: &Pod) {
+    if CONFIG.mode != Mode::Off {
+        ended(&mut registry(), pod);
+    }
+}
+
+fn ended(reg: &mut Registry, pod: &Pod) {
+    let Some(rt) = pod_runtime(pod, None) else {
+        return;
+    };
+    for g in generations(pod, &rt.uid) {
+        if let Some(p) = reg.pods.get_mut(&g).filter(|p| p.pod.uid == rt.uid) {
+            p.pod.containers.extend(rt.containers.clone());
         }
     }
 }
@@ -424,7 +458,7 @@ pub struct EventPost {
 }
 
 /// How a workload's pods on this node are guarded: `block`, `audit`, or
-/// `unavailable` when they should be but this kernel cannot.
+/// `unavailable` when they should be but this node cannot, or not all of it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GuardedPost {
     pub pod_namespace: String,
@@ -497,15 +531,21 @@ impl Waiting {
     fn take(&mut self, reg: &Registry, now: NaiveDateTime) -> Vec<EventPost> {
         let mut out = Vec::new();
         self.events.retain(|(g, id, ..), (s, first, last)| {
-            let Some(p) = reg.pods.get(g) else {
+            // Of a pod that is gone, what was known of it last.
+            let gone = || reg.gone.get(g).map(|(p, _)| p);
+            let live = reg.pods.get(g);
+            let Some(p) = live.or_else(gone) else {
                 return false;
             };
-            if !p.resolved {
+            if live.is_some() && !p.resolved {
                 return true;
             }
             let c = p.pod.containers.get(id);
             // The pod's status can be behind its first program.
-            if c.is_none() && now - *first < chrono::TimeDelta::seconds(NAME_WAIT_SECS) {
+            if live.is_some()
+                && c.is_none()
+                && now - *first < chrono::TimeDelta::seconds(NAME_WAIT_SECS)
+            {
                 return true;
             }
             out.push(EventPost {
@@ -530,15 +570,16 @@ impl Waiting {
     }
 }
 
-/// The weakest mode of each workload's pods here.
+/// The weakest mode of each workload's pods here (None: one is not guarded).
 fn guarded(reg: &Registry, available: bool, more: &HashSet<u32>) -> Vec<GuardedPost> {
-    let mut by: BTreeMap<(&str, &str, &str), (Mode, bool)> = BTreeMap::new();
+    let mut by: BTreeMap<(&str, &str, &str), (Option<Mode>, bool)> = BTreeMap::new();
     let on = |p: &Guarded| p.resolved && p.mode != Mode::Off;
     for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
         let (ns, kind, name) = (&p.pod.namespace, &p.pod.workload_kind, &p.pod.workload_name);
-        let w = by.entry((ns, kind, name)).or_insert((p.mode, false));
-        if p.mode == Mode::Audit {
-            w.0 = Mode::Audit;
+        let mode = (available && p.listed).then_some(p.mode);
+        let w = by.entry((ns, kind, name)).or_insert((mode, false));
+        if mode != Some(Mode::Block) && w.0.is_some() {
+            w.0 = mode;
         }
         w.1 |= more.contains(g);
     }
@@ -548,11 +589,7 @@ fn guarded(reg: &Registry, available: bool, more: &HashSet<u32>) -> Vec<GuardedP
             pod_namespace: ns.to_string(),
             workload_kind: kind.to_string(),
             workload_name: name.to_string(),
-            mode: if available {
-                mode.as_str()
-            } else {
-                "unavailable"
-            },
+            mode: mode.map_or("unavailable", Mode::as_str),
         })
         .collect()
 }
@@ -693,7 +730,8 @@ fn guard() -> Result<(), crate::Error> {
     };
     // The type the layer of a file is read from. Only missing when overlayfs
     // is a module without BTF; its functions then cannot be traced either.
-    if !kernel_can_fentry("ovl_open") {
+    let whole = kernel_can_fentry("ovl_open");
+    if !whole {
         warn!("exec guard: no type information for overlayfs; programs in a container's writable layer are not recognised on this node");
     }
     let mut rb = RingBufferBuilder::new();
@@ -706,7 +744,7 @@ fn guard() -> Result<(), crate::Error> {
     .map_err(failed)?;
     let rb = rb.build().map_err(failed)?;
     registry().attach(MapHandle::try_from(&loaded.skel.maps.guard_modes).map_err(failed)?);
-    AVAILABLE.store(true, Ordering::Relaxed);
+    AVAILABLE.store(whole, Ordering::Relaxed);
     info!(
         mode = CONFIG.mode.as_str(),
         namespaces = ?CONFIG.namespaces,

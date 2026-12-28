@@ -910,6 +910,7 @@ async fn process_pod(
         if should_process_pod(&pod.metadata.namespace, excluded_namespaces) {
             crate::early_capture::note_known_pod(pod);
         }
+        crate::exec_guard::note_ended(pod);
         // Once no container runs, retire its netns registration (P1-1b):
         // the kernel reuses the inode number for the next pod on the
         // node, and a stale entry credits that pod's traffic and

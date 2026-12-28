@@ -20,21 +20,21 @@ fn now() -> DateTime<Utc> {
     utc(row("", true, "2026-12-28 12:00").first_seen)
 }
 
-fn ids(r: &Read, known: &[Finding]) -> Vec<(String, &'static str)> {
-    let f = findings(r, known, now());
+fn ids(r: &Read, drift: &[DriftItem]) -> Vec<(String, &'static str)> {
+    let f = findings(r, drift, now());
     f.into_iter().map(|f| (f.id, f.severity)).collect()
 }
 
 #[test]
 fn what_it_says_and_what_it_does_not_know() {
-    assert_eq!(view(&Read::default(), now()), None, "never covered");
+    assert_eq!(view(&Read::default(), &[], now()), None, "never covered");
     let mode = |modes: &[&str]| {
         let modes = modes.iter().map(|m| m.to_string()).collect();
         let r = Read {
             modes,
             ..Default::default()
         };
-        view(&r, now()).and_then(|v| v.mode)
+        view(&r, &[], now()).and_then(|v| v.mode)
     };
     assert_eq!(mode(&["block"]), Some("block"));
     assert_eq!(mode(&["block", "audit"]), Some("audit"));
@@ -47,18 +47,18 @@ fn what_it_says_and_what_it_does_not_know() {
         programs: vec![row("/tmp/x", true, "2026-12-28 10:00")],
         ..Default::default()
     };
-    let v = view(&r, now()).unwrap();
+    let v = view(&r, &[], now()).unwrap();
     assert_eq!(
         (v.mode, v.programs_total, v.programs_complete),
         (None, 1, true)
     );
     r.more = true;
-    assert!(!view(&r, now()).unwrap().programs_complete);
+    assert!(!view(&r, &[], now()).unwrap().programs_complete);
     r.more = false;
     r.programs = (0..KEPT_FIRST + KEPT_LATEST)
         .map(|i| row(&format!("/tmp/{i}"), true, "2026-12-28 10:00"))
         .collect();
-    let v = view(&r, now()).unwrap();
+    let v = view(&r, &[], now()).unwrap();
     assert_eq!(
         (v.programs.len(), v.programs_total, v.programs_complete),
         (LISTED, 100, false)
@@ -89,26 +89,25 @@ fn a_finding_per_container_and_no_second_one_for_the_same_program() {
             "Container web was stopped from running a program its image does not have: /tmp/a, /tmp/b, /tmp/c and 1 more",
         ]
     );
-    let drift = mk_finding(
-        "drift",
-        "drift.unshippedExecutable/web".into(),
-        "high",
-        None,
-        String::new(),
-        String::new(),
-    );
+    // Drift names one program that ran: only that one is not said twice.
+    let drift = |container: &str, path: &str| DriftItem {
+        kind: "unshippedExecutable",
+        finding_id: format!("drift.unshippedExecutable/{container}"),
+        severity: "high",
+        container: Some(container.into()),
+        detail: json!({ "files": [{ "path": path }] }),
+    };
+    let blocked = ("runtime.blockedProgram/web".to_string(), "high");
+    let ran = ("runtime.unshippedProgram/web".to_string(), "high");
     assert_eq!(
-        ids(&r, &[drift]),
-        [("runtime.blockedProgram/web".into(), "high")]
+        ids(&r, &[drift("web", "/tmp/y")]),
+        std::slice::from_ref(&blocked)
     );
-    for p in &mut r.programs {
-        p.origin = "deleted".into();
-        p.blocked = true;
+    let v = view(&r, &[drift("web", "/tmp/y")], now()).unwrap();
+    assert!(v.paths.keys().eq([&blocked.0]), "nor an alert");
+    for other in [drift("web", "/tmp/a"), drift("db", "/tmp/y")] {
+        assert_eq!(ids(&r, &[other]), [ran.clone(), blocked.clone()]);
     }
-    assert_eq!(
-        ids(&r, &[]),
-        [("runtime.blockedProgram/web".into(), "medium")]
-    );
     r.programs = vec![row("/tmp/old", true, "2026-12-20 10:00")];
     assert_eq!(ids(&r, &[]), [], "a week ago");
 }
@@ -208,7 +207,7 @@ async fn live_a_post_reaches_the_profile() {
     for total in [5, 10] {
         let r = actix_web::test::call_service(&app, send(&post, "ingest-token-0123456789")).await;
         assert_eq!(r.status(), 200);
-        let v = view(&read(&mut conn, &key).unwrap(), Utc::now()).unwrap();
+        let v = view(&read(&mut conn, &key).unwrap(), &[], Utc::now()).unwrap();
         assert_eq!(
             (v.mode, v.programs.len(), v.programs_complete),
             (Some("block"), 1, true)
@@ -240,7 +239,7 @@ async fn live_a_post_reaches_the_profile() {
     let has = |p: &str| r.programs.iter().any(|x| x.path == p);
     assert_eq!(r.programs.len(), 101);
     assert!(has("/tmp/x") && has("/tmp/flood7") && has("/tmp/flood299") && !has("/tmp/flood100"));
-    assert!(r.more && !view(&r, Utc::now()).unwrap().programs_complete);
+    assert!(r.more && !view(&r, &[], Utc::now()).unwrap().programs_complete);
     // The next report says there is no more, but the list is as short.
     let _ = actix_web::test::call_service(&app, send(&post, "ingest-token-0123456789")).await;
     assert!(read(&mut conn, &key).unwrap().more);

@@ -238,8 +238,69 @@ fn what_the_broker_is_told() {
         reg.remove(pod_flags::generation_for_uid(Some(&uid)), &uid);
     }
     reg.remove(q, "q");
+    // What a pod did last is still told when it is gone, by what is known.
+    let last = w.take(&reg, t1);
+    assert_eq!(last.len(), MAX_WAITING);
+    let of_web = last.iter().find(|e| e.pod_namespace == "shop").unwrap();
+    assert_eq!(
+        (
+            of_web.workload_kind.as_str(),
+            of_web.container_name.as_str()
+        ),
+        ("Deployment", "web")
+    );
+    assert!(w.events.is_empty());
+    // A pod nobody knew has no one to tell about.
+    w.add(&reg, 1, seen(CID, "/tmp/x", true, 1), t0);
     assert_eq!(w.take(&reg, t1), []);
     assert!(w.events.is_empty());
+}
+
+#[test]
+fn a_pod_the_kernel_does_not_have_is_not_guarded() {
+    let (mut reg, c) = (
+        Registry::default(),
+        Config::from_values(Some("block"), None),
+    );
+    for uid in ["u1", "u2"] {
+        note(&mut reg, &c, &pod("shop", uid, None), true);
+        name(
+            &mut reg,
+            &pod("shop", uid, None),
+            Some(("Deployment", "web")),
+        );
+    }
+    let modes = |reg: &Registry| {
+        guarded(reg, true, &HashSet::new())
+            .iter()
+            .map(|g| g.mode)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(modes(&reg), ["block"]);
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    reg.pods.get_mut(&g).unwrap().listed = false;
+    assert_eq!(modes(&reg), ["unavailable"]);
+    // The next event of the pod tries again.
+    note(&mut reg, &c, &pod("shop", "u1", None), true);
+    assert_eq!(modes(&reg), ["block"]);
+}
+
+#[test]
+fn a_container_named_only_after_the_pod_ended() {
+    let (mut reg, c) = (
+        Registry::default(),
+        Config::from_values(Some("block"), None),
+    );
+    note(&mut reg, &c, &pod("shop", "u1", None), true);
+    name(&mut reg, &pod("shop", "u1", None), Some(("Job", "backup")));
+    ended(&mut reg, &running("u1", CID));
+    ended(&mut reg, &running("other", CID));
+    let p = &reg.pods[&pod_flags::generation_for_uid(Some("u1"))].pod;
+    assert_eq!(
+        (p.workload_name.as_str(), p.containers[CID].name.as_str()),
+        ("backup", "web")
+    );
+    assert_eq!(reg.pods.len(), 1);
 }
 
 // ---- On the running kernel, in the ebpf-kernels CI job -------------------

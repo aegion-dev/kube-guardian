@@ -512,7 +512,7 @@ fn facts_come_from_what_the_profile_lists() {
         programs_total: 2,
     }];
     let guard: crate::exec_guard::Read = crate::exec_guard::test_read(&["/tmp/b", "/tmp/a"]);
-    p.exec_guard = crate::exec_guard::view(&guard, seen);
+    p.exec_guard = crate::exec_guard::view(&guard, &[], seen);
     for (id, weight, facts) in [
         ("runtime.attackTool/app", 3, vec!["nmap", "hydra"]),
         (

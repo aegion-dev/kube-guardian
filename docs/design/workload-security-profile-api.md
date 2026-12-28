@@ -1418,15 +1418,15 @@ the exec guard never covered the workload.
 }
 ```
 
-- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard),
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or not all of it),
   `audit` (only reports) or `block`. `null` when none reported. Empty `programs` means nothing was tried only
   with `audit` or `block`.
 - `blocked: false`: it ran. `count` is a minimum.
 - `programs`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and
   those reported each. `programsComplete` is `false` when there were more.
 - Findings, for programs tried in the last 7 days: `runtime.blockedProgram/<container>`, and
-  `runtime.unshippedProgram/<container>` unless `drift.unshippedExecutable/<container>` already reports what
-  that container ran. Both are high, or medium when every program had been deleted.
+  `runtime.unshippedProgram/<container>` for one that ran and that `drift.unshippedExecutable/<container>`
+  does not list. Both are high.
 
 ## 3. Versions
 

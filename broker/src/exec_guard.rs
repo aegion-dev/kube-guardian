@@ -5,10 +5,11 @@
 //! workload is guarded on a node. The workload profile shows both as
 //! `execGuard`, with a finding per container. A refused program never reaches
 //! the runtime inventory, so this is the only place it is seen; one that was
-//! only reported is usually there too, as `drift.unshippedExecutable`, and
-//! then gets no second finding.
+//! only reported is usually there too, and one that `drift.unshippedExecutable`
+//! lists gets no second finding.
 
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::profile_drift::DriftItem;
 use crate::rbac_inventory::clamp;
 use crate::workload_profile::{mk_finding, utc, Finding, Key};
 use actix_web::{web, HttpResponse};
@@ -426,7 +427,7 @@ pub struct View {
 }
 
 /// Null when the guard never said anything about the workload.
-pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
+pub fn view(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Option<View> {
     let mode = MODES.into_iter().find(|m| r.modes.iter().any(|x| x == m));
     if mode.is_none() && r.programs.is_empty() {
         return None;
@@ -443,7 +444,7 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
         last_seen: utc(p.last_seen),
     });
     let mut paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for p in recent(r, now) {
+    for p in to_find(r, drift, now) {
         let kind = if p.blocked { BLOCKED } else { REPORTED };
         let id = format!("{kind}{}", p.container_name);
         paths.entry(id).or_default().insert(p.path.clone());
@@ -472,20 +473,29 @@ fn recent(r: &Read, now: DateTime<Utc>) -> impl Iterator<Item = &Row> {
     r.programs.iter().filter(move |p| p.last_seen >= since)
 }
 
-/// `known` has the findings so far.
-pub fn findings(r: &Read, known: &[Finding], now: DateTime<Utc>) -> Vec<Finding> {
+/// The programs that deserve a finding: tried lately, and not one that ran and
+/// that drift already names.
+fn to_find<'a>(r: &'a Read, drift: &[DriftItem], now: DateTime<Utc>) -> Vec<&'a Row> {
+    let named = |p: &Row| {
+        drift
+            .iter()
+            .filter(|i| i.kind == "unshippedExecutable")
+            .filter(|i| i.container.as_deref() == Some(&p.container_name))
+            .flat_map(|i| i.detail["files"].as_array().into_iter().flatten())
+            .any(|f| f["path"] == p.path.as_str())
+    };
+    recent(r, now).filter(|p| p.blocked || !named(p)).collect()
+}
+
+pub fn findings(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Vec<Finding> {
     let mut by: BTreeMap<(bool, &str), Vec<&Row>> = BTreeMap::new();
-    for p in recent(r, now) {
+    for p in to_find(r, drift, now) {
         by.entry((p.blocked, &p.container_name))
             .or_default()
             .push(p);
     }
     let mut out = Vec::new();
     for ((blocked, container), rows) in by {
-        let drift = format!("drift.unshippedExecutable/{container}");
-        if !blocked && known.iter().any(|f| f.id == drift) {
-            continue;
-        }
         // The first ones: a list of the latest would change all the time.
         let mut rows = rows;
         rows.sort_by(|a, b| (a.first_seen, &a.path).cmp(&(b.first_seen, &b.path)));
@@ -516,16 +526,10 @@ pub fn findings(r: &Read, known: &[Finding], now: DateTime<Utc>) -> Vec<Finding>
                 "Nothing was stopped: the exec guard only reports for this workload.",
             )
         };
-        // An upgrade in place deletes files too.
-        let severity = if rows.iter().all(|p| p.origin == "deleted") {
-            "medium"
-        } else {
-            "high"
-        };
         out.push(mk_finding(
             "runtime",
             format!("{id}{container}"),
-            severity,
+            "high",
             (!container.is_empty()).then(|| container.to_string()),
             format!("{who} {title}: {named}{more}"),
             format!(
