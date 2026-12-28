@@ -316,10 +316,12 @@ impl About {
                     && s.bytes()
                         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
             };
-            if name.is_empty() || !valid(name) || !valid(ns) {
+            if name.is_empty() || !valid(name) {
                 a.unnamed = true;
                 continue;
             }
+            // The write still reaches the data of whoever has the name.
+            let ns = if valid(ns) { ns } else { "?" };
             a.pods.insert((ns.to_string(), name.to_string()));
             if a.pods.len() > MAX_PODS {
                 a.pods.clear();

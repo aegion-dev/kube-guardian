@@ -222,7 +222,7 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
         Verdict::Shared
     );
     // A made-up namespace, or none, does not hide whose name it is.
-    for ns in [Some("nowhere"), None] {
+    for ns in [Some("nowhere"), Some("X"), Some("a\0b"), None] {
         let forged = About::pods([(ns, Some("only-n2"))].into_iter());
         assert_eq!(judge(&data, "n1", &forged).await.0, Verdict::Other);
         assert_eq!(
