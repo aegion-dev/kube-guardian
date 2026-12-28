@@ -264,6 +264,8 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/catalog/status", READ),
     // RBAC inventory, from the evaluator (#1533).
     rule("POST", "/rbac/spec", RBAC),
+    // The evaluator's other inventory, with the same token.
+    rule("POST", "/network/policies", RBAC),
     // Image scans from CI (#1896).
     rule("POST", "/ci/scans", CI),
     rule("GET", "/ci/scans", READ),

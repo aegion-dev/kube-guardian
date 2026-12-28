@@ -355,6 +355,17 @@ func (s *Store) PodServiceAccounts() []types.NamespacedName {
 	return out
 }
 
+// RunningPods returns every known pod that has not finished.
+func (s *Store) RunningPods() []*corev1.Pod {
+	var out []*corev1.Pod
+	for _, obj := range s.podInformer.GetStore().List() {
+		if pod, ok := obj.(*corev1.Pod); ok && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			out = append(out, pod)
+		}
+	}
+	return out
+}
+
 // GetNamespaceLabels implements matcher.NamespaceLookup.
 //
 // Contract:

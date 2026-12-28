@@ -1221,6 +1221,30 @@ assert_render_fails "compliance-exception-no-expiry" "expires" "${EX[@]}"
 assert_render_fails "compliance-exception-name-only" "kind" "${EX[@]}" \
   --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' --set 'broker.compliance.exceptions[0].name=x'
 
+# 12j. Network policy inventory: off by default; on, list only on Cilium's
+# policies, one rbac token each side, also next to the RBAC inventory.
+NP_ON=(--set evaluator.networkPolicyInventory.enabled=true)
+AUTH_ON=(--set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth)
+render "netpol-inventory-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "netpol-inventory-default-off" "NETWORK_POLICY_INVENTORY"
+  assert_absent "netpol-inventory-default-off" "ciliumnetworkpolicies"
+}
+for extra in evaluator.enabled=true evaluator.rbacInventory.enabled=true; do
+  render "netpol-inventory-on" "${NP_ON[@]}" "${AUTH_ON[@]}" --set "$extra" && {
+    ev="$(workload Deployment kguardian-evaluator)"
+    grep -A1 'name: NETWORK_POLICY_INVENTORY_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+      { echo "FAIL [netpol-inventory-on $extra]: evaluator not told"; fail=1; }
+    [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [netpol-inventory-on $extra]: want one token and one URL"; fail=1; }
+    workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+      { echo "FAIL [netpol-inventory-on $extra]: broker must hold the rbac token"; fail=1; }
+    grep -A1 'ciliumclusterwidenetworkpolicies' <<<"$OUT" | grep -q 'verbs: \[list\]' || \
+      { echo "FAIL [netpol-inventory-on $extra]: want list only"; fail=1; }
+  }
+done
+assert_render_fails "netpol-inventory-no-auth" "requires broker.auth.enabled=true" "${NP_ON[@]}"
+assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
 IT_ON=("${SC_ON[@]}" --set supplychain.brokerIngest.enabled=true --set supplychain.signatureDiscovery.enabled=true)
 render "image-trust-on" "${IT_ON[@]}" && {

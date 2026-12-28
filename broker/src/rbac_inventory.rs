@@ -124,7 +124,7 @@ fn neutralise_controls(s: &str) -> String {
 /// Neutralise control characters and clamp to `MAX_STRING_LEN` bytes at a char
 /// boundary. Never drops the value: a clamped identifier is still a (failing)
 /// identifier, where dropping it could turn a dangerous grant into "absent".
-fn clamp(s: &str) -> String {
+pub(crate) fn clamp(s: &str) -> String {
     let s = neutralise_controls(s);
     if s.len() <= MAX_STRING_LEN {
         return s;

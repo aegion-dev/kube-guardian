@@ -262,7 +262,7 @@ fn queries_name_real_controls() {
     let q = |s: &str| serde_urlencoded::from_str::<ResultsQuery>(s).unwrap();
     let cis = framework("cis");
     assert_eq!(wanted(&q("control=5.2.2"), cis), Ok(vec!["privileged"]));
-    assert!(wanted(&q("control=5.3.2"), cis).is_err());
+    assert!(wanted(&q("control=5.3.1"), cis).is_err());
     assert!(wanted(&q("control=5.2.2"), None).is_err());
     assert!(wanted(&q("check=nope"), None).is_err());
     assert_eq!(wanted(&q(""), None).unwrap().len(), CHECKS.len());

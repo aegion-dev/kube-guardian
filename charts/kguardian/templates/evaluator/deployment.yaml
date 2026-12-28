@@ -1,5 +1,6 @@
 {{- if .Values.evaluator.enabled }}
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- /*
   Multi-replica guardrail. The evaluator's status aggregator keeps
   per-policy counters in process memory and writes back to the CRD's
@@ -107,9 +108,20 @@ spec:
               value: "true"
             - name: RBAC_INVENTORY_INTERVAL
               value: {{ .Values.evaluator.rbacInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $netpolOn := include "kguardian.netpolInventoryEnabled" . }}
+            {{- if $netpolOn }}
+            # Network policy inventory: posts which running pods an applied
+            # policy restricts.
+            - name: NETWORK_POLICY_INVENTORY_ENABLED
+              value: "true"
+            - name: NETWORK_POLICY_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.networkPolicyInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- if or $rbacOn $netpolOn }}
             {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}

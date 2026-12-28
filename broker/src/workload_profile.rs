@@ -638,6 +638,8 @@ pub struct Sources {
     pub network_unread: Option<String>,
     /// `None` = no verdict in the window mentions the pods.
     pub audit: Vec<AuditRow>,
+    /// Applied network policies over the live pods; `None` = not reported.
+    pub policies: Option<crate::netpolicy_inventory::Read>,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
     /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
@@ -899,6 +901,12 @@ pub fn load_sources_bounded(
         crate::profile_vulns::read_timeout_ms(),
     )?;
 
+    let policies = if live_pods.is_empty() {
+        None
+    } else {
+        crate::netpolicy_inventory::read(conn, &key.namespace, &live_pods)?
+    };
+
     let mut sources = Sources {
         containers,
         containers_truncated: truncated,
@@ -911,6 +919,7 @@ pub fn load_sources_bounded(
         network_rules,
         network_unread,
         audit,
+        policies,
         compute,
         compute_truncated,
         rbac: None,
@@ -950,6 +959,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(crate::runtime_threats::charge_kib())
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
     .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
     // Drift holds every recent baseline plus the export baseline in memory at
     // once (podSecurity dimension only), and build() materialises the one live
@@ -2307,8 +2317,8 @@ pub struct AuditView {
 #[serde(rename_all = "camelCase")]
 pub struct PolicyView {
     pub audit: Option<AuditView>,
-    /// Always null in v1: applied NetworkPolicies are not mirrored.
-    pub enforced: Option<Value>,
+    /// Applied policies; null when the inventory never reported them.
+    pub enforced: Option<crate::netpolicy_inventory::View>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2330,7 +2340,29 @@ fn direction(dir: &str) -> &'static str {
     }
 }
 
-fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
+/// What is known of the applied policies, for a workload no audit policy covers.
+fn applied_text(v: Option<&crate::netpolicy_inventory::View>) -> String {
+    use crate::netpolicy_inventory::State;
+    let Some(v) = v else {
+        return "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker".into();
+    };
+    let word = |s: State| match s {
+        State::Restricted => "restricted",
+        State::Open => "open",
+        State::Unknown => "unknown",
+    };
+    format!(
+        "No audit policy covers this workload; with the applied policies its ingress is {} and its egress is {}",
+        word(v.ingress.state),
+        word(v.egress.state)
+    )
+}
+
+fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) {
+    let enforced = s
+        .policies
+        .as_ref()
+        .map(|r| crate::netpolicy_inventory::view(r, now));
     let peers: Vec<PeerRowView> = s
         .network
         .iter()
@@ -2415,7 +2447,7 @@ fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
     } else {
         reasons.push(reason(
             "policy_state_unknown",
-            "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker",
+            applied_text(enforced.as_ref()),
         ));
         "unknown"
     };
@@ -2456,10 +2488,7 @@ fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
             summary,
             peers,
             truncated: s.network_truncated,
-            policy: PolicyView {
-                audit,
-                enforced: None,
-            },
+            policy: PolicyView { audit, enforced },
         },
         findings,
     )
@@ -3016,7 +3045,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
     let (pod_security, f_ps) = build_pod_security(key, s, now, &capabilities);
     let (images, f_im) = build_images(s, now);
     let (syscalls, f_sc) = build_syscalls(s);
-    let (network, f_net) = build_network(s);
+    let (network, f_net) = build_network(s, now);
     let (compute, f_co) = build_compute(s);
     let (rbac, f_rbac) = build_rbac(s, &pod_security, now);
 
@@ -3075,7 +3104,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
                     a.would_deny,
                     a.window_hours
                 ),
-                None => "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker".into(),
+                None => applied_text(network.policy.enforced.as_ref()),
             },
             in_sync: audit.map(|a| a.would_deny == 0),
         },
@@ -7378,6 +7407,132 @@ mod live_tests {
             assert_eq!(body["upserted"], upserted, "{sa}");
             assert_eq!(status(&mut conn), want, "{sa}");
         }
+    }
+
+    /// `POST /network/policies` to the profile and the compliance checks.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_network_policy_post_reaches_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-netpol";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM network_policy_coverage WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let auth = |on: bool| {
+            crate::auth::AuthConfig::from_lookup(|k| {
+                (on && k == "BROKER_TOKEN_RBAC").then(|| "rbac-token-0123456789".to_string())
+            })
+            .unwrap()
+        };
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(auth(true)))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::netpolicy_inventory::add_network_policies),
+        )
+        .await;
+        let k = key(ns);
+        let s = load_sources(&mut conn, &k).unwrap();
+        assert!(build(&k, &s, Utc::now())
+            .dimensions
+            .network
+            .policy
+            .enforced
+            .is_none());
+        let pod = s.live_pods[0].clone();
+        let side = |state: &str| json!({ "state": state, "policies": ["NetworkPolicy/a"], "reason": "why" });
+        let send = |body: Value, token: &str| {
+            actix_web::test::TestRequest::post()
+                .uri("/network/policies")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(body)
+                .to_request()
+        };
+        let good = json!({ "namespace": ns, "groups": [
+            { "pods": ["someone-else"], "ingress": side("open"), "egress": side("open") },
+            { "pods": [pod], "ingress": side("restricted"), "egress": side("open") },
+        ]});
+        let refused =
+            actix_web::test::try_call_service(&app, send(good.clone(), "wrong-token-0123456789"))
+                .await
+                .err()
+                .expect("a wrong token is refused");
+        assert_eq!(refused.as_response_error().status_code(), 401);
+        let body: Value = actix_web::test::call_and_read_body_json(
+            &app,
+            send(good.clone(), "rbac-token-0123456789"),
+        )
+        .await;
+        assert_eq!(body["upserted"], 1);
+        // Unchanged inside the refresh window: no write.
+        let body: Value =
+            actix_web::test::call_and_read_body_json(&app, send(good, "rbac-token-0123456789"))
+                .await;
+        assert_eq!(body["upserted"], 0);
+
+        let mut s = load_sources(&mut conn, &k).unwrap();
+        let p = build(&k, &s, Utc::now());
+        let v = serde_json::to_value(&p.dimensions.network.policy.enforced).unwrap();
+        assert_eq!(
+            (&v["ingress"]["state"], &v["pods"]),
+            (&json!("restricted"), &json!(1))
+        );
+        // Only the CNI's own answer makes a policy count.
+        for (cni, want) in [
+            ("enforced", "pass"),
+            ("unenforced", "fail"),
+            ("mixed", "unknown"),
+            ("unknown", "unknown"),
+        ] {
+            s.policies.as_mut().unwrap().enforcement = cni.into();
+            let got = crate::compliance::evaluate(&build(&k, &s, Utc::now()));
+            let word = match &got["networkIngress"] {
+                Outcome::Pass => "pass",
+                Outcome::Fail(_) => "fail",
+                Outcome::Unknown(_) => "unknown",
+            };
+            assert_eq!(word, want, "{cni}");
+            assert_eq!(got["networkEgress"], Outcome::Fail("why".into()));
+        }
+        // Only the nodes its pods run on count, and one with no facts is unknown.
+        for (facts, want) in [
+            ("", "unknown"),
+            (
+                "('kgtest-np-a', 'enforced'), ('kgtest-np-b', 'unenforced')",
+                "enforced",
+            ),
+        ] {
+            conn.batch_execute(&format!(
+                "UPDATE pod_details SET node_name = 'kgtest-np-a' WHERE pod_namespace = '{ns}'; \
+                 DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';"
+            ))
+            .unwrap();
+            if !facts.is_empty() {
+                conn.batch_execute(&format!(
+                    "INSERT INTO node_facts (node_name, provider, distro, cni, ip_family, node_os, time_stamp, policy_enforcement) \
+                     SELECT n, 'x', 'x', 'x', 'ipv4', 'x', timezone('UTC', NOW()), e FROM (VALUES {facts}) v(n, e);"
+                ))
+                .unwrap();
+            }
+            let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+            assert_eq!(read.enforcement, want);
+        }
+        conn.batch_execute("DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';")
+            .unwrap();
+        // It is not part of what a revision records.
+        s.policies = None;
+        assert_eq!(build(&k, &s, Utc::now()).content_hash, p.content_hash);
     }
 
     /// Two snapshotters storing the same workload at once (an old leader's

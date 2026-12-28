@@ -68,7 +68,8 @@ const fn g(id: &'static str, title: &'static str, reason: &'static str) -> Gap {
 
 const OWN_SA: &str = "Covers the ServiceAccounts of running workloads, not users, groups or roles nothing runs with.";
 const NAMES_ONLY: &str = "Recognises known program names. It does not scan files.";
-const NO_POLICIES: &str = "kguardian does not read the NetworkPolicies applied in the cluster.";
+const POLICY_NOTE: &str =
+    "Shows that a policy restricts each workload, not that its rules are the right ones.";
 const NOT_READ: &str = "Not read by kguardian.";
 const NODE_CONFIG: &str = "Control plane and node configuration is not read by kguardian.";
 const PROCESS: &str = "An organisational process, not visible from the cluster.";
@@ -124,11 +125,16 @@ const NSA: Framework = Framework {
                 "seLinux",
             ],
         ),
-        cn(
+        c(
             "network-separation",
             "Network: pods stay off the node's network",
             &["hostNetwork", "hostPorts", "hostProbesLifecycle"],
-            NO_POLICIES,
+        ),
+        cn(
+            "network-policies",
+            "Network: policies limit traffic to and from workloads",
+            &["networkIngress", "networkEgress"],
+            POLICY_NOTE,
         ),
         cn(
             "network-resources",
@@ -160,11 +166,6 @@ const NSA: Framework = Framework {
         ),
     ],
     gaps: &[
-        g(
-            "network-policies",
-            "Default-deny and namespace NetworkPolicies",
-            NO_POLICIES,
-        ),
         g(
             "control-plane",
             "Control plane, etcd and kubeconfig protection",
@@ -401,6 +402,12 @@ const CIS: Framework = Framework {
         ),
         c("5.2.11", "No hostPath volumes", &["hostPathVolumes"]),
         c("5.2.12", "No host ports", &["hostPorts"]),
+        cn(
+            "5.3.2",
+            "A network policy covers every workload",
+            &["networkIngress"],
+            POLICY_NOTE,
+        ),
         c("5.6.2", "A seccomp profile is set", &["seccompRestricted"]),
         c(
             "5.6.3",
@@ -436,8 +443,7 @@ const CIS: Framework = Framework {
             "An active policy control mechanism",
             "Admission policies are not read.",
         ),
-        g("5.3.1", "A CNI that supports NetworkPolicies", NOT_READ),
-        g("5.3.2", "NetworkPolicies in every namespace", NO_POLICIES),
+        g("5.3.1", "A CNI that supports NetworkPolicies", "Not a check on a workload. A policy the CNI does not enforce never counts as passing 5.3.2."),
         g(
             "5.4.1",
             "Secrets as files instead of environment variables",
@@ -458,6 +464,12 @@ const PCI: Framework = Framework {
     name: "PCI DSS v4.0",
     reference: "https://www.pcisecuritystandards.org/document_library/",
     controls: &[
+        cn(
+            "1",
+            "Traffic to and from workloads is limited",
+            &["networkIngress", "networkEgress"],
+            "Shows that a policy restricts each workload. It does not know which workloads hold cardholder data, or whether the rules are the right ones.",
+        ),
         c(
             "2.2.1",
             "Workloads follow a hardening standard (Pod Security Standards)",
@@ -530,11 +542,6 @@ const PCI: Framework = Framework {
         ),
     ],
     gaps: &[
-        g(
-            "1",
-            "Network security controls around cardholder data",
-            NO_POLICIES,
-        ),
         g("3", "Protection of stored account data", NOT_READ),
         g("4", "Encryption in transit", NOT_READ),
         g(
@@ -568,7 +575,7 @@ const SOC2: Framework = Framework {
             "rbacClusterAdmin", "rbacWildcards", "rbacCreatePods", "rbacEscalate", "rbacExec", "rbacNodeProxy",
             "rbacCertificates", "privileged", "privilegeEscalation", "runAsNonRoot", "runAsUser",
         ], OWN_SA),
-        cn("CC6.6", "Workloads are kept off the node's network", &["hostNetwork", "hostPorts"], NO_POLICIES),
+        cn("CC6.6", "Connections to workloads are limited", &["networkIngress", "hostNetwork", "hostPorts"], POLICY_NOTE),
         cn("CC6.8", "Unauthorised software is prevented or detected", &["imageSignatures", "readOnlyRootFilesystem", "runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
         c("CC7.1", "New vulnerabilities are found and handled", &["urgentVulnerabilities"]),
         cn("CC7.2", "Running workloads are watched for anomalies", &["runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
