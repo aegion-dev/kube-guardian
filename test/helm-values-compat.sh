@@ -115,8 +115,9 @@ render "broker-auth-off" && {
 
 # workload <kind> <name> — the one rendered document of that kind and name.
 workload() {
+  # 141 is SIGPIPE: a grep -q after it may stop reading early.
   awk -v k="kind: $1" -v n="  name: $2" 'BEGIN { RS = "\n---\n" }
-    index($0, k "\n") && index($0, "\n" n "\n") { print }' <<<"$OUT"
+    index($0, k "\n") && index($0, "\n" n "\n") { print }' <<<"$OUT" || [ $? = 141 ]
 }
 # assert_client_key <label> <kind> <name> <key> — the workload's
 # BROKER_AUTH_TOKEN comes from Secret key <key>.
@@ -1009,10 +1010,14 @@ if dep="$(helm template compat "$CHART" "${SC_ON[@]}" --set supplychain.grype.en
     { echo "FAIL [supplychain-grype]: matcher must mount the DB volume"; fail=1; }
   grep -q 'value: "http://127.0.0.1:8090"' <<<"$dep" || \
     { echo "FAIL [supplychain-grype]: supplychain must point GRYPE_MATCHER_URL at the sidecar"; fail=1; }
-  grep -A2 -- '- name: grype-db' <<<"$dep" | grep -q 'sizeLimit: 8Gi' || \
-    { echo "FAIL [supplychain-grype]: default DB volume must be an 8Gi emptyDir"; fail=1; }
-  grep -q 'ephemeral-storage: 7Gi' <<<"$matcher" && grep -q 'ephemeral-storage: 9Gi' <<<"$matcher" || \
-    { echo "FAIL [supplychain-grype]: emptyDir mode must request 7Gi / limit 9Gi ephemeral storage"; fail=1; }
+  grep -A2 -- '- name: grype-db' <<<"$dep" | grep -q 'sizeLimit: 12Gi' || \
+    { echo "FAIL [supplychain-grype]: default DB volume must be a 12Gi emptyDir"; fail=1; }
+  grep -q 'ephemeral-storage: 9Gi' <<<"$matcher" && grep -q 'ephemeral-storage: 13Gi' <<<"$matcher" || \
+    { echo "FAIL [supplychain-grype]: emptyDir mode must request 9Gi / limit 13Gi ephemeral storage"; fail=1; }
+  set_limit="$(helm template compat "$CHART" "${SC_ON[@]}" --set supplychain.grype.enabled=true \
+    --set supplychain.grype.resources.limits.ephemeral-storage=20Gi 2>/dev/null || true)"
+  grep -q 'ephemeral-storage: 20Gi' <<<"$set_limit" || \
+    { echo "FAIL [supplychain-grype]: an ephemeral-storage limit that is set must be used"; fail=1; }
   grep -A1 'name: GRYPE_DB_UPDATE_INTERVAL' <<<"$matcher" | grep -q 'value: "12h"' || \
     { echo "FAIL [supplychain-grype]: DB update interval must default to 12h"; fail=1; }
   # The supplychain container still reaches the API (Trivy Operator on).

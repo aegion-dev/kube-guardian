@@ -2572,18 +2572,20 @@ supplychain:
       existingClaim: ""
       # -- Storage class for the created claim ("" = cluster default)
       storageClass: ""
-      # -- Volume size (emptyDir sizeLimit or PVC request). Measured
-      # 2026-09-26: the v6.1.9 DB unpacks to 3.1 GB, and a refresh unpacks
-      # the new DB (plus its 181 MB archive) beside the current one, so
-      # about 6.4 GB is needed at peak. With emptyDir this is node
-      # ephemeral storage.
-      size: 8Gi
+      # -- Volume size (emptyDir sizeLimit or PVC request). The DB
+      # grows: it unpacked to 3.1 GB on 2026-09-26 and to 4.0 GB on
+      # 2026-12-28. A refresh unpacks the new one, plus its archive, beside
+      # the current one, so the peak is a little over twice that. With
+      # emptyDir this is node ephemeral storage, and a pod that goes over is
+      # evicted. Empty = 12Gi; a claim that exists then keeps its size,
+      # since not every storage class can expand one.
+      size: ""
     # -- Matcher resources. Measured locally with grype v0.119.0: peak RSS
     # about 78 MiB matching nginx:1.27 (151 components, 624 matches, about
     # 2.4 s) and 330 MiB while downloading and unpacking the DB. SQLite
     # page cache for the 3.1 GB DB is charged to the container but is
     # reclaimable. With persistence disabled the chart also adds
-    # ephemeral-storage (request 7Gi, limit 9Gi) for the DB emptyDir.
+    # ephemeral-storage (request 9Gi, limit 13Gi) for the DB emptyDir.
     resources:
       limits:
         memory: 512Mi
