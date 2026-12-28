@@ -200,6 +200,13 @@ spec:
             value: {{ $nc.maxPressureDeferSeconds | quote }}
           - name: NODE_CATALOG_RO_CLONE
             value: {{ if $nc.readOnlyClone }}"on"{{ else }}"off"{{ end }}
+          {{- if $nc.nodePackages }}
+          # The node's own packages (values.yaml `nodeCatalog.nodePackages`).
+          # The package database is copied here for the cataloger, which gets
+          # to see nothing else of the node.
+          - name: NODE_PACKAGES_DIR
+            value: /run/kguardian/node-packages
+          {{- end }}
           # The Controller never offers its own pod's images.
           - name: POD_UID
             valueFrom:
@@ -237,6 +244,10 @@ spec:
           {{- if $nc.enabled }}
           - name: catalog-socket
             mountPath: /run/kguardian/catalog
+          {{- if $nc.nodePackages }}
+          - name: node-packages
+            mountPath: /run/kguardian/node-packages
+          {{- end }}
           {{- end }}
           {{- with .Values.controller.resources }}
           resources:
@@ -402,6 +413,12 @@ spec:
       - name: catalog-no-token
         emptyDir:
           sizeLimit: 1Ki
+      {{- if $nc.nodePackages }}
+      # A copy of the node's package database while it is scanned.
+      - name: node-packages
+        emptyDir:
+          sizeLimit: 500Mi
+      {{- end }}
       {{- end }}
       nodeSelector:
         {{- if .Values.controller.nodeSelector }}

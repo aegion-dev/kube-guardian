@@ -549,6 +549,13 @@ nodeCatalog:
   # root instead of the plain handle (`NODE_CATALOG_RO_CLONE`, Linux 5.12
   # and later; falls back to the handle when the kernel refuses).
   readOnlyClone: false
+  # -- Also list the packages installed on each node itself, and compare them
+  # with the vulnerability database. The Controller copies the node's package
+  # database (dpkg, rpm or apk) to an emptyDir and hands the worker only that
+  # copy. On Talos it reads the component list that Talos ships. Needs
+  # `supplychain.enabled` and `supplychain.grype.enabled` to find
+  # vulnerabilities.
+  nodePackages: false
   worker:
     image:
       # -- Cataloger image repository

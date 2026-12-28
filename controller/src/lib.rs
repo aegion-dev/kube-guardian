@@ -37,6 +37,7 @@ pub mod early_capture;
 pub mod log;
 pub mod node_checks;
 pub mod node_facts;
+pub mod node_packages;
 pub mod policy_enforcement;
 /// Capability use per container (P2-7).
 pub mod runtime_capabilities;

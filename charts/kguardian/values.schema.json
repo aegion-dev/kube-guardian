@@ -118,6 +118,7 @@
         "pressureThreshold": { "type": "integer", "minimum": 0, "maximum": 100 },
         "maxPressureDeferSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
         "readOnlyClone": { "type": "boolean" },
+        "nodePackages": { "type": "boolean" },
         "worker": {
           "type": "object",
           "additionalProperties": false,

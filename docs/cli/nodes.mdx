@@ -1,6 +1,6 @@
 ---
 title: "nodes"
-description: "Check how the kubelets and the control plane are configured"
+description: "Check how the nodes are configured and which vulnerable packages they have"
 icon: "server"
 ---
 
@@ -8,7 +8,14 @@ icon: "server"
 
 ```bash
 kubectl kguardian nodes [--check kubeletFiles] [-o table|json|yaml|csv]
+kubectl kguardian nodes packages [NODE] [-o table|json|yaml|csv]
 ```
+
+The first shows how the kubelets and the control plane are configured. The
+second shows [known vulnerabilities in the software of the nodes](#packages-of-the-nodes).
+Each has its own switch in the chart.
+
+## Configuration checks
 
 The checks are off by default. Turn them on in the chart:
 
@@ -72,3 +79,60 @@ the control plane and the kubelets.
 
 A node that has not reported for a day is taken to be gone and is no longer
 listed.
+
+## Packages of the nodes
+
+Images are scanned separately; this is about the operating system under them:
+its OpenSSL, its systemd, its container runtime and its kubelet.
+
+```yaml
+nodeCatalog:
+  enabled: true
+  nodePackages: true
+supplychain:
+  enabled: true
+  grype:
+    enabled: true
+```
+
+The first part needs what the [node catalog](/reference/node-catalog) needs.
+Without `supplychain` the packages are listed but not compared with anything.
+
+| Node | Where the list comes from |
+|---|---|
+| Debian, Ubuntu | The dpkg database |
+| Amazon Linux, RHEL, Fedora and others with rpm | The rpm database |
+| Alpine | The apk database |
+| Talos | The component list that Talos ships |
+| Bottlerocket and others without a list | Only the kubelet and containerd, and the node is marked `partial` |
+
+The kubelet is on the list of every node, with the version it gave Kubernetes.
+So is containerd, unless it was installed as a package.
+
+The package database is parsed by the cataloger, which has no access to the node.
+The Controller copies the database and `os-release` to a temporary volume, hands
+over that copy read-only and deletes it. Nothing else of the node is read. This
+needs Linux 5.12 or later; on an older kernel the node is marked `partial`.
+
+The Controller looks for changes every hour and reports at least every six
+hours. Nodes with the same packages are compared once.
+
+### Reading the result
+
+- `?` in the severity columns: the packages were not compared yet. It does not
+  mean that nothing was found.
+- `NOT COMPARED`: packages without an exact name in the advisories. On Talos
+  these are the parts written in C, among them the kernel. Matching those by
+  version alone gives thousands of results, most of them for drivers the node
+  does not have, so kguardian does not.
+- `partial`: there may be packages that are not listed. A warning says why.
+- `out of date`: the node has not reported for 13 hours.
+
+A distribution often fixes a vulnerability without changing the version it shows.
+For its own packages kguardian uses the distribution's advisories, which know
+that. For the kubelet and containerd it goes by the upstream version, so a
+provider's build with a fix of its own can still be listed.
+
+A new kernel is only used after a restart. The list has every kernel that is
+installed, so an old one can be listed after an update. `KERNEL` is the one that
+is running.

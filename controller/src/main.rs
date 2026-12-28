@@ -68,6 +68,13 @@ async fn main() -> Result<(), Error> {
         broker_url.clone(),
     ));
 
+    // The node's own packages (NODE_CATALOG and NODE_PACKAGES_DIR, default
+    // off).
+    tokio::spawn(kguardian::node_packages::keep_reporting(
+        node_name.clone(),
+        broker_url.clone(),
+    ));
+
     // Node SBOM cataloging (NODE_CATALOG, default off). Off, this reads
     // that one variable and returns: no task, no socket, no HTTP. On, it
     // is unsupervised for the same reason as node facts above — a
