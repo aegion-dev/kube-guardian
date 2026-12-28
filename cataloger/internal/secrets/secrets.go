@@ -43,7 +43,7 @@ var formats = []format{
 	{regexp.MustCompile(`/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,}`), "Slack webhook", []string{"hooks.slack.com"}},
 	{regexp.MustCompile(`\b[sr]k_live_[A-Za-z0-9]{16,}`), "Stripe key", []string{"k_live_"}},
 	{regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`), "Google API key", []string{"AIza"}},
-	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}`), "signed token", []string{"eyJ"}},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}`), tokenKind, []string{"eyJ"}},
 }
 
 // Kinds are all the answers In gives.
@@ -60,6 +60,7 @@ const (
 	urlKind      = "password in a URL"
 	settingKind  = "password or token"
 	registryKind = "registry login"
+	tokenKind    = "signed token"
 )
 
 var (
@@ -90,7 +91,7 @@ var skippedTrees = []string{
 
 var skippedDirs = map[string]bool{
 	"node_modules": true, "site-packages": true, "dist-packages": true, "gems": true, "vendor": true,
-	"test": true, "tests": true, "__tests__": true, "testdata": true, "fixtures": true, "spec": true,
+	"test": true, "tests": true, "selftest": true, "__tests__": true, "testdata": true, "fixtures": true, "spec": true,
 	"example": true, "examples": true, "sample": true, "samples": true,
 	"doc": true, "docs": true, "documentation": true, "locale": true, "locales": true,
 }
@@ -109,7 +110,8 @@ func Wanted(p string, size int64, mime string) bool {
 		}
 	}
 	for d := range strings.SplitSeq(path.Dir(p), "/") {
-		if skippedDirs[d] {
+		d = strings.ToLower(d)
+		if skippedDirs[d] || strings.HasSuffix(d, ".dist-info") || strings.HasSuffix(d, ".egg-info") {
 			return false
 		}
 	}
@@ -166,6 +168,19 @@ func namedSecret(name, v string) bool {
 	return len(v) >= 8 && strings.Trim(v, "0123456789") != "" && !aName.MatchString(v)
 }
 
+// What documentation writes in place of a password: "https://user:password@host".
+var placeholders = map[string]bool{"password": true, "passwd": true, "pass": true, "pwd": true, "secret": true, "token": true}
+
+// isCode reports whether a file is the text of a program. Signed tokens expire
+// and are issued at run time, so there they are examples.
+func isCode(base string) bool {
+	switch strings.ToLower(path.Ext(base)) {
+	case ".py", ".pyi", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".php", ".rb", ".go", ".rs", ".java", ".cs", ".pl", ".pm", ".lua":
+		return true
+	}
+	return false
+}
+
 // known returns every kind of known credential in a line.
 func known(line string, among []format) []string {
 	var out []string
@@ -176,7 +191,7 @@ func known(line string, among []format) []string {
 	}
 	if strings.Contains(line, "://") {
 		for _, m := range urlPassword.FindAllStringSubmatch(line, -1) {
-			if !isReference(m[1]) {
+			if !isReference(m[1]) && !placeholders[strings.ToLower(m[1])] {
 				return append(out, urlKind)
 			}
 		}
@@ -203,6 +218,9 @@ func In(p string, r io.Reader) ([]string, error) {
 	}
 	var among []format
 	for _, f := range formats {
+		if f.what == tokenKind && isCode(path.Base(p)) {
+			continue
+		}
 		if slices.ContainsFunc(f.hints, func(h string) bool { return bytes.Contains(text, []byte(h)) }) {
 			among = append(among, f)
 		}
