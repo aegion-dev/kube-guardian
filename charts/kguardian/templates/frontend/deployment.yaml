@@ -57,6 +57,12 @@ spec:
             {{- if or (eq (include "kguardian.brokerAuthMode" $) "scoped") .Values.frontend.brokerAuth.allowSharedToken }}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
+            {{- /* The header the SSO proxy names the user in, for the broker's
+                   access log. Only behind SSO: else anyone could send it. */}}
+            {{- if .Values.frontend.sso.enabled }}
+            - name: SSO_USER_HEADER
+              value: {{ .Values.frontend.sso.userHeader | default "x-auth-request-email" | quote }}
+            {{- end }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the
                    server then answers any host and logs a warning. */}}

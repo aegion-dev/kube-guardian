@@ -1,3 +1,4 @@
+pub mod access_log;
 mod add;
 pub mod admission;
 mod alerts;

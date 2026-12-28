@@ -1,0 +1,78 @@
+---
+title: "access-log"
+description: "See who viewed or exported a kguardian report, changed something, or was refused"
+icon: "list-check"
+---
+
+## Synopsis
+
+```bash
+kubectl kguardian access-log [--since 24h] [--action export] [--user ann@example.com] [-o table|json|yaml|csv]
+```
+
+The Broker can keep a log of who used it. It is off by default, because it
+holds personal data: client addresses, and names or email addresses when the UI
+is behind SSO.
+
+```yaml
+broker:
+  auth:
+    enabled: true
+    mode: scoped
+    existingSecret: kguardian-broker-auth   # with an `admin` key
+  accessLog:
+    enabled: true
+    retentionDays: 365
+```
+
+Only the admin token can read it. Pass that token with `--broker-token-file`,
+or set `KGUARDIAN_BROKER_TOKEN`.
+
+## What is logged
+
+| Action | Means |
+|---|---|
+| `view` | A compliance report, workload security profile, vulnerability list, SBOM or CI scan was read |
+| `export` | An SBOM in CycloneDX, a seccomp profile or a workload's export bundle was generated |
+| `change` | A CI scan was posted, or the admin token was used to write |
+| `refused` | The token was missing or wrong (401), or not allowed to do this (403) |
+| `lost` | Requests that are not listed, see below |
+
+Everything done with the admin token is logged. Reads of pods, traffic, images
+and other lists are not, unless they are refused: the UI and kguardian's own
+components fetch those all the time.
+
+The same request repeated within five minutes is one entry with a count.
+
+A CSV file saved from the UI is made in the browser from a report it already
+has, so it shows as a `view`.
+
+## Who it was
+
+| Column | How far to trust it |
+|---|---|
+| `TOKEN` | The Broker checked it. Everyone in the UI shares the frontend's `read` token |
+| `USER (REPORTED)` | What the frontend said. Anyone who holds a Broker token can send any name |
+| `CLIENT` | The address that connected. For the UI that is the frontend pod, not the person |
+
+The user comes from the header named in `frontend.sso.userHeader`, and only
+with `frontend.sso.enabled`. For the names to mean something:
+
+- Make sure the proxy always sets that header. For oauth2-proxy that is
+  `--set-xauthrequest`. If it does not, a visitor can send their own.
+- Let only your Gateway reach the frontend pods, with a NetworkPolicy. Anything
+  that reaches them directly skips the sign-in and can name anyone.
+- Give out the `read` token sparingly. For the CLI there is no user name.
+
+Questions people ask the AI assistant are not logged as theirs: the assistant
+reads with its own connection and no user.
+
+## When it is incomplete
+
+- Entries are written every five seconds. If the Broker is killed, the last few
+  seconds are lost.
+- Each Broker keeps at most 2000 different entries per five minutes, 500 of
+  them refusals, so a flood cannot fill the disk. What does not fit is counted
+  in a `lost` entry, and the CLI warns.
+- Whoever can write to the database can change the log. To keep a copy they
+  cannot reach, export it on a schedule with `-o json`.

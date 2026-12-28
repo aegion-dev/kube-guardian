@@ -952,6 +952,16 @@ broker:
     # repository and 1000 in all are kept either way.
     retentionDays: 90
 
+  # Who viewed or exported a report, changed something, or was refused. Read it
+  # with `kubectl kguardian access-log` and the admin token.
+  accessLog:
+    # -- Keep the log. Requires broker.auth.enabled=true in scoped mode, and
+    # an `admin` key in the auth Secret to read it. It holds personal data:
+    # client addresses, and names or email addresses with frontend.sso.enabled.
+    enabled: false
+    # -- Delete entries older than this many days.
+    retentionDays: 365
+
   compliance:
     # -- Keep one summary of the compliance report per day, for the cluster
     # and for each namespace, this many days. The default covers a yearly
@@ -1765,6 +1775,10 @@ frontend:
     headersToBackend:
       - x-auth-request-user
       - x-auth-request-email
+    # -- Which of those headers names the user in broker.accessLog. The proxy
+    # must always set it (oauth2-proxy: --set-xauthrequest): if it does not, a
+    # visitor can send their own.
+    userHeader: x-auth-request-email
 # AI assistant switch. The assistant is a single workload (llm-bridge) that
 # runs the tools and the NetworkPolicy / seccomp generation in-process — the
 # former mcp-server and advisor-serve components are retired. `ai.enabled`

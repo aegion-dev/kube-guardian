@@ -86,6 +86,8 @@ The following table lists the configurable parameters of the kguardian chart and
 | ai.model | string | `""` | Default model id the assistant asks the provider for. Empty = the built-in default for `ai.provider` (gpt-4o / claude-opus-4-8 / gemini-2.0-flash). Set this when pointing `ai.baseUrl` at a gateway whose model ids are its own — "gpt-4o" means nothing to a gateway routing to a local Llama, and the request fails model-not-found.   model: my-team/llama-3.3-70b |
 | ai.provider | string | `""` | LLM provider for the assistant: one of "openai", "anthropic", "gemini", "copilot". With `ai.secret` this is the one-line way to wire a provider — the chart injects the right env var (OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_API_KEY / GITHUB_TOKEN) from your secret. Leave empty to configure providers individually via llmBridge.secrets.* instead. |
 | ai.secret | string | `""` | Name of an existing Secret holding the provider API key under the key `api-key` (override with llmBridge.secrets.keyName). Required when `ai.provider` is set. Create it once:   kubectl create secret generic my-llm-key --from-literal=api-key=sk-... |
+| broker.accessLog.enabled | bool | `false` | Keep the log. Requires broker.auth.enabled=true in scoped mode, and an `admin` key in the auth Secret to read it. It holds personal data: client addresses, and names or email addresses with frontend.sso.enabled. |
+| broker.accessLog.retentionDays | int | `365` | Delete entries older than this many days. |
 | broker.affinity | object | `{}` | Affinity rules for broker pod assignment |
 | broker.alerts.enabled | bool | `false` |  |
 | broker.alerts.existingSecret | string | `""` | Name of an existing Secret in the release namespace holding the webhook URL. REQUIRED when enabled=true. A Slack webhook URL is a credential, so it has no plain value here:   kubectl -n <ns> create secret generic kguardian-alerts \     --from-literal=url=https://hooks.slack.com/services/... |
@@ -397,6 +399,7 @@ The following table lists the configurable parameters of the kguardian chart and
 | frontend.sso.oauth2Proxy | object | `{"authPath":"/oauth2/auth","name":"oauth2-proxy","namespace":"network-system","port":80}` | The identity-aware proxy providing ext-auth + the /oauth2 endpoints |
 | frontend.sso.oauth2Proxy.authPath | string | `"/oauth2/auth"` | ext-auth check path on the proxy |
 | frontend.sso.parentRefs | list | `[]` | Gateway parentRefs the /oauth2 route attaches to |
+| frontend.sso.userHeader | string | `"x-auth-request-email"` | Which of those headers names the user in broker.accessLog. The proxy must always set it (oauth2-proxy: --set-xauthrequest): if it does not, a visitor can send their own. |
 | frontend.startupProbe | object | `{}` | Startup probe. Empty by default — opt in when slow startup is expected. |
 | frontend.tolerations | list | `[]` | Tolerations for the kguardian frontend pod assignment |
 | frontend.topologySpreadConstraints | list | `[]` | Topology spread constraints applied to frontend pods. |

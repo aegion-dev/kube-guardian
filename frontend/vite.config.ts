@@ -15,6 +15,27 @@ export function brokerAuthHeader(env: NodeJS.ProcessEnv = process.env): string |
   return token ? `Bearer ${token}` : undefined
 }
 
+/** Tells the broker who is signed in, for its access log. */
+export const USER_HEADER = 'x-kguardian-user'
+
+type IncomingHeaders = Record<string, string | string[] | undefined>
+
+/**
+ * Puts the signed-in user on a request to the broker. The browser's own
+ * USER_HEADER is always dropped. SSO_USER_HEADER names the header the SSO
+ * proxy sets; the chart passes it only with frontend.sso.enabled, since
+ * without a proxy in front anyone could send that header.
+ *
+ * It changes the incoming request, which every proxied request passes
+ * through: vite skips the proxyReq hook for one with an Expect header.
+ */
+export function applyUser(headers: IncomingHeaders, env: NodeJS.ProcessEnv = process.env): void {
+  delete headers[USER_HEADER]
+  const from = env.SSO_USER_HEADER?.trim().toLowerCase()
+  const user = from ? headers[from] : undefined
+  if (typeof user === 'string' && user.trim()) headers[USER_HEADER] = user.trim().slice(0, 256)
+}
+
 interface HeaderSink {
   removeHeader(name: string): void
   setHeader(name: string, value: string): void
@@ -105,7 +126,10 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
     rewrite: (path) => path.replace(/^\/api/, ''),
-    bypass: (req, res) => refuseDisallowed(req, res),
+    bypass: (req, res) => {
+      applyUser(req.headers, env)
+      return refuseDisallowed(req, res)
+    },
     configure: (proxy) => {
       proxy.on('proxyReq', (proxyReq, req) => {
         // Second line of defence: never attach the token to a request the

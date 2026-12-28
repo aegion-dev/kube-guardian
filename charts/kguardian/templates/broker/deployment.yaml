@@ -3,6 +3,7 @@
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- include "kguardian.ciScansAuthGuard" . }}
+{{- include "kguardian.accessLogGuard" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -265,6 +266,11 @@ spec:
             {{- if $compliance.exceptions }}
             - name: COMPLIANCE_EXCEPTIONS_FILE
               value: /etc/kguardian/compliance/exceptions.json
+            {{- end }}
+            {{- $accessLog := .Values.broker.accessLog | default dict }}
+            {{- if $accessLog.enabled }}
+            - name: ACCESS_LOG_DAYS
+              value: {{ $accessLog.retentionDays | default 365 | int | quote }}
             {{- end }}
             {{- $ciScans := .Values.broker.ciScans | default dict }}
             {{- if $ciScans.enabled }}

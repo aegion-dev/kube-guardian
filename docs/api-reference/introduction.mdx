@@ -30,11 +30,13 @@ valid token without the required scope gets `403`.
 
 | Scope | Held by | Grants |
 |---|---|---|
-| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET`, plus `POST /seccomp/profiles/.../export` |
+| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log`, plus `POST /seccomp/profiles/.../export` |
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `admin` | operators (optional) | everything |
+
+`GET /access-log` needs `admin`: it says [what other people looked at](/cli/access-log).
 
 `supplychain` is kept separate from `ingest` so that a compromised pod
 holding the controller's token can't post a forged clean scan result.

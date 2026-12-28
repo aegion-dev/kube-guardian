@@ -53,10 +53,12 @@
 
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse};
-use actix_web::http::{header, Method};
+use actix_web::http::{header, Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse};
 use tracing::{error, warn};
+
+use crate::access_log::{AccessLog, Seen, USER_HEADER};
 
 /// A permission a token can carry and a route can require.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +272,9 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/ci/scans", CI),
     rule("GET", "/ci/scans", READ),
     rule("GET", "/ci/scans/{id}", READ),
+    // Who read, exported or changed what (access_log.rs): it is about
+    // other people, so not for the token everyone in the UI shares.
+    rule("GET", "/access-log", ADMIN),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.
@@ -387,18 +392,40 @@ impl AuthConfig {
         self.sources.contains(&var)
     }
 
-    /// Union of scopes for `presented`, or `None` if it matches no token.
+    #[cfg(test)]
+    fn scopes_for(&self, presented: &[u8]) -> Option<u8> {
+        self.granted(presented).map(|g| g.0)
+    }
+
+    /// Union of scopes for `presented` and the name of the token, or `None`
+    /// if it matches none. No two are the same (see [`Self::from_lookup`]).
     /// Compares against every configured token without short-circuiting,
     /// so the time taken doesn't reveal which (if any) matched.
-    fn scopes_for(&self, presented: &[u8]) -> Option<u8> {
+    fn granted(&self, presented: &[u8]) -> Option<Granted> {
         let mut scopes = 0u8;
         let mut matched = 0u8;
-        for c in &self.credentials {
+        let mut which = 0usize;
+        for (i, c) in self.credentials.iter().enumerate() {
             let hit = ct_eq(&c.token, presented) as u8;
             matched |= hit;
+            which |= i & 0usize.wrapping_sub(hit as usize);
             scopes |= c.scopes & 0u8.wrapping_sub(hit);
         }
-        (matched == 1).then_some(scopes)
+        (matched == 1).then(|| Granted(scopes, credential_name(self.sources[which])))
+    }
+}
+
+/// What the access log calls the token an env var supplied.
+fn credential_name(var: &str) -> &'static str {
+    match var {
+        "BROKER_TOKEN_READ" => "read",
+        "BROKER_TOKEN_INGEST" => "ingest",
+        "BROKER_TOKEN_SUPPLYCHAIN" => "supplychain",
+        "BROKER_TOKEN_CATALOG" => "catalog",
+        "BROKER_TOKEN_RBAC" => "rbac",
+        "BROKER_TOKEN_CI" => "ci",
+        "BROKER_TOKEN_ADMIN" => "admin",
+        _ => "shared",
     }
 }
 
@@ -445,9 +472,58 @@ fn not_found() -> Error {
 }
 
 /// Scopes the presented token carries, set by [`authenticate`] for
-/// [`authorize`] to check.
+/// [`authorize`] to check, and which token it was.
 #[derive(Clone, Copy)]
-struct Granted(u8);
+struct Granted(u8, &'static str);
+
+/// What the access log needs of a request (access_log.rs). A copy: actix
+/// panics when a resource adds its own data to a request someone still holds.
+struct Note {
+    log: web::Data<AccessLog>,
+    method: Method,
+    pattern: String,
+    path: String,
+    query: String,
+    user: Option<Vec<u8>>,
+    client: String,
+    granted: Option<Granted>,
+}
+
+impl Note {
+    /// `None` when the log is off.
+    fn of(req: &ServiceRequest, pattern: &str, granted: Option<Granted>) -> Option<Self> {
+        let log = req.app_data::<web::Data<AccessLog>>()?;
+        log.enabled().then(|| Note {
+            log: log.clone(),
+            method: req.method().clone(),
+            pattern: pattern.to_string(),
+            path: req.match_info().as_str().to_string(),
+            query: req.query_string().to_string(),
+            user: req
+                .headers()
+                .get(USER_HEADER)
+                .map(|v| v.as_bytes().to_vec()),
+            client: req
+                .peer_addr()
+                .map_or_else(String::new, |a| a.ip().to_string()),
+            granted,
+        })
+    }
+
+    fn ended(self, status: StatusCode) {
+        self.log.note(Seen {
+            method: &self.method,
+            route: &self.pattern,
+            path: &self.path,
+            query: &self.query,
+            status,
+            credential: self.granted.map(|g| g.1),
+            admin: self.granted.is_some_and(|g| g.1 == Scope::Admin.as_str()),
+            user: self.user.as_deref(),
+            client: self.client,
+        });
+    }
+}
 
 /// The resource-level middleware every route attaches with
 /// `wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"`
@@ -491,10 +567,13 @@ pub async fn authenticate(
         return next.call(req).await;
     }
 
-    let Some(scopes) = bearer(&req).and_then(|t| cfg.scopes_for(t)) else {
+    let Some(granted) = bearer(&req).and_then(|t| cfg.granted(t)) else {
+        if let Some(n) = Note::of(&req, &pattern, None) {
+            n.ended(StatusCode::UNAUTHORIZED);
+        }
         return Err(unauthorized());
     };
-    req.extensions_mut().insert(Granted(scopes));
+    req.extensions_mut().insert(granted);
     next.call(req).await
 }
 
@@ -512,6 +591,23 @@ pub async fn authorize(
         return next.call(req).await;
     }
 
+    let granted = req.extensions().get::<Granted>().copied();
+    let note = Note::of(&req, &req.match_pattern().unwrap_or_default(), granted);
+    let result = match check_scope(&req) {
+        Ok(()) => next.call(req).await,
+        Err(e) => Err(e),
+    };
+    if let Some(n) = note {
+        n.ended(match &result {
+            Ok(res) => res.status(),
+            Err(e) => e.as_response_error().status_code(),
+        });
+    }
+    result
+}
+
+/// Whether the request's token may use the route it matched.
+fn check_scope(req: &ServiceRequest) -> Result<(), Error> {
     let pattern = req.match_pattern();
     let access = pattern
         .as_deref()
@@ -551,13 +647,13 @@ pub async fn authorize(
         }
     }
 
-    next.call(req).await
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actix_web::{http::StatusCode, middleware::from_fn, test as atest, App};
+    use actix_web::{middleware::from_fn, test as atest, App};
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let owned: Vec<(String, String)> = pairs
@@ -854,6 +950,7 @@ mod tests {
                             .max_age(3600),
                     )
                     .app_data(web::Data::new($cfg))
+                    .app_data(web::Data::new(AccessLog::new(Some("1"), true)))
                     .configure(crate::routes::configure)
                     .service(
                         web::resource("/health")
