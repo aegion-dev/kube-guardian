@@ -155,6 +155,11 @@ type Result struct {
 	SignedDigest string        `json:"signed_digest,omitempty"`
 	Signatures   []Signature   `json:"signatures"`
 	Attestations []Attestation `json:"attestations"`
+	// ProvenanceComplete is true when every place this image's provenance can
+	// be was read, so that finding none means there is none. Provenance is
+	// usually on the multi-arch index: true needs the index to be known, or a
+	// tag that names Digest itself.
+	ProvenanceComplete bool `json:"provenance_complete,omitempty"`
 }
 
 // Signature is one cosign signature over the image.

@@ -293,6 +293,16 @@ export interface ProfileSigner {
   keyFingerprint?: string | null;
 }
 
+/** One verified build record (SLSA provenance) and who signed it. */
+export interface ProfileBuild {
+  builderId?: string | null;
+  sourceRepo?: string | null;
+  sourceCommit?: string | null;
+  issuer?: string | null;
+  san?: string | null;
+  keyFingerprint?: string | null;
+}
+
 /** `dimensions.images.supplyChain` (contract v1.8, section 2.6). */
 export interface SupplyChainDimension {
   /** not_configured: signature discovery is off in the deployment (neither unknown nor not checked). */
@@ -307,7 +317,7 @@ export interface SupplyChainDimension {
   signers: ProfileSigner[];
   signersOmitted?: number;
   counts: { verified: number; keySigned: number; unsigned: number; invalid: number; unknown: number; notChecked: number };
-  digests?: Array<{ container: string; digest: string; verdict: string | null; reason: string | null; signers: ProfileSigner[]; signersOmitted?: number; checkedAt: string | null }>;
+  digests?: Array<{ container: string; digest: string; verdict: string | null; reason: string | null; signers: ProfileSigner[]; signersOmitted?: number; checkedAt: string | null; /** verified, invalid, none or unknown; absent before contract v1.18. */ provenance?: string; builds?: ProfileBuild[] }>;
   truncated?: boolean;
   /**
    * The evaluator's ImageTrustPolicy results for this workload (contract v1.9).

@@ -17,7 +17,7 @@ use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
 use crate::compliance_nodes::{self, Nodes};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::read_budget::{cost_kib, ReadBudget};
-use crate::workload_profile::{alive_sql, error, utc, Profile};
+use crate::workload_profile::{alive_sql, error, utc, Profile, SupplyChainView};
 use actix_web::http::StatusCode;
 use actix_web::{get, web, HttpResponse, Responder};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -44,7 +44,7 @@ const RESULTS_MAX_LIMIT: i64 = 200;
 
 /// `(id, what passing means)`: the 18 Pod Security Standards checks
 /// (pod_security.rs), then the rest.
-pub const CHECKS: [(&str, &str); 46] = [
+pub const CHECKS: [(&str, &str); 47] = [
     ("hostProcess", "No Windows HostProcess container"),
     (
         "hostNamespaces",
@@ -163,6 +163,10 @@ pub const CHECKS: [(&str, &str); 46] = [
     (
         "imageSignatures",
         "Every running image has a verified signature",
+    ),
+    (
+        "imageProvenance",
+        "Every running image has signed proof of how it was built",
     ),
     ("runtimeThreats", "No known malware or attack tool has run"),
     (
@@ -491,6 +495,36 @@ fn network_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     }
 }
 
+fn provenance(sc: Option<&SupplyChainView>) -> Outcome {
+    let Some(sc) = sc.filter(|s| s.status == "configured") else {
+        return Unknown("images were not looked up in their registries".into());
+    };
+    let mut fails = vec![];
+    let mut open = 0;
+    for d in &sc.digests {
+        match d.provenance.as_str() {
+            "verified" => {}
+            "none" => fails.push(format!(
+                "container {}: no signed build record in the registry",
+                d.container
+            )),
+            "invalid" => fails.push(format!(
+                "container {}: the build record does not verify",
+                d.container
+            )),
+            _ => open += 1,
+        }
+    }
+    let gap = if open > 0 {
+        Some("the build records of some images could not be read or found")
+    } else if sc.truncated || sc.digests.is_empty() {
+        Some("not every running image was checked")
+    } else {
+        None
+    };
+    decide(fails, gap)
+}
+
 fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     let images = &p.dimensions.images;
     let vulns = images.vulnerabilities.as_ref();
@@ -518,6 +552,7 @@ fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcom
             _ => Unknown("not every running image was checked".into()),
         },
     );
+    out.insert("imageProvenance", provenance(images.supply_chain.as_ref()));
     let mut threats: Vec<String> = p
         .findings
         .iter()

@@ -844,3 +844,50 @@ fn live_database_node_controls_are_reported_listed_and_kept() {
     let ns = day(Some("kg-nc"));
     assert_eq!((&ns["4.2.1"], ns["5.2.2"].is_null()), (&Value::Null, false));
 }
+
+#[test]
+fn missing_provenance_fails_only_where_it_was_looked_for() {
+    let view = |states: &[&str]| -> SupplyChainView {
+        let digests = states
+            .iter()
+            .map(|s| crate::workload_profile::SignatureView {
+                container: "app".into(),
+                digest: "sha256:0".into(),
+                verdict: None,
+                reason: None,
+                signers: json!([]),
+                signers_omitted: 0,
+                provenance: s.to_string(),
+                builds: json!([]),
+                checked_at: None,
+            })
+            .collect();
+        SupplyChainView {
+            status: "configured",
+            verdict: "unknown".into(),
+            reason: None,
+            container: None,
+            digest: None,
+            signers: json!([]),
+            signers_omitted: 0,
+            checked_at: None,
+            counts: Default::default(),
+            image_trust: None,
+            digests,
+            truncated: false,
+        }
+    };
+    let status = |v: &SupplyChainView| provenance(Some(v)).status();
+    assert_eq!(status(&view(&["verified", "verified"])), "pass");
+    assert_eq!(status(&view(&["verified", "unknown"])), "unknown");
+    assert_eq!(status(&view(&["none", "unknown"])), "fail");
+    assert_eq!(status(&view(&["invalid"])), "fail");
+    assert_eq!(status(&view(&[])), "unknown");
+    let mut cut = view(&["verified"]);
+    cut.truncated = true;
+    assert_eq!(status(&cut), "unknown");
+    let mut off = view(&["none"]);
+    off.status = "not_configured";
+    assert_eq!(status(&off), "unknown");
+    assert_eq!(provenance(None).status(), "unknown");
+}

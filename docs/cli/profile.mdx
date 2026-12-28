@@ -106,6 +106,13 @@ Readiness:
   verified, `no` when any is invalid, unsigned or signed with a key
   kguardian was not given, and `can't tell` otherwise. The line is absent
   with a broker older than profile contract v1.8.
+- **Provenance** (profile contract v1.18) says how many current digests have a
+  signed record of how they were built, and names the containers without one.
+  `none in the registry` means the image, and the multi-arch index that lists it, were
+  read and have no such record. A record kept only elsewhere, such as in GitHub's
+  attestation store, is not seen: push it to the registry with the image.
+  `unknown` means the registry could not be read in full. A signed record is
+  valid for whoever signed it, which is not a trust decision.
 - **Image trust** (profile contract v1.9) counts the
   [ImageTrustPolicy](/concepts/image-trust-policy) results for the
   workload: how many would be denied, are unknown or are trusted, with one

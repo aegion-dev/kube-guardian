@@ -132,8 +132,8 @@ pub const POD_SECURITY_SNAPSHOT_COST_BYTES: u64 = 3_584 * 1_024;
 pub const PEER_ROW_COST_BYTES: u64 = 1_024;
 /// One signature result row: verdict, reason and up to
 /// [`SIGNERS_PER_DIGEST`] verified signers (issuer and SAN cut to 512
-/// bytes each).
-pub const SIGNATURE_ROW_COST_BYTES: u64 = 12 * 1_024;
+/// bytes each) and as many builds (four such texts each).
+pub const SIGNATURE_ROW_COST_BYTES: u64 = 32 * 1_024;
 /// Verified signers listed per digest.
 pub const SIGNERS_PER_DIGEST: i64 = 8;
 /// Digests listed in `images.supplyChain.digests`; the counts and the
@@ -561,10 +561,23 @@ pub struct SignatureRow {
     /// How many distinct such signers there are (before the cap).
     #[diesel(sql_type = BigInt)]
     pub signer_count: i64,
+    /// `verified`, `invalid`, `none` or `unknown`; see [`SIGNATURES_SQL`].
+    #[diesel(sql_type = Text)]
+    pub provenance: String,
+    /// What the verified provenance says, at most [`SIGNERS_PER_DIGEST`]:
+    /// `{builderId, sourceRepo, sourceCommit, issuer, san, keyFingerprint}`.
+    #[diesel(sql_type = Jsonb)]
+    pub builds: Value,
 }
 
+/// Provenance counts when it was signed by someone with a name (the rule for
+/// signatures) and says what built the image. None found is only `none` when
+/// every place was read.
 const SIGNATURES_SQL: &str = "SELECT a.digest, a.verdict, a.reason, a.checked_at, \
-    COALESCE(ids.agg, '[]'::jsonb) AS signers, ids.n AS signer_count \
+    COALESCE(ids.agg, '[]'::jsonb) AS signers, ids.n AS signer_count, \
+    COALESCE(b.builds, '[]'::jsonb) AS builds, \
+    CASE WHEN b.builds IS NOT NULL THEN 'verified' WHEN b.bad THEN 'invalid' \
+         WHEN b.n = 0 AND a.provenance_complete THEN 'none' ELSE 'unknown' END AS provenance \
     FROM image_attestations a \
     LEFT JOIN LATERAL ( \
       SELECT jsonb_agg(x ORDER BY x::text) FILTER (WHERE rn <= $2) AS agg, count(*) AS n FROM ( \
@@ -581,6 +594,28 @@ const SIGNATURES_SQL: &str = "SELECT a.digest, a.verdict, a.reason, a.checked_at
         ) d \
       ) r \
     ) ids ON true \
+    LEFT JOIN LATERAL ( \
+      SELECT count(*) AS n, \
+        COALESCE(bool_or(t->>'error' IN ('bad_signature', 'digest_mismatch', 'malformed')), false) AS bad, \
+        (SELECT jsonb_agg(x ORDER BY x::text) FROM ( \
+          SELECT DISTINCT jsonb_strip_nulls(jsonb_build_object(\
+              'builderId', left(g->'provenance'->>'builderId', 512), \
+              'sourceRepo', left(g->'provenance'->>'sourceRepo', 512), \
+              'sourceCommit', left(g->'provenance'->>'sourceCommit', 128), \
+              'issuer', left(g->>'issuer', 512), 'san', left(g->>'san', 512), \
+              'keyFingerprint', left(g->>'keyFingerprint', 128))) AS x \
+          FROM jsonb_array_elements(a.attestations) g \
+          WHERE (g->>'verified')::boolean \
+            AND g->>'predicateType' IN ('https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2') \
+            AND btrim(COALESCE(g->'provenance'->>'builderId', '')) <> '' \
+            AND CASE WHEN g->>'signerKind' = 'key' \
+                     THEN btrim(COALESCE(g->>'keyFingerprint', '')) <> '' \
+                     ELSE btrim(COALESCE(g->>'issuer', '')) <> '' AND btrim(COALESCE(g->>'san', '')) <> '' END \
+          ORDER BY x LIMIT $2 \
+        ) k) AS builds \
+      FROM jsonb_array_elements(a.attestations) t \
+      WHERE t->>'predicateType' IN ('https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2') \
+    ) b ON true \
     WHERE a.digest = ANY($1) ORDER BY a.digest LIMIT $3";
 
 /// Whether image signature discovery is configured, from the chart-set
@@ -1530,6 +1565,10 @@ pub struct SignatureView {
     /// Signers beyond the [`SIGNERS_PER_DIGEST`] listed; omitted when 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub signers_omitted: usize,
+    /// Signed build provenance: `verified`, `invalid`, `none` or `unknown`
+    /// (contract v1.18). Verified is valid for its signer, not trusted.
+    pub provenance: String,
+    pub builds: Value,
     pub checked_at: Option<DateTime<Utc>>,
 }
 
@@ -1633,6 +1672,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                     reason: Some("no_signer_identity".into()),
                     signers: json!([]),
                     signers_omitted: 0,
+                    provenance: r.provenance.clone(),
+                    builds: r.builds.clone(),
                     checked_at: Some(utc(r.checked_at)),
                 }
             }
@@ -1656,6 +1697,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                     } else {
                         0
                     },
+                    provenance: r.provenance.clone(),
+                    builds: r.builds.clone(),
                     checked_at: Some(utc(r.checked_at)),
                 }
             }
@@ -1666,6 +1709,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                 reason: None,
                 signers: json!([]),
                 signers_omitted: 0,
+                provenance: "unknown".into(),
+                builds: json!([]),
                 checked_at: None,
             },
         })
@@ -5266,6 +5311,8 @@ mod tests {
                 checked_at: ts(3),
                 signer_count: signers.as_array().map_or(0, |a| a.len() as i64),
                 signers,
+                provenance: "unknown".into(),
+                builds: json!([]),
             },
         )
     }
@@ -8328,6 +8375,61 @@ mod live_tests {
             started.elapsed()
         );
         reset(&mut live_conn(), ns);
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_provenance_counts_when_it_verifies_and_names_who_and_what() {
+        let mut conn = live_conn();
+        let d = format!("sha256:{}", "9".repeat(64));
+        let slsa = "https://slsa.dev/provenance/v1";
+        let good = json!({"predicateType": slsa, "verified": true, "signerKind": "keyless",
+            "issuer": "https://token.actions.githubusercontent.com", "san": "https://github.com/example/app/x@refs/heads/main",
+            "provenance": {"builderId": "https://github.com/example/app/x", "sourceRepo": "https://github.com/example/app"}});
+        let without = |k: &str| {
+            let mut a = good.clone();
+            a.as_object_mut().unwrap().remove(k);
+            a
+        };
+        let failed = |e: &str| json!({"predicateType": slsa, "verified": false, "error": e});
+        let sbom = json!({"predicateType": "https://cyclonedx.org/bom", "verified": false, "error": "bad_signature"});
+        let mut state = |attestations: Value, complete: bool| {
+            conn.batch_execute(&format!(
+                "DELETE FROM image_attestations WHERE digest = '{d}'; \
+                 INSERT INTO image_attestations (digest, repository, verdict, attestations, provenance_complete, checked_at) \
+                 VALUES ('{d}', 'ghcr.io/example/app', 'verified', '{attestations}'::jsonb, {complete}, timezone('UTC', NOW()))"
+            ))
+            .unwrap();
+            let row = sql_query(SIGNATURES_SQL)
+                .bind::<Array<Text>, _>(vec![d.clone()])
+                .bind::<BigInt, _>(SIGNERS_PER_DIGEST)
+                .bind::<BigInt, _>(10)
+                .get_result::<SignatureRow>(&mut conn)
+                .unwrap();
+            (row.provenance, row.builds)
+        };
+        let (p, builds) = state(json!([failed("bad_signature"), good]), false);
+        assert_eq!(p, "verified");
+        assert_eq!(builds[0]["sourceRepo"], "https://github.com/example/app");
+        assert_eq!(builds.as_array().unwrap().len(), 1);
+        for (attestations, complete, want) in [
+            (json!([]), true, "none"),
+            (json!([sbom]), true, "none"),
+            // The registry was not read in full, or the component does not say.
+            (json!([]), false, "unknown"),
+            (json!([failed("bad_signature")]), true, "invalid"),
+            (json!([failed("timeout")]), true, "unknown"),
+            // Signed, but by no one or about nothing.
+            (json!([without("san")]), true, "unknown"),
+            (json!([without("provenance")]), true, "unknown"),
+        ] {
+            let got = state(attestations.clone(), complete);
+            assert_eq!(got, (want.to_string(), json!([])), "{attestations}");
+        }
+        conn.batch_execute(&format!(
+            "DELETE FROM image_attestations WHERE digest = '{d}'"
+        ))
+        .unwrap();
     }
 
     /// Contract v1.8 against the real schema: signature rows join by

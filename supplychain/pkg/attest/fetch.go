@@ -189,6 +189,8 @@ func (f *fetcher) blob(ctx context.Context, repo name.Repository, desc v1.Descri
 // referrers API or its tag fallback (go-containerregistry tries the API
 // first and falls back on 404/400/406 or a non-index answer). No
 // referrers is an empty list and a nil error.
+//
+// It returns one more than maxReferrers when there are more.
 func (f *fetcher) referrers(ctx context.Context, repo name.Repository, digest string) ([]v1.Descriptor, error) {
 	idx, err := remote.Referrers(repo.Digest(digest), f.opts(ctx)...)
 	if err != nil {
@@ -214,7 +216,7 @@ func (f *fetcher) referrers(ctx context.Context, repo name.Repository, digest st
 			continue
 		}
 		out = append(out, d)
-		if len(out) == maxReferrers {
+		if len(out) > maxReferrers {
 			break
 		}
 	}
@@ -238,13 +240,19 @@ func (f *fetcher) bundleBlob(ctx context.Context, repo name.Repository, ref v1.D
 	return nil, errNotBundle
 }
 
-// indexListing resolves tag and, if it names an index, returns the index
-// digest and whether it lists digest. Any failure is reported as not
-// listed: this is a best-effort route to a signature, never evidence of
-// its absence.
+// indexListing resolves tag and returns the digest it names, and whether
+// that is digest itself or an index that lists it. Any failure is reported
+// as neither: this is a best-effort route to a signature, never evidence
+// of its absence.
 func (f *fetcher) indexListing(ctx context.Context, repo name.Repository, tag, digest string) (string, bool) {
 	desc, err := remote.Get(repo.Tag(tag), f.opts(ctx)...)
-	if err != nil || !desc.MediaType.IsIndex() {
+	if err != nil {
+		return "", false
+	}
+	if desc.Digest.String() == digest {
+		return digest, true
+	}
+	if !desc.MediaType.IsIndex() {
 		return "", false
 	}
 	idx, err := desc.ImageIndex()

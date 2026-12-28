@@ -740,6 +740,10 @@ pub struct AttestationPost {
     pub signatures: Vec<Signature>,
     #[serde(default, deserialize_with = "bounded_vec::<_, _, MAX_ATTESTATIONS>")]
     pub attestations: Vec<Attestation>,
+    /// Every place provenance can be was read. False from a component that
+    /// does not say.
+    #[serde(default)]
+    pub provenance_complete: bool,
 }
 
 fn cap(s: &mut Option<String>, max: usize) {
@@ -1239,16 +1243,18 @@ struct Found {
 const EXISTING_SQL: &str = "SELECT checked_at, \
     (repository = $2 AND verdict = $3 AND reason IS NOT DISTINCT FROM $4 \
      AND trust_root IS NOT DISTINCT FROM $5 AND signed_via IS NOT DISTINCT FROM $6 \
-     AND signed_digest IS NOT DISTINCT FROM $7 AND signatures = $8 AND attestations = $9) AS same \
+     AND signed_digest IS NOT DISTINCT FROM $7 AND signatures = $8 AND attestations = $9 \
+     AND provenance_complete = $10) AS same \
     FROM image_attestations WHERE digest = $1 FOR UPDATE";
 
 const UPSERT_SQL: &str = "INSERT INTO image_attestations \
-    (digest, repository, verdict, reason, trust_root, signed_via, signed_digest, signatures, attestations, checked_at, received_at) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, timezone('UTC', NOW())) \
+    (digest, repository, verdict, reason, trust_root, signed_via, signed_digest, signatures, attestations, checked_at, provenance_complete, received_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, timezone('UTC', NOW())) \
     ON CONFLICT (digest) DO UPDATE SET repository = EXCLUDED.repository, verdict = EXCLUDED.verdict, \
     reason = EXCLUDED.reason, trust_root = EXCLUDED.trust_root, signed_via = EXCLUDED.signed_via, \
     signed_digest = EXCLUDED.signed_digest, signatures = EXCLUDED.signatures, \
-    attestations = EXCLUDED.attestations, checked_at = EXCLUDED.checked_at, received_at = EXCLUDED.received_at";
+    attestations = EXCLUDED.attestations, provenance_complete = EXCLUDED.provenance_complete, \
+    checked_at = EXCLUDED.checked_at, received_at = EXCLUDED.received_at";
 
 /// Stores `p` under the replacement rules (module docs).
 pub fn store(conn: &mut PgConnection, p: &AttestationPost) -> Result<Outcome, DbError> {
@@ -1273,6 +1279,7 @@ pub fn store(conn: &mut PgConnection, p: &AttestationPost) -> Result<Outcome, Db
             .bind::<Nullable<Text>, _>(&p.signed_digest)
             .bind::<Jsonb, _>(&sigs)
             .bind::<Jsonb, _>(&atts)
+            .bind::<Bool, _>(p.provenance_complete)
             .get_result(conn)
             .optional()?;
         if let Some(e) = existing {
@@ -1298,6 +1305,7 @@ pub fn store(conn: &mut PgConnection, p: &AttestationPost) -> Result<Outcome, Db
             .bind::<Jsonb, _>(&sigs)
             .bind::<Jsonb, _>(&atts)
             .bind::<Timestamp, _>(checked)
+            .bind::<Bool, _>(p.provenance_complete)
             .execute(conn)?;
         Ok(Outcome::Stored)
     })
@@ -1437,6 +1445,9 @@ pub struct StoredAttestation {
     pub signatures: serde_json::Value,
     #[diesel(sql_type = Jsonb)]
     pub attestations: serde_json::Value,
+    /// No provenance in `attestations` means there is none.
+    #[diesel(sql_type = Bool)]
+    pub provenance_complete: bool,
     #[diesel(sql_type = Timestamp)]
     pub checked_at: NaiveDateTime,
     #[diesel(sql_type = Timestamp)]
@@ -1449,7 +1460,8 @@ pub fn load_one(
 ) -> Result<Option<StoredAttestation>, DbError> {
     Ok(sql_query(
         "SELECT digest, repository, verdict, reason, trust_root, signed_via, signed_digest, \
-         signatures, attestations, checked_at, received_at FROM image_attestations WHERE digest = $1",
+         signatures, attestations, provenance_complete, checked_at, received_at \
+         FROM image_attestations WHERE digest = $1",
     )
     .bind::<Text, _>(digest)
     .get_result(conn)

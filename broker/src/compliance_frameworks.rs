@@ -741,6 +741,8 @@ const NODE_SOFTWARE: &str =
     "The operating system, container runtime and kubelet of each node. Deadlines are not tracked.";
 const HARDENING_NOTE: &str =
     "Uses the Pod Security Standards as the baseline. Your own may differ.";
+const PROVENANCE_NOTE: &str =
+    "Images only. Shows that whoever signed the build record can be named, not that they are to be trusted. The record names the builder and the source.";
 const SIGNED_NOTE: &str =
     "Shows that running images have a valid signature, not that the signer is one you approve or that unsigned images are blocked.";
 const DETECT_ONLY: &str =
@@ -762,6 +764,7 @@ const NIST_800_53: Framework = Framework {
         cn("CM-11", "Software is not added to running containers", &["unshippedPrograms"], DETECT_ONLY),
         cn("CM-14", "Images are signed", &["imageSignatures"], SIGNED_NOTE),
         cn("RA-5", "Vulnerabilities found by scanning are fixed", &["urgentVulnerabilities"], IMAGES_ONLY),
+        cn("SR-4", "It is known where images come from", &["imageProvenance"], PROVENANCE_NOTE),
         cn("SC-6", "Workloads have a memory limit", &["memoryLimit"], "Memory limits only."),
         cn("SC-7", "Connections to and from workloads are controlled", BOUNDARY, POLICY_NOTE),
         cn("SC-7(5)", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
