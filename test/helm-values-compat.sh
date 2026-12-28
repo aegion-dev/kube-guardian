@@ -1275,6 +1275,31 @@ for extra in evaluator.enabled=true evaluator.rbacInventory.enabled=true; do
   }
 done
 assert_render_fails "netpol-inventory-no-auth" "requires broker.auth.enabled=true" "${NP_ON[@]}"
+
+# Secrets in ConfigMaps: off by default, get and nothing more.
+CM_ON=(--set evaluator.configMapSecrets.enabled=true)
+render "configmap-secrets-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "configmap-secrets-default-off" "CONFIGMAP_SECRETS"
+  assert_absent "configmap-secrets-default-off" "resources: \[configmaps\]"
+}
+render "configmap-secrets-on" "${CM_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.networkPolicy.enabled=true && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  grep -A1 'name: CONFIGMAP_SECRETS_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+    { echo "FAIL [configmap-secrets-on]: evaluator not told"; fail=1; }
+  [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+    { echo "FAIL [configmap-secrets-on]: want one token and one URL"; fail=1; }
+  br="$(workload Deployment kguardian-broker)"
+  grep -q 'name: BROKER_TOKEN_RBAC$' <<<"$br" || \
+    { echo "FAIL [configmap-secrets-on]: broker must hold the rbac token"; fail=1; }
+  np="$(workload NetworkPolicy kguardian-broker)"
+  grep -q 'kguardian-evaluator' <<<"$np" || \
+    { echo "FAIL [configmap-secrets-on]: broker policy must admit the evaluator"; fail=1; }
+  grep -A1 'resources: \[configmaps\]' <<<"$OUT" | grep -q 'verbs: \[get\]$' || \
+    { echo "FAIL [configmap-secrets-on]: want get only"; fail=1; }
+}
+assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" "${CM_ON[@]}"
+assert_render_fails "configmap-secrets-shared" "broker.auth.mode=scoped" "${CM_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
 assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.

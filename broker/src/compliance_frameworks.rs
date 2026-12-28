@@ -645,7 +645,7 @@ const SOC2: Framework = Framework {
     name: "SOC 2 Trust Services Criteria (security)",
     reference: "https://www.aicpa-cima.com/resources/landing/system-and-organization-controls-soc-suite-of-services",
     controls: &[
-        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["plainTextSecrets", "rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
+        cn("CC6.1", "Logical access to workloads and Secrets is limited", &["plainTextSecrets", "configMapSecrets", "rbacSecrets", "rbacClusterAdmin", "rbacTokens", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
         cn("CC6.3", "Workloads run with least privilege", &[
             "rbacClusterAdmin", "rbacWildcards", "rbacCreatePods", "rbacEscalate", "rbacExec", "rbacNodeProxy",
             "rbacCertificates", "privileged", "privilegeEscalation", "runAsNonRoot", "runAsUser",
@@ -733,9 +733,9 @@ const FLOWS: &[&str] = &["networkIngress", "networkEgress"];
 const RUNTIME: &[&str] = &["runtimeThreats", "unshippedPrograms"];
 const IMAGES_ONLY: &str =
     "Urgent known vulnerabilities in running container images. Nodes are a control of their own, other systems are not scanned, and deadlines are not tracked.";
-const PLAIN: &[&str] = &["plainTextSecrets"];
+const PLAIN: &[&str] = &["plainTextSecrets", "configMapSecrets"];
 const PLAIN_NOTE: &str =
-    "Environment variables, commands and arguments of running workloads. Images, ConfigMaps and source code are not searched.";
+    "Environment variables, commands, arguments and ConfigMaps of running workloads. Images and source code are not searched.";
 const NODE_VULNS: &[&str] = &["nodeVulnerabilities"];
 const NODE_SOFTWARE: &str =
     "The operating system, container runtime and kubelet of each node. Deadlines are not tracked.";

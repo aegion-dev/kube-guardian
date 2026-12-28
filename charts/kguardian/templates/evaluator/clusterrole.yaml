@@ -58,6 +58,12 @@ rules:
     resources: [roles, clusterroles, rolebindings, clusterrolebindings]
     verbs: [list]
   {{- end }}
+  {{- if include "kguardian.configMapSecretsEnabled" . }}
+  # The ConfigMaps running pods name. No list: it cannot look for others.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  {{- end }}
   {{- if include "kguardian.netpolInventoryEnabled" . }}
   # Network policy inventory: Cilium's policies (NetworkPolicies are above).
   - apiGroups: [cilium.io]

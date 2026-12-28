@@ -44,7 +44,7 @@ const RESULTS_MAX_LIMIT: i64 = 200;
 
 /// `(id, what passing means)`: the 18 Pod Security Standards checks
 /// (pod_security.rs), then the rest.
-pub const CHECKS: [(&str, &str); 44] = [
+pub const CHECKS: [(&str, &str); 45] = [
     ("hostProcess", "No Windows HostProcess container"),
     (
         "hostNamespaces",
@@ -100,6 +100,10 @@ pub const CHECKS: [(&str, &str); 44] = [
     (
         "plainTextSecrets",
         "No password, key or token is written in the workload's settings",
+    ),
+    (
+        "configMapSecrets",
+        "No password, key or token is in a ConfigMap it uses",
     ),
     (
         "secretsInEnv",
@@ -337,6 +341,13 @@ fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     out.insert(
         "plainTextSecrets",
         decide(plain, said(&|s| s.plain_secrets.is_some())),
+    );
+    out.insert(
+        "configMapSecrets",
+        match &p.config_secrets {
+            Some(v) => decide(v.found.clone(), v.gap),
+            None => Unknown("its ConfigMaps were not reported on".into()),
+        },
     );
     out.insert(
         "secretsInEnv",

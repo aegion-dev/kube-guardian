@@ -144,3 +144,30 @@ fn a_value_attached_to_its_option_is_not_repeated() {
     let l = [format!("{token}-password=abc")];
     assert_eq!(find(None, None, Some(&l)), ["an argument"]);
 }
+
+/// The evaluator, which searches ConfigMaps, reads this same file.
+#[test]
+fn the_cases_shared_with_the_evaluator_hold() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        value: String,
+        want: String,
+    }
+    // {text:n} is n characters of text, repeated.
+    let repeated = Regex::new(r"\{([^{}:]+):(\d+)\}").unwrap();
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../test/fixtures/contracts/plain-secrets.json"
+    ))
+    .unwrap();
+    assert!(cases.len() > 20);
+    for c in cases {
+        let v = repeated.replace_all(&c.value, |m: &regex::Captures| {
+            m[1].chars()
+                .cycle()
+                .take(m[2].parse().unwrap())
+                .collect::<String>()
+        });
+        assert_eq!(env(&c.name, &v).join(""), c.want, "{}={}", c.name, c.value);
+    }
+}

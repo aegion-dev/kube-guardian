@@ -640,6 +640,8 @@ pub struct Sources {
     pub audit: Vec<AuditRow>,
     /// Applied network policies over the live pods; `None` = not reported.
     pub policies: Option<crate::netpolicy_inventory::Read>,
+    /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
+    pub config_secrets: Option<crate::config_secrets::Read>,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
     /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
@@ -906,6 +908,11 @@ pub fn load_sources_bounded(
     } else {
         crate::netpolicy_inventory::read(conn, &key.namespace, &live_pods)?
     };
+    let config_secrets = if live_pods.is_empty() {
+        None
+    } else {
+        crate::config_secrets::read(conn, &key.namespace, &live_pods)?
+    };
 
     let mut sources = Sources {
         containers,
@@ -920,6 +927,7 @@ pub fn load_sources_bounded(
         network_unread,
         audit,
         policies,
+        config_secrets,
         compute,
         compute_truncated,
         rbac: None,
@@ -960,6 +968,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
     .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
     .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
     // Drift holds every recent baseline plus the export baseline in memory at
     // once (podSecurity dimension only), and build() materialises the one live
@@ -2937,6 +2946,8 @@ pub struct Profile {
     /// Programs that point at an intrusion (contract 2.10). Never sets
     /// posture.
     pub detections: crate::runtime_threats::DetectionsView,
+    /// Secrets in the ConfigMaps its pods use; null when never reported.
+    pub config_secrets: Option<crate::config_secrets::View>,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -3270,6 +3281,16 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         now,
     );
     findings.extend(detected);
+    // Not in the snapshot either: a ConfigMap is not part of the pod's spec.
+    let config_secrets = s
+        .config_secrets
+        .as_ref()
+        .map(|r| crate::config_secrets::view(r, now));
+    findings.extend(
+        config_secrets
+            .as_ref()
+            .and_then(crate::config_secrets::finding),
+    );
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -3322,6 +3343,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         exposure,
         drift,
         detections,
+        config_secrets,
         capabilities,
         dimensions: dims,
         snapshot,
@@ -7408,6 +7430,106 @@ mod live_tests {
             let body: Value = actix_web::test::call_and_read_body_json(&app, req).await;
             assert_eq!(body["upserted"], upserted, "{sa}");
             assert_eq!(status(&mut conn), want, "{sa}");
+        }
+    }
+
+    /// `POST /config/secrets` to the profile and the compliance check.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_config_secrets_post_reaches_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-configmaps";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '7', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM config_secrets WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let auth = crate::auth::AuthConfig::from_lookup(|k| match k {
+            "BROKER_TOKEN_RBAC" => Some("rbac-token-0123456789".to_string()),
+            "BROKER_TOKEN_READ" => Some("read-token-0123456789".to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(auth))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::config_secrets::add_config_secrets),
+        )
+        .await;
+        let k = key(ns);
+        let check = |conn: &mut PgConnection| {
+            let p = build(&k, &load_sources(conn, &k).unwrap(), Utc::now());
+            let hit = p
+                .findings
+                .iter()
+                .any(|f| f.id == "podSecurity.configMapSecrets");
+            let hash = p.content_hash.clone();
+            (
+                crate::compliance::evaluate(&p)["configMapSecrets"].clone(),
+                hit,
+                hash,
+            )
+        };
+        let (before, hit, hash) = check(&mut conn);
+        assert!(matches!(before, Outcome::Unknown(_)) && !hit);
+        let pod = load_sources(&mut conn, &k).unwrap().live_pods[0].clone();
+        let send = |groups: Value, token: &str| {
+            actix_web::test::TestRequest::post()
+                .uri("/config/secrets")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(json!({ "namespace": ns, "groups": groups }))
+                .to_request()
+        };
+        let refused =
+            actix_web::test::try_call_service(&app, send(json!([]), "read-token-0123456789")).await;
+        let status = match refused {
+            Ok(r) => r.status(),
+            Err(e) => e.as_response_error().status_code(),
+        };
+        assert_eq!(status, 403);
+
+        let entry = "ConfigMap app: DB_PASSWORD";
+        for (groups, want, finds) in [
+            (
+                json!([{ "pods": ["someone-else"], "found": [entry] }]),
+                None,
+                false,
+            ),
+            (
+                json!([{ "pods": [pod], "found": [entry] }]),
+                Some(Outcome::Fail(entry.into())),
+                true,
+            ),
+            (
+                json!([{ "pods": [pod], "found": [] }]),
+                Some(Outcome::Pass),
+                false,
+            ),
+        ] {
+            let body: Value = actix_web::test::call_and_read_body_json(
+                &app,
+                send(groups, "rbac-token-0123456789"),
+            )
+            .await;
+            assert_eq!(body["upserted"], 1);
+            let (got, hit, now) = check(&mut conn);
+            match want {
+                Some(w) => assert_eq!(got, w),
+                None => assert!(matches!(got, Outcome::Unknown(_)), "{got:?}"),
+            }
+            assert_eq!(hit, finds);
+            // Not a new version of the profile.
+            assert_eq!(now, hash);
         }
     }
 

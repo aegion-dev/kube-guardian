@@ -791,6 +791,11 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   or `unknown`: a `restricted` side has an effect only when it is `enforced`. Informational: it does not
   change `network.status`, posture or the snapshot hash. Posted to `POST /network/policies` (RBAC scope;
   `503` without scoped auth) when `evaluator.networkPolicyInventory.enabled` is on.
+- `configSecrets` (top level): `null` until the evaluator has reported on the namespace's ConfigMaps. Then
+  `{ found, gap?, reportedAt }`, where `found` lists entries like `ConfigMap app: DB_PASSWORD`, never a value,
+  and `gap` says why an empty `found` does not mean there are none. With entries it adds the finding
+  `podSecurity.configMapSecrets` (high). It does not change `podSecurity.status` or the snapshot hash. Posted to
+  `POST /config/secrets` (RBAC scope; `503` without scoped auth) when `evaluator.configMapSecrets.enabled` is on.
 - Status: `unknown` with no audit policy (reason `policy_state_unknown`) or no flows (`no_flows`);
   otherwise `warn` when `wouldDeny > 0` (finding `network.wouldDeny`, medium), else `ok`.
 
