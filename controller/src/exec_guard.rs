@@ -10,7 +10,9 @@
 //! listed. Whenever the Controller does not run, nothing is refused.
 
 use crate::bpf::kernel_can_fentry;
-use crate::runtime_inventory::{classify, pod_runtime, Origin, PodRuntime, RuntimeEventData};
+use crate::runtime_inventory::{
+    classify, generations, may_take, pod_runtime, Origin, PodRuntime, RuntimeEventData,
+};
 use k8s_openapi::api::core::v1::Pod;
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
 use libbpf_rs::{MapCore, MapFlags, MapHandle, OpenObject, RingBufferBuilder};
@@ -132,8 +134,6 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
 struct Guarded {
     pod: PodRuntime,
     mode: Mode,
-    /// Under the generation of its own UID.
-    own: bool,
     noted: Instant,
 }
 
@@ -145,17 +145,15 @@ struct Registry {
 }
 
 impl Registry {
-    /// `own`: the generation is of the pod's UID. Any other comes from an
-    /// annotation, and may not take the place of another pod.
-    fn set(&mut self, generation: u32, pod: PodRuntime, mode: Mode, own: bool) {
-        let taken = |b: &Guarded| b.pod.uid != pod.uid && (b.own || !own);
-        if self.pods.get(&generation).is_some_and(taken) {
+    /// `Off` is remembered too: no other pod may then claim the generation.
+    fn set(&mut self, generation: u32, pod: PodRuntime, mode: Mode) {
+        let holder = self.pods.get(&generation).map(|b| b.pod.uid.as_str());
+        if holder.is_some_and(|h| !may_take(generation, h, &pod.uid)) {
             return;
         }
         let guarded = Guarded {
             pod,
             mode,
-            own,
             noted: Instant::now(),
         };
         let before = self.pods.insert(generation, guarded);
@@ -177,6 +175,10 @@ impl Registry {
 
     fn write(&self, generation: u32, mode: Mode) {
         let Some(map) = &self.kernel else { return };
+        if mode == Mode::Off {
+            let _ = map.delete(&generation.to_ne_bytes());
+            return;
+        }
         if let Err(e) = map.update(
             &generation.to_ne_bytes(),
             &mode.in_kernel().to_ne_bytes(),
@@ -214,13 +216,8 @@ fn note(reg: &mut Registry, config: &Config, pod: &Pod, tracked: bool) {
         return;
     };
     let mode = config.mode_of(pod, tracked);
-    let gens = crate::runtime_inventory::generations(pod, &rt.uid);
-    for (i, g) in gens.into_iter().enumerate() {
-        if mode == Mode::Off {
-            reg.remove(g, &rt.uid);
-        } else {
-            reg.set(g, rt.clone(), mode, i == 0);
-        }
+    for g in generations(pod, &rt.uid) {
+        reg.set(g, rt.clone(), mode);
     }
 }
 
@@ -414,7 +411,7 @@ fn guard() -> Result<(), crate::Error> {
     info!(
         mode = CONFIG.mode.as_str(),
         namespaces = ?CONFIG.namespaces,
-        pods = registry().pods.len(),
+        pods = registry().pods.values().filter(|p| p.mode != Mode::Off).count(),
         "exec guard on"
     );
 

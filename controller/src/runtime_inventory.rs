@@ -441,8 +441,7 @@ struct Registry {
 static REGISTRY: std::sync::LazyLock<std::sync::RwLock<Registry>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The pod's own generation, then a static pod's second one. The second is
-/// only the pod's to use while no other pod has it.
+/// The pod's own generation, then a static pod's second one.
 pub(crate) fn generations(pod: &Pod, uid: &str) -> Vec<u32> {
     let mut gens = vec![pod_flags::generation_for_uid(Some(uid))];
     let alias = crate::pod_watcher::static_pod_alias_generation(pod);
@@ -450,6 +449,22 @@ pub(crate) fn generations(pod: &Pod, uid: &str) -> Vec<u32> {
         gens.push(alias);
     }
     gens
+}
+
+/// Whether the pod `uid` may have `generation` while `holder` does. The pod
+/// whose UID gives it always may; between two others the first keeps it.
+pub(crate) fn may_take(generation: u32, holder: &str, uid: &str) -> bool {
+    let owns = |uid| pod_flags::generation_for_uid(Some(uid)) == generation;
+    holder == uid || (owns(uid) && !owns(holder))
+}
+
+impl Registry {
+    fn may_take(&self, generation: u32, uid: &str) -> bool {
+        let known = self.by_gen.get(&generation).map(|p| &p.uid);
+        known
+            .or_else(|| self.ignored.get(&generation))
+            .is_none_or(|holder| may_take(generation, holder, uid))
+    }
 }
 
 /// Record (or refresh) a pod to inventory. Called where the pod watcher
@@ -460,8 +475,8 @@ pub fn note_pod(pod: &Pod, workload: Option<(&str, &str)>) {
     };
     let gens = generations(pod, &rt.uid);
     if let Ok(mut reg) = REGISTRY.write() {
-        for (i, g) in gens.into_iter().enumerate() {
-            if i > 0 && reg.by_gen.get(&g).is_some_and(|p| p.uid != rt.uid) {
+        for g in gens {
+            if !reg.may_take(g, &rt.uid) {
                 continue;
             }
             reg.ignored.remove(&g);
@@ -478,7 +493,7 @@ pub fn ignore_pod(pod: &Pod) {
     let gens = generations(pod, &uid);
     if let Ok(mut reg) = REGISTRY.write() {
         for g in gens {
-            if reg.by_gen.get(&g).is_some_and(|p| p.uid != uid) {
+            if !reg.may_take(g, &uid) {
                 continue;
             }
             reg.by_gen.remove(&g);
@@ -1489,6 +1504,18 @@ mod tests {
             off += c.len() + 1;
         }
         b
+    }
+
+    #[test]
+    fn a_generation_belongs_to_the_pod_whose_uid_gives_it() {
+        let own = pod_flags::generation_for_uid(Some("a"));
+        assert!(may_take(own, "b", "a") && may_take(own, "a", "a"));
+        assert!(!may_take(own, "a", "b") && !may_take(own, "b", "c"));
+        // An ignored pod holds its generation too.
+        let mut reg = Registry::default();
+        assert!(reg.may_take(own, "b"));
+        reg.ignored.insert(own, "a".into());
+        assert!(!reg.may_take(own, "b") && reg.may_take(own, "a"));
     }
 
     #[test]

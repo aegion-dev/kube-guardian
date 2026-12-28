@@ -54,6 +54,8 @@ fn a_pod_is_listed_changed_and_forgotten() {
     note(&mut reg, &c, &pod("a", "u1", Some("block")), true);
     assert_eq!(reg.pods[&g].mode, Mode::Block);
     note(&mut reg, &c, &pod("a", "u1", Some("off")), true);
+    assert_eq!(reg.pods[&g].mode, Mode::Off);
+    retain(&mut reg, &HashSet::new(), Instant::now());
     assert!(reg.pods.is_empty());
 }
 
@@ -61,38 +63,56 @@ fn a_pod_is_listed_changed_and_forgotten() {
 /// generation is easy to reach with it.
 #[test]
 fn a_pod_cannot_touch_another_ones_guard() {
+    use crate::pod_watcher::static_pod_alias_generation as alias;
     let c = Config::from_values(Some("block"), None);
+    const HASH: &str = "0123456789abcdef0123456789abcdef";
+    let g = pod_flags::generation_for_uid(Some(HASH));
+    // As the kubelet's own pods look.
     let claims = |hash: &str, asked| {
         let mut p = pod("evil", "u2", asked);
         let a = p.metadata.annotations.get_or_insert_default();
         a.insert("kubernetes.io/config.mirror".into(), hash.into());
+        p.metadata.owner_references = serde_json::from_value(serde_json::json!([{
+            "apiVersion": "v1", "kind": "Node", "name": "n", "uid": "n", "controller": true,
+        }]))
+        .unwrap();
+        p.status = serde_json::from_value(serde_json::json!({"containerStatuses": [{
+            "name": "c", "containerID": "containerd://1", "image": "", "imageID": "",
+            "ready": true, "restartCount": 0,
+        }]}))
+        .unwrap();
         p
     };
-    const HASH: &str = "0123456789abcdef0123456789abcdef";
-    let g = pod_flags::generation_for_uid(Some(HASH));
-    let victim = pod("shop", HASH, None);
-    let mut reg = Registry::default();
-    note(&mut reg, &c, &victim, true);
-    for asked in [Some("off"), Some("audit")] {
-        note(&mut reg, &c, &claims(HASH, asked), true);
-        assert_eq!(
-            (reg.pods[&g].mode, reg.pods[&g].pod.namespace.as_str()),
-            (Mode::Block, "shop")
-        );
-    }
-    // Nor by being first.
-    let mut reg = Registry::default();
-    note(&mut reg, &c, &claims(HASH, Some("audit")), true);
-    assert_eq!(reg.pods[&g].mode, Mode::Audit, "a static pod's own");
-    note(&mut reg, &c, &victim, true);
-    note(&mut reg, &c, &claims(HASH, Some("audit")), true);
-    assert_eq!(reg.pods[&g].mode, Mode::Block);
-    // And a UID is no config hash.
+    assert_eq!(alias(&claims(HASH, None)), g);
     let uid = "1b0c4a52-6f0e-4b0c-9a51-0123456789ab";
-    assert_eq!(
-        crate::pod_watcher::static_pod_alias_generation(&claims(uid, None)),
-        0
-    );
+    assert_eq!(alias(&claims(uid, None)), 0, "no config hash");
+    let mut never_ran = claims(HASH, None);
+    never_ran.status = None;
+    assert_eq!(alias(&never_ran), 0);
+    let mut no_node = claims(HASH, None);
+    no_node.metadata.owner_references = None;
+    assert_eq!(alias(&no_node), 0);
+
+    // Even then the pod whose UID it is decides, first or last, also "off".
+    for own in ["off", "audit", "block"] {
+        for other in ["off", "audit", "block"] {
+            for own_first in [true, false] {
+                let mut reg = Registry::default();
+                let mut pods = [pod("shop", HASH, Some(own)), claims(HASH, Some(other))];
+                if !own_first {
+                    pods.reverse();
+                }
+                for p in &pods {
+                    note(&mut reg, &c, p, true);
+                }
+                let held = &reg.pods[&g];
+                assert_eq!(
+                    (held.mode.as_str(), held.pod.namespace.as_str()),
+                    (own, "shop")
+                );
+            }
+        }
+    }
 }
 
 #[test]

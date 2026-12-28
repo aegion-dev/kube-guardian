@@ -1627,8 +1627,24 @@ pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
 /// the registered generation), or 0 for any other pod.
 ///
 /// Anyone who can create a pod can write this annotation, also with a value
-/// that gives another pod's generation: a pod's own UID always comes first.
+/// that gives another pod's generation. So the pod must be a node's, and have
+/// a container: the kubelet runs no pod with this annotation but its own, and
+/// is the one that reports containers.
 pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
+    let of_a_node = pod
+        .metadata
+        .owner_references
+        .iter()
+        .flatten()
+        .any(|o| o.kind == "Node" && o.controller == Some(true));
+    let runs = pod
+        .status
+        .iter()
+        .flat_map(|s| s.container_statuses.iter().flatten())
+        .any(|c| c.container_id.as_deref().is_some_and(|id| !id.is_empty()));
+    if !of_a_node || !runs {
+        return 0;
+    }
     pod.metadata
         .annotations
         .as_ref()
