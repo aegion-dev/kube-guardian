@@ -79,6 +79,7 @@
               "concepts/connection-guard",
               "concepts/file-changes",
               "concepts/malware",
+              "concepts/attack-paths",
               "cli/nodes",
               "cli/access-log",
               "cli/images",

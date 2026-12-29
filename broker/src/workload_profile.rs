@@ -3073,6 +3073,9 @@ pub struct Profile {
     /// Known malware in the files of its running containers; null when none
     /// was looked at.
     pub malware: Option<crate::malware::View>,
+    /// Whether a way in, a vulnerability and something to gain come together
+    /// (contract 2.15); null when nobody reported how it can be reached.
+    pub attack_path: Option<crate::attack_path::View>,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -3438,6 +3441,24 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
     );
     let malware = crate::malware::view(&s.malware, now);
     findings.extend(malware.iter().flat_map(crate::malware::findings));
+    let attack_path = crate::attack_path::view(
+        dims.network.outside_access.as_ref(),
+        dims.images.vulnerabilities.as_ref(),
+        &findings,
+        crate::attack_path::Known {
+            vulnerabilities_unread: matches!(
+                s.vulnerabilities,
+                crate::profile_vulns::VulnRead::Unread(_)
+            ),
+            ..crate::attack_path::Known::of(
+                &dims.pod_security.analysis,
+                dims.rbac.analysis.is_some() && dims.rbac.env.coverage.level == "full",
+                config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
+                    && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
+            )
+        },
+    );
+    findings.extend(attack_path.as_ref().and_then(crate::attack_path::finding));
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -3496,6 +3517,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         config_secrets,
         image_secrets,
         malware,
+        attack_path,
         capabilities,
         dimensions: dims,
         snapshot,
@@ -3842,6 +3864,7 @@ fn list_summary(p: &Profile) -> Value {
             },
         },
         "findingCounts": counts,
+        "attackPath": p.attack_path,
         "drift": {
             "count": p.drift.items.len(),
             "byType": p.drift.items.iter().fold(BTreeMap::<&str, usize>::new(), |mut m, i| {
@@ -7819,6 +7842,54 @@ mod live_tests {
         // It says how a pod is reached, not whether that is wrong.
         assert_eq!(p.dimensions.network.env, before.dimensions.network.env);
         assert_eq!(p.findings, before.findings);
+        // Nothing scanned its images, so an attack path is neither there nor not.
+        use crate::attack_path::{list, State};
+        let mut path = p.attack_path.clone().unwrap();
+        assert_eq!(path.state, State::Unknown);
+        assert_eq!(p.content_hash, before.content_hash);
+        // Someone else's rows may be in this database: compare with before.
+        let count = |v: &Value, k: &str| v["counts"][k].as_i64().unwrap();
+        let empty = list(&mut conn, &Default::default()).unwrap();
+        let mut stored = p.clone();
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "unknown"), count(&empty, "unknown") + 1);
+        path.state = State::Path;
+        path.scope = Some(crate::outside_access::Scope::Public);
+        path.exploitable = Some(3);
+        stored.attack_path = Some(path);
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "path"), count(&empty, "path") + 1);
+        let mine: Vec<&Value> = seen["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["namespace"] == ns)
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0]["attackPath"]["scope"], "public");
+        // Good news from a profile that is not renewed any more is none.
+        let quiet = stored.attack_path.as_mut().unwrap();
+        quiet.state = State::Exposed;
+        quiet.not_judged = vec![crate::attack_path::GainKind::Secrets];
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(
+            count(&seen, "exposedNotJudged"),
+            count(&empty, "exposedNotJudged") + 1
+        );
+        conn.batch_execute(&format!(
+            "UPDATE workload_profile_latest SET computed_at = computed_at - interval '2 days' \
+             WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "unknown"), count(&empty, "unknown") + 1);
+        stored.attack_path = None;
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "notReported"), count(&empty, "notReported"));
         reset(&mut conn, ns);
         conn.batch_execute(&format!(
             "DELETE FROM outside_access WHERE namespace = '{ns}';"

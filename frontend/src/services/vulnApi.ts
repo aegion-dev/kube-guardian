@@ -1,6 +1,7 @@
 import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
+import type { AttackPaths } from '../types/attackPath';
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
 import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
 import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
@@ -258,6 +259,11 @@ export class VulnApi {
         ? 'You are signed out, or the Broker does not know the audit token. Sign in again; if that does not help, the Broker is too old for this page or has another token than the UI.'
         : 'Your role does not include the access log any more.');
     }
+  }
+
+  /** `GET /attack-paths`: what an attacker could get into and gain from, worst first. */
+  listAttackPaths(): Promise<AttackPaths> {
+    return this.json<AttackPaths>('/attack-paths', {}, 'This Broker does not work out attack paths. Upgrade the Broker.');
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */

@@ -115,6 +115,7 @@ const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 const LOGGED: &[(&str, &str, &str)] = &[
     // Who looked at the log is part of it.
     ("GET", "/access-log", VIEW),
+    ("GET", "/attack-paths", VIEW),
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),
     ("GET", "/node/packages", VIEW),

@@ -64,6 +64,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(add_rbac_spec)
         .service(crate::netpolicy_inventory::add_network_policies)
         .service(crate::outside_access::add_outside_access)
+        .service(crate::attack_path::get_attack_paths)
         .service(crate::config_secrets::add_config_secrets)
         .service(crate::node_identity::add_pod_locations)
         .service(crate::malware::signatures_resource())

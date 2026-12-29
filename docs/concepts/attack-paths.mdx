@@ -1,0 +1,53 @@
+---
+title: 'Attack paths'
+description: 'Workloads that someone outside the cluster could get into, and what they would gain.'
+---
+
+Most findings are about one thing: a vulnerable library, a ServiceAccount that can
+read Secrets, a Service with a load balancer. They matter most when they meet in one
+workload. kguardian calls that an attack path, and it takes three steps:
+
+1. **A way in.** The workload [can be reached from outside the cluster](/guides/outside-access).
+2. **A vulnerability to use.** One that is known to be exploited, or likely to be by its
+   EPSS score, in software that is not known to be unused.
+3. **Something to gain** beyond the workload itself:
+
+| Gain | What counts |
+|---|---|
+| Kubernetes permissions | A high finding about the ServiceAccount, such as reading Secrets, or being able to create pods, unless no token is mounted where client libraries look for one |
+| Access to its node | A privileged container, the node's process namespace, or an added capability that leads there: `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO`, `DAC_READ_SEARCH`, `BPF` or `ALL` |
+| Secrets | Secrets in plain text in the workload, in its ConfigMaps or in the files of its images |
+
+## Turn it on
+
+It needs [access from outside](/guides/outside-access) and
+[vulnerability scanning](/api-reference/endpoints/vulnerabilities) with Grype
+(`supplychain.grype.enabled`). Trivy does not say which vulnerabilities are exploited, so with
+Trivy alone the second step is unknown. The more of the third
+step kguardian can read, the more it can say:
+RBAC, ConfigMap and image secrets are optional parts of the chart.
+
+## Where to see it
+
+- The **Risks** page lists every path in the cluster. Those open to the internet come first,
+  then those with the most vulnerabilities to use.
+- The **Overview** tab of a workload shows its three steps, each with a link to the details.
+- A path is a finding, `attackPath.open`: critical when it starts at an internet address,
+  high otherwise. It can [send an alert](/guides/alerts) like any other finding.
+
+Fixing any one step breaks the path. Often the quickest is the third: drop a
+permission the workload does not use.
+
+## What it does not tell you
+
+- **Whether the vulnerable code answers on the way in.** kguardian knows that the
+  software is there and is not known to be unused, not which request reaches it.
+- **Paths through a second workload.** Someone who gets into a harmless pod may go on
+  to its neighbours over the network. That is not followed.
+- **Whether a login or a firewall stands in between.**
+
+When the first or second step cannot be judged, for example because an image was not
+scanned, the workload is counted as unknown and never as having no path. Gains that
+were not looked for are named on the workload. So are a mounted directory of the node, the
+node's network or IPC namespace, and a token that may be mounted in an unusual place:
+whether those lead anywhere is not known.

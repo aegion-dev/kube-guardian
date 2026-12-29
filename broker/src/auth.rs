@@ -232,6 +232,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/images/{digest}/runtime", READ),
     // Workload security profile (#1533 P0-5).
     rule("GET", "/workloads", READ),
+    rule("GET", "/attack-paths", READ),
     rule("GET", "/compliance", READ),
     rule("GET", "/node/checks", READ),
     rule("GET", "/node/packages", READ),
