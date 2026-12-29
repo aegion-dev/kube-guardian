@@ -32,6 +32,7 @@
 #define KG_OWNER_TASK_STORAGE 1
 #include "pod_owner.h"
 #include "container_file.h"
+#include "report_once.h"
 
 #define KG_EPERM 1
 #define KG_TMPFS_MAGIC 0x01021994
@@ -50,9 +51,6 @@
 #define KG_STAT_UNKNOWN_OWNER 0
 #define KG_STAT_LOST 1
 #define KG_STATS 2
-
-// One file is reported at once and then at most this often.
-#define KG_REPORT_NS (10ULL * 1000 * 1000 * 1000)
 
 // Pod generation -> 1 (audit) or KG_GUARD_BLOCK, and KG_GUARD_USERNS. A pod that is not in here is
 // left alone.
@@ -112,18 +110,12 @@ struct guard_seen_key
     __u32 name;
 };
 
-struct guard_seen
-{
-    __u64 reported_ns;
-    __u64 count;
-};
-
 struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 8192);
     __type(key, struct guard_seen_key);
-    __type(value, struct guard_seen);
+    __type(value, struct kg_seen);
 } guard_seen SEC(".maps");
 
 static __always_inline void count_stat(__u32 i)
@@ -254,11 +246,10 @@ static __always_inline void report(struct file *file, struct inode *inode, __u32
         .dev = BPF_CORE_READ(inode, i_sb, s_dev),
         .name = BPF_CORE_READ(file, f_path.dentry, d_name.hash),
     };
-    __u64 now = bpf_ktime_get_ns();
-    struct guard_seen *seen = bpf_map_lookup_elem(&guard_seen, &key);
+    struct kg_seen *seen = bpf_map_lookup_elem(&guard_seen, &key);
     if (!seen)
     {
-        struct guard_seen first = {};
+        struct kg_seen first = {};
         bpf_map_update_elem(&guard_seen, &key, &first, BPF_NOEXIST);
         seen = bpf_map_lookup_elem(&guard_seen, &key);
         if (!seen)
@@ -267,11 +258,10 @@ static __always_inline void report(struct file *file, struct inode *inode, __u32
             return;
         }
     }
-    __sync_fetch_and_add(&seen->count, 1);
-    __u64 before = seen->reported_ns;
-    if (before && now - before < KG_REPORT_NS)
+    __u64 before;
+    __u64 n = kg_count_and_claim(seen, &before);
+    if (!n)
         return;
-    seen->reported_ns = now;
 
     struct task_struct *task = bpf_get_current_task_btf();
     struct guard_event *ev =
@@ -294,17 +284,13 @@ static __always_inline void report(struct file *file, struct inode *inode, __u32
     if (!container_cgroup_name(ev->file.container))
         ev->file.container[0] = 0;
     kg_file_path(&ev->file, file);
-    __u64 n = seen->count;
     ev->count = n;
     long err = bpf_ringbuf_output(&guard_events, ev, sizeof(*ev), 0);
     bpf_task_storage_delete(&guard_scratch, task);
-    if (err)
-        goto lost;
-    __sync_fetch_and_add(&seen->count, -n);
-    return;
+    if (!err)
+        return;
 lost:
-    // Report it on its next use instead.
-    seen->reported_ns = before;
+    kg_unclaim(seen, before, n);
     count_stat(KG_STAT_LOST);
 }
 

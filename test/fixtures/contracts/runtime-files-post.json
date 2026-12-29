@@ -1,0 +1,23 @@
+{
+  "node": "node-1",
+  "watched": [
+    {"pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web", "mode": "on", "more": false}
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop",
+      "pod_name": "web",
+      "workload_kind": "Deployment",
+      "workload_name": "web",
+      "container_name": "web",
+      "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "/etc/passwd",
+      "kind": "logins",
+      "change": "write",
+      "process": "sh",
+      "count": 5,
+      "first_seen": "2026-12-28T10:00:00",
+      "last_seen": "2026-12-28T10:00:05"
+    }
+  ]
+}

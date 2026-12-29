@@ -85,6 +85,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(runtime_coverage_resource())
         .service(runtime_capabilities_resource())
         .service(crate::exec_guard::runtime_guard_resource())
+        .service(crate::file_changes::runtime_files_resource())
         .service(get_workload_runtime)
         .service(get_workload_capabilities)
         .service(get_image_runtime)

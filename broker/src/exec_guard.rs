@@ -11,6 +11,7 @@
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::profile_drift::DriftItem;
 use crate::rbac_inventory::clamp;
+use crate::watch_modes::{self, container_words as path, Modes, Watched as Guarded, RECENT_DAYS};
 use crate::workload_profile::{mk_finding, utc, Finding, Key};
 use actix_web::{web, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -18,7 +19,7 @@ use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
-use diesel::sql_types::{Array, BigInt, Bool, Integer, Nullable, Text, Timestamp};
+use diesel::sql_types::{Array, BigInt, Bool, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +30,6 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 const BODY_LIMIT_BYTES: usize = 8 << 20;
 const MAX_ENTRIES: usize = 1_000;
-const MAX_PATH_LEN: usize = 1024;
 const MAX_COUNT: u64 = 1 << 40;
 /// Programs kept per container, those refused and those reported each: the
 /// first ones and the latest. A container can make up any number of names, but
@@ -37,10 +37,6 @@ const MAX_COUNT: u64 = 1 << 40;
 const KEPT_FIRST: i64 = 30;
 const KEPT_LATEST: i64 = 70;
 const READ_ROWS: i64 = 400;
-/// Controllers report modes every five minutes.
-const MODE_FRESH_MINUTES: i32 = 15;
-/// A finding stands while its program was tried within this many days.
-const RECENT_DAYS: i64 = 7;
 /// Programs in a profile; `programsTotal` counts them all.
 const LISTED: usize = 20;
 /// Read-budget charge for one workload.
@@ -64,16 +60,6 @@ pub struct Event {
     pub last_seen: NaiveDateTime,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Guarded {
-    pub pod_namespace: String,
-    pub workload_kind: String,
-    pub workload_name: String,
-    pub mode: String,
-    /// It saw more programs than it reported.
-    pub more: bool,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct Ingest {
     pub node: String,
@@ -82,20 +68,9 @@ pub struct Ingest {
 }
 
 const ORIGINS: [&str; 5] = ["writableLayer", "memfd", "deleted", "dev", "ownMount"];
+pub(crate) const MODES_TABLE: &str = "exec_guard_modes";
 /// Weakest first.
 const MODES: [&str; 3] = ["unavailable", "audit", "block"];
-
-/// Paths and process names are the container's own words.
-fn path(s: &str) -> String {
-    let s: String = s
-        .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect();
-    let end = (0..=MAX_PATH_LEN.min(s.len()))
-        .rev()
-        .find(|i| s.is_char_boundary(*i));
-    s[..end.unwrap_or(0)].to_string()
-}
 
 fn valid_event(e: Event) -> Option<Event> {
     let named = [
@@ -122,20 +97,6 @@ fn valid_event(e: Event) -> Option<Event> {
         count: e.count.min(MAX_COUNT),
         first_seen: e.first_seen.min(e.last_seen),
         ..e
-    })
-}
-
-fn valid_guarded(g: Guarded) -> Option<Guarded> {
-    let named = [&g.pod_namespace, &g.workload_kind, &g.workload_name];
-    if named.iter().any(|s| s.trim().is_empty()) || !MODES.contains(&g.mode.as_str()) {
-        return None;
-    }
-    Some(Guarded {
-        pod_namespace: clamp(&g.pod_namespace),
-        workload_kind: clamp(&g.workload_kind),
-        workload_name: clamp(&g.workload_name),
-        mode: g.mode,
-        more: g.more,
     })
 }
 
@@ -195,16 +156,6 @@ DELETE FROM exec_guard_events r USING ( \
         e.container_name, e.blocked)) old \
 WHERE r.ctid = old.row AND old.first > $5 AND old.latest > $6";
 
-const MODES_SQL: &str = "\
-INSERT INTO exec_guard_modes AS r (cluster_id, pod_namespace, workload_kind, workload_name, node_name, \
-    mode, more_at, updated_at) \
-SELECT DISTINCT ON (t.ns, t.wk, t.wn) $1, t.ns, t.wk, t.wn, $2, t.mode, \
-    CASE WHEN t.more THEN timezone('UTC', NOW()) END, timezone('UTC', NOW()) \
-FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) AS t(ns, wk, wn, mode, more) \
-ORDER BY t.ns, t.wk, t.wn, t.mode \
-ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name, node_name) \
-DO UPDATE SET mode = EXCLUDED.mode, more_at = COALESCE(EXCLUDED.more_at, r.more_at), updated_at = EXCLUDED.updated_at";
-
 fn store(conn: &mut PgConnection, i: &Batch) -> Result<(), DbError> {
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
         if !i.events.is_empty() {
@@ -246,18 +197,7 @@ fn store(conn: &mut PgConnection, i: &Batch) -> Result<(), DbError> {
                 .bind::<BigInt, _>(KEPT_LATEST)
                 .execute(conn)?;
         }
-        if !i.guarded.is_empty() {
-            let col = |f: fn(&Guarded) -> &str| -> Vec<&str> { i.guarded.iter().map(f).collect() };
-            sql_query(MODES_SQL)
-                .bind::<Text, _>(DEFAULT_CLUSTER_ID)
-                .bind::<Text, _>(&i.node)
-                .bind::<Array<Text>, _>(col(|g| &g.pod_namespace))
-                .bind::<Array<Text>, _>(col(|g| &g.workload_kind))
-                .bind::<Array<Text>, _>(col(|g| &g.workload_name))
-                .bind::<Array<Text>, _>(col(|g| &g.mode))
-                .bind::<Array<Bool>, _>(i.guarded.iter().map(|g| g.more).collect::<Vec<_>>())
-                .execute(conn)?;
-        }
+        watch_modes::store(conn, MODES_TABLE, &i.node, &i.guarded)?;
         Ok(())
     })?;
     Ok(())
@@ -272,7 +212,11 @@ struct Batch {
 
 fn prepare(i: Ingest) -> Batch {
     let total = i.guarded.len() + i.events.len();
-    let guarded: Vec<Guarded> = i.guarded.into_iter().filter_map(valid_guarded).collect();
+    let guarded: Vec<Guarded> = i
+        .guarded
+        .into_iter()
+        .filter_map(|g| g.valid(&MODES))
+        .collect();
     let events: Vec<Event> = i.events.into_iter().filter_map(valid_event).collect();
     let dropped = total - guarded.len() - events.len();
     Batch {
@@ -335,36 +279,13 @@ pub struct Row {
 /// What was read for one workload.
 #[derive(Debug, Clone, Default)]
 pub struct Read {
-    /// The modes nodes reported lately.
-    pub modes: Vec<String>,
-    /// A node lately saw more programs than it reported.
-    pub more: bool,
+    pub modes: Modes,
     /// The last seen first.
     pub programs: Vec<Row>,
 }
 
 pub fn read(conn: &mut PgConnection, key: &Key) -> Result<Read, DbError> {
-    #[derive(QueryableByName)]
-    struct M {
-        #[diesel(sql_type = Nullable<Array<Text>>)]
-        modes: Option<Vec<String>>,
-        #[diesel(sql_type = Bool)]
-        more: bool,
-    }
-    let m: M = sql_query(
-        "SELECT array_agg(DISTINCT mode::text) FILTER ( \
-             WHERE updated_at > timezone('UTC', NOW()) - make_interval(mins => $5)) AS modes, \
-             COALESCE(bool_or(more_at > timezone('UTC', NOW()) - make_interval(days => $6)), false) AS more \
-         FROM exec_guard_modes \
-         WHERE cluster_id = $1 AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4",
-    )
-    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
-    .bind::<Text, _>(&key.namespace)
-    .bind::<Text, _>(&key.kind)
-    .bind::<Text, _>(&key.name)
-    .bind::<Integer, _>(MODE_FRESH_MINUTES)
-    .bind::<Integer, _>(RECENT_DAYS as i32)
-    .get_result(conn)?;
+    let modes = watch_modes::read(conn, MODES_TABLE, key)?;
     let mut programs: Vec<Row> = sql_query(
         "SELECT container_name, path, blocked, by_loader, origin, process, count, first_seen, last_seen \
          FROM exec_guard_events \
@@ -382,11 +303,7 @@ pub fn read(conn: &mut PgConnection, key: &Key) -> Result<Read, DbError> {
             .cmp(&a.last_seen)
             .then_with(|| a.path.cmp(&b.path))
     });
-    Ok(Read {
-        modes: m.modes.unwrap_or_default(),
-        more: m.more,
-        programs,
-    })
+    Ok(Read { modes, programs })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -428,8 +345,8 @@ pub struct View {
 
 /// Null when the guard never said anything about the workload.
 pub fn view(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Option<View> {
-    let mode = MODES.into_iter().find(|m| r.modes.iter().any(|x| x == m));
-    if mode.is_none() && r.programs.is_empty() {
+    let mode = watch_modes::weakest(&MODES, &r.modes);
+    if !r.modes.ever && r.programs.is_empty() {
         return None;
     }
     let programs = r.programs.iter().take(LISTED).map(|p| ProgramView {
@@ -453,13 +370,14 @@ pub fn view(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Option<View> {
     for p in &r.programs {
         *kept.entry((&p.container_name, p.blocked)).or_default() += 1;
     }
-    let full = kept.values().any(|n| *n >= KEPT_FIRST + KEPT_LATEST)
-        || r.programs.len() as i64 >= READ_ROWS;
+    // Some can be both among the first and the latest, so that fewer than the
+    // two together are left after a trim.
+    let full = kept.values().any(|n| *n >= KEPT_LATEST) || r.programs.len() as i64 >= READ_ROWS;
     Some(View {
         mode,
         programs: programs.collect(),
         programs_total: r.programs.len(),
-        programs_complete: !r.more && !full,
+        programs_complete: !r.modes.more && !full,
         paths,
     })
 }
@@ -540,18 +458,6 @@ pub fn findings(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Vec<Findin
     }
     out
 }
-
-pub(crate) const EVENTS_PRUNE_SQL: &str = "WITH expired AS (\
-         SELECT ctid AS row FROM exec_guard_events \
-         WHERE last_seen < timezone('UTC', NOW()) - $1::interval ORDER BY last_seen LIMIT $2 \
-     ) \
-     DELETE FROM exec_guard_events r USING expired e WHERE r.ctid = e.row";
-
-pub(crate) const MODES_PRUNE_SQL: &str = "WITH expired AS (\
-         SELECT ctid AS row FROM exec_guard_modes \
-         WHERE updated_at < timezone('UTC', NOW()) - $1::interval ORDER BY updated_at LIMIT $2 \
-     ) \
-     DELETE FROM exec_guard_modes r USING expired e WHERE r.ctid = e.row";
 
 /// Programs container `app` was just refused.
 #[cfg(test)]

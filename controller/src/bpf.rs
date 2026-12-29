@@ -1515,6 +1515,13 @@ pub(crate) mod tests {
             .map(drop)
             .expect("exec guard");
 
+        for writes_only in [false, true] {
+            let mut storage = MaybeUninit::uninit();
+            crate::file_changes::load_as(&mut storage, writes_only)
+                .map(drop)
+                .expect("file changes");
+        }
+
         let mut storage = MaybeUninit::uninit();
         crate::contention::sched_contention_skel::SchedContentionSkelBuilder::default()
             .open(&mut storage)

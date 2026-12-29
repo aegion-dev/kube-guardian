@@ -1426,13 +1426,43 @@ the exec guard never covered the workload.
 
 - `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or not all of it),
   `audit` (only reports) or `block`. `null` when none reported. Empty `programs` means nothing was tried only
-  with `audit` or `block`.
+  with `audit` or `block` and `programsComplete: true`.
 - `blocked: false`: it ran. `count` is a minimum.
 - `programs`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and
-  those reported each. `programsComplete` is `false` when there were more.
+  those reported each. `programsComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7
+  days.
 - Findings, for programs tried in the last 7 days: `runtime.blockedProgram/<container>`, and
   `runtime.unshippedProgram/<container>` for one that ran and that `drift.unshippedExecutable/<container>`
   does not list. Both are high.
+
+### 2.12 `fileChanges` (v1.18; not a dimension, never sets posture)
+
+Changes its containers made to files that should stay as the image has them (`controller.fileChanges`). `null`
+when the workload was never watched for them.
+
+```json
+{
+  "mode": "on",
+  "changes": [{
+    "container": "web", "path": "/etc/passwd", "change": "write", "kind": "logins", "process": "sh",
+    "count": 5, "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "changesTotal": 1,
+  "changesComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot watch),
+  `writesOnly` (a node shows `write` and `create` only) or `on`. `null` when none reported. Empty `changes` means
+  nothing was changed only with `on` and `changesComplete: true`.
+- `change`: `write` (opened for writing; the content may be the same), `create`, `replace`, `delete`, `rename`
+  (moved away), `permissions` (mode or owner) or `link` (given a second name). `count` is a minimum.
+- `kind`: `programs`, `logins`, `trust`, `startup`, or `other` for a path of `controller.fileChanges.paths`
+  or a directory that watched files are in.
+- `changes`: 20 of them, taking turns between containers and kinds, the last seen first. kguardian keeps the first 30 and the last 70 per container and kind.
+  `changesComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7 days.
+- Findings, for changes in the last 7 days: `runtime.fileChange.<kind>/<container>`. High for `logins` and
+  `startup`, for `/etc/ld.so.preload`, and for a program that was written to, replaced or linked. Medium otherwise.
 
 ## 3. Versions
 
@@ -2110,6 +2140,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.18**, file changes; additive):
+  - New `fileChanges` in the profile (section 2.12), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
 - 2026-12-28 (**v1.17**, mounted tokens; additive):
   - New `dimensions.podSecurity.pod.serviceAccountTokenMounted`. No `podSecurity.automountToken` finding
     any more when the ServiceAccount turned the token off.

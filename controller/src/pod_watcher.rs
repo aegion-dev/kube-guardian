@@ -803,7 +803,7 @@ async fn resync_pods(
                 crate::early_capture::retain_known_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
-                crate::exec_guard::retain_pods(&live, listed_at);
+                crate::watched_pods::retain_pods(&live, listed_at);
                 crate::catalog::feed::retain_pods(&live);
                 // Pods deleted between resyncs never reach the terminal
                 // branch (the watch decodes deletions away): retire
@@ -910,7 +910,7 @@ async fn process_pod(
         if should_process_pod(&pod.metadata.namespace, excluded_namespaces) {
             crate::early_capture::note_known_pod(pod);
         }
-        crate::exec_guard::note_ended(pod);
+        crate::watched_pods::note_ended(pod);
         // Once no container runs, retire its netns registration (P1-1b):
         // the kernel reuses the inode number for the next pod on the
         // node, and a stale entry credits that pod's traffic and
@@ -929,7 +929,7 @@ async fn process_pod(
         return Processed::default();
     }
     // Before anything that waits: the pod's first program may be next.
-    crate::exec_guard::note_pod(
+    crate::watched_pods::note_pod(
         pod,
         should_process_pod(&pod.metadata.namespace, excluded_namespaces),
     );
@@ -1327,7 +1327,7 @@ async fn update_pods_details(
             None => (None, None),
         };
 
-        crate::exec_guard::note_workload(
+        crate::watched_pods::note_workload(
             pod,
             workload_kind.as_deref().zip(workload_name.as_deref()),
         );

@@ -306,7 +306,10 @@ export const UNTRUSTED_NOTE =
 
 /** Attached to `execGuard`, so that it costs nothing without one. */
 const EXEC_GUARD_NOTE =
-  "Programs the image did not ship. blocked true = refused, false = it ran. mode is the weakest node's; null or unavailable = not known to be guarded, so an empty list says nothing then.";
+  "Programs the image did not ship. blocked true = refused, false = it ran. mode is the weakest node's; null or unavailable = not known to be guarded, so an empty list says nothing then. programsComplete false = some are missing, so an empty list says nothing either.";
+
+const FILE_CHANGES_NOTE =
+  "Changes containers made to programs, logins, certificates and start-up files; nothing was refused. change write = opened for writing, whether or not the content differs. mode is the weakest node's; null or unavailable = not known to be watched, writesOnly = deletes, moves, links and permissions are not seen, so an empty list says nothing, or less, then. changesComplete false = some are missing, so an empty list says nothing either.";
 
 /** What the model is told about reading a profile; attached to every result. */
 export const PROFILE_NOTE =
@@ -361,6 +364,14 @@ export function trimProfile(p: unknown): Rec {
     g.note = EXEC_GUARD_NOTE;
     out.execGuard = g;
   }
+  // null = never watched.
+  if (p.fileChanges === null) out.fileChanges = null;
+  if (isRecord(p.fileChanges)) {
+    const f = pick(p.fileChanges, ["mode", "changesTotal", "changesComplete"]);
+    capInto(f, p.fileChanges, "changes", PROFILE_CAPS.driftFilesPerItem);
+    f.note = FILE_CHANGES_NOTE;
+    out.fileChanges = f;
+  }
   if (isRecord(p.dimensions)) {
     const dims: Rec = {};
     for (const [k, v] of Object.entries(p.dimensions)) {
@@ -399,7 +410,8 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
         );
       }
     }],
-    ["detections and execGuard programs", () => {
+    ["programs and changed files", () => {
+      if (isRecord(out.fileChanges)) { delete out.fileChanges.changes; delete out.fileChanges.changesOmitted; }
       if (isRecord(out.execGuard)) { delete out.execGuard.programs; delete out.execGuard.programsOmitted; }
       if (isRecord(out.detections) && Array.isArray(out.detections.items)) {
         for (const i of out.detections.items) {

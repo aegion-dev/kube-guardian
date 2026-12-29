@@ -4,6 +4,7 @@ import type { Control, DimensionName, Finding, WorkloadProfile } from '../../typ
 import { SEVERITY_BADGE_CLASS, TIER_BADGE_CLASS } from '../../utils/severity';
 import { DriftPanel } from './DriftPanel';
 import { ExecGuardPanel } from './ExecGuardPanel';
+import { FileChangesPanel } from './FileChangesPanel';
 import { DIMENSION_LABEL, driftGapsOf, driftNotEvaluatedText, findingDimensionLabel, findingSeverity } from '../../utils/posture';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -307,6 +308,7 @@ export function OverviewTab({ profile, onOpenTab }: { profile: WorkloadProfile; 
         <NeedsAttention profile={profile} onOpenTab={onOpenTab} />
         <Controls profile={profile} onOpenTab={onOpenTab} />
         <ExecGuardPanel guard={profile.execGuard} />
+        <FileChangesPanel files={profile.fileChanges} />
         <DriftPanel drift={profile.drift} />
         <ImageSummary profile={profile} onOpenTab={onOpenTab} />
       </div>

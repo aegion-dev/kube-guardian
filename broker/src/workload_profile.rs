@@ -678,6 +678,7 @@ pub struct Sources {
     /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
     pub config_secrets: Option<crate::config_secrets::Read>,
     pub exec_guard: crate::exec_guard::Read,
+    pub file_changes: crate::file_changes::Read,
     /// Secrets in the files of its images, by digest.
     pub image_secrets: crate::image_secrets::Read,
     pub compute: Vec<ComputeRow>,
@@ -952,6 +953,7 @@ pub fn load_sources_bounded(
         crate::config_secrets::read(conn, &key.namespace, &live_pods)?
     };
     let exec_guard = crate::exec_guard::read(conn, key)?;
+    let file_changes = crate::file_changes::read(conn, key)?;
     let image_secrets = crate::image_secrets::read(
         conn,
         &crate::runtime_capabilities::current_pairs(&containers),
@@ -972,6 +974,7 @@ pub fn load_sources_bounded(
         policies,
         config_secrets,
         exec_guard,
+        file_changes,
         image_secrets,
         compute,
         compute_truncated,
@@ -1015,6 +1018,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::exec_guard::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::file_changes::READ_COST_BYTES))
     .saturating_add(cost_kib(
         WORKLOAD_CONTAINERS_MAX,
         crate::image_secrets::ROW_COST_BYTES,
@@ -3009,6 +3013,9 @@ pub struct Profile {
     /// Programs its images did not ship, refused or reported as they started
     /// (contract 2.11); null when the exec guard never covered it.
     pub exec_guard: Option<crate::exec_guard::View>,
+    /// Changes its containers made to watched files (contract 2.12); null when
+    /// it was never watched for them.
+    pub file_changes: Option<crate::file_changes::View>,
     /// Secrets in the ConfigMaps its pods use; null when never reported.
     pub config_secrets: Option<crate::config_secrets::View>,
     /// Secrets in the files of its images; null when none was searched.
@@ -3352,6 +3359,8 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         &drift.items,
         now,
     ));
+    let file_changes = crate::file_changes::view(&s.file_changes, now);
+    findings.extend(crate::file_changes::findings(&s.file_changes, now));
     // Not in the snapshot either: a ConfigMap is not part of the pod's spec.
     let config_secrets = s
         .config_secrets
@@ -3425,6 +3434,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         drift,
         detections,
         exec_guard,
+        file_changes,
         config_secrets,
         image_secrets,
         capabilities,

@@ -647,3 +647,17 @@ test("trimProfile keeps the exec guard's mode and counts, and null for never cov
   assert.equal((trimProfile({ execGuard: null }) as any).execGuard, null);
   assert.equal("execGuard" in (trimProfile({}) as any), false);
 });
+
+test("trimProfile keeps the file changes' mode and counts, and null for never watched", () => {
+  const changes = Array.from({ length: 9 }, (_, i) => ({ path: `/usr/bin/${"x".repeat(300)}${i}`, change: "create" }));
+  const fileChanges = { mode: "writesOnly", changes, changesTotal: 40, changesComplete: false };
+  const got = trimProfile({ fileChanges }) as any;
+  assert.equal(got.fileChanges.changes.length, 5);
+  assert.equal(got.fileChanges.changesOmitted, 4);
+  const small = shrinkProfile({ fileChanges: got.fileChanges, findings: [] }, 900) as any;
+  assert.match(small.fileChanges.note, /not known to be watched/);
+  delete small.fileChanges.note;
+  assert.deepEqual(small.fileChanges, { mode: "writesOnly", changesTotal: 40, changesComplete: false });
+  assert.equal((trimProfile({ fileChanges: null }) as any).fileChanges, null);
+  assert.equal("fileChanges" in (trimProfile({}) as any), false);
+});

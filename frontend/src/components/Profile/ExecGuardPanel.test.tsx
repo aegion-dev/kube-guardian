@@ -38,5 +38,5 @@ test('an empty list is only good news while the guard works', () => {
 
 test('says when the list is short', () => {
   render(<ExecGuardPanel guard={guard({ programs: [program], programsTotal: 100, programsComplete: false })} />);
-  expect(screen.getByTestId('exec-guard-more').textContent).toBe('99 more not listed. There were more than kguardian keeps; the Controller log has them all.');
+  expect(screen.getByTestId('exec-guard-more').textContent).toBe('99 more not listed. There were more than kguardian keeps, or reports were lost. The Controller log can have more.');
 });

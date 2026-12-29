@@ -72,6 +72,7 @@
               "cli/compliance",
               "concepts/admission-policies",
               "concepts/exec-guard",
+              "concepts/file-changes",
               "cli/nodes",
               "cli/access-log",
               "cli/images",

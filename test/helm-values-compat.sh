@@ -1490,6 +1490,15 @@ render exec-guard-on --set controller.execGuard.mode=audit --set 'controller.exe
 }
 assert_render_fails exec-guard-bad-mode "controller.execGuard.mode must be one of off, audit, block" \
   --set controller.execGuard.mode=enforce
+render file-changes-off && assert_absent file-changes-off FILE_CHANGES
+render file-changes-on --set controller.fileChanges.enabled=true --set 'controller.fileChanges.namespaces={a,b}' \
+  --set 'controller.fileChanges.paths={/app/config,/home/*/.kube}' && {
+  [ "$(env_value FILE_CHANGES) $(env_value FILE_CHANGES_NAMESPACES) $(env_value FILE_CHANGES_PATHS)" = \
+    '"on" "a,b" "/app/config,/home/*/.kube"' ] || \
+    { echo "FAIL [file-changes-on]: FILE_CHANGES, FILE_CHANGES_NAMESPACES or FILE_CHANGES_PATHS"; fail=1; }
+}
+assert_render_fails file-changes-bad-path "must start with / and have no comma" \
+  --set controller.fileChanges.enabled=true --set 'controller.fileChanges.paths={app/config}'
 assert_render_fails "runtime-inventory-bad-mode" "controller.runtimeInventory.mode must be one of off, exec, full" \
   --set controller.runtimeInventory.mode=on
 

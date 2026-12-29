@@ -512,6 +512,8 @@ export interface WorkloadProfile {
   drift?: ProfileDrift;
   /** Null when the exec guard never covered it; absent before contract v1.16. */
   execGuard?: ProfileExecGuard | null;
+  /** Null when it was never watched for them; absent before contract v1.18. */
+  fileChanges?: ProfileFileChanges | null;
   /** Observed capability use and its evidence (P2-7); absent from an older broker. */
   capabilities?: ProfileCapabilities;
 }
@@ -539,6 +541,30 @@ export interface ProfileExecGuard {
   programs: ExecGuardProgram[];
   programsTotal: number;
   programsComplete: boolean;
+}
+
+/** A change a container made to a watched file (contract section 2.12). */
+export interface FileChange {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  path: string;
+  /** write | create | replace | delete | rename | permissions | link */
+  change: string;
+  /** programs | logins | trust | startup | other */
+  kind: string;
+  process: string;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileFileChanges {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'on' | 'writesOnly' | 'unavailable' | null;
+  changes: FileChange[];
+  changesTotal: number;
+  changesComplete: boolean;
 }
 
 /** A drift check that could not run for a container (null = the workload), and why. */
