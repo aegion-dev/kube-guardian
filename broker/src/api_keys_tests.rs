@@ -1,4 +1,5 @@
 use super::*;
+use crate::access_log::USER_HEADER;
 use crate::auth::{Access, AuthConfig, Scope, ROUTES};
 use crate::namespace_limit::{APPLIED, HEADER};
 use crate::read_budget::ReadBudget;

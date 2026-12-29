@@ -1398,7 +1398,9 @@ broker:
     # all of them are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist; audit reads the access log and nothing else, is read only
     # when a role in frontend.roles has accessLog, and must then exist; apikeys
-    # manages API keys and nothing else, the same way for a role with apiKeys.
+    # manages API keys and nothing else, the same way for a role with apiKeys;
+    # followups sets owners and due dates and comments on findings, the same way
+    # for a role with followUps.
     keys:
       read: read
       ingest: ingest
@@ -1409,6 +1411,7 @@ broker:
       ci: ci
       audit: audit
       apikeys: apikeys
+      followups: followups
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
     nodeIdentity:
@@ -1997,7 +2000,9 @@ frontend:
     # and an `audit` key in the Broker's Secret, and not `namespaces` either.
     # `apiKeys` lets them make and revoke API keys; it needs
     # `broker.apiKeys.enabled` and an `apikeys` key in that Secret, and not
-    # `namespaces`.
+    # `namespaces`. `followUps` lets them give findings an owner, a due date, a
+    # ticket and comments, in the namespaces of that role; it needs a `followups`
+    # key in that Secret.
     rules: []
     #  - name: Operators
     #    groups: [platform-team]

@@ -1,4 +1,4 @@
-import { ACTIVE_CLUSTER } from '../services/cluster';
+import { ACTIVE_CLUSTER, LOCAL_CLUSTER } from '../services/cluster';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 /**
@@ -12,14 +12,14 @@ export type Access =
   | { state: 'off' }
   /** Not found out, or no answer. With roles, the server refuses everything meanwhile. */
   | { state: 'unknown' }
-  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; accessLog: boolean; apiKeys: boolean; namespaces: Record<string, string[]> };
+  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; accessLog: boolean; apiKeys: boolean; followUps: boolean | string[]; namespaces: Record<string, string[]> };
 
 const RECHECK_MS = 60_000;
 
 const AccessContext = createContext<Access>({ state: 'off' });
 
 function parse(body: object): Access {
-  const { enabled, signedIn, user, roles, assistant, accessLog, apiKeys, namespaces } = body as Record<string, unknown>;
+  const { enabled, signedIn, user, roles, assistant, accessLog, apiKeys, followUps, namespaces } = body as Record<string, unknown>;
   if (enabled !== true) return { state: 'off' };
   return {
     state: 'on',
@@ -29,6 +29,8 @@ function parse(body: object): Access {
     assistant: assistant === true,
     accessLog: accessLog === true,
     apiKeys: apiKeys === true,
+    // In these namespaces, or in all.
+    followUps: followUps === true || (Array.isArray(followUps) && followUps.filter((n): n is string => typeof n === 'string')),
     // By cluster id; one that is not in it is shown whole.
     namespaces: namespaces && typeof namespaces === 'object' ? (namespaces as Record<string, string[]>) : {},
   };
@@ -74,6 +76,11 @@ export const useAccess = (): Access => useContext(AccessContext);
 // eslint-disable-next-line react-refresh/only-export-components
 export const limitIn = (access: Access, clusterId: string): readonly string[] | null =>
   (access.state === 'on' && Object.hasOwn(access.namespaces, clusterId) ? access.namespaces[clusterId] : null);
+
+/** Whether this person may set owners and comment on findings there. Only in the cluster the UI runs in. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const mayFollowUpIn = (access: Access, clusterId: string, namespace: string): boolean =>
+  clusterId === LOCAL_CLUSTER && access.state === 'on' && (access.followUps === true || (Array.isArray(access.followUps) && access.followUps.includes(namespace)));
 
 /** Whether the pod and Service listings of this page's cluster are those of some namespaces only. */
 // eslint-disable-next-line react-refresh/only-export-components

@@ -26,6 +26,7 @@ pub mod dns_names;
 mod error;
 pub mod exec_guard;
 pub mod file_changes;
+mod follow_ups;
 mod get;
 mod image_inventory;
 mod image_secrets;

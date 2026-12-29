@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::access_log::{tidy, AccessLog, MAX_USER, USER_HEADER};
+use crate::access_log::{reported_user, AccessLog};
 use crate::namespace_limit::is_name;
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
@@ -428,15 +428,6 @@ fn revoke(conn: &mut PgConnection, id: i64, by: &str) -> QueryResult<Option<Row>
     .optional()
 }
 
-/// Who asks, as reported: the same as in the access log.
-fn asker(req: &HttpRequest) -> String {
-    let user = req
-        .headers()
-        .get(USER_HEADER)
-        .map_or(&b""[..], |v| v.as_bytes());
-    tidy(&String::from_utf8_lossy(user), MAX_USER)
-}
-
 fn no_store(mut r: HttpResponse) -> HttpResponse {
     r.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -492,7 +483,7 @@ async fn make_key(
         Ok(w) => w,
         Err(e) => return Ok(problem(StatusCode::BAD_REQUEST, "bad_request", e)),
     };
-    let by = asker(&req);
+    let by = reported_user(&req);
     let made = web::block(move || -> Result<Made, DbError> {
         let mut conn = pool.get()?;
         let made = make(&mut conn, &wanted, &by)?;
@@ -531,7 +522,7 @@ async fn revoke_key(
     keys: Option<web::Data<ApiKeys>>,
     id: web::Path<i64>,
 ) -> actix_web::Result<HttpResponse> {
-    let by = asker(&req);
+    let by = reported_user(&req);
     let row = web::block(move || -> Result<Option<Row>, DbError> {
         let mut conn = pool.get()?;
         let row = revoke(&mut conn, *id, &by)?;

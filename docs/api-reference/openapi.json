@@ -2404,6 +2404,424 @@
     }
    }
   },
+  "/follow-ups": {
+   "get": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "List follow-ups",
+    "description": "Findings someone took on or commented on, by due date; those that are closed last. At most 1000.",
+    "operationId": "getFollowUps",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "query",
+      "required": false,
+      "description": "Only this namespace.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FollowUp"
+           }
+          },
+          "truncated": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/workloads/{namespace}/{kind}/{name}/follow-ups": {
+   "get": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "List the follow-ups of a workload",
+    "description": "The owner, due date and ticket of its findings, where there is one.",
+    "operationId": "getWorkloadsByNamespaceByKindByNameFollowUps",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "path",
+      "required": true,
+      "description": "Namespace.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "Kind of the workload, such as `Deployment`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FollowUp"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "Set who sees to a finding",
+    "description": "What is left out stays as it is; an empty string takes it away. Needs the `followups` token.",
+    "operationId": "putWorkloadsByNamespaceByKindByNameFollowUps",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "path",
+      "required": true,
+      "description": "Namespace.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "Kind of the workload, such as `Deployment`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "findingId"
+        ],
+        "properties": {
+         "findingId": {
+          "type": "string",
+          "description": "The `id` of a finding in the profile."
+         },
+         "owner": {
+          "type": "string",
+          "description": "A person or a team.",
+          "maxLength": 100
+         },
+         "due": {
+          "type": "string",
+          "description": "A day, such as `2027-01-31`."
+         },
+         "ticketUrl": {
+          "type": "string",
+          "description": "An http(s) address.",
+          "maxLength": 1000
+         },
+         "done": {
+          "type": "boolean",
+          "description": "Whether it is marked as done."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/FollowUp"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "The workload has 500 follow-ups, or this one 200 comments and changes. Marking one as done still works then."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/workloads/{namespace}/{kind}/{name}/follow-ups/comments": {
+   "get": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "Read what was said about a finding",
+    "description": "Comments, and a line for every change of the owner, date or ticket, the oldest first.",
+    "operationId": "getWorkloadsByNamespaceByKindByNameFollowUpsComments",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "path",
+      "required": true,
+      "description": "Namespace.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "Kind of the workload, such as `Deployment`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "findingId",
+      "in": "query",
+      "required": true,
+      "description": "The `id` of the finding.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FollowUpEntry"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "Comment on a finding",
+    "description": "Needs the `followups` token.",
+    "operationId": "postWorkloadsByNamespaceByKindByNameFollowUpsComments",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "path",
+      "required": true,
+      "description": "Namespace.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "Kind of the workload, such as `Deployment`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "findingId",
+         "text"
+        ],
+        "properties": {
+         "findingId": {
+          "type": "string",
+          "description": "The `id` of a finding in the profile."
+         },
+         "text": {
+          "type": "string",
+          "maxLength": 4000
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/FollowUp"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "The workload has 500 follow-ups, or this one 200 comments and changes. Marking one as done still works then."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
   "/workloads/{namespace}/{kind}/{name}/profile/versions": {
    "get": {
     "tags": [
@@ -11401,6 +11819,118 @@
        "string",
        "null"
       ]
+     }
+    }
+   },
+   "FollowUp": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "namespace": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "findingId": {
+      "type": "string",
+      "description": "The `id` of the finding in the profile, without the `@sha256:…` it can end in while a container runs two images."
+     },
+     "title": {
+      "type": "string"
+     },
+     "severity": {
+      "type": "string"
+     },
+     "tier": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "dimension": {
+      "type": "string"
+     },
+     "owner": {
+      "type": "string",
+      "description": "Empty: nobody."
+     },
+     "due": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date"
+     },
+     "ticketUrl": {
+      "type": "string",
+      "description": "Empty: none."
+     },
+     "goneSince": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Since when the profile does not have the finding. See `goneChecked`.",
+      "format": "date-time"
+     },
+     "goneChecked": {
+      "type": "boolean",
+      "description": "The check behind it ran and did not find it. When false, it is only missing: nobody could look."
+     },
+     "doneAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "When a person marked it as done."
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "comments": {
+      "type": "integer"
+     },
+     "workloadGone": {
+      "type": "boolean",
+      "description": "Whether none of its pods ran in the last week."
+     }
+    }
+   },
+   "FollowUpEntry": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "author": {
+      "type": "string",
+      "description": "As the UI reported them."
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "comment",
+       "change"
+      ]
+     },
+     "body": {
+      "type": "string"
      }
     }
    }

@@ -243,6 +243,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       name: {{ $secret }}
       key: {{ $keys.apikeys | default "apikeys" }}
 {{- end }}
+{{- if include "kguardian.followUpsInUi" . }}
+- name: BROKER_TOKEN_FOLLOWUPS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.followups | default "followups" }}
+{{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
 - name: BROKER_TOKEN_CI
   valueFrom:
@@ -251,6 +258,16 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       key: {{ $keys.ci | default "ci" }}
 {{- end }}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard for a role setting that has a token of its own (a dict of root and what):
+without tokens per scope the Broker never gets it, and would refuse the UI.
+*/}}
+{{- define "kguardian.scopedForRole" -}}
+{{- if or (not .root.Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .root) "shared") -}}
+{{- fail (printf "%s in frontend.roles.rules requires broker.auth.enabled=true with broker.auth.mode=scoped: it has a token of its own" .what) -}}
 {{- end -}}
 {{- end -}}
 
@@ -265,6 +282,7 @@ the UI server then both get the token that reads it and nothing else.
 {{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .accessLog) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "accessLog") -}}
 {{- if not (.Values.broker.accessLog | default dict).enabled -}}
 {{- fail "frontend.roles.rules has a role with accessLog, which needs broker.accessLog.enabled=true: there is no log otherwise" -}}
 {{- end -}}
@@ -301,9 +319,28 @@ server then both get the token that does it and nothing else.
 {{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .apiKeys) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "apiKeys") -}}
 {{- if not (include "kguardian.apiKeysEnabled" .) -}}
 {{- fail "frontend.roles.rules has a role with apiKeys, which needs broker.apiKeys.enabled=true: the Broker takes no keys otherwise" -}}
 {{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may set owners and due dates and comment on
+findings, else "". The Broker and the UI server then both get the token that
+does it and nothing else.
+*/}}
+{{- define "kguardian.followUpsInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .followUps) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "followUps") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "followUps in frontend.roles.rules" "effect" "have no follow-ups") -}}
 true
 {{- end -}}
 {{- end -}}
@@ -1386,7 +1423,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
 {{- $seen = append $seen $name -}}
 {{- range $k, $v := $rule -}}
-{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys")) -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys" "followUps")) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
 {{- end -}}
 {{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
@@ -1399,7 +1436,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys" "followUps")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
 {{- end -}}
 {{- end -}}
@@ -1431,6 +1468,9 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if and $rule.apiKeys $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): apiKeys are those of the cluster \"primary\", which this role does not include" $n $name) -}}
 {{- end -}}
+{{- if and $rule.followUps $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): followUps are set in the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
 {{- range $c := $rule.clusters | default list -}}
 {{- if not (has (toString $c) $known) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): there is no cluster %q in frontend.clusters" $n $name (toString $c)) -}}
@@ -1450,6 +1490,13 @@ not start on a mistake; failing here keeps the running UI up.
     secretKeyRef:
       name: {{ include "kguardian.brokerAuthSecret" . }}
       key: {{ .Values.broker.auth.keys.apikeys | default "apikeys" }}
+{{- end }}
+{{- if include "kguardian.followUpsInUi" . }}
+- name: BROKER_FOLLOWUPS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.followups | default "followups" }}
 {{- end }}
 - name: SSO_USERINFO_URL
   value: {{ $url | quote }}

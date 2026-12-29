@@ -176,6 +176,7 @@ const TABLES: &[(&str, &str)] = &[
     ("workload_containers", "pod_namespace"),
     ("workload_profile_latest", "pod_namespace"),
     ("workload_profile_versions", "pod_namespace"),
+    ("follow_ups", "pod_namespace"),
 ];
 
 fn clean(conn: &mut PgConnection) {
@@ -458,6 +459,19 @@ fn seed(conn: &mut PgConnection) {
             ("pod_ip", "'10.250.0.9'"),
         ],
     );
+    for (ns, name) in [(MINE, "own"), (OTHER, MARK)] {
+        diesel::sql_query(format!(
+            "WITH f AS (INSERT INTO follow_ups (cluster_id, pod_namespace, workload_kind, \
+                 workload_name, finding_id, title, severity, dimension) \
+             VALUES ('{}', '{ns}', 'Deployment', '{name}-app', 'f1', '{name}', 'high', 'rbac') \
+             RETURNING id) \
+             INSERT INTO follow_up_entries (follow_up_id, author, kind, body) \
+             SELECT id, 'ann', 'comment', '{name}' FROM f",
+            crate::image_inventory::DEFAULT_CLUSTER_ID
+        ))
+        .execute(conn)
+        .unwrap();
+    }
     crate::supplychain_read::refresh_cve_summary(conn).unwrap();
 }
 
@@ -487,6 +501,8 @@ fn url(pattern: &str, rule: Rule, name: &str, ns: &str, image: u8) -> String {
     };
     if rule == Rule::Query {
         format!("{p}?namespace={ns}&framework=cis")
+    } else if pattern.ends_with("/follow-ups/comments") {
+        format!("{p}?findingId=f1")
     } else {
         p
     }

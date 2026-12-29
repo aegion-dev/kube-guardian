@@ -63,7 +63,12 @@ fn every_route_for_people_is_in_the_reference() {
             matches!(
                 r.access,
                 Access::Requires(
-                    Scope::Read | Scope::Admin | Scope::Ci | Scope::Audit | Scope::ApiKeys
+                    Scope::Read
+                        | Scope::Admin
+                        | Scope::Ci
+                        | Scope::Audit
+                        | Scope::ApiKeys
+                        | Scope::FollowUps
                 )
             )
         })

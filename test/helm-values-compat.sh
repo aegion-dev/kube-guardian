@@ -1602,6 +1602,16 @@ render api-keys-sso "${KEYS_ON[@]}" --set 'frontend.sso.enabled=true,frontend.ss
 render api-keys-role "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true' && {
   [ "$(grep -c 'key: apikeys$' <<<"$OUT")" = 2 ] || { echo "FAIL [api-keys-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
 }
+# Follow-ups: their own token, only for a role that has them; with namespaces too.
+FU_ON=(--set broker.auth.enabled=true,broker.auth.existingSecret=kg-auth,broker.image.tag=99.0.0,frontend.image.tag=99.0.0 "${ROLES_ON[@]}" "${ROLE_A[@]}")
+render follow-ups-off "${FU_ON[@]}" && assert_absent follow-ups-off "FOLLOWUPS"
+render follow-ups-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].namespaces={shop}' && {
+  [ "$(grep -c 'key: followups$' <<<"$OUT")" = 2 ] || { echo "FAIL [follow-ups-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
+}
+assert_render_fails follow-ups-old-broker "have no follow-ups" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.image.tag=1.20.1'
+assert_render_fails follow-ups-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.auth.mode=shared'
+assert_render_fails follow-ups-text "must be true or false" "${FU_ON[@]}" --set-string 'frontend.roles.rules[0].followUps=true'
+assert_render_fails follow-ups-cluster "followUps are set in" "${FU_ON[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].clusters={lab}'
 assert_render_fails api-keys-no-log "requires broker.accessLog.enabled=true" --set broker.auth.enabled=true,broker.auth.existingSecret=kg-auth,broker.apiKeys.enabled=true
 assert_render_fails api-keys-old-broker "have no API keys" "${KEYS_ON[@]}" --set broker.image.tag=1.20.1
 assert_render_fails api-keys-old-ui "have no /v1" "${KEYS_ON[@]}" --set frontend.image.tag=1.21.1

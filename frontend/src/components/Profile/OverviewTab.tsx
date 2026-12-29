@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ChevronRight, ClipboardCheck, Package, Radar, ShieldCheck, SlidersHorizontal, Lock } from 'lucide-react';
+import type { FollowUpsApi, WorkloadRef } from '../../services/followUpsApi';
+import type { FollowUp } from '../../types/followUps';
 import type { Control, DimensionName, Finding, WorkloadProfile } from '../../types/profile';
 import { SEVERITY_BADGE_CLASS, TIER_BADGE_CLASS } from '../../utils/severity';
 import { AttackPathPanel } from './AttackPathPanel';
@@ -7,6 +9,8 @@ import { ConnectionGuardPanel } from './ConnectionGuardPanel';
 import { DriftPanel } from './DriftPanel';
 import { ExecGuardPanel } from './ExecGuardPanel';
 import { FileChangesPanel } from './FileChangesPanel';
+import { FollowUpLine } from './FollowUpLine';
+import { bareId } from '../../utils/followUps';
 import { MalwarePanel } from './MalwarePanel';
 import { DIMENSION_LABEL, driftGapsOf, driftNotEvaluatedText, findingDimensionLabel, findingSeverity } from '../../utils/posture';
 import { Button } from '../ui/Button';
@@ -48,7 +52,18 @@ function FindingBadge({ f }: { f: Finding }) {
   );
 }
 
-function NeedsAttention({ profile, onOpenTab }: { profile: WorkloadProfile; onOpenTab: (t: ProfileTab) => void }) {
+/** What the overview needs to show and set follow-ups. */
+export interface FollowUpProps {
+  byFinding: ReadonlyMap<string, FollowUp>;
+  /** Why they are not known, if they are not. */
+  problem: string | null;
+  put: (f: FollowUp) => void;
+  mayWrite: boolean;
+  api: FollowUpsApi;
+  workload: WorkloadRef;
+}
+
+function NeedsAttention({ profile, onOpenTab, followUps }: { profile: WorkloadProfile; onOpenTab: (t: ProfileTab) => void; followUps?: FollowUpProps }) {
   // Top 5 by default; every finding stays reachable through "Show all".
   const [showAll, setShowAll] = useState(false);
   const total = profile.findings.length;
@@ -90,10 +105,11 @@ function NeedsAttention({ profile, onOpenTab }: { profile: WorkloadProfile; onOp
         />
       ) : (
         <ul className="divide-y divide-hubble-border" aria-label={showAll ? 'All findings' : 'Top findings'}>
-          {list.map((f) => {
+          {list.map((f, i) => {
             const tab = f.dimension === 'drift' || f.dimension === 'runtime' ? 'overview' : (TAB_OF[f.dimension] ?? 'overview');
             return (
-              <li key={f.id}>
+              // Without the image, which comes and goes in a rollout: a form that is open stays.
+              <li key={`${bareId(f.id)} ${list.slice(0, i).filter((o) => bareId(o.id) === bareId(f.id)).length}`}>
                 <button
                   type="button"
                   onClick={() => onOpenTab(tab)}
@@ -113,11 +129,22 @@ function NeedsAttention({ profile, onOpenTab }: { profile: WorkloadProfile; onOp
                   </span>
                   {tab !== 'overview' && <ChevronRight className="w-4 h-4 mt-0.5 shrink-0 text-tertiary" aria-hidden />}
                 </button>
+                {followUps && (
+                  <FollowUpLine
+                    workload={followUps.workload}
+                    finding={f}
+                    followUp={followUps.byFinding.get(bareId(f.id))}
+                    mayWrite={followUps.mayWrite}
+                    api={followUps.api}
+                    onChange={followUps.put}
+                  />
+                )}
               </li>
             );
           })}
         </ul>
       )}
+      {followUps?.problem && <p role="status" className="px-4 py-2 border-t border-hubble-border text-[11px] text-severity-medium">Owners and comments could not be read again: {followUps.problem}</p>}
       {driftGaps.length > 0 && (
         <ul className="px-4 py-2 border-t border-hubble-border text-[11px] text-tertiary" aria-label="Drift checks not evaluated">
           {driftGaps.map((n) => (
@@ -304,11 +331,11 @@ function ExposureRow({ label, peers, external }: { label: string; peers: number 
   );
 }
 
-export function OverviewTab({ profile, onOpenTab }: { profile: WorkloadProfile; onOpenTab: (t: ProfileTab) => void }) {
+export function OverviewTab({ profile, onOpenTab, followUps }: { profile: WorkloadProfile; onOpenTab: (t: ProfileTab) => void; followUps?: FollowUpProps }) {
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="space-y-4 min-w-0">
-        <NeedsAttention profile={profile} onOpenTab={onOpenTab} />
+        <NeedsAttention profile={profile} onOpenTab={onOpenTab} followUps={followUps} />
         <AttackPathPanel path={profile.attackPath} onOpenTab={onOpenTab} />
         <Controls profile={profile} onOpenTab={onOpenTab} />
         <MalwarePanel malware={profile.malware} />

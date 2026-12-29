@@ -4215,6 +4215,10 @@ pub fn snapshot_one(
     let outcome = store_snapshot(conn, key, &p, cap)?;
     if !matches!(outcome, SnapshotOutcome::LostRace(_)) {
         crate::alerts::record(conn, key, &p);
+        if let Err(e) = crate::follow_ups::note(conn, key, &p) {
+            warn!(namespace = %key.namespace, kind = %key.kind, name = %key.name, error = %e,
+                "could not note which findings are gone");
+        }
     }
     Ok(Some(outcome))
 }
@@ -4284,6 +4288,7 @@ pub fn snapshot_tick(
     sql_query(FAILURES_PRUNE_SQL)
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .execute(conn)?;
+    crate::follow_ups::prune(conn)?;
     Ok(stats)
 }
 
@@ -4569,13 +4574,32 @@ pub async fn get_workload_profile(
     let Some(key) = Key::parse(ns, kind, name) else {
         return Ok(bad_key());
     };
+    let audit = audit.as_ref().map(|a| a.get_ref());
+    Ok(match live_profile(&pool, &budget, audit, &key).await? {
+        Ok(mut p) => {
+            if let Some(a) = p.attack_path.as_mut() {
+                a.keep_to(&only);
+            }
+            HttpResponse::Ok().json(p)
+        }
+        Err(answer) => answer,
+    })
+}
+
+/// The profile as of now, or the answer for when there is none.
+pub(crate) async fn live_profile(
+    pool: &web::Data<DbPool>,
+    budget: &ReadBudget,
+    audit: Option<&crate::audit::AuditClient>,
+    key: &Key,
+) -> actix_web::Result<Result<Profile, HttpResponse>> {
     // 1. A cheap gate, without the profile's read permit: does the
     //    workload exist (the same test as `Sources::is_empty`), and does it
     //    run an image now? An unknown workload is 404 here, for one small
     //    query; only a running one reaches the evaluator.
     let gate = match budget.acquire(GATE_CHARGE_KIB).await {
         Ok(p) => p,
-        Err(shed) => return Ok(shed.into_response()),
+        Err(shed) => return Ok(Err(shed.into_response())),
     };
     let k = key.clone();
     let pool2 = pool.clone();
@@ -4587,21 +4611,15 @@ pub async fn get_workload_profile(
     .map_err(crate::db_error_response)?;
     drop(gate);
     if !known {
-        return Ok(not_found_workload());
+        return Ok(Err(not_found_workload()));
     }
     // 2. The evaluator read, holding only its own 1 MiB charge (on a real
     //    read): async, at most 2 s, shared by concurrent requests and
     //    cached per namespace.
     let image_trust = if running {
         Some(
-            crate::image_trust::for_workload(
-                audit.as_ref().map(|a| a.get_ref()),
-                &budget,
-                &key.namespace,
-                &key.kind,
-                &key.name,
-            )
-            .await,
+            crate::image_trust::for_workload(audit, budget, &key.namespace, &key.kind, &key.name)
+                .await,
         )
     } else {
         None
@@ -4609,8 +4627,9 @@ pub async fn get_workload_profile(
     // 3. Only now the profile's read permit, for the full read and build.
     let _permit = match budget.acquire(profile_charge_kib()).await {
         Ok(p) => p,
-        Err(shed) => return Ok(shed.into_response()),
+        Err(shed) => return Ok(Err(shed.into_response())),
     };
+    let (pool, key) = (pool.clone(), key.clone());
     let out = web::block(move || -> Result<Option<Profile>, DbError> {
         let mut conn = pool.get()?;
         let mut s = load_sources(&mut conn, &key)?;
@@ -4618,18 +4637,29 @@ pub async fn get_workload_profile(
             return Ok(None);
         }
         s.image_trust = image_trust;
-        let mut p = build(&key, &s, Utc::now());
-        if let Some(a) = p.attack_path.as_mut() {
-            a.keep_to(&only);
-        }
-        Ok(Some(p))
+        Ok(Some(build(&key, &s, Utc::now())))
     })
     .await?
     .map_err(crate::db_error_response)?;
-    Ok(match out {
-        Some(p) => HttpResponse::Ok().json(p),
-        None => not_found_workload(),
-    })
+    Ok(out.ok_or_else(not_found_workload))
+}
+
+/// A profile without any data behind it.
+#[cfg(test)]
+pub(crate) fn test_image(name: &str) -> ImageContainerView {
+    ImageContainerView {
+        name: name.into(),
+        kind: "container".into(),
+        mixed_digests: false,
+        stale: false,
+        running: Vec::new(),
+        previous: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_profile(key: &Key) -> Profile {
+    build(key, &Sources::default(), Utc::now())
 }
 
 /// Read-budget charge of the profile's existence gate: one boolean.

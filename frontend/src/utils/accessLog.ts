@@ -14,6 +14,7 @@ const WHAT: [RegExp, string][] = [
   [/^\/ci\/scans/, 'CI scans'],
   [/^\/seccomp\/profiles/, 'seccomp profile'],
   [/^\/workloads\/.*\/export/, 'security bundle of a workload'],
+  [/^\/workloads\/.*\/follow-ups/, 'follow-up of a finding'],
   [/^\/workloads\/.*\/profile/, 'security profile of a workload'],
 ];
 

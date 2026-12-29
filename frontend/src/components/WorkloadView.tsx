@@ -4,6 +4,8 @@ import type { PodNodeData } from '../types';
 import { useElapsedSeconds, useWorkloadProfile } from '../hooks/useWorkloadProfile';
 import { useWorkloadSignatures } from '../hooks/useSignatures';
 import { vulnApi as defaultVulnApi, type VulnApi } from '../services/vulnApi';
+import { followUpsApi as defaultFollowUpsApi, type FollowUpsApi } from '../services/followUpsApi';
+import { useFollowUps } from '../hooks/useFollowUps';
 import { seccompApi } from '../services/seccompApi';
 import { errorKind, errorMessage, type ProfileApi } from '../services/profileApi';
 import { BROKER_STATEMENT_TIMEOUT_MS } from '../services/readTimeout';
@@ -44,6 +46,9 @@ interface WorkloadViewProps {
   api?: ProfileApi;
   /** Signature results (the Broker's supply-chain reads). */
   vulnApi?: VulnApi;
+  /** The person may set owners and comment on this workload's findings. */
+  mayFollowUp?: boolean;
+  followUpsApi?: FollowUpsApi;
 }
 
 /** After this many seconds of waiting, the skeleton says why a profile read can be slow. */
@@ -57,9 +62,10 @@ const SLOW_READ_HINT_AFTER_S = 5;
  * and error state; a dimension with no data says "No data", never "OK".
  * kguardian reports and generates here; it applies nothing.
  */
-export function WorkloadView({ ns, kind, name, tab: tabParam, from, to, onParamsChange, pods, onBack, onOpenInMap, refreshTick, api, vulnApi = defaultVulnApi }: WorkloadViewProps) {
+export function WorkloadView({ ns, kind, name, tab: tabParam, from, to, onParamsChange, pods, onBack, onOpenInMap, refreshTick, api, vulnApi = defaultVulnApi, mayFollowUp = false, followUpsApi = defaultFollowUpsApi }: WorkloadViewProps) {
   const { profile, loading, error, reload } = useWorkloadProfile(ns, kind, name, refreshTick, 30_000, api);
   const signatures = useWorkloadSignatures(ns, kind, name, refreshTick, vulnApi);
+  const followUps = useFollowUps(ns, kind, name, refreshTick, followUpsApi);
   const tab = parseTab(tabParam);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const key = workloadKey(ns, kind, name);
@@ -160,7 +166,7 @@ export function WorkloadView({ ns, kind, name, tab: tabParam, from, to, onParams
         )}
         <Tabs tabs={PROFILE_TABS} active={tab} onChange={openTab} label="Profile sections" idPrefix="profile" />
         <div {...tabPanelProps('profile', tab)} className="focus-visible:outline-none">
-          {tab === 'overview' && <OverviewTab profile={profile} onOpenTab={openTab} />}
+          {tab === 'overview' && <OverviewTab profile={profile} onOpenTab={openTab} followUps={{ ...followUps, mayWrite: mayFollowUp, api: followUpsApi, workload: { ns, kind, name } }} />}
           {tab === 'network' && <NetworkTab dim={d.network} />}
           {tab === 'syscalls' && <SyscallsTab dim={d.syscalls} onOpenSeccomp={d.syscalls.observed ? () => setDrawerOpen(true) : undefined} />}
           {tab === 'images' && <ImagesTab dim={d.images} signatures={signatures} workload={{ ns, kind, name }} api={vulnApi} />}
