@@ -316,7 +316,6 @@ pub async fn add_node_checks(
 )]
 pub async fn add_managed_cluster(
     req: HttpRequest,
-    pool: web::Data<DbPool>,
     // A Result, so the 503 comes before a complaint about the body.
     body: Result<web::Json<ManagedIngest>, Error>,
 ) -> Result<HttpResponse, Error> {
@@ -325,6 +324,10 @@ pub async fn add_managed_cluster(
     if !ingest_allowed(auth.map(|a| a.get_ref())) {
         return Ok(not_configured());
     }
+    let pool = req
+        .app_data::<web::Data<DbPool>>()
+        .cloned()
+        .ok_or_else(|| actix_web::error::ErrorInternalServerError("no database pool"))?;
     let Some((row, checks)) = sanitise_managed(body?.into_inner()) else {
         return Ok(HttpResponse::BadRequest()
             .body("provider must be EKS, GKE or AKS, and name 1 to 200 characters"));

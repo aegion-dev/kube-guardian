@@ -210,16 +210,27 @@ fn ingest_keeps_only_what_is_known() {
     assert!(checks["etcdPeerAuth"].detail.len() < 1000);
 }
 
-/// The controller lists them by hand as well.
+/// The controller lists them by hand as well, and the evaluator its own.
 #[test]
 fn the_controller_has_the_same_checks() {
     let src = include_str!("../../controller/src/node_checks.rs");
     let ids = &src[src.find("fn ids(").unwrap()..];
     let ids = &ids[..ids.find("\n}\n").unwrap()];
-    for c in &CHECKS {
+    let judge = include_str!("../../evaluator/pkg/managedcluster/judge.go");
+    let judge = &judge[judge.find("apiEndpoint ").unwrap()..];
+    let judge = &judge[..judge.find("\n)\n").unwrap()];
+    let (cloud, own): (Vec<&Check>, Vec<_>) = CHECKS.iter().partition(|c| c.component == PROVIDER);
+    for c in &own {
         assert!(ids.contains(&format!("\"{}\"", c.id)), "{}", c.id);
     }
-    assert_eq!(ids.matches('"').count(), CHECKS.len() * 2);
+    assert_eq!(ids.matches('"').count(), own.len() * 2);
+    for id in cloud.iter().map(|c| c.id).chain(ANSWERED) {
+        assert!(judge.contains(&format!("\"{id}\"")), "{id}");
+    }
+    assert_eq!(
+        judge.matches('"').count(),
+        (cloud.len() + ANSWERED.len()) * 2
+    );
 }
 
 #[test]
