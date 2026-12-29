@@ -28,8 +28,8 @@ never a pass.
 
 EKS encrypts Secrets with a key that AWS owns since Kubernetes 1.28, so there the
 check passes without a key of your own, except for local clusters on Outposts. AKS
-does the same for clusters created with 1.37 or later, but does not say so for one
-that was upgraded, so without a setting the check is `unknown` from 1.37 on. GKE always records changes; whether it
+does the same for clusters created with 1.37 or later, and may not for
+older ones that were upgraded, so without a setting the check is `unknown` from 1.37 on. GKE always records changes; whether it
 records reads is a setting of the project.
 
 `cloudNetworkPolicies` only knows what the provider runs. If you installed Calico or

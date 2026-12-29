@@ -179,7 +179,7 @@ func judgeAKS(c *aksCluster) Checks {
 	case strings.EqualFold(p.Security.Objects.Infrastructure, "Enabled"):
 		out[encryption] = pass("encrypted with a key that Azure manages")
 	case !before137(p.Version):
-		out[encryption] = unknown("no encryption is set. AKS encrypts clusters created with Kubernetes 1.37 or later anyway, but not older ones that were upgraded")
+		out[encryption] = unknown("no encryption is set. AKS encrypts clusters created with Kubernetes 1.37 or later anyway, but may not do so for older ones that were upgraded")
 	default:
 		out[encryption] = fail("neither a Key Vault key nor encryption of Kubernetes objects is set: only Azure's disks are encrypted")
 	}
