@@ -76,6 +76,8 @@ type Server struct {
 	// retry repeats the failed startup step; nil when nothing can be
 	// retried. See recoverLoop.
 	retry func(context.Context) (Model, error)
+	// sigs is what the Controller handed over last. Nothing here reads it.
+	sigs *os.File
 }
 
 // degradedWarnEvery is how often a degraded worker repeats its warning.
@@ -410,7 +412,11 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	if root == nil {
-		s.reply(c, protocol.Failed(req, protocol.ReasonBadRequest, "scan request without a root fd"))
+		s.reply(c, protocol.Failed(req, protocol.ReasonBadRequest, "request without an fd"))
+		return
+	}
+	if req.Op == protocol.OpSignatures {
+		s.reply(c, s.takeSignatures(req, root))
 		return
 	}
 	var st unix.Stat_t
@@ -422,7 +428,6 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 		s.reply(c, protocol.Failed(req, protocol.ReasonBusy, "another scan is running"))
 		return
 	}
-	defer s.busy.Store(false)
 
 	// Closing the connection cancels the scan.
 	sctx, cancel := context.WithCancel(ctx)
@@ -433,6 +438,8 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 		cancel()
 	}()
 	resp := s.Scan(sctx, req, root)
+	// Before the answer: whoever reads it may ask again at once.
+	s.busy.Store(false)
 	if sctx.Err() != nil && ctx.Err() == nil && resp.Reason != protocol.ReasonTimeout {
 		s.log.WithField("scanId", req.ScanID).Info("controller closed the connection: scan cancelled")
 		return
@@ -442,6 +449,43 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 
 func (s *Server) scanner() protocol.Scanner {
 	return protocol.Scanner{Name: "kguardian-cataloger", Vendor: "kguardian", Version: s.cfg.Version}
+}
+
+// maxSignatures bounds the file of OpSignatures.
+const maxSignatures = 64 << 20
+
+// takeSignatures keeps the file for the scans to come. Each opens it anew, so
+// that they do not share where they are in it.
+func (s *Server) takeSignatures(req *protocol.Request, f *os.File) *protocol.Response {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > maxSignatures {
+		return protocol.Failed(req, protocol.ReasonBadRequest, fmt.Sprintf("the fd is not a file of 1 to %d bytes", maxSignatures))
+	}
+	kept, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	if err != nil {
+		return protocol.Failed(req, protocol.ReasonError, "signatures: "+err.Error())
+	}
+	s.mu.Lock()
+	old := s.sigs
+	s.sigs = kept
+	s.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	resp := protocol.Failed(req, "", "")
+	resp.Status, resp.Scanner = protocol.StatusOK, s.scanner()
+	resp.Stats.WorkerVersion = s.cfg.Version
+	return resp
+}
+
+// signatures opens the file for one scan, or returns nil when there is none.
+func (s *Server) signatures() (*os.File, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sigs == nil {
+		return nil, nil
+	}
+	return os.Open(fmt.Sprintf("/proc/self/fd/%d", s.sigs.Fd()))
 }
 
 // retryable: reasons after which the os_only profile is worth one try.
@@ -461,6 +505,18 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 	if profile == "" {
 		profile = protocol.ProfileFull
 	}
+	var sigs *os.File
+	if req.Op == protocol.OpMalware {
+		f, err := s.signatures()
+		if err != nil {
+			return protocol.Failed(req, protocol.ReasonError, "signatures: "+err.Error())
+		}
+		if f == nil {
+			return protocol.Failed(req, protocol.ReasonNoSignatures, "")
+		}
+		sigs = f
+		defer func() { _ = sigs.Close() }()
+	}
 	var resp *protocol.Response
 	retryReason := ""
 	attempts := 0
@@ -472,7 +528,7 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 		creq.Budgets = b
 		// What is left of it: a retry shares the deadline.
 		creq.Budgets.ScanTimeoutMS = max(1, time.Until(deadline).Milliseconds())
-		r := s.run(dctx, "scan-child", s.Model(), root, &creq, int(b.MaxResponseBytes))
+		r := s.run(dctx, "scan-child", s.Model(), root, sigs, &creq, int(b.MaxResponseBytes))
 		rss = max(rss, maxRSS(r.state))
 		resp = s.interpret(req, r, b)
 		if r.payload == nil {
@@ -482,7 +538,7 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 			s.cleanTmp(dctx)
 		}
 		s.logAttempt(req, profile, resp, r)
-		if attempts == 1 && profile == protocol.ProfileFull && retryable(resp.Reason) && dctx.Err() == nil {
+		if attempts == 1 && req.Op == protocol.OpScan && profile == protocol.ProfileFull && retryable(resp.Reason) && dctx.Err() == nil {
 			retryReason = resp.Reason
 			profile = protocol.ProfileOSOnly
 			continue
@@ -518,7 +574,7 @@ func (s *Server) Scan(ctx context.Context, req *protocol.Request, root *os.File)
 func (s *Server) cleanTmp(dctx context.Context) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(dctx), cleanTmpTimeout)
 	defer cancel()
-	if r := s.run(cctx, "clean-tmp", s.Model(), nil, nil, 64); r.startErr != nil {
+	if r := s.run(cctx, "clean-tmp", s.Model(), nil, nil, nil, 64); r.startErr != nil {
 		s.log.WithError(r.startErr).Warn("temp cleanup")
 	}
 }
@@ -567,7 +623,11 @@ func (s *Server) interpret(req *protocol.Request, r childResult, b protocol.Budg
 		if err := json.Unmarshal(r.payload, &resp); err != nil {
 			return protocol.Failed(req, protocol.ReasonError, "invalid child output: "+err.Error())
 		}
-		if err := Validate(&resp, b); err != nil {
+		err := Validate(&resp, b)
+		if err == nil && resp.Status == protocol.StatusOK && (resp.Malware != nil) != (req.Op == protocol.OpMalware) {
+			err = errors.New("the answer to another request")
+		}
+		if err != nil {
 			return protocol.Failed(req, protocol.ReasonError, "invalid child output: "+err.Error())
 		}
 		return &resp
@@ -686,6 +746,9 @@ func Validate(r *protocol.Response, b protocol.Budgets) error {
 	}
 	if err := validateSecrets(r); err != nil {
 		return err
+	}
+	if r.Malware != nil && (r.Status != protocol.StatusOK || !r.Malware.Valid()) {
+		return errors.New("invalid malware result")
 	}
 	for i, c := range r.Components {
 		switch {

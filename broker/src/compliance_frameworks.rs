@@ -87,7 +87,9 @@ const fn g(id: &'static str, title: &'static str, reason: &'static str) -> Gap {
 }
 
 const OWN_SA: &str = "Covers the ServiceAccounts of running workloads, not users, groups or roles nothing runs with.";
-const NAMES_ONLY: &str = "Recognises known program names. It does not scan files.";
+const NAMES_ONLY: &str = "Recognises known program names only.";
+const MALWARE_REST: &str =
+    "How systems are chosen, how often they are looked at and what is logged are yours to show. kguardian looks at containers only.";
 const POLICY_NOTE: &str =
     "Shows that a policy restricts each workload, not that its rules are the right ones.";
 const NOT_READ: &str = "Not read by kguardian.";
@@ -617,17 +619,14 @@ const PCI: Framework = Framework {
             &["runtimeThreats", "unshippedPrograms"],
             NAMES_ONLY,
         ),
+        cn("5.3.2", "Files are compared with known malware", MALWARE, MALWARE_NOTE),
         cn("8.6.2", "Application passwords are not written in configuration", PLAIN, PLAIN_NOTE),
         cn("10.2.1", "Access through the API server is recorded", &["apiServerAuditLog"], AUDIT_NOTE),
     ],
     gaps: &[
         g("3", "Protection of stored account data", NOT_READ),
         g("4", "Encryption in transit", NOT_READ),
-        g(
-            "5",
-            "Anti-malware",
-            "kguardian recognises known program names but is not an anti-malware tool.",
-        ),
+        g("5", "Every other anti-malware requirement", MALWARE_REST),
         g("8", "Every other requirement for identification and authentication", NOT_READ),
         g("9", "Physical access", PROCESS),
         g("10", "Every other requirement for audit logs", LOGS),
@@ -651,7 +650,7 @@ const SOC2: Framework = Framework {
             "rbacCertificates", "privileged", "privilegeEscalation", "runAsNonRoot", "runAsUser",
         ], OWN_SA),
         cn("CC6.6", "Connections to workloads are limited", &["networkIngress", "hostNetwork", "hostPorts"], POLICY_NOTE),
-        cn("CC6.8", "Unauthorised software is prevented or detected", &["imageSignatures", "readOnlyRootFilesystem", "runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
+        cn("CC6.8", "Unauthorised software is prevented or detected", &["imageSignatures", "readOnlyRootFilesystem", "malwareFiles", "runtimeThreats", "unshippedPrograms"], MALWARE_NOTE),
         c("CC7.1", "New vulnerabilities are found and handled", &["urgentVulnerabilities"]),
         cn("CC7.1 (nodes)", "New vulnerabilities in the nodes are found and handled", NODE_VULNS, NODE_SOFTWARE),
         cn("CC7.2", "Running workloads are watched for anomalies", &["runtimeThreats", "unshippedPrograms"], NAMES_ONLY),
@@ -747,7 +746,9 @@ const SIGNED_NOTE: &str =
     "Shows that running images have a valid signature, not that the signer is one you approve or that unsigned images are blocked.";
 const DETECT_ONLY: &str =
     "Detects programs that were not in the image after they ran. It does not prevent them.";
-const NOT_AV: &str = "kguardian recognises known program names but is not an anti-malware tool.";
+const MALWARE: &[&str] = &["malwareFiles", "runtimeThreats"];
+const MALWARE_NOTE: &str =
+    "Compares the files of running containers with ClamAV's signatures for Linux, at least once a day. It does not stop a program from running. Volumes, archives, nodes and other systems are not looked at.";
 const LOGS: &str = "API server and application logs are not read.";
 const OTHER: &str = "kguardian has no evidence for them.";
 
@@ -771,6 +772,7 @@ const NIST_800_53: Framework = Framework {
         c("SC-39", "Containers are isolated from each other and the node", ISOLATION),
         cn("SI-2", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("SI-2 (nodes)", "Known flaws in the nodes are corrected", NODE_VULNS, NODE_SOFTWARE),
+        cn("SI-3", "Known malware is found", MALWARE, MALWARE_NOTE),
         cn("SI-4", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes can be reported per workload (off by default), but are not judged here."),
         c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
@@ -788,7 +790,6 @@ const NIST_800_53: Framework = Framework {
         g("IA", "Every other identification control", NOT_READ),
         g("SC-8", "Encryption in transit", NOT_READ),
         g("SC-12, SC-13", "Cryptography and key management", NOT_READ),
-        g("SI-3", "Malicious code protection", NOT_AV),
         g("AT, CA, IR, MA, MP, PE, PL, PM, PS, PT, SA", "Organisational and physical control families", PROCESS),
         g("other", "Every other control in the catalogue", OTHER),
     ],
@@ -851,6 +852,12 @@ const NIST_800_190: Framework = Framework {
             NAMES_ONLY,
         ),
         cn(
+            "4.1.3",
+            "Images contain no known malware",
+            &["malwareFiles"],
+            MALWARE_NOTE,
+        ),
+        cn(
             "4.1.4",
             "Images contain no secrets",
             &["imageSecrets"],
@@ -875,7 +882,6 @@ const NIST_800_190: Framework = Framework {
         ),
     ],
     gaps: &[
-        g("4.1.3", "Malware inside images", NOT_AV),
         g("4.2", "Registry security", NOT_READ),
         g("4.3.2", "Administrator authentication", NOT_READ),
         g(
@@ -920,6 +926,7 @@ const NIST_800_171: Framework = Framework {
         cn("3.13.6", "Traffic is denied unless a policy allows it", FLOWS, POLICY_NOTE),
         cn("3.14.1", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("3.14.1 (nodes)", "Known flaws in the nodes are corrected", NODE_VULNS, NODE_SOFTWARE),
+        cn("3.14.2", "Known malware is found", MALWARE, MALWARE_NOTE),
         cn("3.14.6", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
         cn("3.1.1", "The API server and kubelets refuse unknown callers", &["apiServerAnonymousAuth", "apiServerAuthorization", "kubeletAnonymousAuth", "kubeletAuthorization", "kubeletReadOnlyPort"], "Which users have access is not read."),
         cn("3.3.1", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
@@ -935,7 +942,6 @@ const NIST_800_171: Framework = Framework {
         g("3.11.2", "Regular vulnerability scans", "Whether scans are run on your schedule is not recorded."),
         g("3.12", "Security assessment", PROCESS),
         g("3.13.8", "Encryption in transit", NOT_READ),
-        g("3.14.2", "Protection from malicious code", NOT_AV),
         g("other", "Every other requirement", OTHER),
     ],
 };
@@ -1050,6 +1056,7 @@ const ISO_27001: Framework = Framework {
         cn("A.8.8", "Known vulnerabilities are handled", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("A.8.8 (nodes)", "Known vulnerabilities in the nodes are handled", NODE_VULNS, NODE_SOFTWARE),
         cn("A.8.9", "Workloads are configured securely", POD_STANDARDS, HARDENING_NOTE),
+        cn("A.8.7", "Known malware is found", MALWARE, MALWARE_NOTE),
         cn("A.8.16", "Running workloads are watched for anomalies", RUNTIME, NAMES_ONLY),
         cn("A.8.19", "Only approved software is installed", &["imageSignatures", "readOnlyRootFilesystem", "unshippedPrograms"], DETECT_ONLY),
         cn("A.8.20", "Networks are secured", BOUNDARY, POLICY_NOTE),
@@ -1063,7 +1070,6 @@ const ISO_27001: Framework = Framework {
         g("A.5", "Organisational controls", PROCESS),
         g("A.6", "People", PROCESS),
         g("A.7", "Physical security", PROCESS),
-        g("A.8.7", "Anti-malware", NOT_AV),
         g("A.8.13", "Backups", NOT_READ),
         g("A.8.25-A.8.34", "Secure development, change and testing", PROCESS),
         g("other", "Every other control in A.8", OTHER),

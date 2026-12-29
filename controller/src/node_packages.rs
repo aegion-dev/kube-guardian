@@ -245,6 +245,7 @@ impl Cataloger for Worker {
                 max_paths_per_package: 1,
                 max_response_bytes: self.config.max_response_bytes,
             }),
+            changed_only: false,
         };
         let limits = worker::Limits {
             response_bytes: self.config.max_response_bytes as usize,
@@ -650,6 +651,7 @@ pub async fn keep_reporting(node_name: String, broker_url: String) {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < REPORT_INTERVAL)
             .map(|(s, _)| s.clone());
+        let turn = crate::catalog::turn().lock().await;
         let made = tokio::task::spawn_blocking(move || {
             let i = Inputs {
                 host_proc: &proc,
@@ -664,6 +666,7 @@ pub async fn keep_reporting(node_name: String, broker_url: String) {
             report(&i, &root, &state, cat.as_ref()).map(|r| Some((state, r)))
         })
         .await;
+        drop(turn);
         let wait = match made {
             Ok(Ok(None)) => CHECK_INTERVAL,
             Ok(Ok(Some((state, r)))) => {

@@ -29,6 +29,7 @@ pub mod in_use_store;
 mod ip;
 pub mod leader;
 mod maintenance;
+pub mod malware;
 pub mod namespace_limit;
 mod netpol;
 pub mod netpolicy_inventory;

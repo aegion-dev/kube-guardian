@@ -123,6 +123,9 @@ pub struct Request {
     pub profile: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budgets: Option<Budgets>,
+    /// Only files that changed after the container started (`malware`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changed_only: bool,
 }
 
 // ---- Lean response types ------------------------------------------------
@@ -564,6 +567,90 @@ pub struct Response {
     pub components: Components,
     #[serde(default)]
     pub secrets: Option<WireSecrets>,
+    #[serde(default)]
+    pub malware: Option<WireMalware>,
+}
+
+/// The answer to `malware`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WireMalware {
+    #[serde(default)]
+    pub signatures: Capped<64>,
+    #[serde(default)]
+    pub found: MalwareList,
+    #[serde(default)]
+    pub more: u32,
+    #[serde(default)]
+    pub unread: u64,
+    #[serde(default)]
+    pub complete: bool,
+}
+
+/// Files that match, in what is posted to the Broker too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MalwareFile {
+    pub path: String,
+    /// The signature's.
+    pub name: String,
+    /// It changed after the container started.
+    pub added: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct WireMalwareFile {
+    #[serde(default)]
+    path: Capped<MAX_PATH_LEN>,
+    #[serde(default)]
+    name: Capped<96>,
+    #[serde(default)]
+    added: bool,
+}
+
+/// Files listed per container (PROTOCOL.md 4.2).
+pub const MAX_MALWARE: usize = 50;
+
+/// At most [`MAX_MALWARE`] files; `dropped` counts the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MalwareList {
+    pub items: Vec<MalwareFile>,
+    pub dropped: u32,
+}
+
+impl<'de> Deserialize<'de> for MalwareList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MalwareList;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "a list of files")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = MalwareList::default();
+                while let Some(s) = seq.next_element::<WireMalwareFile>()? {
+                    match (s.path.take(), s.name.take()) {
+                        (Some(path), Some(name))
+                            if out.items.len() < MAX_MALWARE
+                                && super::post::valid_path(&path)
+                                && !name.is_empty()
+                                && !name.chars().any(char::is_control) =>
+                        {
+                            out.items.push(MalwareFile {
+                                path,
+                                name,
+                                added: s.added,
+                            })
+                        }
+                        _ => out.dropped = out.dropped.saturating_add(1),
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MalwareList::default())
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// Secret files kept (PROTOCOL.md 4.1).
@@ -1299,6 +1386,7 @@ pub fn ping_request(scan_id: String) -> Request {
         submounts: Vec::new(),
         profile: None,
         budgets: None,
+        changed_only: false,
     }
 }
 
@@ -1426,7 +1514,7 @@ pub(crate) mod tests {
         // SAFETY: valid socket and msghdr.
         let n = unsafe { libc::recvmsg(theirs.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
         assert_eq!(n, 4, "the fd rides the first bytes of the frame");
-        let mut got_fd = false;
+        let (mut got_fd, mut mode) = (false, libc::S_IFDIR);
         // SAFETY: walking the control buffer the kernel filled.
         unsafe {
             let c = libc::CMSG_FIRSTHDR(&msg);
@@ -1435,13 +1523,15 @@ pub(crate) mod tests {
                 let f = OwnedFd::from_raw_fd(fd);
                 let mut st: libc::stat = std::mem::zeroed();
                 assert_eq!(libc::fstat(f.as_raw_fd(), &mut st), 0);
-                assert_eq!(st.st_mode & libc::S_IFMT, libc::S_IFDIR);
+                mode = st.st_mode & libc::S_IFMT;
                 got_fd = true;
             }
         }
         let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
         (&theirs).read_exact(&mut body).unwrap();
         let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let file = req["op"] == "signatures";
+        assert_eq!(mode, if file { libc::S_IFREG } else { libc::S_IFDIR });
         let out = reply(&req, got_fd);
         let _ = (&theirs).write_all(&out);
         (req, got_fd, hold.then_some(theirs))
@@ -1460,6 +1550,7 @@ pub(crate) mod tests {
                 max_response_bytes: 1 << 20,
                 ..Default::default()
             }),
+            changed_only: false,
         }
     }
 

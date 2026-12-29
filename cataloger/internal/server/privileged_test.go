@@ -49,7 +49,7 @@ func TestCapsModelProbe(t *testing.T) {
 		t.Error("uid 0 parent must start children as the scan uid")
 	}
 	// What a scan child actually holds.
-	r := e.srv.run(context.Background(), "probe-caps", m, nil, nil, 4096)
+	r := e.srv.run(context.Background(), "probe-caps", m, nil, nil, nil, 4096)
 	var p child.ProbeResult
 	if r.payload == nil || json.Unmarshal(r.payload, &p) != nil {
 		t.Fatalf("probe: %s", r.stderr)
