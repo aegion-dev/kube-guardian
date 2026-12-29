@@ -28,6 +28,10 @@ question a container asked in the last 30 seconds. Others are ignored, so it is 
 by sending a container an answer it did not ask for. If two workloads connect to the same address and only
 one looked up a name for it, only that one shows a name.
 
+With Cilium, the Policy Builder can also
+[write policies with these names](/guides/generating-network-policies#names-instead-of-addresses)
+in place of addresses.
+
 ## What a name tells you, and what it does not
 
 A name is what the container asked for, not proof of who answers. Whoever runs the DNS server

@@ -5,6 +5,8 @@ import type { PodInfo, PodNodeData, ServiceInfo } from '../types';
 import type { SeccompAction } from '../types/seccompProfile';
 import { EntitiesPeer, HostNetworkWarningBanner, RuleComments } from './HostNetworkNotes';
 import { CILIUM_NAMESPACE_LABEL } from '../types/ciliumPolicy';
+import { isValidFqdn, nameComments } from '../utils/ciliumNames';
+import { CiliumNames } from './PolicyEditor/CiliumNames';
 import { useClusterEnvironment } from '../hooks/useClusterEnvironment';
 import { PolicyAdvisoryNotice } from './PolicyEditor/CniMismatchNotice';
 import {
@@ -224,6 +226,11 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
     addPortToRule: addCiliumPortToRule,
     removePortFromRule: removeCiliumPortFromRule,
     updatePort: updateCiliumPort,
+    named,
+    namesComplete,
+    applyNames,
+    setTrustDns,
+    setEgressNames,
   } = useCiliumPolicyEditor({ pod, isOpen: isOpen && policyType === 'cilium', sources });
 
   // Seccomp profile management
@@ -1585,6 +1592,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                       </div>
                     </div>
 
+                    <CiliumNames key={pod?.id} policy={ciliumPolicy} offers={named} complete={namesComplete} onUse={applyNames} onTrust={setTrustDns} />
+
                     {/* Cilium Ingress Rules */}
                     <div className="bg-hubble-dark p-4 rounded-lg border border-hubble-border">
                       <div className="flex items-center justify-between mb-3">
@@ -1885,8 +1894,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                                   </button>
                                 </div>
                                 <div className="space-y-3">
-                                  <RuleComments comments={rule.comments} />
-                                  {!ciliumRuleHasPeers(rule) && <PeerlessRuleNotice missing="peers" add="an endpoint or a CIDR" />}
+                                  <RuleComments comments={[...(rule.comments ?? []), ...nameComments(rule)]} />
+                                  {!ciliumRuleHasPeers(rule) && <PeerlessRuleNotice missing="peers" add="an endpoint, a CIDR or a DNS name" />}
                                   <EntitiesPeer label="To Entities" entities={rule.toEntities} />
                                   {/* toEndpoints */}
                                   <div>
@@ -2033,6 +2042,46 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                                       ))
                                     ) : (
                                       <p className="text-xs text-tertiary italic">No CIDR rules defined</p>
+                                    )}
+                                  </div>
+
+                                  {/* toFQDNs */}
+                                  <div>
+                                    <div className="flex items-center justify-between mb-2">
+                                      <span className="text-xs font-medium text-secondary">To DNS names</span>
+                                      <button
+                                        onClick={() => setEgressNames(rule.id, (names) => [...names, ''])}
+                                        className="text-xs text-hubble-accent hover:text-hubble-accent-hover flex items-center gap-1"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        Add Name
+                                      </button>
+                                    </div>
+                                    {rule.toFQDNs && rule.toFQDNs.length > 0 ? (
+                                      rule.toFQDNs.map((name, nameIndex) => (
+                                        <div key={nameIndex} className="flex items-center gap-2 mb-2">
+                                          <input
+                                            type="text"
+                                            value={name}
+                                            aria-label="DNS name"
+                                            aria-invalid={!isValidFqdn(name)}
+                                            title={isValidFqdn(name) ? undefined : 'A full name such as api.example.com, without *'}
+                                            onChange={(e) => setEgressNames(rule.id, (names) => names.map((n, i) => (i === nameIndex ? e.target.value.trim() : n)))}
+                                            className={`flex-1 bg-hubble-dark text-secondary px-2 py-1 rounded border ${isValidFqdn(name) ? 'border-hubble-border' : 'border-hubble-error'}
+                                                       focus:outline-none focus:ring-1 focus:ring-hubble-accent text-xs font-mono`}
+                                            placeholder="api.example.com"
+                                          />
+                                          <button
+                                            aria-label="Remove name"
+                                            onClick={() => setEgressNames(rule.id, (names) => names.filter((_, i) => i !== nameIndex))}
+                                            className="p-1 text-hubble-error hover:bg-hubble-error/20 rounded transition-colors"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      ))
+                                    ) : (
+                                      <p className="text-xs text-tertiary italic">No names defined</p>
                                     )}
                                   </div>
 
