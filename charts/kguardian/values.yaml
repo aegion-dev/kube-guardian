@@ -1858,6 +1858,32 @@ frontend:
     # or remove the header (oauth2-proxy: --set-xauthrequest): if it does not,
     # a visitor can send their own.
     userHeader: ""
+
+  roles:
+    # -- Show people only what their roles include. The UI server asks
+    # oauth2-proxy who is signed in, for every request, and refuses anyone
+    # without a role. Needs oauth2-proxy: `sso.enabled`, or `userinfoUrl` for
+    # one you run in front of the UI yourself. It limits the UI only; turn on
+    # `broker.auth.enabled` too, or anything in the cluster can read the Broker.
+    enabled: false
+    # -- Address of oauth2-proxy's `/oauth2/userinfo` as the UI pod reaches it.
+    # Empty is the Service in `sso.oauth2Proxy`.
+    userinfoUrl: ""
+    # -- The roles. Someone with several has all of them together. `groups` are
+    # compared exactly, as your identity provider sends them; `users` are email
+    # addresses; `everyone` is everyone who is signed in. `clusters` are ids
+    # from `frontend.clusters`, `primary` for this one, or "*" for all; empty is
+    # `primary`. `assistant` allows the AI assistant, which reads this whole
+    # cluster.
+    rules: []
+    #  - name: Operators
+    #    groups: [platform-team]
+    #    clusters: ["*"]
+    #    assistant: true
+    #  - name: Staging testers
+    #    groups: [qa]
+    #    users: [contractor@example.com]
+    #    clusters: [staging]
 # AI assistant switch. The assistant is a single workload (llm-bridge) that
 # runs the tools and the NetworkPolicy / seccomp generation in-process — the
 # former mcp-server and advisor-serve components are retired. `ai.enabled`

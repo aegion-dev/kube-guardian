@@ -4,6 +4,7 @@ import { readFileSync } from 'fs'
 import {
   clusterList, clusterPrefix, clustersFromEnv, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
+import { accessOf, mayCluster, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -210,7 +211,23 @@ export function clusterRoutes(env: NodeJS.ProcessEnv = process.env) {
     res.statusCode = found ? 200 : 404
     res.setHeader('Content-Type', found ? 'application/json' : 'text/plain')
     res.setHeader('Cache-Control', 'no-store')
-    res.end(found ? JSON.stringify(list) : 'no such cluster')
+    // With roles, only the clusters of this person's.
+    const access = accessOf(req)
+    res.end(found ? JSON.stringify(access ? list.filter((c) => mayCluster(access, c.id)) : list) : 'no such cluster')
+  }
+}
+
+/** In front of all other routes (roles.ts), so it has to be the first plugin that adds any. */
+function rolesPlugin(): Plugin {
+  const gate = roleGate(process.env, clustersFromEnv().map((c) => c.id))
+  return {
+    name: 'kguardian:roles',
+    configureServer(server) {
+      server.middlewares.use(gate)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(gate)
+    },
   }
 }
 
@@ -449,7 +466,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), allowedHostsWarning(), noSsoUserinfoPlugin(), clusterRoutesPlugin()],
+  plugins: [react(), allowedHostsWarning(), rolesPlugin(), noSsoUserinfoPlugin(), clusterRoutesPlugin()],
 
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),

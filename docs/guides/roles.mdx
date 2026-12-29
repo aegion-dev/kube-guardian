@@ -1,0 +1,66 @@
+---
+title: "Roles in the UI"
+description: "Decide by group who may open the UI, which clusters they see and who may use the assistant"
+---
+
+With [SSO](/installation#gate-the-ui-behind-sso) alone, everyone who can sign in sees everything
+the UI shows. Roles narrow that. They use the groups your identity provider already has.
+
+```yaml
+frontend:
+  sso:
+    enabled: true
+    # …
+  roles:
+    enabled: true
+    rules:
+      - name: Operators
+        groups: [platform-team]
+        clusters: ["*"]
+        assistant: true
+      - name: Staging testers
+        groups: [qa]
+        users: [contractor@example.com]
+        clusters: [staging]
+```
+
+| Setting | Meaning |
+|---|---|
+| `groups` | Groups as your identity provider sends them. Upper and lower case matter. |
+| `users` | Email addresses, for people who are in no suitable group. |
+| `everyone` | `true` for everyone who is signed in. |
+| `clusters` | Ids from [`frontend.clusters`](/guides/several-clusters), `primary` for the cluster the UI runs in, or `"*"` for all. Left out, it is `primary`. |
+| `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it also needs that cluster. |
+
+Someone with several roles has all of them together. Someone with none can sign in, but sees only
+a page that says so. The account menu at the bottom left shows a person's roles.
+
+## Before you turn it on
+
+- oauth2-proxy has to pass groups on. With most providers that takes a `groups` scope or claim.
+  Open `https://<ui-host>/oauth2/userinfo` while signed in: your groups are listed there, or
+  kguardian will not see them either.
+- Turn on [Broker authentication](/api-reference/introduction#authentication) as well. Roles limit
+  the UI. Without tokens, any pod in the cluster can read the Broker directly.
+- If you run oauth2-proxy yourself instead of using `frontend.sso`, set `roles.userinfoUrl` to its
+  `/oauth2/userinfo`, as the UI pod reaches it. Other sign-in proxies do not have that address, and
+  roles do not work with them.
+
+## How it is enforced
+
+The UI server asks oauth2-proxy who a request's session belongs to, and refuses what the roles do
+not include before anything reaches a Broker. It does not trust the identity headers a gateway
+adds. A request that goes straight to the UI's Service, past the gateway, needs a valid session
+too, so `kubectl port-forward` to the UI shows nothing once roles are on.
+
+An answer is kept for 30 seconds, so a person you remove from a group can still see data for that
+long, and until oauth2-proxy refreshes their session (its `--cookie-refresh` setting). While
+oauth2-proxy cannot be reached, everything is refused.
+
+The name in the [access log](/cli/access-log) is then the one that was checked.
+
+## What roles do not do
+
+- They do not separate namespaces. Whoever sees a cluster sees all of it.
+- They do not cover the [MCP endpoint](/guides/mcp-endpoint) or the command line, which use
+  tokens.

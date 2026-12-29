@@ -69,6 +69,7 @@ spec:
             - name: SSO_USER_HEADER
               value: {{ $userHeader | quote }}
             {{- end }}
+            {{- include "kguardian.frontendRolesEnv" . | nindent 12 }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the
                    server then answers any host and logs a warning. */}}

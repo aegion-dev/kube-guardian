@@ -18,14 +18,15 @@ interface ClusterContextValue {
   setActiveClusterId: (id: string) => void;
   /** True once more than one cluster is registered (drives switcher UI). */
   isMultiCluster: boolean;
-  /** The address names a cluster the server does not have. */
+  /** The address names a cluster the server does not have, or not for this person. */
   unknownCluster: boolean;
 }
 
 const ClusterContext = createContext<ClusterContextValue | undefined>(undefined);
 
 function parse(body: unknown): Cluster[] | null {
-  if (!Array.isArray(body) || body[0]?.id !== LOCAL_CLUSTER) return null;
+  // The local one can be missing: someone's role may leave it out.
+  if (!Array.isArray(body) || !isClusterId(body[0]?.id)) return null;
   return body.filter((c) => typeof c?.id === 'string' && typeof c?.name === 'string').map(({ id, name }) => ({ id, name }));
 }
 
