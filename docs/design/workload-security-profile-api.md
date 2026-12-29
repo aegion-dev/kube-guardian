@@ -1540,7 +1540,7 @@ Outgoing connections that no guarded audit policy allows, refused or reported as
   `peer` it is once per process and port, because one name outside often stands for many addresses, and for at most 5
   processes of a container.
 
-### 2.15 `attackPath` (v1.21; not a dimension, never sets posture)
+### 2.15 `attackPath` (v1.22; not a dimension, never sets posture)
 
 Whether a way in from outside, a vulnerability and something to gain come together. `null` when nobody reported
 how the workload can be reached (`evaluator.outsideAccess`).
@@ -1548,6 +1548,10 @@ how the workload can be reached (`evaluator.outsideAccess`).
 ```json
 {
   "state": "path",
+  "through": [],
+  "throughTotal": 0,
+  "throughGap": "",
+  "noWayIn": false,
   "scope": "private",
   "exploitable": 2,
   "scan": "complete",
@@ -1558,9 +1562,18 @@ how the workload can be reached (`evaluator.outsideAccess`).
 }
 ```
 
-- `state`: `path` (all three), `exposed` (the first two, and `gains` is empty), `none` (no way in or no such
+- `state`: `path` (all three), `through` (no way in of its own is known, but one through a workload in `through`, with
+  the other two steps), `exposed` (the first two, and `gains` is empty), `none` (no way in or no such
   vulnerability was found) or `unknown`, with the `reason`.
 - `scope`: how far the widest way in reaches: `public`, `private` or `unknown`. `null` without a known way in.
+- `through`: workloads seen connecting to this one whose own state is `path` or `exposed`, as `namespace`, `kind`,
+  `name`, `scope` and up to 5 `ports` (`TCP/5432`). Widest way in first, at most 10 of `throughTotal`. Filled whatever the state. For a reader
+  limited to namespaces, one from elsewhere has only its `scope`: the names are `null` and `ports` is empty.
+  The items of `GET /workloads` leave `through` out.
+  `throughGap` says why there may be more, and is empty when each one was judged. Peers on a node's network are not
+  followed, and not counted there; private addresses without a known owner are mentioned in `doubts`. `noWayIn` is true when the workload is known to have no way in of its own. `through` is read from their stored profiles:
+  a `path` counts at any age, `exposed` only when under a day old and not failed since. Without a way in of its own, `state` is
+  `none` only when another step is known to be missing, else `unknown`.
 - `exploitable`: distinct vulnerabilities in KEV or at the EPSS threshold, in packages not shown to be unused
   (`likelyExploited` of the workload's counts). `null` when no running image was scanned.
 - `scan`: `complete`, `partial`, `unrated` (no current Grype report, and nothing else says what is exploited),
@@ -1570,13 +1583,14 @@ how the workload can be reached (`evaluator.outsideAccess`).
 - `gains`: high findings about the ServiceAccount, and `rbac.workloadWrite`; ways to the node; secrets. `kind` is `permissions`, `node` or `secrets`.
   Without a mounted token, permissions do not count.
 - `notJudged`: kinds that were not looked for, or not everywhere. An empty `gains` says nothing about them.
-- Finding: `attackPath.open` under `dimension: "network"`, critical when `scope` is `public`, else high.
+- Finding: `attackPath.open` under `dimension: "network"`, critical when `scope` is `public`, else high. For `through` it is `attackPath.through`, high when the
+  first workload's `scope` is `public`, else medium.
 
-`GET /attack-paths` (read scope) lists the running workloads with a path as `items` (at most 500: internet first, then
-by `exploitable`), each with `namespace`, `kind`, `name`, `attackPath` and `computedAt`. `counts` covers every running
+`GET /attack-paths` (read scope) lists the running workloads with `path` or `through` as `items` (at most 500: `path` first,
+then internet, then by `exploitable`), each with `namespace`, `kind`, `name`, `attackPath` and `computedAt`. `counts` covers every running
 workload by state. `exposedNotJudged` are the exposed ones with something in `notJudged`, and `notReported` those with
-`null` or no profile yet. `none` and `exposed` count as unknown when the profile is over a day old or failed since. It is read from the stored profiles, so it follows a change
-after the next snapshot.
+`null` or no profile yet. `none` and `exposed` count as unknown when the profile is over a day old or failed since. All of
+it is read from the stored profiles: a change shows after the next snapshot, and one in a neighbour after the one following that.
 
 ## 3. Versions
 
@@ -2257,6 +2271,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
 - 2026-12-29 (**v1.22**, DNS names; additive):
   - New `dimensions.network.dnsNames`, and `names` and `namesTotal` for each of `dimensions.network.peers`
     (section 2.4). Outside posture, readiness and the snapshot hash.
+- 2026-12-29 (**v1.22**, attack paths through a second workload; additive):
+  - `attackPath` gains `state: "through"`, `through`, `throughTotal`, `throughGap` and `noWayIn`, with the finding
+    `attackPath.through`. `GET /attack-paths` lists those too and counts them in `counts.through`.
 - 2026-12-29 (**v1.21**, attack paths; additive):
   - New `attackPath` in the profile (section 2.15) and in the items of `GET /workloads`, with a finding under
     `dimension: "network"`. Outside posture, readiness and the snapshot hash. New `GET /attack-paths`.
