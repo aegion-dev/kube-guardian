@@ -14,7 +14,13 @@ The kguardian Broker exposes a REST API for querying collected telemetry data. T
 http://kguardian-broker.kguardian.svc.cluster.local:9090
 ```
 
-For external access, use port-forwarding:
+From outside the cluster, use an [API key](/guides/api-keys) and the address of the UI:
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/workloads
+```
+
+Or, with access to the cluster, port-forward:
 
 ```bash
 kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
@@ -30,12 +36,15 @@ valid token without the required scope gets `403`.
 
 | Scope | Held by | Grants |
 |---|---|---|
-| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log`, plus `POST /seccomp/profiles/.../export` |
+| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log` and `/api-keys`, plus `POST /seccomp/profiles/.../export` |
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
+| `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
 | `admin` | operators (optional) | everything |
+
+An [API key](/guides/api-keys) is not one of these tokens. It has the `read` scope, for all namespaces or some.
 
 `GET /access-log` needs `audit` or `admin`: it says [what other people looked at](/cli/access-log).
 
@@ -81,7 +90,8 @@ broker:
 The chart mounts each key only where it's needed: the controller gets
 `ingest`, the frontend and llm-bridge get `read`, the frontend also `audit`
 when a role in the UI includes the
-[access log](/guides/roles#the-access-log-in-the-ui), the evaluator gets `rbac`
+[access log](/guides/roles#the-access-log-in-the-ui) and `apikeys` when one
+includes [API keys](/guides/api-keys), the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
 `evaluator.networkPolicyInventory.enabled`, `evaluator.outsideAccess.enabled`,
 `evaluator.configMapSecrets.enabled`,
@@ -136,6 +146,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
 | `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /network/outside-access`, `POST /config/secrets`, `POST /pod/locations` and `POST /cloud/cluster` only) |
 | `BROKER_TOKEN_AUDIT` | `audit` |
+| `BROKER_TOKEN_APIKEYS` | `apikeys` |
 | `BROKER_TOKEN_ADMIN` | all |
 | `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
 

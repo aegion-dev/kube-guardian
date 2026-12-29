@@ -3,6 +3,7 @@ mod add;
 pub mod admission;
 pub mod admission_images;
 mod alerts;
+pub mod api_keys;
 pub mod attack_path;
 mod attestation;
 mod audit;

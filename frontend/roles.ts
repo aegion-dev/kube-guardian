@@ -10,6 +10,7 @@
  * reaches this server without passing the gateway.
  */
 import { createHash } from 'crypto'
+import { managesKeys } from './apiKeys.ts'
 import { LOCAL_CLUSTER } from './clusters.ts'
 
 type Env = NodeJS.ProcessEnv
@@ -25,6 +26,7 @@ export interface Role {
   namespaces: string[] | null
   assistant: boolean
   accessLog: boolean
+  apiKeys: boolean
 }
 
 export interface Access {
@@ -34,6 +36,8 @@ export interface Access {
   assistant: boolean
   /** The Broker's access log, of the cluster this UI runs in. */
   accessLog: boolean
+  /** Make and revoke keys for that cluster (apiKeys.ts). */
+  apiKeys: boolean
 }
 
 export interface Identity {
@@ -43,7 +47,7 @@ export interface Identity {
   groups: string[]
 }
 
-const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog'])
+const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog', 'apiKeys'])
 
 /** Tells a Broker which namespaces the person asking may see. Set here only (broker/src/namespace_limit.rs). */
 export const NAMESPACES_HEADER = 'x-kguardian-namespaces'
@@ -109,12 +113,17 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
       namespaces: namespacesOf(r.namespaces, at),
       assistant: flag(r.assistant, `${at}assistant`),
       accessLog: flag(r.accessLog, `${at}accessLog`),
+      apiKeys: flag(r.apiKeys, `${at}apiKeys`),
     }
     if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
     if (role.accessLog && role.namespaces) throw new Error(`${at}the access log is about the whole cluster; a role with namespaces cannot have it`)
+    if (role.apiKeys && role.namespaces) throw new Error(`${at}a key can read the whole cluster; a role with namespaces cannot make them`)
     if (!role.clusters.length) role.clusters = [LOCAL_CLUSTER]
     if (role.accessLog && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
       throw new Error(`${at}the access log is that of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
+    }
+    if (role.apiKeys && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+      throw new Error(`${at}API keys are those of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
     }
     const stranger = role.clusters.find((c) => !known.has(c))
     if (stranger) throw new Error(`${at}there is no cluster "${stranger}"`)
@@ -139,6 +148,7 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
     grants: mine.map(({ clusters, namespaces }) => ({ clusters, namespaces })),
     assistant: mine.some((r) => r.assistant),
     accessLog: mine.some((r) => r.accessLog),
+    apiKeys: mine.some((r) => r.apiKeys),
   }
 }
 
@@ -264,6 +274,11 @@ export function readsAccessLog(req: { method?: string; url?: string }): boolean 
   return req.method === 'GET' && (req.url ?? '').split('?')[0] === '/access-log' && accessOf(req)?.accessLog === true
 }
 
+/** Whether a request makes, lists or revokes API keys and the person may. `url` is the one the Broker gets. */
+export function mayManageKeys(req: { method?: string; url?: string }, url = req.url): boolean {
+  return managesKeys(req.method, url) && accessOf(req)?.apiKeys === true
+}
+
 /**
  * Puts the person's limit on a request to a cluster's Broker, and takes off
  * whatever the browser sent as one.
@@ -298,6 +313,9 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
   if (roles?.some((r) => r.accessLog) && !hasLog) {
     throw new Error('ROLES gives someone the access log, which needs BROKER_AUDIT_TOKEN')
   }
+  if (roles?.some((r) => r.apiKeys) && !env.BROKER_APIKEYS_TOKEN?.trim()) {
+    throw new Error('ROLES lets someone manage API keys, which needs BROKER_APIKEYS_TOKEN')
+  }
   const userHeader = env.SSO_USER_HEADER?.trim().toLowerCase()
   let warned = 0
   return async (req: Req, res: Res, next: () => void): Promise<void> => {
@@ -323,14 +341,14 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
       }
       return say(503, 'could not check who is signed in')
     }
-    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false }) : say(401, 'not signed in')
+    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false }) : say(401, 'not signed in')
 
     const access = accessFor(id, roles)
     // It reads the cluster it runs in, all of it.
     const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
     if (own) {
       const limited = [LOCAL_CLUSTER, ...clusterIds].filter((c) => mayCluster(access, c)).map((c) => [c, namespacesIn(access, c)]).filter(([, n]) => n)
-      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, namespaces: Object.fromEntries(limited) })
+      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, apiKeys: access.apiKeys, namespaces: Object.fromEntries(limited) })
     }
     const ok =
       need.kind === 'role' ? access.roles.length > 0

@@ -1071,6 +1071,17 @@ broker:
     # off. From 300,000 entries on, fewer kinds are listed.
     retentionDays: 365
 
+  # Keys that let programs outside the cluster read the API, at /v1 on the UI's
+  # address. Read docs/guides/api-keys.mdx.
+  apiKeys:
+    # -- Take API keys. They only read, expire, and can be limited to
+    # namespaces. Requires broker.accessLog.enabled=true. Make them in the UI
+    # with a role that has `apiKeys` (frontend.roles), or with
+    # `kubectl kguardian api-keys` and the admin token. With
+    # frontend.sso.enabled this adds an HTTPRoute that lets /v1 past the
+    # sign-in; the UI server takes nothing but these keys there.
+    enabled: false
+
   compliance:
     # -- Keep one summary of the compliance report per day, for the cluster
     # and for each namespace, this many days. The default covers a yearly
@@ -1347,7 +1358,8 @@ broker:
     # broker.auth.nodeIdentity.enabled, and optional (without it
     # all of them are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist; audit reads the access log and nothing else, is read only
-    # when a role in frontend.roles has accessLog, and must then exist.
+    # when a role in frontend.roles has accessLog, and must then exist; apikeys
+    # manages API keys and nothing else, the same way for a role with apiKeys.
     keys:
       read: read
       ingest: ingest
@@ -1357,6 +1369,7 @@ broker:
       rbac: rbac
       ci: ci
       audit: audit
+      apikeys: apikeys
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
     nodeIdentity:
@@ -1943,6 +1956,9 @@ frontend:
     # this whole cluster, so not together with `namespaces`. `accessLog` shows
     # who looked at what in this cluster; it needs `broker.accessLog.enabled`
     # and an `audit` key in the Broker's Secret, and not `namespaces` either.
+    # `apiKeys` lets them make and revoke API keys; it needs
+    # `broker.apiKeys.enabled` and an `apikeys` key in that Secret, and not
+    # `namespaces`.
     rules: []
     #  - name: Operators
     #    groups: [platform-team]

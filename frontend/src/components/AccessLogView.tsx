@@ -83,7 +83,7 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
         <div className="max-w-3xl">
           <h2 className="text-base font-semibold text-primary">Access log</h2>
           <p className="text-xs text-tertiary mt-0.5">
-            Who read a report, exported something, changed something or was refused in this cluster. Lists that every page loads, such as pods and traffic, are not in it. Names are those the UI's sign-in sent; anyone who holds a Broker token could send another.
+            Who read a report, exported something, changed something or was refused in this cluster. Lists that every page loads, such as pods and traffic, are not in it, except when an API key reads them. Names are those the UI's sign-in sent; anyone who holds a Broker token could send another.
             {data?.enabled && ` Entries are kept for ${data.keptDays} days.`}
           </p>
         </div>
@@ -124,7 +124,7 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
                       </td>
                       <td className={`${TD} min-w-[11rem]`}>
                         <p className="text-primary [overflow-wrap:anywhere]">{whoOf(e)}</p>
-                        <p className="text-[11px] text-tertiary">{e.reportedUser && `${e.credential} token, `}from {e.client || 'an unknown address'}</p>
+                        <p className="text-[11px] text-tertiary">{e.credential === 'api-key' ? 'API key, ' : e.reportedUser && `${e.credential} token, `}from {e.client || 'an unknown address'}</p>
                       </td>
                       <td className={`${TD} min-w-[16rem]`}>
                         <p>

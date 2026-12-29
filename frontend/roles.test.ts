@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import http from 'http'
-import type { AddressInfo } from 'net'
+import { connect, type AddressInfo } from 'net'
 import { createServer, preview } from 'vite'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -31,6 +31,9 @@ describe('rolesFromEnv', () => {
     expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], assistant: true }])).toThrow(/whole cluster/)
     expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], accessLog: true }])).toThrow(/whole cluster/)
     expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], accessLog: true }])).toThrow(/does not include/)
+    expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], apiKeys: true }])).toThrow(/whole cluster/)
+    expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], apiKeys: true }])).toThrow(/does not include/)
+    expect(() => roleGate({ ...env([{ name: 'a', everyone: true, apiKeys: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_APIKEYS_TOKEN/)
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, accessLog: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_AUDIT_TOKEN/)
     const many = (from: number) => Array.from({ length: 150 }, (_, i) => `n${from + i}`)
     expect(() => parse([{ name: 'a', everyone: true, namespaces: many(0) }, { name: 'b', everyone: true, namespaces: many(100) }])).toThrow(/more than 200/)
@@ -125,12 +128,13 @@ describe('identities', () => {
 
 /** The real server, with its real proxies, in both forms it runs in. */
 describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kind) => {
-  const seen: { path: string; user?: string; cookie?: string; namespaces?: string; auth?: string }[] = []
+  const seen: { path: string; method?: string; sent?: string[]; user?: string; cookie?: string; namespaces?: string; auth?: string }[] = []
   const people: Record<string, unknown> = {
     'sess=audit': { user: '5', email: 'audit@example.com', groups: ['audit'] },
     'sess=ops': { user: '1', email: 'ops@example.com', groups: ['ops'] },
     'sess=qa': { user: '2', email: 'qä@example.com', groups: ['qa'] },
     'sess=team': { user: '4', email: 'team@example.com', groups: ['shop'] },
+    'sess=keys': { user: '6', email: 'keys@example.com', groups: ['keys'] },
     'sess=none': { user: '3', email: 'none@example.com' },
   }
   let proxyDown = false
@@ -145,12 +149,14 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
   }
   const broker: http.RequestListener = (req, res) => {
-    seen.push({ path: req.url!, user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, auth: req.headers.authorization, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
+    seen.push({ path: req.url!, method: req.method, sent: Object.keys(req.headers).sort(), user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, auth: req.headers.authorization, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
     const limit = req.headers['x-kguardian-namespaces']
     if (limit && !req.url!.includes('old')) res.setHeader('x-kguardian-namespaces-applied', req.url!.includes('other') ? 'other' : limit)
     if (req.url!.includes('missing')) res.statusCode = 404
+    if (req.url!.includes('broken')) { res.statusCode = 503; res.setHeader('retry-after', '7') }
     req.resume()
     res.setHeader('content-type', 'application/json')
+    res.setHeader('access-control-allow-origin', '*')
     res.end('{"data":1}')
   }
 
@@ -163,11 +169,12 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     })
     Object.assign(process.env, {
       VITE_API_URL: primary, VITE_LLM_BRIDGE_URL: primary, SSO_USERINFO_URL: `${oauth}/oauth2/userinfo`, SSO_USER_HEADER: 'x-auth-request-email',
-      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok',
+      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok', BROKER_APIKEYS_TOKEN: 'keys-tok', API_KEYS: 'true',
       CLUSTERS: JSON.stringify([{ id: 'staging', name: 'Staging', url: primary, allowHttp: true }]),
       ROLES: JSON.stringify([
         { name: 'Operators', groups: ['ops'], clusters: ['*'], assistant: true },
         { name: 'Auditors', groups: ['audit'], accessLog: true },
+        { name: 'Key makers', groups: ['keys'], apiKeys: true },
         { name: 'Testers', groups: ['qa'], clusters: ['staging'], assistant: true },
         { name: 'Shop', groups: ['shop'], clusters: ['primary', 'staging'], namespaces: ['shop', 'pay'] },
       ]),
@@ -193,12 +200,12 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   beforeEach(() => { seen.length = 0; proxyDown = false })
 
   const get = (path: string, cookie?: string, headers: Record<string, string> = {}, method = 'GET') =>
-    new Promise<{ status: number; body: string }>((resolve, reject) => {
+    new Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
       const u = new URL(base)
       const req = http.request({ host: u.hostname, port: u.port, path, method, headers: { ...(cookie ? { cookie } : {}), ...headers } }, (res) => {
         let body = ''
         res.on('data', (d) => { body += d })
-        res.on('end', () => resolve({ status: res.statusCode!, body }))
+        res.on('end', () => resolve({ status: res.statusCode!, body, headers: res.headers }))
       })
       req.on('error', reject)
       req.end()
@@ -208,7 +215,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, namespaces: {} })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
   })
   it('reads the access log with its own token, and only for a role that has it', async () => {
@@ -236,6 +243,82 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     await get('/api/access-log', 'sess=ops', { expect: '100-continue' })
     expect(JSON.stringify(seen)).not.toContain('audit-tok')
     seen.length = 0
+  })
+  it('manages API keys with their own token, only for a role that has them', async () => {
+    const page = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
+    expect(JSON.parse((await get('/access.json', 'sess=keys')).body)).toMatchObject({ roles: ['Key makers'], apiKeys: true })
+    for (const [m, p] of [['GET', '/api-keys'], ['POST', '/api-keys'], ['DELETE', '/api-keys/12']]) {
+      expect((await get(`/api${p}`, 'sess=keys', { ...page, authorization: 'Bearer mine' }, m)).status, `${m} ${p}`).toBe(200)
+      expect(seen.pop()).toMatchObject({ method: m, path: p, auth: 'Bearer keys-tok', user: 'keys@example.com' })
+    }
+    // Anything else they write stays here, and what they read has the ordinary token.
+    for (const [m, p] of [['DELETE', '/api-keys'], ['POST', '/api-keys/12'], ['PUT', '/api-keys/12'], ['DELETE', '/api-keys/x'], ['POST', '/pod/spec'], ['POST', '//api-keys'], ['POST', '/api-keys/']]) {
+      expect((await get(`/api${p}`, 'sess=keys', page, m)).status, `${m} ${p}`).toBeGreaterThanOrEqual(400)
+    }
+    expect(seen).toEqual([])
+    await get('/api/workloads', 'sess=keys')
+    expect(seen.pop()?.auth).toBe('Bearer read-tok')
+    // Nobody else's do.
+    for (const who of ['sess=ops', 'sess=audit', 'sess=team', 'sess=none', undefined]) {
+      expect((await get('/api/api-keys', who, page, 'POST')).status, who).toBeGreaterThanOrEqual(401)
+      expect((await get('/api/api-keys/12', who, page, 'DELETE')).status, who).toBeGreaterThanOrEqual(401)
+    }
+    expect(seen).toEqual([])
+    await get('/api/api-keys', 'sess=ops')
+    expect(JSON.stringify(seen)).not.toContain('keys-tok')
+    seen.length = 0
+    // Nor of another cluster.
+    await get('/clusters/staging/api/api-keys', 'sess=ops')
+    await get('/api/api-keys', 'sess=keys', { expect: '100-continue' })
+    expect(JSON.stringify(seen)).not.toContain('keys-tok')
+    seen.length = 0
+  })
+  it('makes no key for a page that is not its own', async () => {
+    const host = new URL(base).host
+    for (const h of [{ 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': 'cross-site' }, { origin: 'https://other.example.com' }, { origin: 'null' }, { origin: `http://${host}`, 'sec-fetch-site': 'same-site' }]) {
+      expect((await get('/api/api-keys', 'sess=keys', h as Record<string, string>, 'POST')).status, JSON.stringify(h)).toBe(403)
+    }
+    expect(seen).toEqual([])
+    expect((await get('/api/api-keys', 'sess=keys', { origin: `http://${host}` }, 'POST')).status).toBe(200)
+  })
+  it('lets an API key read under /v1 without a sign-in, and nothing else', async () => {
+    const key = `Bearer kgk_${'0a'.repeat(32)}`
+    const r = await get('/v1/workloads?namespace=shop', 'sess=ops', { authorization: key, 'x-kguardian-user': 'boss', 'x-kguardian-namespaces': 'x', 'x-kguardian-component': 'evaluator', 'x-auth-request-email': 'boss' })
+    expect(r.status).toBe(200)
+    expect(r.headers).toMatchObject({ 'cache-control': 'no-store' })
+    expect(r.headers['access-control-allow-origin']).toBeUndefined()
+    const got = seen.pop()!
+    expect(got).toMatchObject({ path: '/workloads?namespace=shop', auth: key })
+    expect(got.sent!.filter((h) => h.startsWith('x-') || h === 'cookie')).toEqual([])
+    // Not kguardian's own tokens, and not a session.
+    for (const a of ['Bearer read-tok', 'Bearer keys-tok', 'Bearer kgk_', `${key}0`, `Basic ${key.slice(7)}`, `${key}, Bearer read-tok`]) {
+      expect((await get('/v1/workloads', 'sess=ops', { authorization: a })).status, a).toBe(401)
+    }
+    expect((await get('/v1/workloads', 'sess=ops')).status).toBe(401)
+    for (const m of ['POST', 'PUT', 'DELETE', 'PATCH']) expect((await get('/v1/api-keys', undefined, { authorization: key }, m)).status, m).toBe(405)
+    for (const p of ['/v1/../api/workloads', '/v1/%61pi-keys', '/v1/x/../y', '/v1/a%2fb']) expect((await get(p, undefined, { authorization: key })).status, p).toBeGreaterThanOrEqual(400)
+    for (const p of ['/v1', '/v1?x=1']) expect((await get(p, undefined, { authorization: key })).status, p).toBe(404)
+    expect(seen).toEqual([])
+    // What the Broker answers to anyone is not for outside.
+    for (const p of ['/v1/metrics', '/v1/health', '/v1/metrics?x=1', '/v1/metrics/']) expect((await get(p, undefined, { authorization: key })).status, p).toBe(404)
+    expect((await get('/v1/metrics', undefined, { authorization: key.replace('Bearer kgk', 'BEARER KGK') })).status).toBe(401)
+    expect((await get('/v1/workloads', undefined, { authorization: key }, 'HEAD')).status).toBe(405)
+    expect(seen).toEqual([])
+    const broken = await get('/v1/broken', undefined, { authorization: key })
+    expect(broken).toMatchObject({ status: 503, headers: { 'retry-after': '7' } })
+    expect(broken.body).not.toContain('data')
+    seen.length = 0
+    // A key opens /v1 only.
+    expect((await get('/api/workloads', undefined, { authorization: key })).status).toBe(401)
+    expect(seen).toEqual([])
+  })
+  it.runIf(kind === 'preview')('does not keep a connection that asks for another protocol', async () => {
+    const u = new URL(base)
+    const socket = connect(Number(u.port), u.hostname)
+    const closed = new Promise((r) => { socket.on('close', r); socket.on('error', () => {}) })
+    socket.write('GET /v1/workloads HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
+    await closed
+    expect(seen).toEqual([])
   })
   it('keeps the rest from it, and does not name it', async () => {
     expect((await get('/clusters/staging/api/workloads', 'sess=qa')).status).toBe(200)

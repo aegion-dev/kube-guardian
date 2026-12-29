@@ -5,7 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import {
   clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
-import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, readsAccessLog, roleGate } from './roles.ts'
+import { fromOwnPage, noV1, v1Proxy } from './apiKeys.ts'
+import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, mayManageKeys, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -24,9 +25,14 @@ export function brokerAuthHeader(env: NodeJS.ProcessEnv = process.env): string |
  * The same for the token that reads the access log and nothing else. It is
  * used only for people whose role includes the log (roles.ts).
  */
-export function auditAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const token = env.BROKER_AUDIT_TOKEN?.trim()
-  if (token && !BEARER_TOKEN.test(token)) throw new Error('BROKER_AUDIT_TOKEN is not usable as a bearer token: it must be printable ASCII with no spaces, at most 1024 characters')
+export const auditAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_AUDIT_TOKEN')
+
+/** And for the one that manages API keys (apiKeys.ts). */
+export const keysAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_APIKEYS_TOKEN')
+
+function bearerFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const token = env[name]?.trim()
+  if (token && !BEARER_TOKEN.test(token)) throw new Error(`${name} is not usable as a bearer token: it must be printable ASCII with no spaces, at most 1024 characters`)
   return token ? `Bearer ${token}` : undefined
 }
 
@@ -142,6 +148,7 @@ export function refuseDisallowed(req: BypassRequest, res: BypassResponse | undef
 export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions {
   const authHeader = brokerAuthHeader(env)
   const auditHeader = auditAuthHeader(env)
+  const keysHeader = keysAuthHeader(env)
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
@@ -149,6 +156,15 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
     bypass: (req, res) => {
       applyUser(req.headers, env)
       applyNamespaces(req, LOCAL_CLUSTER)
+      // The only writes from the UI. The path is still the browser's here.
+      if (mayManageKeys(req, req.url?.replace(/^\/api/, ''))) {
+        if (req.method === 'GET' || fromOwnPage(req.headers)) return undefined
+        if (!res) return false
+        res.statusCode = 403
+        res.setHeader('Content-Type', 'text/plain')
+        res.end('this has to come from the UI itself')
+        return req.url ?? '/'
+      }
       return refuseDisallowed(req, res)
     },
     configure: (proxy) => {
@@ -156,7 +172,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
         // Second line of defence: never attach the token to a request the
         // allowlist refuses, even if the bypass hook were skipped.
         const ok = brokerProxyDecision(req.method, req.url).allow
-        applyBrokerAuth(proxyReq, !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
+        applyBrokerAuth(proxyReq, mayManageKeys(req) ? keysHeader : !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
       })
       proxy.on('proxyRes', refuseUnlimited)
     },
@@ -471,6 +487,21 @@ function noSsoUserinfoPlugin(): Plugin {
   }
 }
 
+function v1Plugin(): Plugin {
+  return {
+    name: 'kguardian:v1',
+    configureServer(server) {
+      server.middlewares.use(noV1())
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(noV1())
+      // Nothing here speaks another protocol. Node leaves such a connection
+      // open for good when a listener does nothing with it, and vite's does not.
+      server.httpServer.on('upgrade', (_req, socket) => { socket.destroy() })
+    },
+  }
+}
+
 /**
  * Headers vite preview (the production server) sends. The UI is never meant
  * to be framed. The CSP allows only the app's own scripts, connections and
@@ -498,7 +529,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), allowedHostsWarning(), rolesPlugin(), noSsoUserinfoPlugin(), clusterRoutesPlugin()],
+  plugins: [react(), allowedHostsWarning(), rolesPlugin(), noSsoUserinfoPlugin(), v1Plugin(), clusterRoutesPlugin()],
 
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
@@ -510,6 +541,7 @@ export default defineConfig({
     proxy: {
       '/api': brokerProxy(),
       ...clusterProxies(),
+      ...v1Proxy(process.env, brokerProxyDecision),
       '/llm-api': llmProxy(),
     },
   },
@@ -564,6 +596,7 @@ export default defineConfig({
     proxy: {
       '/api': brokerProxy(),
       ...clusterProxies(),
+      ...v1Proxy(process.env, brokerProxyDecision),
       '/llm-api': llmProxy(),
     },
   },

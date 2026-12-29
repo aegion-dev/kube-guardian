@@ -48,6 +48,7 @@
               "guides/managed-clusters",
               "guides/outside-access",
               "guides/roles",
+              "guides/api-keys",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges",
               "guides/resource-requests"
@@ -83,6 +84,7 @@
               "concepts/attack-paths",
               "cli/nodes",
               "cli/access-log",
+              "cli/api-keys",
               "cli/images",
               "cli/vulns"
             ]

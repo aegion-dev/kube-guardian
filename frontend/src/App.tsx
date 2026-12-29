@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, ScrollText, X } from 'lucide-react';
+import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, KeyRound, ScrollText, X } from 'lucide-react';
 import NetworkGraph from './components/NetworkGraph';
 import { RisksRoute } from './components/RisksView';
 import { ScopeChip } from './components/ScopeChip';
@@ -45,6 +45,7 @@ const ClustersView = lazyRetry(() => import('./components/ClustersView'));
 const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
 const ResourcesView = lazyRetry(() => import('./components/ResourcesView'));
 const AccessLogView = lazyRetry(() => import('./components/AccessLogView'));
+const ApiKeysView = lazyRetry(() => import('./components/ApiKeysView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
 import { GraphSkeleton } from './components/ui/Skeleton';
@@ -75,6 +76,7 @@ function App() {
   const limited = onlyNamespaces !== null;
   const assistantHere = activeCluster.id === LOCAL_CLUSTER && (access.state !== 'on' || access.assistant);
   const accessLogHere = activeCluster.id === LOCAL_CLUSTER && access.state === 'on' && access.accessLog;
+  const apiKeysHere = activeCluster.id === LOCAL_CLUSTER && access.state === 'on' && access.apiKeys;
 
   // The whole location — view, namespace, selected workload — lives in the URL
   // hash so it's shareable and refreshable. Namespace is also remembered per
@@ -209,7 +211,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters' && view !== 'access-log') || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters' && view !== 'access-log' && view !== 'api-keys') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -332,7 +334,7 @@ function App() {
   const unknownLens = view === 'map' && loc.params.lens !== undefined && !(MAP_LENSES as readonly string[]).includes(loc.params.lens);
   useEffect(() => {
     if (redirect || namespacesLoading || namespacesError || namespaces.length === 0) return;
-    if (!NAMESPACE_DATA_VIEWS.has(view) && !(limited && view !== 'workload' && view !== 'clusters' && view !== 'access-log')) return;
+    if (!NAMESPACE_DATA_VIEWS.has(view) && !(limited && view !== 'workload' && view !== 'clusters' && view !== 'access-log' && view !== 'api-keys')) return;
     const requested = loc.params.ns;
     const unknownNamespace = requested !== undefined && requested !== effectiveNamespace;
     if (!unknownNamespace && !unknownLens) return;
@@ -530,6 +532,7 @@ function App() {
     ];
     if (isMultiCluster) list.push({ id: 'view-clusters', group: 'Views', label: 'Clusters', icon: Boxes, keywords: 'fleet all overview', run: () => setView('clusters') });
     if (accessLogHere) list.push({ id: 'view-access-log', group: 'Tools', label: 'Access Log', icon: ScrollText, keywords: 'who viewed exported refused audit trail users', run: () => setView('access-log') });
+    if (apiKeysHere) list.push({ id: 'view-api-keys', group: 'Tools', label: 'API Keys', icon: KeyRound, keywords: 'token integration external rest access', run: () => setView('api-keys') });
     if (assistantHere) list.push({ id: 'tool-ai', group: 'Tools', label: 'AI Assistant', icon: Bot, keywords: 'chat ask', run: () => setIsAIAssistantOpen(true) });
     namespaces.forEach((ns) =>
       list.push({ id: `ns-${ns}`, group: 'Namespaces', label: ns, icon: Boxes, keywords: 'namespace switch', run: () => setNamespace(ns) }),
@@ -553,7 +556,7 @@ function App() {
         );
     }
     return list;
-  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere, accessLogHere, isMultiCluster]);
+  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere, accessLogHere, apiKeysHere, isMultiCluster]);
 
   // ⌘K jumps from what was typed: a CVE id opens its drawer, a full digest
   // its image.
@@ -623,6 +626,11 @@ function App() {
       hint: 'Who viewed, exported or changed what',
       active: view === 'access-log', onClick: () => setView('access-log'),
     }] : []),
+    ...(apiKeysHere ? [{
+      id: 'api-keys', label: 'API Keys', icon: KeyRound, group: 'Tools' as const,
+      hint: 'Let programs outside the cluster read this one',
+      active: view === 'api-keys', onClick: () => setView('api-keys'),
+    }] : []),
     ...(assistantHere ? [{
       id: 'assistant', label: 'AI Assistant', icon: Bot, group: 'Tools' as const,
       hint: 'Ask about cluster traffic & policies',
@@ -635,7 +643,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters', 'access-log': 'Access Log' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters', 'access-log': 'Access Log', 'api-keys': 'API Keys' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -710,7 +718,7 @@ function App() {
               {isMultiCluster && view !== 'clusters' && (
                 <span data-testid="header-cluster" title="Cluster" className="shrink-0 max-w-40 truncate rounded-md border border-hubble-border px-1.5 py-px text-[11px] text-secondary">{activeCluster.name}</span>
               )}
-              {view !== 'clusters' && view !== 'access-log' && (
+              {view !== 'clusters' && view !== 'access-log' && view !== 'api-keys' && (
                 <div className="hidden @2xl/content:block shrink-0">
                   <ScopeChip
                     namespace={effectiveNamespace}
@@ -733,7 +741,7 @@ function App() {
               <span className="text-xs">Search</span>
               <kbd className="text-[10px] font-mono border border-hubble-border rounded px-1 py-0.5 leading-none">{cmdKey}</kbd>
             </button>
-            {view !== 'clusters' && view !== 'access-log' && (
+            {view !== 'clusters' && view !== 'access-log' && view !== 'api-keys' && (
               <NamespaceSelector
                 selectedNamespace={allNamespaces ? '' : effectiveNamespace}
                 onNamespaceChange={(ns) => (ns === '' ? showAllNamespaces() : setNamespace(ns))}
@@ -846,6 +854,16 @@ function App() {
             <EmptyState icon={ScrollText} title="Your role could not be read" description="The UI server did not say what you may see. Reload the page." />
           ) : (
             <EmptyState icon={ScrollText} title="The access log is not open to you here" description="It needs a role with accessLog, and is only that of the cluster the UI runs in." />
+          )
+        ) : view === 'api-keys' ? (
+          apiKeysHere ? (
+            <Suspense fallback={null}>
+              <ApiKeysView refreshTick={refreshTick} onOpenLog={accessLogHere ? () => setView('access-log') : undefined} />
+            </Suspense>
+          ) : access.state === 'loading' ? null : access.state === 'unknown' ? (
+            <EmptyState icon={KeyRound} title="Your role could not be read" description="The UI server did not say what you may see. Reload the page." />
+          ) : (
+            <EmptyState icon={KeyRound} title="API keys are not open to you here" description="They need a role with apiKeys, and are only those of the cluster the UI runs in." />
           )
         ) : view === 'resources' ? (
           <Suspense fallback={null}>
