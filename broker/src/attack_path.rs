@@ -77,10 +77,10 @@ impl Scan {
             return if unread { Scan::Unread } else { Scan::Missing };
         };
         let rated = v.images.iter().filter(|i| i.rated).count();
-        if v.status == "complete" && rated == v.images.len() {
-            Scan::Complete
-        } else if rated == 0 && v.status == "complete" {
+        if rated == 0 {
             Scan::Unrated
+        } else if v.status == "complete" && rated == v.images.len() {
+            Scan::Complete
         } else {
             Scan::Partial
         }
@@ -90,7 +90,7 @@ impl Scan {
         match self {
             Scan::Complete => "",
             Scan::Partial => "not every running image has a current Grype scan",
-            Scan::Unrated => "only Grype says which vulnerabilities are exploited, and it did not scan its images",
+            Scan::Unrated => "only Grype says which vulnerabilities are exploited, and there is no current Grype report on its images",
             Scan::Missing => "its images were not scanned for vulnerabilities",
             Scan::Unread => "reading its vulnerabilities took too long",
         }
@@ -311,14 +311,14 @@ pub fn view(
     };
     if outside.state == Access::Open && !outside.reason.is_empty() {
         v.doubts
-            .push(format!("there may be a wider way in: {}", outside.reason));
+            .push(format!("there may be other ways in: {}", outside.reason));
     }
     let mut found = vulns
         .iter()
         .flat_map(|v| &v.images)
         .filter(|i| i.counts.as_ref().is_some_and(|c| c.likely_exploited > 0))
         .peekable();
-    if found.peek().is_some() && found.all(|i| i.state != "scanned") {
+    if found.peek().is_some() && found.all(|i| !i.rated) {
         v.doubts.push(
             "the scan that found the vulnerabilities may be out of date or about another build"
                 .into(),

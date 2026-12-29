@@ -313,6 +313,11 @@ fn trivy_does_not_say_what_is_exploited() {
     let got = view(Some(&o), Some(&v), &risky, all()).unwrap();
     assert_eq!((got.state, got.scan), (State::Unknown, Scan::Unrated));
     assert!(got.reason.contains("only Grype"), "{}", got.reason);
+    // Neither does a report on some platform of the image.
+    v.status = "partial";
+    v.images = vec![image("platform_unknown", false, 0)];
+    let got = view(Some(&o), Some(&v), &risky, all()).unwrap();
+    assert_eq!(got.scan, Scan::Unrated);
     v.images.push(image("scanned", true, 0));
     let got = view(Some(&o), Some(&v), &risky, all()).unwrap();
     assert_eq!((got.state, got.scan), (State::Unknown, Scan::Partial));
@@ -333,11 +338,15 @@ fn doubts_reach_the_finding() {
     let risky = [f("rbac.superuser", "high")];
     let got = finding(&view(Some(&o), Some(&v), &risky, all()).unwrap()).unwrap();
     for part in [
-        "Note: there may be a wider way in: Ingress/a has no address.",
+        "Note: there may be other ways in: Ingress/a has no address.",
         "about another build.",
     ] {
         assert!(got.detail.contains(part), "{}", got.detail);
     }
+    // Trivy's report is current, but it is not what says "exploited".
+    v.images = vec![image("scanned", false, 1)];
+    let got = view(Some(&open(Scope::Private)), Some(&v), &risky, all()).unwrap();
+    assert_eq!(got.doubts.len(), 1);
     // One sure report is enough.
     v.images.push(image("scanned", true, 1));
     let got = view(Some(&open(Scope::Private)), Some(&v), &risky, all()).unwrap();

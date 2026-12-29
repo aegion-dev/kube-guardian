@@ -73,9 +73,9 @@ it('walks through the steps on the workload', () => {
   expect(screen.getByText('Not fully checked: access to its node, secrets.')).toBeTruthy();
   rerender(<AttackPathPanel path={{ ...path, state: 'unknown', scope: null, reason: 'a pod is starting' }} onOpenTab={open} />);
   expect(screen.getByTestId('attack-path-state').textContent).toBe('kguardian cannot tell. Why: a pod is starting.');
-  rerender(<AttackPathPanel path={{ ...path, exploitable: 0, scan: 'unrated', doubts: ['there may be a wider way in: why'] }} onOpenTab={open} />);
+  rerender(<AttackPathPanel path={{ ...path, exploitable: 0, scan: 'unrated', doubts: ['there may be other ways in: why'] }} onOpenTab={open} />);
   expect(screen.getByText(/only Grype says/)).toBeTruthy();
-  expect(screen.getByText('there may be a wider way in: why.')).toBeTruthy();
+  expect(screen.getByText('there may be other ways in: why.')).toBeTruthy();
   rerender(<AttackPathPanel path={{ ...path, exploitable: 0, scan: 'partial' }} onOpenTab={open} />);
   expect(screen.getByText(/which is not everything/)).toBeTruthy();
   rerender(<AttackPathPanel path={undefined} onOpenTab={open} />);
