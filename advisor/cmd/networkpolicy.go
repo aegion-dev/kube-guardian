@@ -26,6 +26,7 @@ var (
 	policyType     string
 	dryRun         bool
 	outputDir      string
+	dnsNames       []string
 )
 
 var networkPolicyCmd = &cobra.Command{
@@ -115,9 +116,14 @@ var networkPolicyCmd = &cobra.Command{
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+		if err := checkDNSNames(dnsNames, policyServiceType); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 
 		// Create the policy service
 		policyService := createPolicyService(config, policyServiceType)
+		policyService.UseNames(dnsNames)
 
 		// Initialize output directory
 		if err := policyService.InitOutputDirectory(); err != nil {
@@ -178,6 +184,19 @@ func parsePolicyType(in string) (network.PolicyType, error) {
 	}
 }
 
+// checkDNSNames refuses names that no policy could have.
+func checkDNSNames(names []string, t network.PolicyType) error {
+	if len(names) > 0 && t != network.CiliumPolicy {
+		return fmt.Errorf("--dns-names needs --type cilium: a Kubernetes NetworkPolicy cannot have DNS names")
+	}
+	for _, n := range names {
+		if network.NormaliseName(n) == "" {
+			return fmt.Errorf("--dns-names: %q is not a host name; wildcards are not supported", n)
+		}
+	}
+	return nil
+}
+
 // processPods processes a list of pods and generates policies for them
 func processPods(pods []corev1.Pod, policyService *network.PolicyService, policyType network.PolicyType) {
 	podNames := make([]string, len(pods))
@@ -227,6 +246,7 @@ func init() {
 	networkPolicyCmd.Flags().BoolVarP(&allInNamespace, "all", "a", false, "Generate policies for all pods in the specified or current namespace")
 	networkPolicyCmd.Flags().BoolVarP(&allNamespaces, "all-namespaces", "A", false, "Generate policies for all pods in all namespaces")
 	networkPolicyCmd.Flags().StringVarP(&policyType, "type", "t", "kubernetes", "Type of network policy to generate (kubernetes or cilium)")
+	networkPolicyCmd.Flags().StringSliceVar(&dnsNames, "dns-names", nil, "With --type cilium: DNS names to allow in place of the addresses they led to, comma-separated. Without it, the names that could be used are logged")
 	networkPolicyCmd.Flags().BoolVar(&dryRun, "dry-run", true, "Only generate policies and save to files without applying them to the cluster")
 	networkPolicyCmd.Flags().StringVar(&outputDir, "output-dir", "network-policies", "Directory to store generated network policies")
 
