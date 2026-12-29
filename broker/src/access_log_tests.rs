@@ -510,7 +510,54 @@ fn live_database_access_log_is_written_once_and_pruned() {
     )
     .execute(&mut c)
     .unwrap();
-    assert_eq!(prune(&mut c, 30).unwrap(), 1);
+    assert_eq!(prune(&mut c, 30, false).unwrap(), (1, 1));
+
+    // Not sent on yet: a day longer, and then it is said to be lost.
+    let age = |c: &mut PgConnection, days: i32| {
+        sql_query(
+            "UPDATE access_log SET last_at = timezone('UTC', now()) - make_interval(days => $1, mins => 1)",
+        )
+        .bind::<Integer, _>(days)
+        .execute(c)
+        .unwrap();
+    };
+    age(&mut c, 30);
+    sql_query(
+        "UPDATE access_log SET forwarded = count WHERE id = (SELECT min(id) FROM access_log)",
+    )
+    .execute(&mut c)
+    .unwrap();
+    assert_eq!(prune(&mut c, 30, true).unwrap(), (1, 0));
+    age(&mut c, 31);
+    assert_eq!(prune(&mut c, 30, true).unwrap(), (2, 2));
+
+    // Another Broker saw an earlier one. Once it was sent on, the entry keeps
+    // the time it was sent with: that is how a repeat is recognised.
+    let k = Key {
+        bucket: 1,
+        action: VIEW,
+        method: "GET",
+        route: "/r".into(),
+        target: "/r".into(),
+        status: 200,
+        credential: "read",
+        user: String::new(),
+        client: String::new(),
+    };
+    let first = |c: &mut PgConnection| list(c, &LogQuery::default(), 1).unwrap()[0].first_at;
+    let earlier = |s: i64| Entry {
+        first: now - chrono::Duration::seconds(s),
+        last: now,
+        pending: 1,
+    };
+    write(&mut c, &k, &earlier(0)).unwrap();
+    write(&mut c, &k, &earlier(1)).unwrap();
+    let was = first(&mut c);
+    sql_query("UPDATE access_log SET sending = 1")
+        .execute(&mut c)
+        .unwrap();
+    write(&mut c, &k, &earlier(2)).unwrap();
+    assert_eq!(first(&mut c), was);
 }
 
 #[actix_web::test]

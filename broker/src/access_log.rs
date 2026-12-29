@@ -34,7 +34,7 @@ use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
-use diesel::sql_types::{BigInt, Integer, Nullable, Text, Timestamp};
+use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{info, warn};
@@ -240,8 +240,15 @@ fn is_namespace(n: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// When the bucket of a row is over, in seconds since 1970, and a minute more
+/// for a Broker that writes late. As [`over`], for the database.
+pub(crate) const BUCKET_END_SQL: &str = "(CASE \
+     WHEN bucket >= 1099511627776 THEN (bucket - 1099511627776 + 1) * 86400 \
+     WHEN bucket >= 549755813888 THEN (bucket - 549755813888 + 1) * 3600 \
+     ELSE (bucket + 1) * 300 END + 60)";
+
 /// Whether a bucket is over.
-fn over(bucket: i64, now: DateTime<Utc>) -> bool {
+pub(crate) fn over(bucket: i64, now: DateTime<Utc>) -> bool {
     match bucket.checked_sub(DAILY) {
         Some(day) if day >= 0 => day < now.timestamp().div_euclid(86_400),
         _ if bucket >= HOURLY => bucket - HOURLY < now.timestamp().div_euclid(3600),
@@ -763,7 +770,8 @@ fn write(conn: &mut PgConnection, k: &Key, e: &Entry) -> QueryResult<()> {
          ON CONFLICT (bucket, action, method, route, target, status, credential, \
              reported_user, client) DO UPDATE SET \
              count = access_log.count + EXCLUDED.count, \
-             first_at = LEAST(access_log.first_at, EXCLUDED.first_at), \
+             first_at = CASE WHEN access_log.sending > 0 THEN access_log.first_at \
+                 ELSE LEAST(access_log.first_at, EXCLUDED.first_at) END, \
              last_at = GREATEST(access_log.last_at, EXCLUDED.last_at)",
     )
     .bind::<BigInt, _>(k.bucket)
@@ -782,12 +790,28 @@ fn write(conn: &mut PgConnection, k: &Key, e: &Entry) -> QueryResult<()> {
     .map(drop)
 }
 
-fn prune(conn: &mut PgConnection, days: i64) -> QueryResult<usize> {
-    sql_query(
-        "DELETE FROM access_log WHERE last_at < timezone('UTC', NOW()) - make_interval(days => $1)",
+/// `forwarding`: what was not sent on yet (access_log_forward.rs) stays for a
+/// day more. How many were deleted, and how many of them unsent.
+fn prune(conn: &mut PgConnection, days: i64, forwarding: bool) -> QueryResult<(i64, i64)> {
+    #[derive(QueryableByName)]
+    struct N {
+        #[diesel(sql_type = BigInt)]
+        n: i64,
+        #[diesel(sql_type = BigInt)]
+        unsent: i64,
+    }
+    let r = sql_query(
+        "WITH d AS (DELETE FROM access_log \
+             WHERE last_at < timezone('UTC', NOW()) - make_interval(days => $1) \
+               AND (NOT $2 OR count <= forwarded \
+                    OR last_at < timezone('UTC', NOW()) - make_interval(days => $1 + 1)) \
+             RETURNING count > forwarded AS unsent) \
+         SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE unsent) AS unsent FROM d",
     )
     .bind::<Integer, _>(days as i32)
-    .execute(conn)
+    .bind::<Bool, _>(forwarding)
+    .get_result::<N>(conn)?;
+    Ok((r.n, r.unsent))
 }
 
 /// Spawn the writer (every broker) and the hourly prune (leader only).
@@ -814,12 +838,21 @@ pub fn spawn(pool: DbPool, log: AccessLog) {
             let p = pool.clone();
             cadence
                 .pass(&pool, async move {
-                    let r = tokio::task::spawn_blocking(move || -> Result<usize, DbError> {
-                        Ok(prune(&mut *p.get()?, days)?)
+                    let on = crate::access_log_forward::is_on();
+                    let r = tokio::task::spawn_blocking(move || -> Result<_, DbError> {
+                        Ok(prune(&mut *p.get()?, days, on)?)
                     })
                     .await;
-                    if !matches!(r, Ok(Ok(_))) {
-                        warn!(result = ?r, "access log prune failed");
+                    match r {
+                        Ok(Ok((_, unsent))) if on && unsent > 0 => {
+                            crate::access_log_forward::expired(unsent as u64);
+                            warn!(
+                                entries = unsent,
+                                "access log entries were deleted before they could be sent on"
+                            );
+                        }
+                        Ok(Ok(_)) => {}
+                        r => warn!(result = ?r, "access log prune failed"),
                     }
                 })
                 .await;

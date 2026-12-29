@@ -1,4 +1,5 @@
 pub mod access_log;
+pub mod access_log_forward;
 mod add;
 pub mod admission;
 pub mod admission_images;

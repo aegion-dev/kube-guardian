@@ -49,6 +49,7 @@
               "guides/outside-access",
               "guides/roles",
               "guides/api-keys",
+              "guides/siem",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges",
               "guides/resource-requests"

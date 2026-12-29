@@ -432,6 +432,7 @@ async fn main() -> Result<(), std::io::Error> {
 
     let access_log = api::access_log::AccessLog::from_env(auth_config.enabled());
     api::access_log::spawn(pool.clone(), access_log.clone());
+    api::access_log_forward::spawn(pool.clone(), access_log.enabled());
     let api_keys = api::api_keys::ApiKeys::from_env(&access_log);
     api::api_keys::spawn(pool.clone(), api_keys.clone());
     let (last_log, last_pool) = (access_log.clone(), pool.clone());
@@ -814,6 +815,7 @@ pub async fn metrics(
     // Atomic loads (alerts.rs).
     body.push_str(&api::render_alert_metrics());
     body.push_str(&api::access_log::render_metrics());
+    body.push_str(&api::access_log_forward::render_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
     body.push_str(&api::node_identity::render_metrics());

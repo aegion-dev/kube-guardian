@@ -1565,6 +1565,20 @@ assert_render_fails roles-namespaces-null "is empty: leave it out" "${ROLES_ON[@
 assert_render_fails roles-namespaces-pattern "patterns are not supported" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop-*}'
 assert_render_fails roles-namespaces-text "must be a list" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces=shop'
 assert_render_fails roles-namespaces-assistant "reads the whole cluster" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop},frontend.roles.rules[0].assistant=true'
+render siem-off "${AL_ON[@]}" && assert_absent siem-off "ACCESS_LOG_FORWARD"
+FW_ON=("${AL_ON[@]}" --set broker.image.tag=99.0.0,broker.accessLog.forward.enabled=true,broker.accessLog.forward.existingSecret=siem)
+render siem-off-text "${AL_ON[@]}" --set broker.accessLog.forward.existingSecret=siem --set-string broker.accessLog.forward.enabled=false && assert_absent siem-off-text "ACCESS_LOG_FORWARD"
+render siem-on "${FW_ON[@]}" --set broker.accessLog.forward.format=splunk,broker.accessLog.forward.clusterName=prod && {
+  got="$(workload Deployment kguardian-broker | grep -A6 'name: ACCESS_LOG_FORWARD')"
+  [ "$(grep -c 'name: siem$' <<<"$got")" = 2 ] || { echo "FAIL [siem-on]: address and token must come from the Secret"; fail=1; }
+  for want in '"splunk"' '"prod"' 'key: url' 'optional: true'; do
+    grep -qF -- "$want" <<<"$got" || { echo "FAIL [siem-on]: no $want"; fail=1; }
+  done
+}
+assert_render_fails siem-no-log "there is nothing to send" --set broker.accessLog.forward.enabled=true,broker.accessLog.forward.existingSecret=siem
+assert_render_fails siem-no-secret "existingSecret is required" "${AL_ON[@]}" --set broker.image.tag=99.0.0,broker.accessLog.forward.enabled=true
+assert_render_fails siem-format "must be json, ndjson or splunk" "${FW_ON[@]}" --set broker.accessLog.forward.format=syslog
+assert_render_fails siem-old-broker "send nothing on" "${FW_ON[@]}" --set broker.image.tag=1.20.1
 # API keys: only with the access log, and with their own token only for a role that has them.
 KEYS_ON=("${AL_ON[@]}" --set broker.apiKeys.enabled=true,broker.image.tag=99.0.0,frontend.image.tag=99.0.0)
 render api-keys-off "${AL_ON[@]}" && {

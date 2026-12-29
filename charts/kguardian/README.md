@@ -97,6 +97,13 @@ The following table lists the configurable parameters of the kguardian chart and
 | ai.provider | string | `""` | LLM provider for the assistant: one of "openai", "anthropic", "gemini", "copilot". With `ai.secret` this is the one-line way to wire a provider — the chart injects the right env var (OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_API_KEY / GITHUB_TOKEN) from your secret. Leave empty to configure providers individually via llmBridge.secrets.* instead. |
 | ai.secret | string | `""` | Name of an existing Secret holding the provider API key under the key `api-key` (override with llmBridge.secrets.keyName). Required when `ai.provider` is set. Create it once:   kubectl create secret generic my-llm-key --from-literal=api-key=sk-... |
 | broker.accessLog.enabled | bool | `false` | Keep the log. Requires broker.auth.enabled=true in scoped mode, and an `admin` or `audit` key in the auth Secret to read it. It holds personal data: client addresses, and names or email addresses with frontend.sso.enabled. |
+| broker.accessLog.forward.clusterName | string | `""` | A name for this cluster, in every entry. Set it when more than one cluster sends to the same place. |
+| broker.accessLog.forward.enabled | bool | `false` | Send the entries on, the first time all that are kept. |
+| broker.accessLog.forward.existingSecret | string | `""` | Name of an existing Secret in the release namespace with the receiver's address. REQUIRED when enabled=true. |
+| broker.accessLog.forward.format | string | `"json"` | "json" (a JSON array), "ndjson" (one object a line) or "splunk" (HTTP Event Collector). |
+| broker.accessLog.forward.tokenHeader | string | `""` | Header to send exactly what is under tokenKey in, such as DD-API-KEY. Empty: "Authorization: Bearer <token>", or "Splunk <token>" for that format. |
+| broker.accessLog.forward.tokenKey | string | `"token"` | Secret key holding a token to send. Optional: ignored when the Secret has no such key. |
+| broker.accessLog.forward.urlKey | string | `"url"` | Secret key holding the address. |
 | broker.accessLog.retentionDays | int | `365` | Delete entries older than this many days, also after turning the log off. From 300,000 entries on, fewer kinds are listed. |
 | broker.affinity | object | `{}` | Affinity rules for broker pod assignment |
 | broker.alerts.enabled | bool | `false` |  |
