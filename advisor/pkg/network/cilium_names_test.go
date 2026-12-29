@@ -2,6 +2,7 @@ package network
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -103,10 +104,63 @@ func TestUseNames_OnlyTheClustersOwnDNS(t *testing.T) {
 	}
 }
 
+// Picking one of two names denies a program that only looks up the other.
+func TestUseNames_SaysWhatIsLeftOut(t *testing.T) {
+	f, known := readNamesFixture(t)
+	p, c := namesPolicy(t, f, f.Traffic)
+	UseNames(p, c, known, []string{"cdn.example.com"})
+	out, err := MarshalPolicyYAML(p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# WARNING: other names led to these addresses too, and a pod that looks up only those is denied: api.example.com.\n"; !strings.Contains(string(out), want) {
+		t.Fatalf("not said:\n%s", out)
+	}
+}
+
+// Without the total there may be names nobody told us about.
+func TestKnownNamesOf_NoTotal(t *testing.T) {
+	known := KnownNamesOf(&api.Profile{Dimensions: map[string]json.RawMessage{
+		"network": json.RawMessage(`{"peers":[{"peer":{"ip":"203.0.113.9"},"names":["db.example.com"]}]}`),
+	}})
+	if got := known.ByCIDR["203.0.113.9/32"]; got.All || len(got.Names) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+type countingNames struct{ asked int }
+
+func (c *countingNames) NamesOf(*api.PodDetail) (*KnownNames, error) {
+	c.asked++
+	if c.asked == 1 {
+		return nil, errors.New("busy")
+	}
+	return &KnownNames{}, nil
+}
+
+// The pods of one workload have the same names: one question answers for all.
+func TestNamesOf_AsksOncePerWorkload(t *testing.T) {
+	src, svc := &countingNames{}, &PolicyService{}
+	pod := func(name, workload string) *api.PodDetail {
+		return &api.PodDetail{Name: name, Namespace: "prod", WorkloadKind: "Deployment", WorkloadName: workload}
+	}
+	if _, err := svc.namesOf(src, pod("a", "web")); err == nil {
+		t.Fatal("the error is lost")
+	}
+	for _, p := range []*api.PodDetail{pod("a", "web"), pod("b", "web"), pod("c", "web"), pod("d", "api")} {
+		if known, err := svc.namesOf(src, p); err != nil || known == nil {
+			t.Fatal(known, err)
+		}
+	}
+	if src.asked != 3 {
+		t.Fatalf("asked %d times", src.asked)
+	}
+}
+
 func TestNormaliseName(t *testing.T) {
 	for in, want := range map[string]string{
 		"API.example.com.": "api.example.com", " a_b.example ": "a_b.example",
-		"*.example.com": "", "": "", ".": "", "a..b": "", "a b": "", "x\ny": "", strings.Repeat("a", 64): "",
+		"*.example.com": "", "": "", ".": "", "a..b": "", "a b": "", "x\ny": "", "\u017f.example.com": "", strings.Repeat("a", 64): "",
 	} {
 		if got := NormaliseName(in); got != want {
 			t.Errorf("NormaliseName(%q) = %q, want %q", in, got, want)

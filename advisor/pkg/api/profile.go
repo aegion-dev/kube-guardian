@@ -241,9 +241,10 @@ type NetworkDimension struct {
 			Kind string  `json:"kind"`
 			IP   *string `json:"ip"`
 		} `json:"peer"`
-		// Names led to the address: the latest few of NamesTotal.
+		// Names led to the address: the latest few of NamesTotal, which is
+		// nil when the Broker does not say how many there are.
 		Names      []string `json:"names"`
-		NamesTotal int      `json:"namesTotal"`
+		NamesTotal *int     `json:"namesTotal"`
 	} `json:"peers"`
 	// DNSNames is nil from a broker that does not know names.
 	DNSNames *struct {

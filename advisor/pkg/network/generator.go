@@ -15,6 +15,9 @@ type PolicyService struct {
 	data        BrokerData
 	// names are the DNS names Cilium policies may have, see UseNames.
 	names []string
+	// known are the names of the workloads asked about so far: pods of one
+	// workload share them.
+	known map[string]*KnownNames
 }
 
 // NewPolicyService creates a new PolicyService backed by the default

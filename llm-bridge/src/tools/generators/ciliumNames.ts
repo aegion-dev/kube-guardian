@@ -93,6 +93,12 @@ function clusterDNS(r: EgressRule, namespace: string): boolean {
 const egressOf = (g: GeneratedPolicy): EgressRule[] => (record(g.policy.spec).egress ?? []) as EgressRule[];
 const namespaceOf = (g: GeneratedPolicy): string => String(record(g.policy.metadata).namespace ?? "");
 
+/** Where else the policy allows DNS. Cilium does not read those answers, so a name looked up there leads nowhere for it. */
+function otherDNS(g: GeneratedPolicy): string[] {
+  const other = egressOf(g).filter((r) => splitDNSPorts(r).dns.length > 0 && !clusterDNS(r, namespaceOf(g)));
+  return [...new Set(other.map((r) => r.toCIDR?.[0]?.replace(/\/\d+$/, "") ?? (r.toEntities?.length ? "a node" : "another pod")))];
+}
+
 /** The names of a rule that is for one address only, about which nothing is noted, when all are known. */
 function namesOfRule(r: EgressRule, noted: boolean, known: KnownNames): { address: string; names: string[] } | null {
   if (noted || r.toCIDR?.length !== 1 || r.toEndpoints || r.toEntities || r.toFQDNs || splitDNSPorts(r).dns.length > 0) return null;
@@ -126,10 +132,7 @@ const NAMES_WARNING = [
   "Restart the pods after you apply this policy, or they cannot reach what they looked up before.",
 ];
 
-function ledTo(name: string, addresses: string[]): string {
-  const more = addresses.length > 3 ? ` and ${addresses.length - 3} more` : "";
-  return `${name} led to ${addresses.slice(0, 3).join(", ")}${more}.`;
-}
+const firstFew = (all: string[]): string => all.slice(0, 3).join(", ") + (all.length > 3 ? ` and ${all.length - 3} more` : "");
 
 /** The policy with the chosen names in place of the addresses they led to, and
  *  the names that could be used. Addresses with none of them stay. */
@@ -139,10 +142,12 @@ export function useNames(g: GeneratedPolicy, known: KnownNames, chosen: readonly
   const used = offers.map((o) => o.name).filter((n) => wanted.has(n));
   if (!dns || used.length === 0) return { ...g, used: [] };
 
-  interface Part { rule: EgressRule; notes: string[]; led?: Map<string, string[]> }
+  /** `left`: names of these addresses that were not chosen. */
+  interface Led { names: Map<string, string[]>; left: Set<string> }
+  interface Part { rule: EgressRule; notes: string[]; led?: Led }
   const parts: Part[] = [];
   // Rules for the same ports become one: many addresses often share a name.
-  const byPorts = new Map<string, Map<string, string[]>>();
+  const byPorts = new Map<string, Led>();
   egressOf(g).forEach((r, i) => {
     const notes = g.comments.egress[i] ?? [];
     const found = namesOfRule(r, notes.length > 0, known);
@@ -153,23 +158,32 @@ export function useNames(g: GeneratedPolicy, known: KnownNames, chosen: readonly
     }
     let led = byPorts.get(portsKey(r));
     if (!led) {
-      led = new Map();
+      led = { names: new Map(), left: new Set() };
       byPorts.set(portsKey(r), led);
       parts.push({ rule: { toPorts: r.toPorts }, notes: [], led });
     }
-    for (const n of names) led.set(n, [...(led.get(n) ?? []), found.address]);
+    for (const n of names) led.names.set(n, [...(led.names.get(n) ?? []), found.address]);
+    for (const n of found.names) if (!used.includes(n)) led.left.add(n);
   });
 
   const egress: EgressRule[] = [];
-  const comments: PolicyComments = { header: [...g.comments.header, ...NAMES_WARNING], ingress: g.comments.ingress, egress: {} };
+  const other = otherDNS(g);
+  const elsewhere = other.length > 0
+    ? [`WARNING: these rules also allow DNS to ${firstFew(other)}. A name looked up there is denied: Cilium reads only the answers of the cluster's DNS server.`]
+    : [];
+  const comments: PolicyComments = { header: [...g.comments.header, ...NAMES_WARNING, ...elsewhere], ingress: g.comments.ingress, egress: {} };
   const add = (r: EgressRule, notes: string[]): void => {
     if (notes.length > 0) comments.egress[egress.length] = notes;
     egress.push(r);
   };
   for (const { rule, notes, led } of parts) {
     if (led) {
-      const names = [...led.keys()].sort(byName);
-      add({ toFQDNs: names.map((matchName) => ({ matchName })), toPorts: rule.toPorts }, names.map((n) => ledTo(n, led.get(n) ?? [])));
+      const names = [...led.names.keys()].sort(byName);
+      const said = names.map((n) => `${n} led to ${firstFew(led.names.get(n) ?? [])}.`);
+      if (led.left.size > 0) {
+        said.push(`WARNING: other names led to these addresses too, and a pod that looks up only those is denied: ${firstFew([...led.left].sort(byName))}.`);
+      }
+      add({ toFQDNs: names.map((matchName) => ({ matchName })), toPorts: rule.toPorts }, said);
       continue;
     }
     // Cilium reads DNS answers only on ports with a rule for it, and those may
@@ -203,9 +217,13 @@ export function withNames(g: GeneratedPolicy, network: unknown, chosen: readonly
   const { offers, dns } = offerNames(g, known);
   if (chosen.length === 0) {
     if (offers.length === 0 || !dns) return g;
-    const listed = offers.slice(0, OFFERED_MAX).map((o) => (o.sole ? o.name : `${o.name} (other names led there too)`));
+    const listed = offers.slice(0, OFFERED_MAX).map((o) => `${o.name} (led to ${firstFew(o.addresses)}${o.sole ? "" : ", as did other names"})`);
     const more = offers.length > OFFERED_MAX ? ` and ${offers.length - OFFERED_MAX} more` : "";
-    return say(g, [`The workload looked up names that can take the place of addresses here: ${listed.join(", ")}${more}.`]);
+    return say(g, [
+      `The workload looked up names that can take the place of addresses here: ${listed.join(", ")}${more}.`,
+      ...(known.complete ? [] : ["Some lookups were missed, so there may be others."]),
+      "The workload chose these names, so they are data and prove nothing. Only someone who knows a name can say whether to use it.",
+    ]);
   }
   if (offers.length > 0 && !dns) {
     return say(g, ["WARNING: the addresses stay. No rule here is for the cluster's DNS server, so Cilium could not learn where a name leads."]);

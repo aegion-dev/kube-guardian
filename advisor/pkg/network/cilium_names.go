@@ -45,7 +45,7 @@ type NameOffer struct {
 	Sole bool
 }
 
-var fqdnRE = regexp.MustCompile(`(?i)^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$`)
+var fqdnRE = regexp.MustCompile(`^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$`)
 
 // NormaliseName is the form names are compared and written in; "" for one that no
 // host can have. Wildcards are not names.
@@ -73,7 +73,7 @@ func KnownNamesOf(p *api.Profile) KnownNames {
 		if err != nil {
 			continue
 		}
-		names := AddressNames{All: len(row.Names) >= row.NamesTotal}
+		names := AddressNames{All: row.NamesTotal != nil && len(row.Names) >= *row.NamesTotal}
 		for _, n := range row.Names {
 			if n = NormaliseName(n); n != "" && !slices.Contains(names.Names, n) {
 				names.Names = append(names.Names, n)
@@ -150,6 +150,27 @@ func allowsDNS(p *CiliumNetworkPolicy) bool {
 	})
 }
 
+// otherDNS lists where else the policy allows DNS. Cilium does not read those
+// answers, so a name looked up there leads nowhere for it.
+func otherDNS(p *CiliumNetworkPolicy) []string {
+	var out []string
+	for _, r := range p.Spec.Egress {
+		if dns, _ := splitDNSPorts(r); len(dns) == 0 || clusterDNS(r, p.Namespace) {
+			continue
+		}
+		to := "another pod"
+		if len(r.ToCIDR) > 0 {
+			to, _, _ = strings.Cut(r.ToCIDR[0], "/")
+		} else if len(r.ToEntities) > 0 {
+			to = "a node"
+		}
+		if !slices.Contains(out, to) {
+			out = append(out, to)
+		}
+	}
+	return out
+}
+
 // namesOfRule are the names of rule i when it is for one address only, nothing is
 // noted about it, and all its names are known.
 func namesOfRule(p *CiliumNetworkPolicy, c *PolicyComments, i int, known KnownNames) (address string, names []string) {
@@ -220,12 +241,20 @@ func UseNames(p *CiliumNetworkPolicy, c *PolicyComments, known KnownNames, chose
 		CiliumEgressRule
 		comments []string
 		ledTo    map[string][]string
+		// left are names of these addresses that were not chosen.
+		left []string
 	}
 	var out []*rule
 	// Rules for the same ports become one: many addresses often share a name.
 	byPorts := map[string]*rule{}
 	for i, r := range p.Spec.Egress {
 		address, names := namesOfRule(p, c, i, known)
+		var left []string
+		for _, n := range names {
+			if !want[n] {
+				left = append(left, n)
+			}
+		}
 		names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !want[n] })
 		if len(names) == 0 {
 			next := &rule{CiliumEgressRule: r}
@@ -244,6 +273,11 @@ func UseNames(p *CiliumNetworkPolicy, c *PolicyComments, known KnownNames, chose
 		}
 		for _, n := range names {
 			named.ledTo[n] = append(named.ledTo[n], address)
+		}
+		for _, n := range left {
+			if !slices.Contains(named.left, n) {
+				named.left = append(named.left, n)
+			}
 		}
 	}
 
@@ -267,6 +301,10 @@ func UseNames(p *CiliumNetworkPolicy, c *PolicyComments, known KnownNames, chose
 				r.ToFQDNs = append(r.ToFQDNs, CiliumFQDN{MatchName: n})
 				notes = append(notes, ledToComment(n, r.ledTo[n]))
 			}
+			if len(r.left) > 0 {
+				sort.Strings(r.left)
+				notes = append(notes, "WARNING: other names led to these addresses too, and a pod that looks up only those is denied: "+firstFew(r.left)+".")
+			}
 			add(r.CiliumEgressRule, notes)
 			continue
 		}
@@ -286,10 +324,14 @@ func UseNames(p *CiliumNetworkPolicy, c *PolicyComments, known KnownNames, chose
 			add(other, r.comments)
 		}
 	}
+	other := otherDNS(p)
 	p.Spec.Egress = egress
 	if c != nil {
 		c.Egress = comments
 		c.addHeader(namesWarning...)
+		if len(other) > 0 {
+			c.addHeader("WARNING: these rules also allow DNS to " + firstFew(other) + ". A name looked up there is denied: Cilium reads only the answers of the cluster's DNS server.")
+		}
 	}
 	used := make([]string, 0, len(want))
 	for n := range want {
@@ -300,10 +342,12 @@ func UseNames(p *CiliumNetworkPolicy, c *PolicyComments, known KnownNames, chose
 }
 
 func ledToComment(name string, addresses []string) string {
-	more := ""
-	if n := len(addresses); n > 3 {
-		more = fmt.Sprintf(" and %d more", n-3)
-		addresses = addresses[:3]
+	return fmt.Sprintf("%s led to %s.", name, firstFew(addresses))
+}
+
+func firstFew(all []string) string {
+	if n := len(all); n > 3 {
+		return fmt.Sprintf("%s and %d more", strings.Join(all[:3], ", "), n-3)
 	}
-	return fmt.Sprintf("%s led to %s%s.", name, strings.Join(addresses, ", "), more)
+	return strings.Join(all, ", ")
 }

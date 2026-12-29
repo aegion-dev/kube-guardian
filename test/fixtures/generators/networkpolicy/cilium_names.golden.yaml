@@ -1,5 +1,6 @@
 # Cilium allows a name in toFQDNs from the moment it sees the pod look it up.
 # Restart the pods after you apply this policy, or they cannot reach what they looked up before.
+# WARNING: these rules also allow DNS to 198.51.100.53. A name looked up there is denied: Cilium reads only the answers of the cluster's DNS server.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

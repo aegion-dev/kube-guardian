@@ -15,16 +15,38 @@ type namesSource interface {
 }
 
 func (apiBrokerData) NamesOf(pod *api.PodDetail) (*KnownNames, error) {
-	kind, name := pod.WorkloadKind, pod.WorkloadName
-	if kind == "" || name == "" {
-		kind, name = "Pod", pod.Name
-	}
+	kind, name := workloadOf(pod)
 	profile, _, err := api.GetProfile(pod.Namespace, kind, name)
-	if err != nil || profile == nil {
+	if err != nil || profile == nil || profile.Network() == nil {
 		return nil, err
 	}
 	known := KnownNamesOf(profile)
 	return &known, nil
+}
+
+func workloadOf(pod *api.PodDetail) (kind, name string) {
+	if pod.WorkloadKind == "" || pod.WorkloadName == "" {
+		return "Pod", pod.Name
+	}
+	return pod.WorkloadKind, pod.WorkloadName
+}
+
+// namesOf asks about a workload once, unless that failed.
+func (s *PolicyService) namesOf(src namesSource, pod *api.PodDetail) (*KnownNames, error) {
+	kind, name := workloadOf(pod)
+	key := pod.Namespace + "/" + kind + "/" + name
+	if known, ok := s.known[key]; ok {
+		return known, nil
+	}
+	known, err := src.NamesOf(pod)
+	if err != nil {
+		return nil, err
+	}
+	if s.known == nil {
+		s.known = map[string]*KnownNames{}
+	}
+	s.known[key] = known
+	return known, nil
 }
 
 // UseNames sets the DNS names that Cilium policies are to have in place of the
@@ -42,7 +64,7 @@ func (s *PolicyService) applyNames(p *CiliumNetworkPolicy, c *PolicyComments, po
 		return
 	}
 	ref := pod.Namespace + "/" + pod.Name
-	known, err := src.NamesOf(pod)
+	known, err := s.namesOf(src, pod)
 	if err != nil || known == nil {
 		if len(s.names) > 0 {
 			log.Warn().Err(err).Msgf("Pod %s: cannot read which DNS names it looked up, so its policy keeps the addresses", ref)
@@ -52,7 +74,7 @@ func (s *PolicyService) applyNames(p *CiliumNetworkPolicy, c *PolicyComments, po
 	offers, dns := OfferNames(p, c, *known)
 	if len(s.names) == 0 {
 		if len(offers) > 0 && dns {
-			log.Info().Msgf("Pod %s: names it looked up can take the place of addresses. Pass the ones you know to --dns-names: %s", ref, listOffers(offers))
+			log.Info().Msgf("Pod %s: names it looked up can take the place of addresses. Pass the ones you know to --dns-names: %s%s", ref, listOffers(offers), missed(known))
 		}
 		return
 	}
@@ -75,6 +97,13 @@ func (s *PolicyService) applyNames(p *CiliumNetworkPolicy, c *PolicyComments, po
 	}
 }
 
+func missed(known *KnownNames) string {
+	if known.Complete {
+		return ""
+	}
+	return ". Some lookups were missed, so there may be others"
+}
+
 func listOffers(offers []NameOffer) string {
 	var out []string
 	for i, o := range offers {
@@ -82,11 +111,11 @@ func listOffers(offers []NameOffer) string {
 			out = append(out, "and more")
 			break
 		}
-		if o.Sole {
-			out = append(out, o.Name)
-		} else {
-			out = append(out, o.Name+" (other names led there too)")
+		to := firstFew(o.Addresses)
+		if !o.Sole {
+			to += ", as did other names"
 		}
+		out = append(out, o.Name+" (led to "+to+")")
 	}
 	return strings.Join(out, ", ")
 }
