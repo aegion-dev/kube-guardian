@@ -555,18 +555,39 @@ async fn follow(node: String) {
     }
 }
 
+/// Since when there have been no rules.
+#[derive(Default)]
+struct Without(Option<Instant>);
+
+impl Without {
+    /// Whether rules are back after so long that pods may have come and gone
+    /// without them. Counted from the start too.
+    fn over(&mut self, held: bool, now: Instant) -> bool {
+        if held {
+            let since = self.0.take();
+            return since.is_some_and(|s| now.saturating_duration_since(s) >= STALE_AFTER);
+        }
+        self.0.get_or_insert(now);
+        false
+    }
+}
+
 /// Keeps the kernel's lists as the rules and the pods are.
 fn keep(mut applied: Applied, stop: &AtomicBool) {
     let none = Rules::default();
     let mut last = String::new();
+    let mut without = Without::default();
     while !crate::bpf::ebpf_shutdown_requested() && !stop.load(Ordering::Relaxed) {
         let mut stale = false;
+        let back;
         {
             let mut held = rules();
-            if held
+            if let Some(at) = held
                 .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > STALE_AFTER)
+                .map(|(_, at)| *at)
+                .filter(|at| at.elapsed() > STALE_AFTER)
             {
+                without.0 = Some(at);
                 error!(
                     "connection guard: no rules for a minute; nothing is refused until there are"
                 );
@@ -585,10 +606,12 @@ fn keep(mut applied: Applied, stop: &AtomicBool) {
             reg.set_lacking(lacking, Instant::now());
             // Without rules nothing is judged, whatever the kernel can do.
             GUARD.available.store(held.is_some(), Ordering::Relaxed);
+            back = without.over(held.is_some(), Instant::now());
         }
-        // From here on nothing is judged. It can be over before the next
-        // report of the modes, and would leave no trace.
-        if stale {
+        // Nothing is judged in between. It can be over before the next report of
+        // the modes, and would leave no trace: of the pods there are when it
+        // begins, and of those that came since.
+        if stale || back {
             GUARD.missed();
         }
         std::thread::sleep(PODS_EVERY);

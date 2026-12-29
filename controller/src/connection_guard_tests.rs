@@ -115,6 +115,51 @@ fn what_the_broker_is_told() {
     assert_eq!(told(&reg)[0].mode, "audit");
 }
 
+/// What was missed of a workload is not said while its only pod here is too
+/// new for a mode, and is not forgotten either.
+#[test]
+fn what_was_missed_is_said_once_the_mode_is_known() {
+    let c = config(Some("audit"), None);
+    let mut reg = Registry::default();
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    note(&mut reg, &c, &running("u1", CID), true);
+    watched_pods::name(&mut reg, &running("u1", CID), Some(("Deployment", "web")));
+    let web = (
+        reg.pods[&g].pod.namespace.clone(),
+        "Deployment".to_string(),
+        "web".to_string(),
+    );
+    let short = watched_pods::Short::from([(web.clone(), Mode::Audit)]);
+    let told = |reg: &Registry| watched_pods::watched(reg, true, &short, GUARD.mode_name);
+    let left = |all: &[_], taken| watched_pods::unsaid(short.clone(), all, taken);
+
+    reg.set_lacking(HashMap::from([(g, None)]), Instant::now());
+    let all = told(&reg);
+    assert!(all.is_empty());
+    assert!(left(&all, true).contains_key(&web));
+
+    reg.set_lacking(HashMap::new(), Instant::now());
+    let all = told(&reg);
+    assert!(all[0].more && all[0].mode == "audit");
+    assert!(left(&all, true).is_empty());
+    assert!(left(&all, false).contains_key(&web), "not taken");
+}
+
+#[test]
+fn a_long_time_without_rules_is_noticed_when_it_ends() {
+    let t = Instant::now();
+    let at = |s| t + Duration::from_secs(s);
+    let mut w = Without::default();
+    // From the start, with the Broker away for minutes.
+    assert!(!w.over(false, at(0)));
+    assert!(!w.over(false, at(100)));
+    assert!(w.over(true, at(240)));
+    assert!(!w.over(true, at(241)), "once");
+    // A start as usual.
+    assert!(!w.over(false, at(300)));
+    assert!(!w.over(true, at(305)));
+}
+
 #[test]
 fn sets_that_did_not_change_are_not_sent_again() {
     let answer = |sets: &str| -> Rules {

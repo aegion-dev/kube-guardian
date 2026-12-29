@@ -538,7 +538,8 @@ impl<S: Sighting> Waiting<S> {
 
 /// The weakest mode of each workload's pods here, in the words of `call`.
 /// (`mode` None: a pod is not watched.) Those in `short` are named although
-/// their last pod here is gone.
+/// their last pod here is gone, but not while one is here of which nothing can
+/// be said yet.
 pub(crate) fn watched(
     reg: &Registry,
     available: bool,
@@ -548,15 +549,18 @@ pub(crate) fn watched(
     let mut by: BTreeMap<Workload, Option<Mode>> = BTreeMap::new();
     let on = |p: &Watched| p.resolved && p.mode != Mode::Off;
     let now = Instant::now();
+    let mut not_yet = HashSet::new();
     for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
         let Some(mode) = reg.truly(*g, p, now) else {
+            not_yet.insert(workload(&p.pod));
             continue;
         };
         let mode = mode.filter(|_| available);
         let w = by.entry(workload(&p.pod)).or_insert(mode);
         *w = mode.min(*w);
     }
-    for (w, mode) in short.iter().filter(|(_, m)| **m != Mode::Off) {
+    let said = |(w, m): &(&Workload, &Mode)| **m != Mode::Off && !not_yet.contains(*w);
+    for (w, mode) in short.iter().filter(said) {
         by.entry(w.clone()).or_insert(available.then_some(*mode));
     }
     by.into_iter()
@@ -567,6 +571,23 @@ pub(crate) fn watched(
             workload_name: w.2,
             mode: mode.map_or("unavailable", call),
         })
+        .collect()
+}
+
+/// What the next report has to say of `short`: all of it when this one was not
+/// taken, and otherwise the workloads that it left out.
+pub(crate) fn unsaid(short: Short, all: &[WatchedPost], taken: bool) -> Short {
+    let said: HashSet<Workload> = all
+        .iter()
+        .filter(|_| taken)
+        .map(|p| {
+            let kind = p.workload_kind.clone();
+            (p.pod_namespace.clone(), kind, p.workload_name.clone())
+        })
+        .collect();
+    short
+        .into_iter()
+        .filter(|(w, mode)| *mode != Mode::Off && !said.contains(w))
         .collect()
 }
 
@@ -738,11 +759,9 @@ impl<S: Sighting + Send> Feature<S> {
                 for chunk in all.chunks(MAX_WORKLOADS) {
                     taken = taken && self.post(chunk, &[]).await;
                 }
-                if !taken {
-                    let mut w = self.waiting();
-                    for (workload, mode) in short {
-                        w.short.entry(workload).or_insert(mode);
-                    }
+                let mut w = self.waiting();
+                for (workload, mode) in unsaid(short, &all, taken) {
+                    w.short.entry(workload).or_insert(mode);
                 }
             }
         }

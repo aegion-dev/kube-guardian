@@ -57,7 +57,7 @@ export function ConnectionGuardPanel({ guard }: { guard: ProfileConnectionGuard 
         {(more > 0 || !guard.connectionsComplete) && (
           <p className="text-[11px] text-tertiary" data-testid="connection-guard-more">
             {more > 0 && `${more} more not listed. `}
-            {!guard.connectionsComplete && 'There were more than kguardian keeps, or reports were lost. The Controller log can have more.'}
+            {!guard.connectionsComplete && 'There can be more: kguardian keeps a limited number, and for a time it had no rules to judge by or lost reports. The Controller log can have more.'}
           </p>
         )}
       </div>

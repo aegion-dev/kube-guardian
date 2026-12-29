@@ -509,14 +509,17 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
     rows.sort_by_key(|c| c.first_seen);
     for c in rows {
         let id = finding_id(c);
+        let mut what = c.news();
         if c.peer().is_none() {
             let known = programs.entry(id.clone()).or_default();
             if known.len() >= NEWS_PROGRAMS && !known.contains(c.process.as_str()) {
-                continue;
+                // Whoever it calls itself, a port not seen before is news.
+                what = format!("{} by another program", c.port());
+            } else {
+                known.insert(&c.process);
             }
-            known.insert(&c.process);
         }
-        news.entry(id).or_default().insert(c.news());
+        news.entry(id).or_default().insert(what);
     }
     let mut kept: BTreeMap<(&str, bool), i64> = BTreeMap::new();
     for c in &r.connections {
@@ -555,13 +558,17 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             .map(|c| c.said())
             .filter(|s| seen.insert(s.clone()))
             .collect();
-        // An alert sends the title only, and it is sent for the newest.
+        // An alert sends the title only, cut to a length, and it is sent for
+        // the newest: that one goes first.
         let named = match said.as_slice() {
-            [a, b, more @ .., last] if !more.is_empty() => {
-                let n = more.len() + 1;
-                format!("{a}, {b} and {n} more, the newest {last}")
+            [] => String::new(),
+            [only] => only.clone(),
+            [a, last] => format!("{last}, and before that to {a}"),
+            [a, b, last] => format!("{last}, and before that to {a} and {b}"),
+            [a, b, more @ .., last] => {
+                let n = more.len();
+                format!("{last}, and before that to {a}, {b} and {n} more")
             }
-            all => all.join(", "),
         };
         let who = if container.is_empty() {
             "A container".to_string()

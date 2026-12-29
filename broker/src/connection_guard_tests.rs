@@ -87,8 +87,11 @@ fn what_it_says_and_what_it_does_not_know() {
     for (i, c) in r.connections.iter_mut().enumerate() {
         c.process = format!("job{i}");
     }
-    let v = view(&r, now()).unwrap();
-    assert_eq!(v.news["runtime.blockedConnection/app"].len(), NEWS_PROGRAMS);
+    // Those above the number are one more, for each port.
+    let news = |r: &Read| view(r, now()).unwrap().news["runtime.blockedConnection/app"].len();
+    assert_eq!(news(&r), NEWS_PROGRAMS + 1);
+    r.connections[50].port = 4444;
+    assert_eq!(news(&r), NEWS_PROGRAMS + 2);
 }
 
 #[test]
@@ -128,7 +131,7 @@ fn a_finding_per_container_that_names_who_it_went_to() {
             ("runtime.unallowedConnection/app", "medium",
              "Container app connected to what no policy allows: Deployment shop/db (raw packets)"),
             ("runtime.blockedConnection/app", "high",
-             "Container app was stopped from connecting to Deployment shop/db (port 5432/TCP), Service shop/api (port 5432/TCP) and 2 more, the newest a node (port 5432/TCP)"),
+             "Container app was stopped from connecting to a node (port 5432/TCP), and before that to Deployment shop/db (port 5432/TCP), Service shop/api (port 5432/TCP) and 1 more"),
         ]
     );
     let news = view(&r, now()).unwrap().news;

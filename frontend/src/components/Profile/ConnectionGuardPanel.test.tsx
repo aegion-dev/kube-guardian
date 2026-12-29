@@ -53,5 +53,5 @@ test('an empty list is only good news while a policy is held to everywhere', () 
 
 test('says when the list is short', () => {
   render(<ConnectionGuardPanel guard={guard({ connections: [connection], connectionsTotal: 100, connectionsComplete: false })} />);
-  expect(screen.getByTestId('connection-guard-more').textContent).toBe('99 more not listed. There were more than kguardian keeps, or reports were lost. The Controller log can have more.');
+  expect(screen.getByTestId('connection-guard-more').textContent).toBe('99 more not listed. There can be more: kguardian keeps a limited number, and for a time it had no rules to judge by or lost reports. The Controller log can have more.');
 });
