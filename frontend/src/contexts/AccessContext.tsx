@@ -1,0 +1,51 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+
+/**
+ * What the signed-in person's roles allow, as the UI's server says
+ * (GET /access.json, roles.ts). The server refuses the rest itself. This only
+ * keeps the page from offering it.
+ */
+export type Access =
+  | { state: 'loading' }
+  /** No roles are set up: everyone who reaches the UI sees all of it. */
+  | { state: 'off' }
+  /** Not found out, or no answer. With roles, the server refuses everything meanwhile. */
+  | { state: 'unknown' }
+  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean };
+
+const AccessContext = createContext<Access>({ state: 'off' });
+
+function parse(body: unknown): Access {
+  if (!body || typeof body !== 'object') return { state: 'off' };
+  const { enabled, signedIn, user, roles, assistant } = body as Record<string, unknown>;
+  if (enabled !== true) return { state: 'off' };
+  return {
+    state: 'on',
+    signedIn: signedIn === true,
+    user: typeof user === 'string' ? user : undefined,
+    roles: Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [],
+    assistant: assistant === true,
+  };
+}
+
+export function AccessProvider({ children }: { children: ReactNode }) {
+  const [access, setAccess] = useState<Access>({ state: 'loading' });
+  useEffect(() => {
+    let gone = false;
+    fetch('/access.json', { headers: { Accept: 'application/json' } })
+      // A server without roles has no such page: 404, or the app's own page.
+      // Any other failure says nothing about roles.
+      .then(async (r): Promise<Access> => {
+        if (r.status === 404) return { state: 'off' };
+        if (!r.ok) return { state: 'unknown' };
+        return parse(await r.json().catch(() => null));
+      })
+      .catch((): Access => ({ state: 'unknown' }))
+      .then((a) => { if (!gone) setAccess(a); });
+    return () => { gone = true; };
+  }, []);
+  return <AccessContext.Provider value={access}>{children}</AccessContext.Provider>;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export const useAccess = (): Access => useContext(AccessContext);

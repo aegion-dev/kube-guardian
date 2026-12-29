@@ -62,3 +62,16 @@ test('switching goes to the same view of the other cluster, without this one\'s 
   fireEvent.click(screen.getByRole('button', { name: 'Staging' }));
   expect(assign).toHaveBeenCalledWith('?cluster=staging#/workloads');
 });
+
+test('someone whose role leaves out the local cluster lands on one they have, and only from the plain address', async () => {
+  answer([LIST[1]]);
+  await open('/#/risks');
+  const replace = vi.fn();
+  vi.stubGlobal('location', { ...window.location, search: '', hash: '#/risks', pathname: '/', replace });
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('?cluster=staging#/risks'));
+  cleanup();
+  vi.unstubAllGlobals();
+  answer([LIST[1]]);
+  await open('/?cluster=primary');
+  await screen.findByRole('heading', { name: 'There is no cluster primary here' });
+});

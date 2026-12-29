@@ -61,7 +61,9 @@ spec:
                    access log. Only behind SSO, the chart's or your own: else
                    anyone could send it. */}}
             {{- $sso := .Values.frontend.sso | default dict }}
-            {{- $userHeader := $sso.userHeader | default (ternary "x-auth-request-email" "" (eq (toString $sso.enabled) "true")) }}
+            {{- /* With roles the UI server writes that header itself, with the name it checked. */}}
+            {{- $roles := .Values.frontend.roles | default dict }}
+            {{- $userHeader := $sso.userHeader | default (ternary "x-auth-request-email" "" (or (eq (toString $sso.enabled) "true") (eq (toString $roles.enabled) "true"))) }}
             {{- if $userHeader }}
             {{- if and $sso.enabled (.Values.broker.accessLog | default dict).enabled (not (has (lower $userHeader) (splitList "," (lower (join "," ($sso.headersToBackend | default list)))))) }}
             {{- fail (printf "frontend.sso.userHeader %q must be one of frontend.sso.headersToBackend: the gateway replaces only those, so a visitor could send any other and choose the name in the access log." $userHeader) }}
@@ -69,6 +71,7 @@ spec:
             - name: SSO_USER_HEADER
               value: {{ $userHeader | quote }}
             {{- end }}
+            {{- include "kguardian.frontendRolesEnv" . | nindent 12 }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the
                    server then answers any host and logs a warning. */}}

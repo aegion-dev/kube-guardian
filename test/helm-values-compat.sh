@@ -1480,6 +1480,37 @@ assert_render_fails clusters-ca-alone "caKey is a key in existingSecret, which i
   --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=https://b,frontend.clusters[0].caKey=ca.crt'
 assert_render_fails clusters-taken "is taken" \
   --set 'frontend.clusters[0].id=primary,frontend.clusters[0].url=https://b'
+
+# Roles in the UI. A mistake in one must not end in a UI that is open to all.
+ROLES_ON=(--set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set frontend.roles.userinfoUrl=https://sso.example/oauth2/userinfo)
+render roles-none && assert_absent roles-none "name: ROLES"
+render roles-sso --set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set 'frontend.roles.rules[0].name=Ops,frontend.roles.rules[0].groups[0]=ops' \
+  --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set 'frontend.sso.hostnames[0]=kg.example.com' && {
+  for want in 'value: "http://oauth2-proxy.network-system.svc.cluster.local:80/oauth2/userinfo"' '[{\"groups\":[\"ops\"],\"name\":\"Ops\"}]'; do
+    grep -qF -- "$want" <<<"$OUT" || { echo "FAIL [roles-sso]: no $want"; fail=1; }
+  done
+}
+assert_render_fails roles-old-image "know no roles, so everyone would see everything" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true' --set frontend.image.tag=1.21.1
+for on in True yes 1; do
+  assert_render_fails "roles-enabled-$on" "must be true or false" "${ROLES_ON[@]}" --set-string "frontend.roles.enabled=$on" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true'
+done
+render roles-own-proxy "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true' && {
+  grep -qF 'name: SSO_USER_HEADER' <<<"$OUT" || { echo "FAIL [roles-own-proxy]: the checked name does not reach the access log"; fail=1; }
+}
+for bad in 'groups[0]=12345' 'groups=ops' 'groups=false' 'clusters[0]=1'; do
+  assert_render_fails "roles-type-$bad" "must be a list\\|must be text" "${ROLES_ON[@]}" --set "frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].$bad"
+done
+assert_render_fails roles-map "rules must be a list" "${ROLES_ON[@]}" --set frontend.roles.rules.a=b
+assert_render_fails roles-no-sso "needs to know who is signed in" --set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true'
+ROLE_A=(--set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true')
+assert_render_fails roles-api-ingress "past the roles" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true
+assert_render_fails roles-api-ingress-string "past the roles" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true --set-string frontend.ingress.apiPath=false
+render roles-ui-ingress "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true,frontend.ingress.apiPath=false
+assert_render_fails roles-empty "rules is empty" "${ROLES_ON[@]}"
+assert_render_fails roles-nobody "is for nobody" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a'
+assert_render_fails roles-unknown-key "unknown setting" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].teams[0]=x'
+assert_render_fails roles-bad-cluster "there is no cluster" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].clusters[0]=prod'
+assert_render_fails roles-string-bool "must be true or false" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a' --set-string 'frontend.roles.rules[0].everyone=false'
 # The exec guard can refuse programs: off unless asked for, and a typo must not
 # pass as either.
 render exec-guard-off && assert_absent exec-guard-off EXEC_GUARD

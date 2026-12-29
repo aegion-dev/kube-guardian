@@ -20,6 +20,7 @@ import { useClusterEnvironment } from './hooks/useClusterEnvironment';
 import { findingAction, policyTypeForFinding, type FindingKind } from './utils/findingPolicyType';
 import { recommendedPolicyType } from './utils/cniPolicySupport';
 import type { PolicyType } from './hooks/policyEditor';
+import { useAccess } from './contexts/AccessContext';
 import { useCluster } from './contexts/ClusterContext';
 import { LOCAL_CLUSTER } from './services/cluster';
 import { paramsForSelection } from './utils/mapSelection';
@@ -66,7 +67,8 @@ function App() {
   const toggleContention = useCallback(() => toggleSetting('showContention'), [toggleSetting]);
   const { activeCluster, isMultiCluster } = useCluster();
   // The assistant asks the Broker of the cluster it runs in, whatever the page shows.
-  const assistantHere = activeCluster.id === LOCAL_CLUSTER;
+  const access = useAccess();
+  const assistantHere = activeCluster.id === LOCAL_CLUSTER && (access.state !== 'on' || access.assistant);
 
   // The whole location — view, namespace, selected workload — lives in the URL
   // hash so it's shareable and refreshable. Namespace is also remembered per

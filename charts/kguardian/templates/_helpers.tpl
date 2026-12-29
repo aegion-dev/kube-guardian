@@ -1188,3 +1188,80 @@ list again and does not start with a wrong one; failing here is earlier.
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+Roles for the UI server (frontend.roles). The server checks them again and does
+not start on a mistake; failing here keeps the running UI up.
+*/}}
+{{- define "kguardian.frontendRolesEnv" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $on := toString $r.enabled -}}
+{{- if and (not (kindIs "invalid" $r.enabled)) (not (has $on (list "true" "false"))) -}}
+{{- fail (printf "frontend.roles.enabled is %q; it must be true or false" $on) -}}
+{{- end -}}
+{{- if eq $on "true" -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "frontend.roles.enabled" "effect" "know no roles, so everyone would see everything") -}}
+{{- $sso := .Values.frontend.sso | default dict -}}
+{{- $url := toString ($r.userinfoUrl | default "") -}}
+{{- if and (not $url) (ne (toString $sso.enabled) "true") -}}
+{{- fail "frontend.roles needs to know who is signed in: set frontend.sso.enabled, or frontend.roles.userinfoUrl to the /oauth2/userinfo of your own oauth2-proxy" -}}
+{{- end -}}
+{{- if not $url -}}
+{{- $p := $sso.oauth2Proxy -}}
+{{- $url = printf "http://%s.%s.svc.cluster.local:%v/oauth2/userinfo" $p.name $p.namespace $p.port -}}
+{{- end -}}
+{{- if not (regexMatch "^https?://" $url) -}}
+{{- fail "frontend.roles.userinfoUrl must start with http:// or https://" -}}
+{{- end -}}
+{{- $in := .Values.frontend.ingress | default dict -}}
+{{- if and $in.enabled $in.apiPath -}}
+{{- fail "frontend.ingress.apiPath sends /api straight to the Broker, past the roles: set it to false with frontend.roles.enabled (the UI serves /api itself)" -}}
+{{- end -}}
+{{- if not $r.rules -}}
+{{- fail "frontend.roles.rules is empty, so nobody could see anything" -}}
+{{- end -}}
+{{- if not (kindIs "slice" $r.rules) -}}
+{{- fail "frontend.roles.rules must be a list" -}}
+{{- end -}}
+{{- $known := list "primary" "*" -}}
+{{- range .Values.frontend.clusters | default list -}}{{- $known = append $known (toString .id) -}}{{- end -}}
+{{- $seen := list -}}
+{{- range $n, $rule := $r.rules -}}
+{{- if not (kindIs "map" $rule) -}}{{- fail (printf "frontend.roles.rules[%d] must have a name and settings" $n) -}}{{- end -}}
+{{- $name := $rule.name -}}
+{{- if not (and (kindIs "string" $name) (trim (toString $name))) -}}{{- fail (printf "frontend.roles.rules[%d] needs a name, as text" $n) -}}{{- end -}}
+{{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
+{{- $seen = append $seen $name -}}
+{{- range $k, $v := $rule -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "assistant")) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
+{{- end -}}
+{{- if and (has $k (list "groups" "users" "clusters")) (not (kindIs "invalid" $v)) -}}
+{{- if not (kindIs "slice" $v) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s) must be a list" $n $k $name) -}}
+{{- end -}}
+{{- range $v -}}
+{{- if not (and (kindIs "string" .) (trim (toString .))) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s): each entry must be text; put quotes around a number" $n $k $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has $k (list "everyone" "assistant")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or $rule.groups $rule.users $rule.everyone) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s) is for nobody: set groups, users or everyone" $n $name) -}}
+{{- end -}}
+{{- range $c := $rule.clusters | default list -}}
+{{- if not (has (toString $c) $known) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): there is no cluster %q in frontend.clusters" $n $name (toString $c)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+- name: SSO_USERINFO_URL
+  value: {{ $url | quote }}
+- name: ROLES
+  value: {{ $r.rules | toJson | quote }}
+{{- end -}}
+{{- end -}}
