@@ -3,7 +3,7 @@ use crate::exec_guard::tests::{pod, Cgroup, CID};
 use crate::models::pod_flags;
 use crate::watched_pods::note;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 
 type Allowed<'a> = (&'a str, &'a [(u8, u16, u16)]);
 
@@ -15,6 +15,8 @@ fn set(key: &str, entries: &[Allowed]) -> RuleSet {
     RuleSet {
         key: key.into(),
         entries: entries.collect(),
+        revision: String::new(),
+        same: false,
     }
 }
 
@@ -31,7 +33,12 @@ fn rules_as_the_kernel_takes_them() {
     assert_eq!(entries_of(&set("a", &[("::/0", &[(6, 1, 1); 17])])), None);
     assert_eq!(allowed_key(7, &v4).len(), 24);
     assert_eq!(allowed_value(&[(6, 80, 80)]).len(), 132);
-    assert_eq!(pod_value(1, &[]).len(), 136);
+    assert_eq!(pod_value(1, false, &[]).len(), 136);
+    assert_eq!(pod_value(1, true, &["::1".parse().unwrap()])[4..8], {
+        let mut v = 1u16.to_ne_bytes().to_vec();
+        v.extend(1u16.to_ne_bytes());
+        v
+    });
 }
 
 /// As evaluator/pkg/connectionrules/compile_test.go says it is written.
@@ -46,6 +53,52 @@ fn what_the_evaluator_writes_is_read() {
     assert_eq!(entries_of(&r.sets[0]).unwrap().len(), 2);
     let r: Rules = serde_json::from_str(r#"{"revision":"a","unchanged":true}"#).unwrap();
     assert!(r.unchanged && r.pods.is_empty());
+}
+
+#[test]
+fn sets_that_did_not_change_are_not_sent_again() {
+    let answer = |sets: &str| -> Rules {
+        serde_json::from_str(&format!(r#"{{"revision":"r","sets":[{sets}]}}"#)).unwrap()
+    };
+    let entry = r#""entries":[{"cidr":"10.0.0.0/8","ports":[]}]"#;
+    let first = answer(&format!(r#"{{"key":"a","revision":"a1",{entry}}}"#));
+    let mut held = None;
+    let t = Instant::now();
+    store(&mut held, first, t);
+    assert_eq!(have(&held.as_ref().unwrap().0), "a1");
+    let next =
+        r#"{"key":"a","revision":"a1","same":true},{"key":"b","revision":"b1","entries":[]}"#;
+    store(&mut held, answer(next), t);
+    let sets = &held.as_ref().unwrap().0.sets;
+    assert_eq!((sets[0].entries.len(), sets[1].entries.len()), (1, 0));
+    // The larger one first: the list may be cut.
+    assert_eq!(have(&held.as_ref().unwrap().0), "a1,b1");
+    // Not what is held: no rules rather than wrong ones, and all are asked for.
+    store(
+        &mut held,
+        answer(r#"{"key":"a","revision":"a2","same":true}"#),
+        t,
+    );
+    assert_eq!(held, None);
+    store(&mut held, answer(next), t);
+    assert_eq!(held, None);
+    store(&mut held, answer(r#"],"unchanged":true,"pods":["#), t);
+    assert_eq!(held, None);
+}
+
+#[test]
+fn only_a_set_without_exceptions_is_open() {
+    let open = |e: &[Allowed]| is_open(&entries_of(&set("a", e)).unwrap());
+    let any: &[(u8, u16, u16)] = &[(0, 0, 65535)];
+    assert!(open(&[("0.0.0.0/0", any), ("::/0", any)]));
+    assert!(!open(&[("0.0.0.0/0", any)]));
+    assert!(!open(&[("::/0", any)]));
+    assert!(!open(&[
+        ("0.0.0.0/0", any),
+        ("::/0", any),
+        ("169.254.169.254/32", &[])
+    ]));
+    assert!(!open(&[("0.0.0.0/0", &[(6, 0, 65535)]), ("::/0", any)]));
 }
 
 // ---- On the running kernel, in the ebpf-kernels CI job -------------------
@@ -138,35 +191,93 @@ fn udp(to: &str) -> i32 {
     send_on(socket(domain(to), libc::SOCK_DGRAM, 0), to, 0, None)
 }
 
-/// A network of this thread's own, whose loopback also has `ip`.
-fn own_network(ip: [u8; 4]) {
+/// Gives a device an address and switches it on.
+fn device_up(name: &str, addr: [u8; 4]) {
     #[repr(C)]
     struct Req {
         name: [u8; 16],
         data: [u8; 24],
     }
-    unsafe {
-        assert_eq!(libc::unshare(libc::CLONE_NEWNET), 0);
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-        for (name, addr) in [("lo", [127, 0, 0, 1]), ("lo:1", ip)] {
-            let mut r = Req {
-                name: [0; 16],
-                data: [0; 24],
-            };
-            r.name[..name.len()].copy_from_slice(name.as_bytes());
-            r.data[0] = libc::AF_INET as u8;
-            r.data[4..8].copy_from_slice(&addr);
-            assert_eq!(libc::ioctl(fd, libc::SIOCSIFADDR as _, &mut r), 0, "{name}");
-        }
+    let req = || {
         let mut r = Req {
             name: [0; 16],
             data: [0; 24],
         };
-        r.name[..2].copy_from_slice(b"lo");
+        r.name[..name.len()].copy_from_slice(name.as_bytes());
+        r
+    };
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        let mut r = req();
+        r.data[0] = libc::AF_INET as u8;
+        r.data[4..8].copy_from_slice(&addr);
+        assert_eq!(libc::ioctl(fd, libc::SIOCSIFADDR as _, &mut r), 0, "{name}");
+        let mut r = req();
         r.data[..2].copy_from_slice(&((libc::IFF_UP | libc::IFF_RUNNING) as u16).to_ne_bytes());
         assert_eq!(libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &mut r), 0);
         libc::close(fd);
     }
+}
+
+/// A network of this thread's own, whose loopback also has `ip`.
+fn own_network(ip: [u8; 4]) {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    device_up("lo", [127, 0, 0, 1]);
+    device_up("lo:1", ip);
+}
+
+/// A pair of linked devices: `near` here, `far` in the network `there`.
+fn link_networks(near: &str, far: &str, there: RawFd) {
+    fn attr(kind: u16, data: &[u8]) -> Vec<u8> {
+        let mut a = ((4 + data.len()) as u16).to_ne_bytes().to_vec();
+        a.extend(kind.to_ne_bytes());
+        a.extend(data);
+        a.resize(a.len().next_multiple_of(4), 0);
+        a
+    }
+    let named = |n: &str| attr(libc::IFLA_IFNAME, format!("{n}\0").as_bytes());
+    // ifinfomsg of the other end, then what it is to be.
+    let mut peer = vec![0u8; 16];
+    peer.extend(named(far));
+    peer.extend(attr(libc::IFLA_NET_NS_FD, &there.to_ne_bytes()));
+    let mut info = attr(libc::IFLA_INFO_KIND, b"veth");
+    info.extend(attr(libc::IFLA_INFO_DATA, &attr(1, &peer)));
+    let mut body = vec![0u8; 16];
+    body.extend(named(near));
+    body.extend(attr(libc::IFLA_LINKINFO, &info));
+    let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK | libc::NLM_F_CREATE | libc::NLM_F_EXCL;
+    let mut m = ((16 + body.len()) as u32).to_ne_bytes().to_vec();
+    m.extend(libc::RTM_NEWLINK.to_ne_bytes());
+    m.extend((flags as u16).to_ne_bytes());
+    m.extend([0; 8]);
+    m.extend(body);
+    unsafe {
+        let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE);
+        assert_eq!(
+            libc::send(fd, m.as_ptr().cast(), m.len(), 0),
+            m.len() as isize
+        );
+        let mut answer = [0u8; 1024];
+        assert!(libc::recv(fd, answer.as_mut_ptr().cast(), answer.len(), 0) >= 20);
+        let errno = i32::from_ne_bytes(answer[16..20].try_into().unwrap());
+        assert_eq!(errno, 0, "no veth pair");
+        libc::close(fd);
+    }
+}
+
+fn raw_with_headers(domain: i32, proto: i32) -> RawFd {
+    let fd = socket(domain, libc::SOCK_RAW, proto);
+    let (level, name) = if domain == libc::AF_INET {
+        (libc::IPPROTO_IP, libc::IP_HDRINCL)
+    } else {
+        (libc::IPPROTO_IPV6, 36) // IPV6_HDRINCL
+    };
+    let on = 1i32;
+    let rc = unsafe { libc::setsockopt(fd, level, name, &on as *const _ as *const _, 4) };
+    if rc != 0 {
+        unsafe { libc::_exit(251) };
+    }
+    fd
 }
 
 struct Kernel<'a> {
@@ -332,6 +443,27 @@ fn a_connection_no_rule_allows_is_refused() {
             let fd = socket(libc::AF_PACKET, libc::SOCK_RAW, 0);
             errno(unsafe { libc::send(fd, b"0123456789abcdef".as_ptr().cast(), 16, 0) })
         }),
+        // The header can name anyone, so the address alone is not enough, nor
+        // is that it says ping.
+        ("ping with a header of its own", &|| {
+            let fd = raw_with_headers(libc::AF_INET, libc::IPPROTO_ICMP);
+            send_on(fd, "192.0.2.200:0", 0, None)
+        }),
+        ("a header of its own to its node", &|| {
+            let fd = raw_with_headers(libc::AF_INET, libc::IPPROTO_UDP);
+            send_on(fd, "198.51.100.7:0", 0, None)
+        }),
+        ("a header of its own, connected first", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW);
+            if connect_on(fd, "127.0.0.1:0") != EPERM {
+                return 0;
+            }
+            errno(unsafe { libc::send(fd, [0u8; 20].as_ptr().cast(), 20, 0) })
+        }),
+        ("a v6 header of its own", &|| {
+            let fd = raw_with_headers(libc::AF_INET6, libc::IPPROTO_ICMPV6);
+            send_on(fd, "[2001:db8:f::7]:0", 0, None)
+        }),
     ];
     for (what, f) in refused {
         assert_eq!(run(f), EPERM, "{what}");
@@ -367,9 +499,23 @@ fn a_connection_no_rule_allows_is_refused() {
     k.seen();
 
     // A server answers who asked it, from where it was asked, and nobody else.
-    // Those two are outside the pod.
-    let client = UdpSocket::bind("10.99.0.1:5000").unwrap();
-    let _other = UdpSocket::bind("10.99.0.1:5001").unwrap();
+    // Both are in another network, as another pod is.
+    let (send, sockets) = std::sync::mpsc::channel();
+    let (go, linked) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+        let there = std::fs::File::open("/proc/thread-self/ns/net").unwrap();
+        send.send((Some(there), None)).unwrap();
+        linked.recv().unwrap();
+        device_up("far", [172, 20, 0, 2]);
+        let at = |port| UdpSocket::bind(("172.20.0.2", port)).unwrap();
+        send.send((None, Some([at(5000), at(5001)]))).unwrap();
+    });
+    let there = sockets.recv().unwrap().0.unwrap();
+    link_networks("near", "far", there.as_raw_fd());
+    device_up("near", [172, 20, 0, 1]);
+    go.send(()).unwrap();
+    let [client, _other] = sockets.recv().unwrap().1.unwrap();
     let bound = |to: &str| {
         let fd = socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
         let (at, len) = sockaddr(to, None);
@@ -378,17 +524,17 @@ fn a_connection_no_rule_allows_is_refused() {
     };
     let receive = |fd: RawFd, flags: i32| {
         let mut b = [0u8; 8];
-        let (mut from, mut len) = sockaddr("10.99.0.1:5001", None);
+        let (mut from, mut len) = sockaddr("172.20.0.2:5001", None);
         let from = &mut from as *mut _ as *mut _;
         errno(unsafe { libc::recvfrom(fd, b.as_mut_ptr().cast(), 8, flags, from, &mut len) })
     };
     let server = |flags: i32| {
         // Nothing comes here: whatever address the kernel has then is no one's.
-        let deaf = bound("10.99.0.1:5301");
-        if receive(deaf, 0) != libc::EAGAIN || send_on(deaf, "10.99.0.1:5001", 0, None) != EPERM {
+        let deaf = bound("172.20.0.1:5301");
+        if receive(deaf, 0) != libc::EAGAIN || send_on(deaf, "172.20.0.2:5001", 0, None) != EPERM {
             return 101;
         }
-        let fd = bound("10.99.0.1:5300");
+        let fd = bound("172.20.0.1:5300");
         let mut tries = 0;
         while receive(fd, flags) != 0 {
             tries += 1;
@@ -397,19 +543,19 @@ fn a_connection_no_rule_allows_is_refused() {
             }
             unsafe { libc::usleep(10_000) };
         }
-        if send_on(deaf, "10.99.0.1:5000", 0, None) != EPERM {
+        if send_on(deaf, "172.20.0.2:5000", 0, None) != EPERM {
             return 103;
         }
-        if send_on(fd, "10.99.0.1:5001", 0, None) != EPERM {
+        if send_on(fd, "172.20.0.2:5001", 0, None) != EPERM {
             return 104;
         }
-        send_on(fd, "10.99.0.1:5000", 0, None)
+        send_on(fd, "172.20.0.2:5000", 0, None)
     };
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
             while !done.load(Ordering::Relaxed) {
-                let _ = client.send_to(b"?", "10.99.0.1:5300");
+                let _ = client.send_to(b"?", "172.20.0.1:5300");
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
@@ -417,6 +563,18 @@ fn a_connection_no_rule_allows_is_refused() {
         done.store(true, Ordering::Relaxed);
         assert_eq!(got, [0, 0]);
     });
+    // What the pod sent itself can have any sender on it, and proves nothing.
+    let forged = run(&|| {
+        let fd = bound("127.0.0.1:5401");
+        if send_on(bound("10.99.0.1:5400"), "127.0.0.1:5401", 0, None) != 0 {
+            return 101;
+        }
+        while receive(fd, 0) != 0 {
+            unsafe { libc::usleep(10_000) };
+        }
+        send_on(fd, "10.99.0.1:5400", 0, None)
+    });
+    assert_eq!(forged, EPERM);
     k.seen();
 
     // Audit says so and lets it through; off and other pods are left alone.

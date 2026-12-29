@@ -51,10 +51,10 @@ async fn hands_on_what_the_evaluator_says() {
 
     // Also a node name that means something in a query.
     assert_eq!(
-        asked(&url, "node=n1%26since%3Dold&since=abc").await,
+        asked(&url, "node=n1%26since%3Dold&since=abc&have=a%2Cb").await,
         (
             StatusCode::OK,
-            r#"{"revision":"node=n1%26since%3Dold&since=abc"}"#.into()
+            r#"{"revision":"node=n1%26since%3Dold&since=abc&have=a%2Cb"}"#.into()
         )
     );
     assert_eq!(asked(&url, "since=abc").await.0, StatusCode::BAD_REQUEST);

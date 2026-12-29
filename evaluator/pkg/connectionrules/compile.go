@@ -9,6 +9,7 @@ package connectionrules
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -33,12 +34,10 @@ const (
 	maxEntries = 20_000
 )
 
-// Rules is what one node is told.
-type Rules struct {
-	Revision  string    `json:"revision"`
-	Unchanged bool      `json:"unchanged,omitempty"`
-	Pods      []PodRule `json:"pods,omitempty"`
-	Sets      []RuleSet `json:"sets,omitempty"`
+// Node is what one node is told.
+type Node struct {
+	Pods []PodRule
+	Sets []*RuleSet
 }
 
 // PodRule is a pod that some guarded policy selects.
@@ -50,10 +49,10 @@ type PodRule struct {
 	Own []netip.Addr `json:"own,omitempty"`
 }
 
-// RuleSet is what the same policies allow together.
+// RuleSet is what the same policies allow together. The nodes share it.
 type RuleSet struct {
-	Key     string  `json:"key"`
-	Entries []Entry `json:"entries"`
+	Key     string
+	Entries []Entry
 }
 
 // Entry is what is allowed to the addresses of CIDR that no narrower entry of
@@ -98,8 +97,8 @@ func hasEgress(types []networkingv1.PolicyType, rules []networkingv1.NetworkPoli
 	return slices.Contains(types, networkingv1.PolicyTypeEgress)
 }
 
-func (c *Cluster) guarded() []policy {
-	var out []policy
+func (c *Cluster) guarded() (out []policy, problems []string) {
+	failed := func(key string, err error) { problems = append(problems, key+": "+err.Error()) }
 	on := func(m metav1.ObjectMeta) bool {
 		return strings.EqualFold(strings.TrimSpace(m.Annotations[Annotation]), "on") && m.DeletionTimestamp == nil
 	}
@@ -107,9 +106,13 @@ func (c *Cluster) guarded() []policy {
 		if !on(p.ObjectMeta) || !hasEgress(p.Spec.PolicyTypes, p.Spec.Egress) {
 			continue
 		}
-		if pods, err := metav1.LabelSelectorAsSelector(&p.Spec.PodSelector); err == nil {
-			out = append(out, policy{key: p.Namespace + "/" + p.Name, namespace: p.Namespace, pods: pods, egress: p.Spec.Egress})
+		key := p.Namespace + "/" + p.Name
+		pods, err := metav1.LabelSelectorAsSelector(&p.Spec.PodSelector)
+		if err != nil {
+			failed(key, err)
+			continue
 		}
+		out = append(out, policy{key: key, namespace: p.Namespace, pods: pods, egress: p.Spec.Egress})
 	}
 	for _, p := range c.ClusterPolicies {
 		if !on(p.ObjectMeta) || !hasEgress(p.Spec.PolicyTypes, p.Spec.Egress) {
@@ -120,12 +123,14 @@ func (c *Cluster) guarded() []policy {
 		if err == nil && p.Spec.NamespaceSelector != nil {
 			namespaces, err = metav1.LabelSelectorAsSelector(p.Spec.NamespaceSelector)
 		}
-		if err == nil {
+		if err != nil {
+			failed("/"+p.Name, err)
+		} else {
 			out = append(out, policy{key: "/" + p.Name, namespaces: namespaces, pods: pods, egress: p.Spec.Egress})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
-	return out
+	return out, problems
 }
 
 func (c *Cluster) selects(p *policy, pod *corev1.Pod) bool {
@@ -139,14 +144,14 @@ func (c *Cluster) selects(p *policy, pod *corev1.Pod) bool {
 	return ns != nil && p.namespaces.Matches(labels.Set(ns))
 }
 
-// Compile returns the rules by node, without their revisions. problems has a
-// line for each set of policies that cannot be enforced; their pods are left
-// out, and so not restricted.
-func (c *Cluster) Compile() (byNode map[string]*Rules, problems []string) {
-	byNode = map[string]*Rules{}
-	policies := c.guarded()
+// Compile returns the rules by node. problems has a line for each policy, or
+// set of them, that cannot be enforced; pods with such a set are left out, and
+// so not restricted.
+func (c *Cluster) Compile() (byNode map[string]*Node, problems []string) {
+	byNode = map[string]*Node{}
+	policies, problems := c.guarded()
 	if len(policies) == 0 {
-		return byNode, nil
+		return byNode, problems
 	}
 	peers := c.peers()
 	services := c.services()
@@ -154,6 +159,11 @@ func (c *Cluster) Compile() (byNode map[string]*Rules, problems []string) {
 	for _, pod := range c.Pods {
 		// A pod on the node's network is not restricted by a NetworkPolicy.
 		if pod.Spec.NodeName == "" || pod.Spec.HostNetwork {
+			continue
+		}
+		// Before they are known the pod would be refused its own.
+		own, node := podAddresses(pod), nodeAddresses(pod)
+		if len(own) == 0 || len(node) == 0 {
 			continue
 		}
 		var mine []*policy
@@ -183,14 +193,14 @@ func (c *Cluster) Compile() (byNode map[string]*Rules, problems []string) {
 		if set == nil {
 			continue
 		}
-		node := byNode[pod.Spec.NodeName]
-		if node == nil {
-			node = &Rules{}
-			byNode[pod.Spec.NodeName] = node
+		on := byNode[pod.Spec.NodeName]
+		if on == nil {
+			on = &Node{}
+			byNode[pod.Spec.NodeName] = on
 		}
-		node.Pods = append(node.Pods, PodRule{UID: string(pod.UID), Set: key, Own: ownAddresses(pod)})
-		if !slices.ContainsFunc(node.Sets, func(s RuleSet) bool { return s.Key == key }) {
-			node.Sets = append(node.Sets, *set)
+		on.Pods = append(on.Pods, PodRule{UID: string(pod.UID), Set: key, Own: append(own, node...)})
+		if !slices.Contains(on.Sets, set) {
+			on.Sets = append(on.Sets, set)
 		}
 	}
 	for _, n := range byNode {
@@ -219,12 +229,12 @@ func podAddresses(pod *corev1.Pod) []netip.Addr {
 	return parse(ips...)
 }
 
-func ownAddresses(pod *corev1.Pod) []netip.Addr {
+func nodeAddresses(pod *corev1.Pod) []netip.Addr {
 	ips := []string{pod.Status.HostIP}
 	for _, h := range pod.Status.HostIPs {
 		ips = append(ips, h.IP)
 	}
-	return append(podAddresses(pod), parse(ips...)...)
+	return parse(ips...)
 }
 
 type peer struct {
@@ -259,6 +269,8 @@ type builder struct {
 	blocks []block
 	// What is allowed to single addresses besides.
 	single map[netip.Addr][]Ports
+	// The same for ports by name, which a pod says, and for Services.
+	named, services map[netip.Addr][]Ports
 }
 
 func one(a netip.Addr) netip.Prefix { return netip.PrefixFrom(a, a.BitLen()) }
@@ -290,7 +302,7 @@ var everywhere = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustPa
 // error is anything in them that is not understood: a rule left out would
 // refuse what it allows.
 func (c *Cluster) entries(policies []*policy, namespace string, peers []peer, services []service) ([]Entry, error) {
-	b := builder{single: map[netip.Addr][]Ports{}}
+	b := builder{single: map[netip.Addr][]Ports{}, named: map[netip.Addr][]Ports{}, services: map[netip.Addr][]Ports{}}
 	for _, p := range policies {
 		for i := range p.egress {
 			if err := c.rule(&b, &p.egress[i], namespace, peers); err != nil {
@@ -299,18 +311,14 @@ func (c *Cluster) entries(policies []*policy, namespace string, peers []peer, se
 		}
 	}
 	// A Service is allowed where all it leads to is.
-	through := map[netip.Addr][]Ports{}
 	for i := range services {
 		s := &services[i]
 		if slices.ContainsFunc(s.leadsTo, func(e endpoint) bool { return !b.allows(e) }) {
 			continue
 		}
 		for _, a := range s.addresses {
-			through[a] = append(through[a], Ports{s.protocol, s.port, s.port})
+			b.services[a] = append(b.services[a], Ports{s.protocol, s.port, s.port})
 		}
-	}
-	for a, ports := range through {
-		b.single[a] = append(b.single[a], ports...)
 	}
 	return b.entries()
 }
@@ -340,9 +348,13 @@ func (c *Cluster) rule(b *builder, r *networkingv1.NetworkPolicyEgressRule, name
 			if !selects(p.pod) {
 				continue
 			}
-			if ports := append(named.on(p.pod), numbered...); len(ports) > 0 {
-				for _, a := range p.addresses {
-					b.single[a] = append(b.single[a], ports...)
+			byName := named.on(p.pod)
+			for _, a := range p.addresses {
+				if len(numbered) > 0 {
+					b.single[a] = append(b.single[a], numbered...)
+				}
+				if len(byName) > 0 {
+					b.named[a] = append(b.named[a], byName...)
 				}
 			}
 		}
@@ -368,7 +380,7 @@ func (c *Cluster) rule(b *builder, r *networkingv1.NetworkPolicyEgressRule, name
 		for _, p := range peers {
 			for _, a := range p.addresses {
 				if blk.has(one(a)) {
-					b.single[a] = append(b.single[a], named.on(p.pod)...)
+					b.named[a] = append(b.named[a], named.on(p.pod)...)
 				}
 			}
 		}
@@ -493,6 +505,32 @@ func merge(ports []Ports) []Ports {
 	return out
 }
 
+func fits(ports []Ports, p netip.Prefix) error {
+	if len(ports) > maxPorts {
+		return fmt.Errorf("%d separate port ranges for %s, over the %d that can be enforced", len(ports), p, maxPorts)
+	}
+	return nil
+}
+
+// at is what is allowed to an address. What pods and Services say of
+// themselves is left out where it is too much: only the policies' own ports
+// can be more than fits.
+func (b *builder) at(a netip.Addr) ([]Ports, error) {
+	ports := merge(append(b.of(one(a)), b.single[a]...))
+	if err := fits(ports, one(a)); err != nil {
+		return nil, err
+	}
+	for _, more := range [][]Ports{b.named[a], b.services[a]} {
+		if len(more) == 0 {
+			continue
+		}
+		if all := merge(append(slices.Clone(ports), more...)); len(all) <= maxPorts {
+			ports = all
+		}
+	}
+	return ports, nil
+}
+
 func (b *builder) entries() ([]Entry, error) {
 	bounds := map[netip.Prefix]bool{}
 	for i := range b.blocks {
@@ -510,35 +548,50 @@ func (b *builder) entries() ([]Entry, error) {
 		}
 	}
 	out := []Entry{}
-	add := func(p netip.Prefix, ports []Ports) error {
-		if len(ports) > maxPorts {
-			return fmt.Errorf("%d separate port ranges for %s, over the %d that can be enforced", len(ports), p, maxPorts)
+	for p := range bounds {
+		ports := merge(b.of(p))
+		var err error
+		if p.IsSingleIP() {
+			ports, err = b.at(p.Addr())
+		} else {
+			err = fits(ports, p)
+		}
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, Entry{CIDR: p, Ports: ports})
-		return nil
 	}
-	for p := range bounds {
-		ports := b.of(p)
-		if p.IsSingleIP() {
-			ports = append(ports, b.single[p.Addr()]...)
+	seen := map[netip.Addr]bool{}
+	add := func(a netip.Addr) error {
+		if seen[a] || bounds[one(a)] {
+			return nil
 		}
-		if err := add(p, merge(ports)); err != nil {
-			return nil, err
+		seen[a] = true
+		ports, err := b.at(a)
+		if err == nil && !slices.Equal(ports, merge(b.of(one(a)))) {
+			out = append(out, Entry{CIDR: one(a), Ports: ports})
 		}
+		return err
 	}
-	for a, own := range b.single {
-		p := one(a)
-		around := merge(b.of(p))
-		all := merge(append(slices.Clone(around), own...))
-		if bounds[p] || slices.Equal(all, around) {
-			continue
-		}
-		if err := add(p, all); err != nil {
-			return nil, err
+	for _, pods := range []map[netip.Addr][]Ports{b.single, b.named} {
+		for a := range pods {
+			if err := add(a); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(out) > maxEntries {
 		return nil, fmt.Errorf("%d addresses, over the %d that can be enforced; use ipBlock for what they have in common", len(out), maxEntries)
+	}
+	// Those there is no room for are left out. Anyone can make a Service, so
+	// they must not be able to end the rules.
+	for _, a := range slices.SortedFunc(maps.Keys(b.services), netip.Addr.Compare) {
+		if len(out) >= maxEntries {
+			break
+		}
+		if err := add(a); err != nil {
+			return nil, err
+		}
 	}
 	slices.SortFunc(out, func(x, y Entry) int {
 		if c := x.CIDR.Addr().Compare(y.CIDR.Addr()); c != 0 {
@@ -557,6 +610,7 @@ type endpoint struct {
 
 func (b *builder) allows(e endpoint) bool {
 	ports := append(b.of(one(e.address)), b.single[e.address]...)
+	ports = append(ports, b.named[e.address]...)
 	return slices.ContainsFunc(ports, func(p Ports) bool {
 		return (p[0] == 0 || p[0] == e.protocol) && e.port >= p[1] && e.port <= p[2]
 	})
@@ -580,15 +634,9 @@ func (c *Cluster) services() []service {
 	}
 	var out []service
 	for _, svc := range c.Services {
-		if svc.Spec.Type == corev1.ServiceTypeExternalName {
-			continue
-		}
-		ips := append([]string{svc.Spec.ClusterIP}, svc.Spec.ClusterIPs...)
-		ips = append(ips, svc.Spec.ExternalIPs...)
-		for _, i := range svc.Status.LoadBalancer.Ingress {
-			ips = append(ips, i.IP)
-		}
-		addresses := parse(ips...)
+		// Not its other addresses: whoever makes a Service writes those, and
+		// they can be anyone's. A headless one has none here.
+		addresses := parse(append([]string{svc.Spec.ClusterIP}, svc.Spec.ClusterIPs...)...)
 		for _, family := range []discoveryv1.AddressType{discoveryv1.AddressTypeIPv4, discoveryv1.AddressTypeIPv6} {
 			var here []netip.Addr
 			for _, a := range addresses {

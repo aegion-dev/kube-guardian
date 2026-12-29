@@ -10,6 +10,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -62,13 +64,17 @@ type Store struct {
 	onChange func()
 }
 
-// OnChange has f called after every change of a pod, a namespace or an audit
-// policy. f must not wait. Call before Start.
+// OnChange has f called after every change of a pod or a namespace that can
+// matter to a policy, and of every audit policy. f must not wait. Call before Start.
 func (s *Store) OnChange(f func()) error {
 	s.onChange = f
 	handler := cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(interface{}) { f() },
-		UpdateFunc: func(_, _ interface{}) { f() },
+		AddFunc: func(interface{}) { f() },
+		UpdateFunc: func(before, after interface{}) {
+			if !alike(before, after) {
+				f()
+			}
+		},
 		DeleteFunc: func(interface{}) { f() },
 	}
 	for _, i := range []cache.SharedIndexInformer{s.podInformer, s.nsInformer} {
@@ -77,6 +83,20 @@ func (s *Store) OnChange(f func()) error {
 		}
 	}
 	return nil
+}
+
+// alike says that a policy means the same before and after a change. Most
+// changes of a pod are about its conditions.
+func alike(before, after interface{}) bool {
+	if a, ok := before.(*corev1.Namespace); ok {
+		b, ok := after.(*corev1.Namespace)
+		return ok && maps.Equal(a.Labels, b.Labels)
+	}
+	a, ok := before.(*corev1.Pod)
+	b, ok2 := after.(*corev1.Pod)
+	return ok && ok2 && a.UID == b.UID && maps.Equal(a.Labels, b.Labels) && a.Spec.NodeName == b.Spec.NodeName &&
+		a.Status.Phase == b.Status.Phase && a.Status.PodIP == b.Status.PodIP && a.Status.HostIP == b.Status.HostIP &&
+		slices.Equal(a.Status.PodIPs, b.Status.PodIPs) && slices.Equal(a.Status.HostIPs, b.Status.HostIPs)
 }
 
 func (s *Store) changed() {

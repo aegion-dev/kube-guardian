@@ -12,11 +12,11 @@
 // judged:
 //  - connections that were open before the pod had rules;
 //  - what comes in, and answers to it. For UDP that is a send to an address
-//    the same port of the same network received from;
+//    the same port received from, over something else than loopback;
 //  - loopback, the pod's own addresses and those of its node;
-//  - ping. A container that writes its own packets is judged by their address
-//    alone, or without one (AF_PACKET): then only rules that allow everything
-//    let it send.
+//  - ping. What a raw socket sends is judged by its address alone. Where the
+//    container writes the headers itself no address can be believed, and only
+//    rules that allow everything let it send.
 
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
@@ -49,7 +49,11 @@
 // Not protocols: a rule for one never has them.
 #define KG_PROTO_ANY 0
 #define KG_PROTO_RAW 255
-#define KG_MSG_ERRQUEUE 0x2000
+#define KG_PROTO_PACKET 256
+#define KG_INET_FLAGS_HDRINCL 12
+#define KG_LOOPBACK_IFINDEX 1
+#define KG_ETH_P_IP 0x0800
+#define KG_ETH_P_IPV6 0x86dd
 #define KG_MSG_FASTOPEN 0x20000000
 
 // Keep in sync with controller/src/connection_guard.rs.
@@ -80,7 +84,9 @@ struct
 struct pod_rules
 {
     __u32 set;
-    __u32 n_own;
+    __u16 n_own;
+    // The set allows everything to everywhere.
+    __u16 open;
     // The pod's addresses and its node's.
     struct kg_addr own[KG_MAX_OWN];
 };
@@ -313,6 +319,28 @@ static __always_inline bool allows(struct allowed *a, __u32 proto, __u16 port)
     return false;
 }
 
+// Since 6.6 a bit of inet_flags, before that one of its own.
+struct inet_sock___flags
+{
+    unsigned long inet_flags;
+} __attribute__((preserve_access_index));
+
+struct inet_sock___bits
+{
+    __u8 hdrincl : 1;
+} __attribute__((preserve_access_index));
+
+// Whether a raw socket's packets come with their IP header (IP_HDRINCL). The
+// address they are sent to is then only the way they take.
+static __always_inline bool writes_headers(struct sock *sk)
+{
+    struct inet_sock___flags *f = (void *)sk;
+    if (bpf_core_field_exists(f->inet_flags))
+        return BPF_CORE_READ(f, inet_flags) & (1UL << KG_INET_FLAGS_HDRINCL);
+    struct inet_sock___bits *b = (void *)sk;
+    return BPF_CORE_READ_BITFIELD_PROBED(b, hdrincl);
+}
+
 // What a rule calls the protocol of a socket, or 0 for one that is not judged.
 static __always_inline __u32 protocol_of(struct sock *sk)
 {
@@ -320,9 +348,13 @@ static __always_inline __u32 protocol_of(struct sock *sk)
     // TCP underneath, with a number of its own.
     if (family == KG_AF_SMC)
         return KG_PROTO_TCP;
+    if (family == KG_AF_PACKET || family == KG_AF_XDP)
+        return KG_PROTO_PACKET;
     if (family != KG_AF_INET && family != KG_AF_INET6)
         return 0;
     __u16 proto = BPF_CORE_READ(sk, sk_protocol);
+    if (BPF_CORE_READ(sk, sk_type) == KG_SOCK_RAW && writes_headers(sk))
+        return KG_PROTO_PACKET;
     if (proto == KG_PROTO_ICMP || proto == KG_PROTO_ICMPV6)
         return 0;
     if (BPF_CORE_READ(sk, sk_type) == KG_SOCK_RAW)
@@ -348,8 +380,8 @@ static __always_inline __u32 mode_of_task(__u32 *gen)
     return mode ? *mode : 0;
 }
 
-// The hook's return value: 0, or -EPERM to refuse it. `sa` may be missing for
-// a socket that sends whole packets.
+// The hook's return value: 0, or -EPERM to refuse it. `sa` is not looked at for
+// KG_PROTO_PACKET.
 static __always_inline int judge(struct sock *sk, const void *sa, int len, __u16 as, __u32 proto)
 {
     __u32 gen;
@@ -362,17 +394,23 @@ static __always_inline int judge(struct sock *sk, const void *sa, int len, __u16
 
     struct allowed_key key = {.prefixlen = 32 + 128, .set = rules->set};
     __u16 port = 0;
-    if (sa)
+    if (proto == KG_PROTO_PACKET)
+    {
+        if (rules->open)
+            return 0;
+        proto = KG_PROTO_RAW;
+    }
+    else
     {
         if (!read_addr(sa, len, as, &key.addr, &port) || is_local(&key.addr))
             return 0;
         for (__u32 i = 0; i < KG_MAX_OWN && i < rules->n_own; i++)
             if (same(&rules->own[i], &key.addr))
                 return 0;
+        struct allowed *a = bpf_map_lookup_elem(&guard_allowed, &key);
+        if (a && allows(a, proto, port))
+            return 0;
     }
-    struct allowed *a = bpf_map_lookup_elem(&guard_allowed, &key);
-    if (a && allows(a, proto, port))
-        return 0;
     if (proto == KG_PROTO_UDP)
     {
         struct heard_key heard = {
@@ -408,15 +446,13 @@ int BPF_PROG(guard_send, struct socket *sock, struct msghdr *msg, int size, int 
     struct sock *sk = BPF_CORE_READ(sock, sk);
     if (!sk)
         return 0;
-    __u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
-    if (family == KG_AF_PACKET || family == KG_AF_XDP)
-        return judge(sk, 0, 0, 0, KG_PROTO_RAW);
-    void *name = BPF_CORE_READ(msg, msg_name);
-    if (!name)
-        return 0;
     __u32 proto = protocol_of(sk);
-    if (!proto)
+    if (proto == KG_PROTO_PACKET)
+        return judge(sk, 0, 0, 0, proto);
+    void *name = BPF_CORE_READ(msg, msg_name);
+    if (!name || !proto)
         return 0;
+    __u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
     // A stream ignores the address, unless it is to connect as well.
     if (BPF_CORE_READ(sk, sk_type) == KG_SOCK_STREAM && proto == KG_PROTO_TCP &&
         !(BPF_CORE_READ(msg, msg_flags) & KG_MSG_FASTOPEN))
@@ -426,50 +462,57 @@ int BPF_PROG(guard_send, struct socket *sock, struct msghdr *msg, int size, int 
     return judge(sk, name, BPF_CORE_READ(msg, msg_namelen), as, proto);
 }
 
-// After a datagram was received by a program that wanted to know from whom, as
-// it must to answer.
-static __always_inline int heard(struct sock *sk, struct msghdr *msg, int flags, long ret)
+// AF_XDP sends without a system call that is judged above.
+SEC("fmod_ret/security_socket_bind")
+int BPF_PROG(guard_bind, struct socket *sock, struct sockaddr *address, int addrlen, int ret)
 {
-    // Of a failed call the address is whatever was there before, and the error
-    // queue has the addresses of what was sent.
-    if (ret < 0 || (flags & KG_MSG_ERRQUEUE))
+    if (ret)
+        return ret;
+    struct sock *sk = BPF_CORE_READ(sock, sk);
+    if (!sk || BPF_CORE_READ(sk, __sk_common.skc_family) != KG_AF_XDP)
         return 0;
-    void *name = BPF_CORE_READ(msg, msg_name);
-    if (!name)
+    return judge(sk, 0, 0, 0, KG_PROTO_PACKET);
+}
+
+// A datagram is handed to the program that receives. Not one that came over
+// loopback: the pod sent it itself, and can have written any sender on it.
+// Kernels disagree on the arguments after `sk`, so the result is asked for.
+SEC("fexit/__skb_recv_udp")
+int BPF_PROG(guard_heard_udp, struct sock *sk)
+{
+    __u64 ret = 0;
+    if (bpf_get_func_ret(ctx, &ret) || !ret)
         return 0;
     __u32 gen;
     if (!mode_of_task(&gen) || !bpf_map_lookup_elem(&guard_pods, &gen))
+        return 0;
+    struct sk_buff *skb = (struct sk_buff *)ret;
+    if (BPF_CORE_READ(skb, skb_iif) == KG_LOOPBACK_IFINDEX)
         return 0;
     struct heard_key key = {
         .netns = netns_of(sk),
         .port = BPF_CORE_READ(sk, __sk_common.skc_num),
     };
-    // Its length is only set later, up to 6.12 at least; the buffer has room for
-    // any address.
-    if (!read_addr(name, sizeof(struct sockaddr_in6), 0, &key.from, &key.from_port))
+    unsigned char *head = BPF_CORE_READ(skb, head);
+    unsigned char *ip = head + BPF_CORE_READ(skb, network_header);
+    unsigned char *udp = head + BPF_CORE_READ(skb, transport_header);
+    __u16 protocol = bpf_ntohs(BPF_CORE_READ(skb, protocol));
+    __u32 v4;
+    __u16 port;
+    if (protocol == KG_ETH_P_IP)
+    {
+        if (bpf_probe_read_kernel(&v4, sizeof(v4), ip + 12))
+            return 0;
+        from_v4(&key.from, v4);
+    }
+    else if (protocol != KG_ETH_P_IPV6 || bpf_probe_read_kernel(&key.from, sizeof(key.from), ip + 8))
         return 0;
+    if (bpf_probe_read_kernel(&port, sizeof(port), udp))
+        return 0;
+    key.from_port = bpf_ntohs(port);
     __u8 one = 1;
     bpf_map_update_elem(&guard_heard, &key, &one, BPF_ANY);
     return 0;
-}
-
-// Kernels disagree on what follows `flags`, so the result is asked for.
-SEC("fexit/udp_recvmsg")
-int BPF_PROG(guard_heard_v4, struct sock *sk, struct msghdr *msg, size_t len, int flags)
-{
-    __u64 ret = 0;
-    if (bpf_get_func_ret(ctx, &ret))
-        return 0;
-    return heard(sk, msg, flags, (int)ret);
-}
-
-SEC("fexit/udpv6_recvmsg")
-int BPF_PROG(guard_heard_v6, struct sock *sk, struct msghdr *msg, size_t len, int flags)
-{
-    __u64 ret = 0;
-    if (bpf_get_func_ret(ctx, &ret))
-        return 0;
-    return heard(sk, msg, flags, (int)ret);
 }
 
 char LICENSE[] SEC("license") = "GPL";

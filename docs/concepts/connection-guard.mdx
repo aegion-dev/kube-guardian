@@ -104,19 +104,24 @@ addresses and keeps them up to date as pods come and go:
   those. The Kubernetes API is the usual case: allow the addresses and port that
   `kubectl get endpointslices kubernetes` shows, and the `kubernetes` Service is allowed
   with them.
-- A Service's address is allowed on a port when every pod behind that port is allowed. If a
-  policy allows only some of them, the Service is refused, because the guard cannot tell
-  which pod the connection will end at. A Service with nothing behind it is allowed, as
-  there is nothing to reach.
+- A Service's cluster address is allowed on a port when every pod behind that port is
+  allowed. If a policy allows only some of them, the Service is refused, because the guard
+  cannot tell which pod the connection will end at. A Service with nothing behind it is
+  allowed, as there is nothing to reach. Its external and load balancer addresses need an
+  `ipBlock`.
 - An `ipBlock` means the addresses in it, including those of pods and Services.
-- A pod may always reach itself and its own node, and answer what reached it.
+- A pod may always reach itself and its own node, and answer what reached it. That includes
+  every NodePort on its node, and so whatever is behind one.
+- A raw socket that writes its own packet headers can name any destination, so it may only
+  send where a policy allows everything to everywhere. `ping` is always allowed.
 
 NodeLocal DNSCache listens on an address of its own, usually `169.254.20.10`. Where you use
 it, allow that address with an `ipBlock`.
 
 A set of policies that cannot be turned into rules is logged as an error by the evaluator,
 and its pods are left alone. That happens above 16 separate port ranges for one address, or
-above 20,000 addresses.
+above 20,000 addresses. A policy with a selector that is not valid is logged the same way
+and restricts nothing.
 
 ## What it does not catch
 
@@ -126,8 +131,11 @@ above 20,000 addresses.
 - A new pod that others may connect to is refused for the same moment, until its address is
   known. Programs that retry do not notice.
 - A privileged container, or one that may load eBPF programs. It can remove the guard.
+- A container with `CAP_NET_RAW` that turns header writing on in the instant between the
+  check and the send. Container runtimes give this capability by default. Where you rely on
+  `block`, drop it.
 - Pods on their node's network, and pods in `controller.excludedNamespaces`.
-- SCTP connections opened with `sctp_connectx()`, and `ping`.
+- SCTP connections opened with `sctp_connectx()`.
 
 The guard only exists while the Controller runs. When the Controller cannot get rules for a
 minute, because the Broker or the evaluator is away, everything is allowed until it can.
@@ -137,7 +145,7 @@ there: it also covers incoming traffic and works while kguardian is down.
 
 ## Requirements
 
-Linux 5.17 or later with BTF, and on arm64 Linux 6.4 or later. It is tested on 6.1, 6.6,
+Linux 5.17 or later with BTF and cgroup v2, and on arm64 Linux 6.4 or later. It is tested on 6.1, 6.6,
 6.12 and 6.18. The kernel does not need `bpf` in its list of security modules.
 
 On a node where the guard cannot be loaded the Controller logs `connection guard not

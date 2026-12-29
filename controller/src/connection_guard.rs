@@ -45,8 +45,8 @@ const PODS_EVERY: Duration = Duration::from_millis(250);
 
 const CONNECT_SYMBOL: &str = "security_socket_connect";
 const SEND_SYMBOL: &str = "security_socket_sendmsg";
-const HEARD_V4_SYMBOL: &str = "udp_recvmsg";
-const HEARD_V6_SYMBOL: &str = "udpv6_recvmsg";
+const BIND_SYMBOL: &str = "security_socket_bind";
+const HEARD_SYMBOL: &str = "__skb_recv_udp";
 
 /// Keep in sync with the probe.
 const MAX_PORTS: usize = 16;
@@ -173,6 +173,14 @@ pub struct PodRules {
 pub struct RuleSet {
     /// Of the policies, not of what is in them.
     pub key: String,
+    /// Of what is in them.
+    #[serde(default)]
+    pub revision: String,
+    /// The entries are those of the same revision in an earlier answer, and
+    /// left out.
+    #[serde(default)]
+    pub same: bool,
+    #[serde(default)]
     pub entries: Vec<Entry>,
 }
 
@@ -227,10 +235,11 @@ fn allowed_value(ports: &[(u8, u16, u16)]) -> Vec<u8> {
 }
 
 /// `struct pod_rules`
-fn pod_value(set: u32, own: &[IpAddr]) -> Vec<u8> {
+fn pod_value(set: u32, open: bool, own: &[IpAddr]) -> Vec<u8> {
     let own = &own[..own.len().min(MAX_OWN)];
     let mut v = set.to_ne_bytes().to_vec();
-    v.extend((own.len() as u32).to_ne_bytes());
+    v.extend((own.len() as u16).to_ne_bytes());
+    v.extend(u16::from(open).to_ne_bytes());
     v.extend(own.iter().flat_map(|ip| mapped(*ip)));
     v.resize(8 + 16 * MAX_OWN, 0);
     v
@@ -238,7 +247,9 @@ fn pod_value(set: u32, own: &[IpAddr]) -> Vec<u8> {
 
 struct Set {
     id: u32,
-    entries: BTreeMap<Prefix, Vec<(u8, u16, u16)>>,
+    /// Anything may be sent anywhere.
+    open: bool,
+    entries: BTreeMap<Prefix, Ports>,
     /// All of it is in the kernel.
     whole: bool,
 }
@@ -281,12 +292,15 @@ impl Applied {
                 *next_id += 1;
                 Set {
                     id,
+                    open: false,
                     entries: BTreeMap::new(),
                     whole: true,
                 }
             });
             let mut whole = true;
-            for (p, ports) in &entries {
+            // Narrow ones first: a wider one can stop allowing what a narrower
+            // one allows from now on.
+            for (p, ports) in entries.iter().rev() {
                 if have.whole && have.entries.get(p) == Some(ports) {
                     continue;
                 }
@@ -306,6 +320,7 @@ impl Applied {
                     .filter(|p| !entries.contains_key(*p))
                     .map(|p| (have.id, *p)),
             );
+            have.open = is_open(&entries);
             have.entries = entries;
             have.whole = whole;
         }
@@ -341,7 +356,7 @@ impl Applied {
                 .get(&r.set)
                 .filter(|s| s.whole && keys.contains(r.set.as_str()));
             if let Some(set) = set {
-                want.insert(*g, pod_value(set.id, &r.own));
+                want.insert(*g, pod_value(set.id, set.open, &r.own));
             }
         }
         for (g, v) in &want {
@@ -356,6 +371,13 @@ impl Applied {
         }
         self.listed = want;
     }
+}
+
+fn is_open(entries: &BTreeMap<Prefix, Ports>) -> bool {
+    ["0.0.0.0/0", "::/0"]
+        .iter()
+        .all(|all| prefix(all).is_some_and(|p| entries.contains_key(&p)))
+        && entries.values().all(|p| p.contains(&(0, 0, u16::MAX)))
 }
 
 /// None when any of it is not understood: a rule left out would refuse what it
@@ -377,30 +399,22 @@ pub(crate) struct Loaded<'a> {
 }
 
 /// All hooks or none: without the second a send gets around the first, and
-/// without the others a UDP server could not answer.
+/// without the last a UDP server could not answer.
 pub(crate) fn load(storage: &mut MaybeUninit<OpenObject>) -> Result<Loaded<'_>, String> {
-    for symbol in [CONNECT_SYMBOL, SEND_SYMBOL, HEARD_V4_SYMBOL] {
+    for symbol in [CONNECT_SYMBOL, SEND_SYMBOL, BIND_SYMBOL, HEARD_SYMBOL] {
         if !kernel_can_fentry(symbol) {
             return Err(format!("this kernel has no {symbol} to attach to"));
         }
     }
-    let mut open = ConnectionGuardSkelBuilder::default()
+    let skel = ConnectionGuardSkelBuilder::default()
         .open(storage)
-        .map_err(|e| format!("open: {e}"))?;
-    // Not there on a kernel without IPv6.
-    let v6 = kernel_can_fentry(HEARD_V6_SYMBOL);
-    open.progs.guard_heard_v6.set_autoload(v6);
-    let skel = open.load().map_err(|e| format!("load: {e}"))?;
+        .and_then(OpenSkel::load)
+        .map_err(|e| format!("load: {e}"))?;
     let failed = |symbol: &'static str| move |e| format!("attach {symbol}: {e}");
-    let mut links = vec![skel
-        .progs
-        .guard_heard_v4
-        .attach()
-        .map_err(failed(HEARD_V4_SYMBOL))?];
-    if v6 {
-        let v6 = skel.progs.guard_heard_v6.attach();
-        links.push(v6.map_err(failed(HEARD_V6_SYMBOL))?);
-    }
+    let heard = skel.progs.guard_heard_udp.attach();
+    let mut links = vec![heard.map_err(failed(HEARD_SYMBOL))?];
+    let bind = skel.progs.guard_bind.attach();
+    links.push(bind.map_err(failed(BIND_SYMBOL))?);
     let connect = skel.progs.guard_connect.attach();
     links.push(connect.map_err(failed(CONNECT_SYMBOL))?);
     let send = skel.progs.guard_send.attach();
@@ -441,14 +455,37 @@ fn rules() -> std::sync::MutexGuard<'static, Option<(Rules, Instant)>> {
     RULES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn store(r: Rules, asked: Instant) {
-    let mut held = rules();
-    match held.as_mut() {
-        Some((_, at)) if r.unchanged => *at = asked,
-        // Dropped as stale while the answer was on its way.
-        None if r.unchanged => {}
-        _ => *held = Some((r, asked)),
+/// Keeps an answer. What it leaves out is in the one before it; when that was
+/// dropped as stale in the meantime it is no use, and the next one is whole.
+fn store(held: &mut Option<(Rules, Instant)>, mut r: Rules, asked: Instant) {
+    if r.unchanged {
+        if let Some((_, at)) = held {
+            *at = asked;
+        }
+        return;
     }
+    let before = held.as_ref().map_or(&[][..], |(b, _)| &b.sets);
+    for s in r.sets.iter_mut().filter(|s| s.same) {
+        let Some(b) = before
+            .iter()
+            .find(|b| b.key == s.key && b.revision == s.revision)
+        else {
+            *held = None;
+            return;
+        };
+        s.entries.clone_from(&b.entries);
+        s.same = false;
+    }
+    *held = Some((r, asked));
+}
+
+/// The revisions of the largest sets, which need not be sent again. Bounded, as
+/// they go into a URL.
+fn have(r: &Rules) -> String {
+    let mut sets: Vec<&RuleSet> = r.sets.iter().filter(|s| !s.revision.is_empty()).collect();
+    sets.sort_by_key(|s| std::cmp::Reverse(s.entries.len()));
+    let all: Vec<&str> = sets.iter().take(100).map(|s| s.revision.as_str()).collect();
+    all.join(",")
 }
 
 /// Asks for the rules of this node, over and over. The Broker answers when
@@ -456,11 +493,10 @@ fn store(r: Rules, asked: Instant) {
 async fn follow(node: String) {
     let mut failing = false;
     loop {
-        let since = rules().as_ref().map(|(r, _)| r.revision.clone());
-        let path = format!(
-            "runtime/connection-rules?node={node}&since={}",
-            since.unwrap_or_default()
-        );
+        let (since, have) = rules()
+            .as_ref()
+            .map_or_else(Default::default, |(r, _)| (r.revision.clone(), have(r)));
+        let path = format!("runtime/connection-rules?node={node}&since={since}&have={have}");
         let asked = Instant::now();
         let answer = match crate::client::api_get_bytes(&path).await {
             Ok(Some(body)) => serde_json::from_slice::<Rules>(&body).map_err(|e| e.to_string()),
@@ -474,7 +510,7 @@ async fn follow(node: String) {
                     info!("connection guard: rules are read again");
                 }
                 debug!(revision = %r.revision, pods = r.pods.len(), sets = r.sets.len(), "connection guard: rules");
-                store(r, asked);
+                store(&mut rules(), r, asked);
                 // Changes that come one after the other go together.
                 if quick {
                     tokio::time::sleep(PODS_EVERY).await;

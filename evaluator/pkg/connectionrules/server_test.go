@@ -15,6 +15,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+// said is an answer as the Controller reads it.
+type said struct {
+	Revision  string
+	Unchanged bool
+	Pods      []PodRule
+	Sets      []struct {
+		Key, Revision string
+		Same          bool
+		Entries       []Entry
+	}
+}
+
 func TestAnswers(t *testing.T) {
 	var mu sync.Mutex
 	c, failure := cluster(t, "egress: []"), errors.New("not yet")
@@ -29,9 +41,11 @@ func TestAnswers(t *testing.T) {
 	defer cancel()
 	srv := httptest.NewServer(s.Handler("secret "))
 	defer srv.Close()
-	go s.Run(ctx)
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	go s.Run(running)
 
-	get := func(query, token string, wait time.Duration) (int, *Rules) {
+	get := func(query, token string, wait time.Duration) (int, *said) {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"?"+query, nil)
@@ -41,7 +55,7 @@ func TestAnswers(t *testing.T) {
 			return 0, nil
 		}
 		defer func() { _ = resp.Body.Close() }()
-		r := &Rules{}
+		r := &said{}
 		if resp.StatusCode == http.StatusOK {
 			if err := json.NewDecoder(resp.Body).Decode(r); err != nil {
 				t.Fatal(err)
@@ -83,8 +97,24 @@ func TestAnswers(t *testing.T) {
 		mu.Unlock()
 		s.Changed()
 	}()
-	if _, r := get("node=n1&since="+first.Revision, "secret", long); r == nil || r.Revision == first.Revision || len(r.Sets) != 1 {
+	_, r := get("node=n1&since="+first.Revision, "secret", long)
+	if r == nil || r.Revision == first.Revision || len(r.Sets) != 1 || len(r.Sets[0].Entries) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	// Entries the node has are left out.
+	if _, r := get("node=n1&have=x,"+r.Sets[0].Revision, "secret", long); r == nil || !r.Sets[0].Same || r.Sets[0].Entries != nil {
 		t.Errorf("%+v", r)
+	}
+	// Who waits does not hold up the end.
+	ended := make(chan int)
+	go func() {
+		code, _ := get("node=n1&since="+r.Revision, "secret", long)
+		ended <- code
+	}()
+	time.Sleep(soon)
+	stop()
+	if code := <-ended; code != http.StatusServiceUnavailable {
+		t.Errorf("at the end: %d", code)
 	}
 }
 

@@ -1,4 +1,4 @@
-//! `GET /runtime/connection-rules?node=&since=` (ingest): what the pods of a
+//! `GET /runtime/connection-rules?node=&since=&have=` (ingest): what the pods of a
 //! node may connect to, for the Controller's connection guard. The Evaluator
 //! works it out; the Broker hands it on, as the Controller knows only the
 //! Broker.
@@ -26,6 +26,9 @@ pub struct Query {
     node: String,
     #[serde(default)]
     since: String,
+    /// Revisions of the sets the Controller has.
+    #[serde(default)]
+    have: String,
 }
 
 fn client() -> &'static reqwest::Client {

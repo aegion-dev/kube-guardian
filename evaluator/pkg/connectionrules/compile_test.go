@@ -1,6 +1,7 @@
 package connectionrules
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -141,9 +142,31 @@ func TestWhichPods(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
-	raw, _ := json.Marshal(nodes["n1"])
-	if s := string(raw); s != `{"revision":"","pods":[{"uid":"shop-web","set":"shop: shop/web","own":["10.0.0.1","fd00::1","192.168.0.1"]}],"sets":[{"key":"shop: shop/web","entries":[{"cidr":"0.0.0.0/0","ports":[[0,0,65535]]},{"cidr":"::/0","ports":[[0,0,65535]]}]}]}` {
+	written, err := write(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As controller/src/connection_guard_tests.rs reads it.
+	a := written["n1"]
+	got1 := string(bytes.Join(a.pieces(nil), nil))
+	want1 := `{"revision":"` + a.revision + `","pods":[{"uid":"shop-web","set":"shop: shop/web","own":["10.0.0.1","fd00::1","192.168.0.1"]}],"sets":[{"key":"shop: shop/web","revision":"` + a.sets[0].revision + `","entries":[{"cidr":"0.0.0.0/0","ports":[[0,0,65535]]},{"cidr":"::/0","ports":[[0,0,65535]]}]}]}`
+	if got1 != want1 {
+		t.Errorf("got %s\nwant %s", got1, want1)
+	}
+	if s := string(bytes.Join(a.pieces([]string{"x", a.sets[0].revision}), nil)); !strings.HasSuffix(s, `"revision":"`+a.sets[0].revision+`","same":true}]}`) || !json.Valid([]byte(s)) {
 		t.Error(s)
+	}
+
+	// Not before it has addresses, or it would be refused its own.
+	for _, change := range []func(*corev1.Pod){
+		func(p *corev1.Pod) { p.Status.PodIP, p.Status.PodIPs = "", nil },
+		func(p *corev1.Pod) { p.Status.HostIP, p.Status.HostIPs = "", nil },
+	} {
+		c := cluster(t, "egress: []")
+		change(c.Pods[0])
+		if nodes, _ := c.Compile(); len(nodes) != 0 {
+			t.Errorf("%+v", nodes)
+		}
 	}
 
 	// Without the annotation, or without egress, nobody is restricted.
@@ -178,6 +201,53 @@ func TestPoliciesTogether(t *testing.T) {
 	want := map[string]int{"shop: shop/all, shop/web": 2, "shop: shop/all": 1, "pay: /wide": 3}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// Anyone can make a Service or a pod: neither may end the rules, nor open them
+// to an address that is not the cluster's.
+func TestOthersCannotLiftTheRules(t *testing.T) {
+	const db = "10.0.0.2/32[[6,8080,8080]]"
+	spec := "egress: [{to: [{podSelector: {matchLabels: {app: db}}}], ports: [{port: 8080}]}]"
+	c := cluster(t, spec)
+	c.Pods[1].Status.PodIPs = c.Pods[1].Status.PodIPs[:1]
+	c.Services, c.EndpointSlices = nil, nil
+	if got := entries(t, c); got != db {
+		t.Fatal(got)
+	}
+	// Seventeen ports are more than an address can have.
+	many := &corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: "10.96.0.9"}}
+	for i := range int32(17) {
+		many.Spec.Ports = append(many.Spec.Ports, corev1.ServicePort{Port: 2*i + 1})
+	}
+	headless := &corev1.Service{
+		Spec:   corev1.ServiceSpec{ClusterIP: "None", ExternalIPs: []string{"203.0.113.7"}, Ports: []corev1.ServicePort{{Port: 443}}},
+		Status: corev1.ServiceStatus{LoadBalancer: corev1.LoadBalancerStatus{Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.8"}}}},
+	}
+	other := headless.DeepCopy()
+	other.Spec.ClusterIP = "10.96.0.10"
+	c.Services = []*corev1.Service{many, headless, other}
+	if got := entries(t, c); got != db+" 10.96.0.10/32[[6,443,443]]" {
+		t.Error(got)
+	}
+	// Nor can more Services than there is room for.
+	c.Services = nil
+	for i := range maxEntries + 5 {
+		ip := netip.AddrFrom4([4]byte{10, 100, byte(i >> 8), byte(i)}).String()
+		c.Services = append(c.Services, &corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: ip, Ports: []corev1.ServicePort{{Port: 1}}}})
+	}
+	nodes, problems := c.Compile()
+	if len(problems) != 0 || len(nodes["n1"].Sets[0].Entries) != maxEntries || nodes["n1"].Sets[0].Entries[0].CIDR.String() != "10.0.0.2/32" {
+		t.Error(problems)
+	}
+	// A pod with one name on many ports.
+	c = cluster(t, strings.Replace(spec, "8080", "http", 1))
+	c.Services = nil
+	for i := range int32(17) {
+		c.Pods[1].Spec.Containers = append(c.Pods[1].Spec.Containers, corev1.Container{Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 2*i + 1}}})
+	}
+	if got := entries(t, c); got != "" {
+		t.Error(got)
 	}
 }
 
@@ -256,4 +326,31 @@ func (l lookup) GetPod(ns, name string) *corev1.Pod {
 		}
 	}
 	return nil
+}
+
+// 5000 pods on 100 nodes, all allowed by the policies of 20 namespaces.
+func BenchmarkLargeCluster(b *testing.B) {
+	c := &Cluster{NamespaceLabels: func(ns string) map[string]string { return map[string]string{"ns": ns} }}
+	for i := range 5000 {
+		p := pod(fmt.Sprintf("ns%d", i%20), fmt.Sprintf("p%d", i), netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}).String())
+		p.Spec.NodeName = fmt.Sprintf("n%d", i/50)
+		c.Pods = append(c.Pods, p)
+	}
+	for i := range 20 {
+		c.Policies = append(c.Policies, &v1alpha1.AuditNetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: fmt.Sprintf("ns%d", i), Name: "all", Annotations: map[string]string{Annotation: "on"}},
+			Spec: networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}}},
+			}}},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		nodes, _ := c.Compile()
+		written, err := write(nodes)
+		if err != nil || len(written) != 100 {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(len(bytes.Join(written["n0"].pieces(nil), nil))), "B/answer")
+	}
 }
