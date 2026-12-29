@@ -155,7 +155,8 @@ func (r *route) answer(p parent, controller string) (a answer) {
 			case c.Type == "Accepted" && c.Status == metav1.ConditionTrue:
 				a.accepted = true
 				a.sections = append(a.sections, said.section)
-			case c.Type == "Accepted" && c.Status == metav1.ConditionFalse:
+			case c.Type == "Accepted" && c.Status == metav1.ConditionFalse && c.ObservedGeneration >= r.Generation:
+				// A refusal of what the route was before is no answer.
 				a.refused = true
 			case c.Type == "ResolvedRefs" && c.Status == metav1.ConditionTrue:
 				a.resolved = true

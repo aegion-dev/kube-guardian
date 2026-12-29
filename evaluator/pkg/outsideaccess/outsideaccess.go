@@ -133,13 +133,18 @@ func newCluster(pods []*corev1.Pod, nodes []corev1.Node, services []corev1.Servi
 	}
 	// By selector as well: a slice lags behind, and holds no pod that is still
 	// starting.
+	inNamespace := map[string][]*corev1.Pod{}
+	for _, p := range pods {
+		inNamespace[p.Namespace] = append(inNamespace[p.Namespace], p)
+	}
 	for k, s := range c.services {
-		if len(s.Spec.Selector) == 0 {
+		// One for an external name does not use its selector.
+		if len(s.Spec.Selector) == 0 || s.Spec.Type == corev1.ServiceTypeExternalName {
 			continue
 		}
 		sel := labels.SelectorFromSet(s.Spec.Selector)
-		for _, p := range pods {
-			if pk := key(p.Namespace, p.Name); p.Namespace == s.Namespace && sel.Matches(labels.Set(p.Labels)) && !slices.Contains(c.behind[k], pk) {
+		for _, p := range inNamespace[s.Namespace] {
+			if pk := key(p.Namespace, p.Name); sel.Matches(labels.Set(p.Labels)) && !slices.Contains(c.behind[k], pk) {
 				c.behind[k] = append(c.behind[k], pk)
 			}
 		}
@@ -163,11 +168,15 @@ func (c *cluster) alias(k string) string {
 		// name.namespace.svc and the cluster's own domain, with the name of one
 		// pod before it or not
 		part := strings.Split(strings.ToLower(s.Spec.ExternalName), ".")
-		i := slices.Index(part, "svc")
-		if i < 2 {
+		// A Service and a namespace may themselves be called svc.
+		if len(part) < 3 {
 			break
 		}
-		k = key(part[i-1], part[i-2])
+		i := slices.Index(part[2:], "svc")
+		if i < 0 {
+			break
+		}
+		k = key(part[i+1], part[i])
 	}
 	return k
 }
@@ -210,7 +219,15 @@ func (c *cluster) outer(addresses []string) []string {
 	})
 }
 
-var shared = netip.MustParsePrefix("100.64.0.0/10")
+// reserved are ranges that are not on the internet, beside those netip knows.
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+func onInternet(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !slices.ContainsFunc(reserved, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
 
 func scopeOf(addresses []string) string {
 	scope := Private
@@ -219,8 +236,7 @@ func scopeOf(addresses []string) string {
 		switch {
 		case err != nil:
 			scope = Unknown
-		case ip.Unmap().IsPrivate(), ip.IsLoopback(), ip.IsLinkLocalUnicast(), shared.Contains(ip.Unmap()):
-		default:
+		case onInternet(ip):
 			return Public
 		}
 	}

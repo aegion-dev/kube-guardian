@@ -195,7 +195,7 @@ func TestExternalNamesAreFollowed(t *testing.T) {
 	}
 	in := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: blog, namespace: blog}\nspec: {defaultBackend: {service: {name: front, port: {number: 80}}}}\nstatus: {loadBalancer: {ingress: [{ip: 203.0.113.9}]}}"
 	for to, want := range map[string]string{
-		"web.shop.svc.cluster.local": Open, "web.shop.svc": Open, "web-1.web.shop.svc.cluster.local": Open, "front.blog.svc": None, "web.example.com": None, "gone.shop.svc": None,
+		"web.shop.svc.cluster.local": Open, "web.shop.svc": Open, "web-1.web.shop.svc.cluster.local": Open, "web.shop.svc.svc.example": Open, "front.blog.svc": None, "web.example.com": None, "gone.shop.svc": None,
 	} {
 		got := one(t, pod, slice, plain, alias(to), in)
 		if got.State != want {
@@ -203,6 +203,32 @@ func TestExternalNamesAreFollowed(t *testing.T) {
 		}
 		if want == Open && got.Ways[0].Name != "Ingress/blog/blog" {
 			t.Errorf("a pod elsewhere needs the namespace: %q", got.Ways[0].Name)
+		}
+	}
+}
+
+func TestServicesAndNamespacesCalledSvc(t *testing.T) {
+	r := strings.NewReplacer("namespace: shop", "namespace: svc")
+	alias := "apiVersion: v1\nkind: Service\nmetadata: {name: front, namespace: svc}\nspec: {type: ExternalName, externalName: web.svc.svc.cluster.local}"
+	in := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: a, namespace: svc}\nspec: {defaultBackend: {service: {name: front, port: {number: 80}}}}\nstatus: {loadBalancer: {ingress: [{ip: 203.0.113.9}]}}"
+	if got := one(t, r.Replace(pod), r.Replace(slice), r.Replace(plain), alias, in); got.State != Open {
+		t.Error(brief(got))
+	}
+	// A selector left on it does nothing.
+	labelled := strings.Replace(r.Replace(pod), "namespace: svc}", "namespace: svc, labels: {app: web}}", 1)
+	away := strings.Replace(alias, "web.svc.svc.cluster.local", "example.com, selector: {app: web}", 1)
+	if got := one(t, labelled, away, in); got.State != None {
+		t.Error(brief(got))
+	}
+}
+
+func TestScopes(t *testing.T) {
+	for at, want := range map[string]string{
+		"203.0.113.9": Public, "::ffff:203.0.113.9": Public, "::ffff:10.1.1.1": Private, "198.18.0.1": Private, "240.0.0.1": Private,
+		"127.0.0.1": Private, "169.254.1.1": Private, "fe80::1": Private, "a.example.com": Unknown,
+	} {
+		if got := scopeOf([]string{at}); got != want {
+			t.Errorf("%s: %s", at, got)
 		}
 	}
 }
@@ -286,6 +312,7 @@ func TestGatewayRoutes(t *testing.T) {
 	for _, x := range []struct{ name, doc, want string }{
 		{"served", good, "open; Gateway TCP/443 public"},
 		{"refused", fmt.Sprintf(routeTo, "shop", ours, "False", "True"), "none"},
+		{"refused before it was changed", strings.Replace(fmt.Sprintf(routeTo, "shop", ours, "False", "True"), "name: web, namespace: shop}\n", "name: web, namespace: shop, generation: 2}\n", 1), "unknown"},
 		// The status of a controller that was replaced stays on the route.
 		{"another controller's word", fmt.Sprintf(routeTo, "shop", "example.com/old", "True", "True"), "unknown"},
 		{"no answer yet", good[:strings.Index(good, "\nstatus:")], "unknown"},

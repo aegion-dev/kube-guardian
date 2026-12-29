@@ -266,12 +266,34 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> View {
         return v;
     }
     for w in r.groups.iter().flat_map(|g| &g.ways) {
-        if !v.ways.contains(w) {
+        // The same way on another node only adds that node's address.
+        let same = v.ways.iter_mut().find(|o| {
+            (&o.kind, &o.name, &o.through, &o.ports, &o.hosts)
+                == (&w.kind, &w.name, &w.through, &w.ports, &w.hosts)
+                && (o.scope, o.limited) == (w.scope, w.limited)
+        });
+        let Some(o) = same else {
             v.ways.push(w.clone());
+            continue;
+        };
+        o.more = o.more.max(w.more);
+        for a in &w.addresses {
+            if !o.addresses.contains(a) {
+                o.addresses.push(a.clone());
+            }
         }
     }
+    for w in &mut v.ways {
+        w.more = w
+            .more
+            .saturating_add(w.addresses.len().saturating_sub(MAX_LIST) as u32);
+        w.addresses.truncate(MAX_LIST);
+    }
     v.ways.sort_by_key(|w| w.scope);
-    v.ways.truncate(MAX_WAYS);
+    if v.ways.len() > MAX_WAYS {
+        v.reason = format!("only {MAX_WAYS} of {} ways in are listed", v.ways.len());
+        v.ways.truncate(MAX_WAYS);
+    }
     let any = |s: State| r.groups.iter().any(|g| g.state == s);
     let complete = r.complete && !r.groups.is_empty();
     v.state = if any(State::Open) {
@@ -282,7 +304,9 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> View {
         State::None
     };
     // Kept beside `open` too: a wider way in may be the one that is not known.
-    if let Some(g) = r.groups.iter().find(|g| !g.reason.is_empty()) {
+    if !v.reason.is_empty() {
+        // Says already that there are more.
+    } else if let Some(g) = r.groups.iter().find(|g| !g.reason.is_empty()) {
         v.reason.clone_from(&g.reason);
     } else if !complete {
         v.reason = "not all of its running pods have been reported on yet".into();

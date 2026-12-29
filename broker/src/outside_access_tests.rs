@@ -73,7 +73,25 @@ fn one_way_in_is_enough_and_none_takes_every_pod() {
     // The same way for two sets of pods is named once, internet addresses first.
     let mut turned = open.clone();
     turned.ways.reverse();
-    let v = view(&read_of(vec![turned, open], 0), now);
+    let v = view(&read_of(vec![turned, open.clone()], 0), now);
     assert_eq!(v.ways.len(), 2);
     assert_eq!(v.ways[0].scope, Scope::Public);
+    // One line for a DaemonSet on every node, not one for each.
+    let node = |i: usize, name: &str| {
+        let mut g = open.clone();
+        g.ways.truncate(1);
+        g.ways[0].addresses = vec![format!("192.168.1.{i}")];
+        g.ways[0].name = name.into();
+        g
+    };
+    let v = view(&read_of((0..60).map(|i| node(i, "Pod")).collect(), 0), now);
+    assert_eq!(
+        (v.ways.len(), v.ways[0].addresses.len(), v.ways[0].more),
+        (1, MAX_LIST, 50)
+    );
+    assert_eq!(v.reason, "");
+    let many = (0..60).map(|i| node(i, &format!("Pod{i}"))).collect();
+    let v = view(&read_of(many, 0), now);
+    assert_eq!(v.ways.len(), MAX_WAYS);
+    assert_eq!(v.reason, "only 50 of 60 ways in are listed");
 }
