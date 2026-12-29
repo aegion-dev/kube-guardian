@@ -22,6 +22,7 @@
 //! and must never be shown as safe.
 
 use crate::image_inventory::{is_valid_digest, running_sql, running_window_secs};
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::supplychain::{severity_rank, KIND_SBOM, KIND_VULNERABILITIES};
 use actix_web::{get, web, HttpResponse, Responder};
@@ -413,6 +414,9 @@ pub struct ListFilters {
     pub tiers: Option<Vec<i16>>,
     /// One vulnerability id, case-insensitive. The per-image list only.
     pub vuln_id: Option<String>,
+    /// Whose containers the in-use state and tier of an image's finding are
+    /// taken from.
+    pub only: Only,
 }
 
 #[derive(Debug, Clone, QueryableByName)]
@@ -703,6 +707,7 @@ WITH v AS ( \
     SELECT wc.cluster_id, wc.pod_namespace, wc.workload_kind, wc.workload_name, \
         wc.container_name, wc.image_digest \
     FROM workload_containers wc WHERE wc.image_digest = $8 \
+      AND ($16::text[] IS NULL OR wc.pod_namespace = ANY($16)) \
 ), s AS ( \
     SELECT g.*, \
         COALESCE(st.state, 'unknown:no_runtime_data') AS in_use_state, \
@@ -805,6 +810,7 @@ pub fn image_vulnerabilities_filtered(
             .bind::<Nullable<Array<Text>>, _>(f.in_use.as_deref())
             .bind::<Nullable<Array<SmallInt>>, _>(f.tiers.as_deref())
             .bind::<Nullable<Text>, _>(f.vuln_id.as_deref())
+            .bind::<Nullable<Array<Text>>, _>(f.only.list())
             .load(conn)?
     };
     let next_after = if rows.len() as i64 > limit {
@@ -837,6 +843,7 @@ fn list_filters(
         in_use: parse_in_use(in_use)?,
         tiers: parse_tiers(tier)?,
         vuln_id: None,
+        only: Only::default(),
     })
 }
 
@@ -849,6 +856,7 @@ pub async fn get_image_vulnerabilities(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<ImageVulnsQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -883,6 +891,7 @@ pub async fn get_image_vulnerabilities(
     .and_then(|f| {
         Ok(ListFilters {
             vuln_id: parse_vuln_id(q.vuln_id.as_deref())?,
+            only,
             ..f
         })
     }) {
@@ -2369,6 +2378,8 @@ fn exposure_images_sql() -> String {
                 'sources', pk.srcs) ORDER BY pk.sr DESC, pk.pkg_name, pk.installed_version) \
              FROM pk WHERE pk.image_digest = img.image_digest) AS packages \
          FROM img JOIN images i ON i.digest = img.image_digest \
+         WHERE $3::text[] IS NULL OR EXISTS (SELECT 1 FROM workload_containers wc \
+            WHERE wc.image_digest = img.image_digest AND wc.pod_namespace = ANY($3)) \
          ORDER BY img.image_digest \
          LIMIT $2",
         eff = effective_cte(FOR_VULN),
@@ -2399,6 +2410,7 @@ fn exposure_workloads_sql() -> String {
                 p.pkg_name, p.obs))) FROM pk p WHERE p.image_digest = wc.image_digest), 2)::smallint \
                 AS in_use_rank \
          FROM hit h JOIN workload_containers wc ON wc.image_digest = h.image_digest \
+         WHERE $4::text[] IS NULL OR wc.pod_namespace = ANY($4) \
          ORDER BY running DESC, wc.pod_namespace, wc.workload_kind, wc.workload_name, \
             wc.container_name, wc.image_digest \
          LIMIT $2",
@@ -2615,11 +2627,13 @@ pub fn vulnerability_exposure(
     conn: &mut PgConnection,
     id: &str,
     window_hours: i64,
+    only: &Only,
 ) -> Result<Option<Exposure>, DbError> {
     let ids = vuln_id_spellings(conn, id)?;
     let mut images: Vec<ExposedImageRow> = sql_query(exposure_images_sql())
         .bind::<Array<Text>, _>(&ids)
         .bind::<BigInt, _>(EXPOSURE_MAX_IMAGES + 1)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
     if images.is_empty() {
         return Ok(None);
@@ -2630,6 +2644,7 @@ pub fn vulnerability_exposure(
         .bind::<Array<Text>, _>(&ids)
         .bind::<BigInt, _>(EXPOSURE_MAX_WORKLOADS + 1)
         .bind::<Double, _>(running_window_secs() as f64)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
     truncated |= rows.len() as i64 > EXPOSURE_MAX_WORKLOADS;
     rows.truncate(EXPOSURE_MAX_WORKLOADS as usize);
@@ -2733,6 +2748,7 @@ pub async fn get_vulnerability_exposure(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<ExposureQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let id = path.into_inner();
     if !valid_vuln_id(&id) {
@@ -2750,7 +2766,7 @@ pub async fn get_vulnerability_exposure(
     };
     let out = web::block(move || {
         let mut conn = pool.get()?;
-        vulnerability_exposure(&mut conn, &id, window_hours)
+        vulnerability_exposure(&mut conn, &id, window_hours, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;

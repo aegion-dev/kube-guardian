@@ -1,10 +1,11 @@
 import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'fs'
+import type { IncomingMessage, ServerResponse } from 'http'
 import {
-  clusterList, clusterPrefix, clustersFromEnv, onlyData, onlySentHeaders, type RemoteCluster,
+  clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
-import { accessOf, mayCluster, roleGate } from './roles.ts'
+import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -136,6 +137,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
     rewrite: (path) => path.replace(/^\/api/, ''),
     bypass: (req, res) => {
       applyUser(req.headers, env)
+      applyNamespaces(req, LOCAL_CLUSTER)
       return refuseDisallowed(req, res)
     },
     configure: (proxy) => {
@@ -145,8 +147,22 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
         const ok = brokerProxyDecision(req.method, req.url).allow
         applyBrokerAuth(proxyReq, ok ? authHeader : undefined)
       })
+      proxy.on('proxyRes', refuseUnlimited)
     },
   }
+}
+
+/**
+ * Holds back an answer that a Broker did not limit to the namespaces it was
+ * given: one from before it could, which would send everything.
+ */
+function refuseUnlimited(proxyRes: IncomingMessage, req: IncomingMessage, res: ServerResponse): void {
+  if (keptToNamespaces(req, proxyRes)) return
+  // Ended here, so vite sends nothing of the answer.
+  res.statusCode = 502
+  res.setHeader('Content-Type', 'text/plain')
+  res.end('the Broker of this cluster is too old to show single namespaces')
+  proxyRes.resume()
 }
 
 /** The proxy to one other cluster's Broker, with that cluster's own token. */
@@ -168,6 +184,7 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
       // Any answer but undefined ends the request here.
       if (refused !== undefined) return refused === false ? false : (req.url ?? '/')
       applyUser(req.headers, env)
+      applyNamespaces(req, c.id)
       onlySentHeaders(req.headers, c.token)
       return undefined
     },
@@ -180,7 +197,8 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
           res.end()
         })
       })
-      proxy.on('proxyRes', (proxyRes) => {
+      proxy.on('proxyRes', (proxyRes, req, res) => {
+        refuseUnlimited(proxyRes, req, res)
         onlyData(proxyRes.headers)
         // Node throws on a status it cannot send, which ends the server.
         const status = proxyRes.statusCode ?? 0

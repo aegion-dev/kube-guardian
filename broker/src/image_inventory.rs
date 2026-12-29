@@ -43,6 +43,7 @@
 //!   the write unless something changed or the row is more than
 //!   [`REFRESH_SECS`] old.
 
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::schema;
 use actix_web::{get, web, HttpResponse, Responder};
@@ -1097,7 +1098,7 @@ pub struct ImageSummary {
     #[diesel(sql_type = Timestamp)]
     pub last_seen: NaiveDateTime,
     /// Workload containers running this digest now (refreshed within
-    /// [`running_window_secs`]). 0 = no longer running; kept until
+    /// [`running_window_secs`]), in the namespace asked for if one was. 0 = no longer running; kept until
     /// retention prunes it.
     #[diesel(sql_type = BigInt)]
     pub running_containers: i64,
@@ -1150,7 +1151,8 @@ pub struct ImagePage {
 
 const IMAGES_LIST_SQL: &str = concat!(
     "SELECT i.digest, i.repository, i.tags, i.digest_kind, i.first_seen, i.last_seen, \
-    (SELECT count(*) FROM workload_containers wc WHERE wc.image_digest = i.digest AND ",
+    (SELECT count(*) FROM workload_containers wc WHERE wc.image_digest = i.digest \
+        AND ($2::text IS NULL OR wc.pod_namespace = $2) AND ",
     running_sql!("$5"),
     ") AS running_containers, \
     COALESCE((SELECT array_agg(DISTINCT l.source ORDER BY l.source) \
@@ -1305,11 +1307,17 @@ const IMAGE_USERS_SQL: &str = concat!(
     running_sql!("$2"),
     " AS running \
 FROM workload_containers wc WHERE wc.image_digest = $1 \
+  AND ($4::text[] IS NULL OR wc.pod_namespace = ANY($4)) \
 ORDER BY running DESC, wc.pod_namespace, wc.workload_kind, wc.workload_name, wc.container_name \
 LIMIT $3"
 );
 
-pub fn image_detail(conn: &mut PgConnection, d: &str) -> Result<Option<ImageDetail>, DbError> {
+/// `None` as well for an image nothing in the namespaces of `only` has.
+pub fn image_detail(
+    conn: &mut PgConnection,
+    d: &str,
+    only: &Only,
+) -> Result<Option<ImageDetail>, DbError> {
     use schema::images::dsl as im;
     let Some(image) = im::images
         .find(d)
@@ -1323,7 +1331,11 @@ pub fn image_detail(conn: &mut PgConnection, d: &str) -> Result<Option<ImageDeta
         .bind::<Text, _>(d)
         .bind::<Double, _>(running_window_secs() as f64)
         .bind::<BigInt, _>(IMAGE_WORKLOADS_MAX + 1)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
+    if only.list().is_some() && workloads.is_empty() {
+        return Ok(None);
+    }
     let truncated = workloads.len() as i64 > IMAGE_WORKLOADS_MAX;
     workloads.truncate(IMAGE_WORKLOADS_MAX as usize);
     Ok(Some(ImageDetail {
@@ -1341,6 +1353,7 @@ pub async fn get_image(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1360,7 +1373,7 @@ pub async fn get_image(
     };
     let detail = web::block(move || {
         let mut conn = pool.get()?;
-        image_detail(&mut conn, &digest)
+        image_detail(&mut conn, &digest, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -2207,7 +2220,9 @@ mod tests {
             "digest": D, "digest_kind": "repo", "tag": "mainline"}]);
         let inv2 = inventory_from_post(&p, Some(&more), None);
         assert_eq!(upsert_inventory(&mut conn, &inv2).unwrap(), 2);
-        let d = image_detail(&mut conn, D).unwrap().unwrap();
+        let d = image_detail(&mut conn, D, &Only::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(d.image.tags, vec!["1.27", "mainline", "stable"]);
         assert_eq!(row_count(&mut conn), 3);
 
@@ -2279,7 +2294,9 @@ mod tests {
         assert_eq!(refs, BTreeSet::from(["nginx:1.27", "nginx:1.28"]));
         // Both images read as in use.
         for d in [D, D2] {
-            let detail = image_detail(&mut conn, d).unwrap().unwrap();
+            let detail = image_detail(&mut conn, d, &Only::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(detail.workloads.len(), 1);
             assert!(detail.workloads[0].running);
         }
@@ -2357,7 +2374,13 @@ mod tests {
         assert_eq!(app.digests.len(), 1, "live pod keeps its digest running");
         assert_eq!(app.digests[0].digest, D);
         assert_eq!(running_count(&mut conn, D), 1);
-        assert!(image_detail(&mut conn, D).unwrap().unwrap().workloads[0].running);
+        assert!(
+            image_detail(&mut conn, D, &Only::default())
+                .unwrap()
+                .unwrap()
+                .workloads[0]
+                .running
+        );
 
         // Marked dead: it drops out.
         conn.batch_execute(
@@ -2368,7 +2391,13 @@ mod tests {
         assert!(app.digests.is_empty());
         assert_eq!(app.previous_digests[0].digest, D);
         assert_eq!(running_count(&mut conn, D), 0);
-        assert!(!image_detail(&mut conn, D).unwrap().unwrap().workloads[0].running);
+        assert!(
+            !image_detail(&mut conn, D, &Only::default())
+                .unwrap()
+                .unwrap()
+                .workloads[0]
+                .running
+        );
 
         // Revived, then updated in place to D2: the backstop must not keep
         // the replaced digest running once the pod reports the new one.
@@ -2613,7 +2642,10 @@ mod tests {
         assert_eq!(running_count_of(&mut conn, &d(2)), 1);
         assert_eq!(running_count_of(&mut conn, &d(3)), 1);
         assert_eq!(running_count_of(&mut conn, &d(4)), 0);
-        let init_user = &image_detail(&mut conn, &d(1)).unwrap().unwrap().workloads[0];
+        let init_user = &image_detail(&mut conn, &d(1), &Only::default())
+            .unwrap()
+            .unwrap()
+            .workloads[0];
         assert!(init_user.ran_as_init && !init_user.running);
 
         // The pinned container starts: the same digest row flips to running.
@@ -2659,8 +2691,10 @@ mod tests {
         let repo = list_images(&mut conn, None, Some("docker.io/r/i1"), None, 100).unwrap();
         assert_eq!(repo.items.len(), 1);
 
-        assert!(image_detail(&mut conn, D).unwrap().is_none());
-        let d = image_detail(&mut conn, &format!("sha256:{:064x}", 1))
+        assert!(image_detail(&mut conn, D, &Only::default())
+            .unwrap()
+            .is_none());
+        let d = image_detail(&mut conn, &format!("sha256:{:064x}", 1), &Only::default())
             .unwrap()
             .unwrap();
         assert_eq!(d.workloads.len(), 1);

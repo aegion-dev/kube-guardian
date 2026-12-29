@@ -619,16 +619,16 @@ pub async fn authorize(
     next: Next<impl MessageBody + 'static>,
 ) -> Result<ServiceResponse<impl MessageBody>, Error> {
     let Some(cfg) = req.app_data::<web::Data<AuthConfig>>().cloned() else {
-        return next.call(req).await;
+        return limited(req, next).await;
     };
     if !cfg.enabled() {
-        return next.call(req).await;
+        return limited(req, next).await;
     }
 
     let granted = req.extensions().get::<Granted>().copied();
     let note = Note::of(&req, &req.match_pattern().unwrap_or_default(), granted);
     let result = match check_scope(&req) {
-        Ok(()) => next.call(req).await,
+        Ok(()) => limited(req, next).await,
         Err(e) => Err(e),
     };
     if let Some(n) = note {
@@ -638,6 +638,19 @@ pub async fn authorize(
         });
     }
     result
+}
+
+/// The handler, kept to the namespaces the request is limited to.
+async fn limited<B: MessageBody + 'static>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<B>, Error> {
+    let limit = crate::namespace_limit::check(&req).await?;
+    let mut res = next.call(req).await?;
+    if let Some(l) = limit {
+        l.seal(&mut res)?;
+    }
+    Ok(res)
 }
 
 /// Whether the request's token may use the route it matched.

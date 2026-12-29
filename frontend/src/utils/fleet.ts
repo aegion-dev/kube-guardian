@@ -62,11 +62,15 @@ function count(v: unknown): number {
   return v;
 }
 
-async function workloads(base: string, get: FleetGet): Promise<FleetWorkloads> {
+async function workloads(base: string, get: FleetGet, only: readonly string[] | null): Promise<FleetWorkloads> {
   const out: FleetWorkloads = { total: 0, complete: true, posture: { risk: 0, warn: 0, ok: 0, unknown: 0 }, notComputed: 0, critical: 0, high: 0 };
+  const left: (string | null)[] = only ? [...only] : [null];
+  // One page more for each further namespace, or a long role would never be read to its end.
+  const pages = MAX_PAGES + left.length - 1;
   let after: string | null = null;
-  for (let i = 0; i < MAX_PAGES; i++) {
-    const page = (await get(`${base}/workloads?limit=${PAGE}${after ? `&after=${encodeURIComponent(after)}` : ''}`)) as WorkloadListPage;
+  for (let i = 0; i < pages; i++) {
+    const namespace = left[0] === null ? '' : `&namespace=${encodeURIComponent(left[0])}`;
+    const page = (await get(`${base}/workloads?limit=${PAGE}${namespace}${after ? `&after=${encodeURIComponent(after)}` : ''}`)) as WorkloadListPage;
     for (const w of page.items) {
       out.total += 1;
       if (w.computedAt === null) {
@@ -79,12 +83,16 @@ async function workloads(base: string, get: FleetGet): Promise<FleetWorkloads> {
       out.high += count(w.findingCounts.high);
     }
     after = page.nextAfter;
-    if (!after) return out;
+    if (after) continue;
+    left.shift();
+    if (!left.length) return out;
   }
   return { ...out, complete: false };
 }
 
-export function loadFleetCluster(base: string, get: FleetGet = defaultGet): Promise<FleetCluster> {
+/** `only`: the namespaces this person may see there. What is about the whole cluster is not asked for then. */
+export function loadFleetCluster(base: string, get: FleetGet = defaultGet, only: readonly string[] | null = null): Promise<FleetCluster> {
+  const whole = (url: string) => (only ? Promise.reject(new HttpError('your role has only some namespaces')) : get(url));
   return Promise.all([
     part(get(`${base}/version`).then((v) => {
       const { chart, broker } = v as { chart?: string | null; broker?: string };
@@ -92,12 +100,12 @@ export function loadFleetCluster(base: string, get: FleetGet = defaultGet): Prom
       if (!text) throw new Error('no version');
       return String(text);
     })),
-    part(get(`${base}/node/status`).then((v) => {
+    part(whole(`${base}/node/status`).then((v) => {
       const { nodes } = v as NodeStatusResponse;
       return { total: nodes.length, silent: nodes.filter((n) => n.stale).length };
     })),
-    part(workloads(base, get)),
-    part(get(`${base}/compliance`).then((v) => {
+    part(workloads(base, get, only)),
+    part(whole(`${base}/compliance`).then((v) => {
       const r = v as ComplianceReport;
       return {
         complete: !r.workloads.truncated,

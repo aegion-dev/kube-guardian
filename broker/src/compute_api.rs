@@ -461,6 +461,7 @@ pub async fn get_compute_history(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<MinutesQuery>,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<impl Responder> {
     let uid = path.into_inner();
     if uid.trim().is_empty() {
@@ -501,12 +502,13 @@ pub async fn get_compute_history(
     } else {
         None
     };
-    let rows = web::block(move || -> Result<Vec<PodComputeHistoryRow>, DbError> {
+    let mut rows = web::block(move || -> Result<Vec<PodComputeHistoryRow>, DbError> {
         let mut conn = pool.get()?;
         history_for_pod(&mut conn, &uid, cutoff, row_limit)
     })
     .await?
     .map_err(crate::db_error_response)?;
+    rows.retain(|r| only.allows(Some(&r.namespace)));
     Ok(HttpResponse::Ok().json(HistoryResponse { rows }))
 }
 

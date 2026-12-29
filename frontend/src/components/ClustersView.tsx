@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Boxes } from 'lucide-react';
+import { limitIn, useAccess } from '../contexts/AccessContext';
 import { useCluster } from '../contexts/ClusterContext';
 import { apiBaseOf, clusterHref } from '../services/cluster';
 import { loadFleetCluster, type FleetCluster, type FleetGet, type Part } from '../utils/fleet';
@@ -21,17 +22,18 @@ const Count = ({ n, more, label, cls }: { n: number; more?: boolean; label: stri
 /** Every cluster this UI shows, side by side. Each number is that cluster's own Broker's. */
 export function ClustersView({ refreshTick = 0, get }: { refreshTick?: number; get?: FleetGet }) {
   const { clusters } = useCluster();
+  const access = useAccess();
   const [data, setData] = useState<Record<string, FleetCluster>>({});
 
   useEffect(() => {
     let gone = false;
     for (const c of clusters) {
-      void loadFleetCluster(apiBaseOf(c.id), get).then((v) => {
+      void loadFleetCluster(apiBaseOf(c.id), get, limitIn(access, c.id)).then((v) => {
         if (!gone) setData((prev) => ({ ...prev, [c.id]: v }));
       });
     }
     return () => { gone = true; };
-  }, [clusters, refreshTick, get]);
+  }, [clusters, refreshTick, get, access]);
 
   // In the order of the first cluster that has them.
   const frameworks = new Map<string, string>();

@@ -84,7 +84,7 @@ type Headers = Record<string, string | string[] | undefined>
 /** Request headers another cluster gets. Not among them: cookies, and what an SSO proxy adds. */
 const SENT = new Set([
   'accept', 'accept-encoding', 'content-type', 'content-length', 'transfer-encoding',
-  'if-none-match', 'if-modified-since', 'x-kguardian-user',
+  'if-none-match', 'if-modified-since', 'x-kguardian-user', 'x-kguardian-namespaces',
 ])
 
 export function onlySentHeaders(headers: Headers, token: string | undefined): void {

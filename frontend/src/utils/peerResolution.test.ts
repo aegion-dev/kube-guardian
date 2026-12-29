@@ -392,3 +392,22 @@ describe('localPodForRow — a reused pod IP', () => {
     expect(localPodForRow(noNs(argocdRow, { pod_ip: null }), buildPeerIndex([php, elsewhere]))?.pod_namespace).toBe('argocd-other');
   });
 });
+
+describe('listings of some namespaces only', () => {
+  const pods = [pod({ pod_name: 'web', pod_ip: '10.0.0.1', pod_namespace: 'shop', started_at: '2026-01-01T00:00:00' })];
+  const partial = buildPeerIndex(pods, [], true);
+  const at = '2026-05-21T10:00:00';
+
+  test('a private address they lack may be in another namespace; a public one is outside', () => {
+    expect(resolvePeer(row({ traffic_in_out_ip: '10.0.0.9' }), partial)).toEqual({ kind: 'unattributed', ip: '10.0.0.9', at, reason: 'other-namespace' });
+    expect(resolvePeer(row({ traffic_in_out_ip: '8.8.8.8' }), partial)).toEqual({ kind: 'unknown' });
+    expect(resolvePeer(row({ traffic_in_out_ip: '10.0.0.9' }), buildPeerIndex(pods, []))).toEqual({ kind: 'unknown' });
+    expect(resolvePeer(row({ traffic_in_out_ip: '10.0.0.1' }), partial)).toMatchObject({ kind: 'pod', pod: { pod_name: 'web' } });
+  });
+
+  test('a stored Service of another namespace keeps its name', () => {
+    const stored = row({ traffic_in_out_ip: '10.96.0.9', peer_kind: 'service', peer_namespace: 'pay', peer_name: 'api' });
+    expect(resolvePeer(stored, partial)).toMatchObject({ kind: 'service', svc: { svc_ip: '10.96.0.9', svc_name: 'api', svc_namespace: 'pay' }, stored: true });
+    expect(resolvePeer(stored, buildPeerIndex(pods, []))).toMatchObject({ svc: null });
+  });
+});

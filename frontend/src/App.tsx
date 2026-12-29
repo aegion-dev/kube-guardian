@@ -20,7 +20,7 @@ import { useClusterEnvironment } from './hooks/useClusterEnvironment';
 import { findingAction, policyTypeForFinding, type FindingKind } from './utils/findingPolicyType';
 import { recommendedPolicyType } from './utils/cniPolicySupport';
 import type { PolicyType } from './hooks/policyEditor';
-import { useAccess } from './contexts/AccessContext';
+import { limitIn, useAccess } from './contexts/AccessContext';
 import { useCluster } from './contexts/ClusterContext';
 import { LOCAL_CLUSTER } from './services/cluster';
 import { paramsForSelection } from './utils/mapSelection';
@@ -68,6 +68,9 @@ function App() {
   const { activeCluster, isMultiCluster } = useCluster();
   // The assistant asks the Broker of the cluster it runs in, whatever the page shows.
   const access = useAccess();
+  /** The only namespaces this person may see here, or null. Nothing is asked about the cluster as a whole then. */
+  const onlyNamespaces = limitIn(access, activeCluster.id);
+  const limited = onlyNamespaces !== null;
   const assistantHere = activeCluster.id === LOCAL_CLUSTER && (access.state !== 'on' || access.assistant);
 
   // The whole location — view, namespace, selected workload — lives in the URL
@@ -84,7 +87,7 @@ function App() {
     if (redirect) navigate(redirect.view, redirect.params, { replace: true });
   }, [redirect, navigate]);
 
-  const allNamespaces = isAllNamespaces(view, loc.params);
+  const allNamespaces = !limited && isAllNamespaces(view, loc.params);
 
   // Namespace remembered per cluster — seeded from a deep-linked ns on first load.
   const [nsByCluster, setNsByCluster] = useState<Record<string, string>>(() => {
@@ -180,7 +183,12 @@ function App() {
     try { return localStorage.getItem('kg-rail-collapsed') === '1'; } catch { return false; } // storage blocked
   });
 
-  const { namespaces, loading: namespacesLoading, error: namespacesError } = useNamespaces();
+  const { namespaces: liveNamespaces, loading: namespacesLoading, error: namespacesError } = useNamespaces();
+  // Without a pod in any of them, or with a link's own while the list loads, the role still says which there are.
+  const namespaces = useMemo(
+    () => (onlyNamespaces && !liveNamespaces.some((n) => onlyNamespaces.includes(n)) ? [...onlyNamespaces] : liveNamespaces),
+    [onlyNamespaces, liveNamespaces],
+  );
   // If the current selection isn't a namespace that actually has monitored pods
   // (the hardcoded 'default' usually isn't), resolve to the first real one so
   // the graph isn't empty on first paint. Derived rather than synced via an
@@ -203,6 +211,7 @@ function App() {
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
     compute: computeEnabled,
+    ...(limited && { computeNodes: false }),
   });
   // The map has nothing to show yet while the namespace list is still on its
   // way: that wait is loading too, or `#/map` would flash "No workloads in
@@ -320,17 +329,17 @@ function App() {
   const unknownLens = view === 'map' && loc.params.lens !== undefined && !(MAP_LENSES as readonly string[]).includes(loc.params.lens);
   useEffect(() => {
     if (redirect || namespacesLoading || namespacesError || namespaces.length === 0) return;
-    if (!NAMESPACE_DATA_VIEWS.has(view)) return;
+    if (!NAMESPACE_DATA_VIEWS.has(view) && !(limited && view !== 'workload' && view !== 'clusters')) return;
     const requested = loc.params.ns;
     const unknownNamespace = requested !== undefined && requested !== effectiveNamespace;
     if (!unknownNamespace && !unknownLens) return;
     const notes: string[] = [];
-    if (unknownNamespace) notes.push(`Namespace "${requested}" has no monitored pods; showing ${effectiveNamespace}.`);
+    if (unknownNamespace) notes.push(`Namespace "${requested}" ${limited ? 'is not in your role or ' : ''}has no monitored pods; showing ${effectiveNamespace}.`);
     if (unknownLens) notes.push(`Unknown lens "${loc.params.lens}" ignored.`);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the notice records the URL rewrite made right below
     setRouteNotice(notes.join(' '));
     navigate(view, { ...loc.params, ns: effectiveNamespace, lens: unknownLens ? undefined : loc.params.lens }, { replace: true });
-  }, [redirect, namespacesLoading, namespacesError, namespaces.length, loc.params, effectiveNamespace, unknownLens, view, navigate]);
+  }, [redirect, namespacesLoading, namespacesError, namespaces.length, loc.params, effectiveNamespace, unknownLens, view, limited, navigate]);
 
   // Narrow screens (below md, live on resize / rotation): the rail is a
   // 56px icon column, and expanding it opens an overlay over the content
@@ -691,7 +700,7 @@ function App() {
                   <ScopeChip
                     namespace={effectiveNamespace}
                     allNamespaces={allNamespaces}
-                    onShowAll={CLUSTER_SCOPED_VIEWS.has(view) ? showAllNamespaces : undefined}
+                    onShowAll={CLUSTER_SCOPED_VIEWS.has(view) && !limited ? showAllNamespaces : undefined}
                   />
                 </div>
               )}
@@ -714,7 +723,7 @@ function App() {
                 selectedNamespace={allNamespaces ? '' : effectiveNamespace}
                 onNamespaceChange={(ns) => (ns === '' ? showAllNamespaces() : setNamespace(ns))}
                 namespaces={namespaces}
-                allOption={CLUSTER_SCOPED_VIEWS.has(view)}
+                allOption={CLUSTER_SCOPED_VIEWS.has(view) && !limited}
               />
             )}
             <Button
@@ -730,7 +739,7 @@ function App() {
             </Button>
           </div>
         </header>
-        <NodeReportingBanner refreshTick={refreshTick} />
+        {!limited && <NodeReportingBanner refreshTick={refreshTick} />}
 
         {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -784,6 +793,7 @@ function App() {
               refreshTick={refreshTick}
               namespace={effectiveNamespace}
               allNamespaces={allNamespaces}
+              limited={limited}
               tab={loc.params.tab}
               cve={loc.params.cve}
               digest={loc.params.digest}

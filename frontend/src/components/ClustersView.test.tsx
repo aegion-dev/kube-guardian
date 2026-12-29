@@ -72,3 +72,18 @@ test('what a refusal means', async () => {
     expect((await loadFleetCluster('/api')).version).toEqual({ ok: false, why });
   }
 });
+
+test('a role with some namespaces: their workloads added up, and nothing asked of the cluster as a whole', async () => {
+  const asked: string[] = [];
+  const get = async (url: string) => {
+    asked.push(url);
+    return url.includes('/workloads') ? { items: [w('ok')], nextAfter: url.includes('shop') && !url.includes('after') ? 'x' : null } : at('/api', good)(url);
+  };
+  const c = await loadFleetCluster('/api', get, ['pay', 'shop']);
+  expect(c.workloads).toMatchObject({ ok: true, value: { total: 3, complete: true } });
+  const why = { ok: false, why: 'your role has only some namespaces' };
+  expect(c).toMatchObject({ nodes: why, frameworks: why, version: { ok: true } });
+  expect(asked.sort()).toEqual(['/api/version', '/api/workloads?limit=500&namespace=pay', '/api/workloads?limit=500&namespace=shop', '/api/workloads?limit=500&namespace=shop&after=x']);
+  const many = Array.from({ length: 30 }, (_, i) => `n${i}`);
+  expect((await loadFleetCluster('/api', async () => ({ items: [w('ok')], nextAfter: null }), many)).workloads).toMatchObject({ value: { total: 30, complete: true } });
+});

@@ -1,4 +1,5 @@
 use crate::ip::canonical_ip;
+use crate::namespace_limit::Only;
 use crate::read_budget::{
     cost_kib, ReadBudget, ASSUMED_MAX_PODS, ASSUMED_MAX_SERVICES, AUDIT_ROW_COST_BYTES,
     MAX_PODS_PER_NODE, POD_DETAIL_ROW_COST_BYTES, SYSCALL_ROWS_CHARGED, TRAFFIC_ROW_COST_BYTES,
@@ -152,6 +153,7 @@ pub async fn get_pod_details(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<PodInfoQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let include_dead = query.include_dead.unwrap_or(true);
     debug!(include_dead, "select pod details table");
@@ -175,7 +177,7 @@ pub async fn get_pod_details(
 
     let pod_detail = web::block(move || {
         let mut conn = pool.get()?;
-        pod_details(&mut conn, include_dead)
+        pod_details(&mut conn, include_dead, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -316,11 +318,15 @@ pub(crate) fn compact_svc_spec(v: &mut serde_json::Value) {
 /// now; see `PodInfoQuery`.
 fn pod_details_query(
     include_dead: bool,
+    only: &Only,
 ) -> schema::pod_details::BoxedQuery<'static, diesel::pg::Pg> {
     use schema::pod_details::dsl::*;
     let mut query = pod_details.into_boxed();
     if !include_dead {
         query = query.filter(is_dead.eq(false));
+    }
+    if let Some(list) = only.list() {
+        query = query.filter(pod_namespace.eq_any(list.to_vec()));
     }
     // Stable display order so the frontend's pod-info table doesn't
     // reshuffle between reads. pod_namespace is Nullable — Postgres
@@ -333,8 +339,9 @@ fn pod_details_query(
 pub fn pod_details(
     conn: &mut PgConnection,
     include_dead: bool,
+    only: &Only,
 ) -> Result<Option<Vec<PodDetail>>, DbError> {
-    let pod = pod_details_query(include_dead)
+    let pod = pod_details_query(include_dead, only)
         .load::<PodDetail>(conn)
         .optional()?;
     Ok(pod)
@@ -373,6 +380,7 @@ const NAMESPACES_LIST_COST_BYTES: u64 = 64 * 1024;
 pub async fn get_pod_namespaces(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     debug!("select live pod namespaces");
     // The UI's namespace picker used to derive this list from the whole
@@ -386,12 +394,13 @@ pub async fn get_pod_namespaces(
         Ok(p) => p,
         Err(shed) => return Ok(shed.into_response()),
     };
-    let namespaces = web::block(move || {
+    let mut namespaces = web::block(move || {
         let mut conn = pool.get()?;
         pod_namespaces(&mut conn)
     })
     .await?
     .map_err(crate::db_error_response)?;
+    namespaces.retain(|n| only.allows(Some(n)));
     Ok(HttpResponse::Ok().json(namespaces))
 }
 
@@ -450,6 +459,7 @@ pub fn pods_by_node(conn: &mut PgConnection, node: &str) -> Result<Vec<PodDetail
 pub async fn get_svc_details(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     debug!("select svc details table");
 
@@ -473,7 +483,10 @@ pub async fn get_svc_details(
     .map_err(crate::db_error_response)?;
 
     Ok(match svc_detail {
-        Some(s) => HttpResponse::Ok().json(s),
+        Some(mut s) => {
+            s.retain(|s| only.allows(s.svc_namespace.as_deref()));
+            HttpResponse::Ok().json(s)
+        }
         None => HttpResponse::NotFound().body("No data found"),
     })
 }
@@ -500,6 +513,7 @@ pub fn svc_details_all(conn: &mut PgConnection) -> Result<Option<Vec<SvcDetail>>
 pub async fn get_svc_by_ip(
     pool: web::Data<DbPool>,
     ip: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     info!("select svc details by ip");
     let ip = ip.into_inner();
@@ -511,9 +525,17 @@ pub async fn get_svc_by_ip(
     .map_err(crate::db_error_response)?;
 
     Ok(match svc_detail {
+        Some(p) if !only.allows(p.svc_namespace.as_deref()) => held_elsewhere(),
         Some(p) => HttpResponse::Ok().json(p),
         None => HttpResponse::NotFound().body("No data found"),
     })
+}
+
+/// For an address of another namespace, when the request is limited. Not a 404,
+/// which reads as "outside the cluster": a policy written from that would allow
+/// the address and not the workload.
+fn held_elsewhere() -> HttpResponse {
+    HttpResponse::Forbidden().body("this address belongs to another namespace")
 }
 
 /// The service-by-IP query for a raw inbound `ip`, canonicalisation
@@ -549,6 +571,7 @@ pub fn svc_ip(conn: &mut PgConnection, ip: &str) -> Result<Option<SvcDetail>, Db
 pub async fn get_pod_by_name(
     pool: web::Data<DbPool>,
     name: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     info!("select pod details by name");
     let name = name.into_inner();
@@ -557,7 +580,8 @@ pub async fn get_pod_by_name(
         pod_name(&mut conn, &name)
     })
     .await?
-    .map_err(crate::db_error_response)?;
+    .map_err(crate::db_error_response)?
+    .filter(|p| only.allows(p.pod_namespace.as_deref()));
 
     Ok(match pod_detail {
         Some(p) => HttpResponse::Ok().json(p),
@@ -609,6 +633,7 @@ pub async fn get_pod_by_ip(
     pool: web::Data<DbPool>,
     ip: web::Path<String>,
     query: web::Query<PodByIpQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     info!("select pod details by ip");
     let ip = ip.into_inner();
@@ -630,6 +655,7 @@ pub async fn get_pod_by_ip(
     .map_err(crate::db_error_response)?;
 
     Ok(match pod_detail {
+        Some(p) if !only.allows(p.pod_namespace.as_deref()) => held_elsewhere(),
         Some(p) => HttpResponse::Ok().json(p),
         None => HttpResponse::NotFound().body("No data found"),
     })
@@ -724,6 +750,7 @@ pub async fn get_pod_traffic_name(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     name: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     info!("select pod traffic for the pod name");
     let pod_name = name.into_inner();
@@ -749,7 +776,7 @@ pub async fn get_pod_traffic_name(
 
     let pod_detail = web::block(move || {
         let mut conn = pool.get()?;
-        pod_traffic_by_name(&mut conn, &pod_name)
+        pod_traffic_by_name(&mut conn, &pod_name, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -763,6 +790,7 @@ pub async fn get_pod_traffic_name(
 pub fn pod_traffic_by_name(
     conn: &mut PgConnection,
     name: &str,
+    only: &Only,
 ) -> Result<Option<Vec<PodTraffic>>, DbError> {
     use schema::pod_traffic::dsl::*;
     // See pod_traffic() for the (time_stamp DESC, uuid DESC) rationale.
@@ -776,8 +804,14 @@ pub fn pod_traffic_by_name(
     // accumulated tens of thousands of one-port rows per peer — must
     // not turn this into an unbounded whole-partition read. Newest
     // rows win via the DESC order above.
-    let pod_tr = pod_traffic
+    let mut query = pod_traffic
         .filter(pod_name.eq(name.to_string()))
+        .into_boxed();
+    if let Some(list) = only.list() {
+        // Two namespaces can each have a pod of this name.
+        query = query.filter(pod_namespace.eq_any(list.to_vec()));
+    }
+    let pod_tr = query
         .order((time_stamp.desc(), uuid.desc()))
         .limit(clamp_pod_traffic_limit(Some(PER_POD_TRAFFIC_ROW_CEILING)))
         .load::<PodTraffic>(conn)
@@ -800,6 +834,7 @@ pub async fn get_pod_syscall_name(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     name: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     info!("select pod syscall for the pod name");
     let pod_name = name.into_inner();
@@ -827,7 +862,10 @@ pub async fn get_pod_syscall_name(
     .map_err(crate::db_error_response)?;
 
     Ok(match pod_syscalls {
-        Some(p) => HttpResponse::Ok().json(p),
+        Some(mut p) => {
+            p.retain(|r| only.allows(Some(&r.pod_namespace)));
+            HttpResponse::Ok().json(p)
+        }
         None => HttpResponse::NotFound().body("No data found"),
     })
 }
@@ -925,6 +963,7 @@ pub async fn get_audit_verdicts(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<AuditVerdictsQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let limit = clamp_audit_limit(q.limit);
@@ -977,6 +1016,7 @@ pub async fn get_audit_verdicts(
             verdict_filter,
             direction_filter,
             limit,
+            &only,
         )
     })
     .await?
@@ -992,6 +1032,7 @@ pub fn audit_verdicts_query(
     by_verdict: Option<String>,
     by_direction: Option<String>,
     row_limit: i64,
+    only: &Only,
 ) -> Result<Vec<crate::AuditVerdict>, DbError> {
     use schema::audit_verdicts::dsl::*;
     let mut q = audit_verdicts.into_boxed();
@@ -1006,6 +1047,17 @@ pub fn audit_verdicts_query(
     }
     if let Some(d) = by_direction {
         q = q.filter(direction.eq(d));
+    }
+    if let Some(list) = only.list() {
+        // By whose traffic it was, as the UI has it: a policy for the whole
+        // cluster is in no namespace.
+        let list = list.to_vec();
+        q = q.filter(
+            direction
+                .eq("Ingress")
+                .and(dst_namespace.eq_any(list.clone()))
+                .or(direction.ne("Ingress").and(src_namespace.eq_any(list))),
+        );
     }
     // Tie-break by id DESC. Without it, multiple rows that share the
     // same observed_at (the broker stamps with Utc::now().naive_utc()
@@ -1639,7 +1691,8 @@ mod tests {
     }
 
     fn pod_info_sql(include_dead: bool) -> String {
-        diesel::debug_query::<diesel::pg::Pg, _>(&pod_details_query(include_dead)).to_string()
+        diesel::debug_query::<diesel::pg::Pg, _>(&pod_details_query(include_dead, &Only::default()))
+            .to_string()
     }
 
     #[test]

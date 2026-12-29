@@ -1,3 +1,4 @@
+import { ACTIVE_CLUSTER } from '../services/cluster';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 /**
@@ -11,13 +12,13 @@ export type Access =
   | { state: 'off' }
   /** Not found out, or no answer. With roles, the server refuses everything meanwhile. */
   | { state: 'unknown' }
-  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean };
+  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; namespaces: Record<string, string[]> };
 
 const AccessContext = createContext<Access>({ state: 'off' });
 
 function parse(body: unknown): Access {
   if (!body || typeof body !== 'object') return { state: 'off' };
-  const { enabled, signedIn, user, roles, assistant } = body as Record<string, unknown>;
+  const { enabled, signedIn, user, roles, assistant, namespaces } = body as Record<string, unknown>;
   if (enabled !== true) return { state: 'off' };
   return {
     state: 'on',
@@ -25,6 +26,8 @@ function parse(body: unknown): Access {
     user: typeof user === 'string' ? user : undefined,
     roles: Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [],
     assistant: assistant === true,
+    // By cluster id; one that is not in it is shown whole.
+    namespaces: namespaces && typeof namespaces === 'object' ? (namespaces as Record<string, string[]>) : {},
   };
 }
 
@@ -49,3 +52,12 @@ export function AccessProvider({ children }: { children: ReactNode }) {
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const useAccess = (): Access => useContext(AccessContext);
+
+/** The namespaces of a cluster this person may see, or null for all of them. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const limitIn = (access: Access, clusterId: string): readonly string[] | null =>
+  (access.state === 'on' && Object.hasOwn(access.namespaces, clusterId) ? access.namespaces[clusterId] : null);
+
+/** Whether the pod and Service listings of this page's cluster are those of some namespaces only. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const useListingsArePartial = (): boolean => limitIn(useAccess(), ACTIVE_CLUSTER) !== null;

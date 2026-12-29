@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X, ChevronDown, ChevronRight, AlertCircle, RefreshCw } from 'lucide-react';
+import { useListingsArePartial } from '../contexts/AccessContext';
 import type { PodInfo, PodNodeData, ServiceInfo } from '../types';
 import type { SeccompAction } from '../types/seccompProfile';
 import { EntitiesPeer, HostNetworkWarningBanner, RuleComments } from './HostNetworkNotes';
@@ -124,7 +125,8 @@ const NOT_IN_CR = ' (not accepted by the kguardian CR)';
 const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClose, pod, initialPolicyType, podsLookup, services }) => {
   const env = useClusterEnvironment();
   const { cni } = env;
-  const sources = useMemo<IdentitySources>(() => ({ pods: podsLookup, services }), [podsLookup, services]);
+  const partial = useListingsArePartial();
+  const sources = useMemo<IdentitySources>(() => ({ pods: podsLookup, services, partial }), [podsLookup, services, partial]);
 
   // Default to the kind this cluster can actually enforce, rather than
   // always opening on 'network' and warning afterwards. An explicit

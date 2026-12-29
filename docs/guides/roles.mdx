@@ -1,6 +1,6 @@
 ---
 title: "Roles in the UI"
-description: "Decide by group who may open the UI, which clusters they see and who may use the assistant"
+description: "Decide by group who may open the UI, which clusters and namespaces they see and who may use the assistant"
 ---
 
 With [SSO](/installation#gate-the-ui-behind-sso) alone, everyone who can sign in sees everything
@@ -22,6 +22,9 @@ frontend:
         groups: [qa]
         users: [contractor@example.com]
         clusters: [staging]
+      - name: Shop team
+        groups: [shop]
+        namespaces: [shop, shop-jobs]
 ```
 
 | Setting | Meaning |
@@ -30,10 +33,26 @@ frontend:
 | `users` | Email addresses, for people who are in no suitable group. |
 | `everyone` | `true` for everyone who is signed in. |
 | `clusters` | Ids from [`frontend.clusters`](/guides/several-clusters), `primary` for the cluster the UI runs in, or `"*"` for all. Left out, it is `primary`. |
-| `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it also needs that cluster. |
+| `namespaces` | The namespaces of those clusters they see, by exact name. Left out, all of them. |
+| `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it needs all of that cluster and cannot be combined with `namespaces`. |
 
-Someone with several roles has all of them together. Someone with none can sign in, but sees only
+Someone with several roles has all of them together: two roles with namespaces of the same cluster
+give both, and one without `namespaces` gives the whole cluster. Someone with none can sign in, but sees only
 a page that says so. The account menu at the bottom left shows a person's roles.
+
+## Namespaces
+
+Someone whose role names namespaces gets the map, risks, workloads, profiles, images, CVEs,
+compliance and policies of those, one namespace at a time. Left out is what is about the cluster as
+a whole: nodes and their packages, CI scans, catalog coverage and the assistant.
+
+They still see what their own workloads have to do with elsewhere: the names of pods and Services
+they exchange traffic with, and of a pod on the same node that slows them down. Images and CVEs are
+shown without saying who else runs them. A policy written for them names a peer in another
+namespace only as far as the traffic already did, and says so where it cannot.
+
+The Broker of each cluster does the limiting, so it has to be new enough. The UI shows nothing from
+one that is not, instead of everything.
 
 ## Before you turn it on
 
@@ -71,6 +90,6 @@ The name in the [access log](/cli/access-log) is then the one that was checked.
 
 ## What roles do not do
 
-- They do not separate namespaces. Whoever sees a cluster sees all of it.
+- They do not narrow anything within a namespace. Whoever sees it sees all of it.
 - They do not cover the [MCP endpoint](/guides/mcp-endpoint) or the command line, which use
   tokens.

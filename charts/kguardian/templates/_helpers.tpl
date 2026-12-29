@@ -1233,10 +1233,10 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
 {{- $seen = append $seen $name -}}
 {{- range $k, $v := $rule -}}
-{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "assistant")) -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant")) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
 {{- end -}}
-{{- if and (has $k (list "groups" "users" "clusters")) (not (kindIs "invalid" $v)) -}}
+{{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
 {{- if not (kindIs "slice" $v) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be a list" $n $k $name) -}}
 {{- end -}}
@@ -1248,6 +1248,19 @@ not start on a mistake; failing here keeps the running UI up.
 {{- end -}}
 {{- if and (has $k (list "everyone" "assistant")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $rule "namespaces") (not (kindIs "invalid" $rule.namespaces)) -}}
+{{- if not $rule.namespaces -}}
+{{- fail (printf "frontend.roles.rules[%d].namespaces (%s) is empty: leave it out for all namespaces" $n $name) -}}
+{{- end -}}
+{{- range $rule.namespaces -}}
+{{- if not (regexMatch "^[a-z0-9-]{1,63}$" .) -}}
+{{- fail (printf "frontend.roles.rules[%d].namespaces (%s): %q is not the name of a namespace; patterns are not supported" $n $name .) -}}
+{{- end -}}
+{{- end -}}
+{{- if $rule.assistant -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): the assistant reads the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
 {{- end -}}
 {{- end -}}
 {{- if not (or $rule.groups $rule.users $rule.everyone) -}}

@@ -1218,9 +1218,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
                ('sc-t9', 'sc-idle-1', '{NS}', '10.9.0.4', 'EGRESS', '1.1.1.1', timezone('UTC', NOW()), NULL, NULL, NULL);"
         ),
     );
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-X", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-X",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.severity, "HIGH");
     assert!(e.fixable);
     assert_eq!(e.images.len(), 1);
@@ -1280,11 +1285,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
         ),
         (5, 5, 1, 2)
     );
-    assert!(
-        crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-NOPE", 168)
-            .unwrap()
-            .is_none()
-    );
+    assert!(crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-NOPE",
+        168,
+        &Default::default()
+    )
+    .unwrap()
+    .is_none());
 }
 
 #[test]
@@ -1732,9 +1740,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     // Two sources, one image, one workload: counted once.
     assert_eq!(c1.summary.sources, ["grype", "trivy-operator"]);
     assert_eq!((c1.summary.images, c1.summary.workloads), (1, 1));
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.images.len(), 1, "one entry per image, not per source");
     assert_eq!(e.images[0].sources, ["grype", "trivy-operator"]);
     let pkgs = e.images[0].packages.as_array().unwrap();
@@ -1821,9 +1834,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     .unwrap();
     let c1 = page.items.iter().find(|f| f.id == "CVE-1").unwrap();
     assert_eq!(c1.fixed_versions, ["2", "10.1"]);
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         e.images[0].packages[0]["fixedVersions"],
         json!(["2", "10.1"])
@@ -2121,9 +2139,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     crate::supplychain_read::refresh_cve_summary(&mut conn).unwrap();
 
     // The exposure view carries the same per-workload state.
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-2026-0001", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-2026-0001",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.in_use_state, "loaded");
     assert_eq!(e.workloads[0].in_use_state, "loaded");
 
@@ -3579,7 +3602,7 @@ fn live_database_exposure_matches_the_id_case_insensitively() {
     v["observed_in"] = json!([]);
     store_v(&mut conn, v);
     let found = |conn: &mut PgConnection, id: &str| {
-        vulnerability_exposure(conn, id, 168)
+        vulnerability_exposure(conn, id, 168, &Default::default())
             .unwrap()
             .map(|e| e.images.len())
     };
