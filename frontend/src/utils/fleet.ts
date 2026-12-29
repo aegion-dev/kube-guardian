@@ -14,7 +14,23 @@ export interface FleetWorkloads {
   notComputed: number;
   critical: number;
   high: number;
+  /** Those with the most critical findings, then high ones. */
+  worst: WorstWorkload[];
 }
+
+export interface WorstWorkload {
+  namespace: string;
+  kind: string;
+  name: string;
+  critical: number;
+  high: number;
+}
+
+/** As many as are listed for all clusters together. */
+export const WORST = 15;
+
+export const worstFirst = (a: WorstWorkload, b: WorstWorkload): number =>
+  b.critical - a.critical || b.high - a.high || a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name);
 
 export interface FleetFramework {
   id: string;
@@ -36,11 +52,14 @@ const PAGE = 500;
 const MAX_PAGES = 10;
 
 class HttpError extends Error {}
+/** The Broker answered: no image it knows has this. */
+class NoSuchVulnerability extends Error {}
 
 const defaultGet: FleetGet = async (url) => {
   const r = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (r.ok) return r.json();
   if (r.status === 401 || r.status === 403) throw new HttpError('the Broker refused the token');
+  if (r.status === 404 && (await r.text()).startsWith('No affected image')) throw new NoSuchVulnerability();
   if (r.status === 404) throw new HttpError('this Broker is too old for it');
   if (r.status === 502 || r.status === 504) throw new HttpError('could not reach the Broker');
   if (r.status === 503) throw new HttpError('the Broker is busy');
@@ -63,7 +82,7 @@ function count(v: unknown): number {
 }
 
 async function workloads(base: string, get: FleetGet, only: readonly string[] | null): Promise<FleetWorkloads> {
-  const out: FleetWorkloads = { total: 0, complete: true, posture: { risk: 0, warn: 0, ok: 0, unknown: 0 }, notComputed: 0, critical: 0, high: 0 };
+  const out: FleetWorkloads = { total: 0, complete: true, posture: { risk: 0, warn: 0, ok: 0, unknown: 0 }, notComputed: 0, critical: 0, high: 0, worst: [] };
   const left: (string | null)[] = only ? [...only] : [null];
   // One page more for each further namespace, or a long role would never be read to its end.
   const pages = MAX_PAGES + left.length - 1;
@@ -79,9 +98,13 @@ async function workloads(base: string, get: FleetGet, only: readonly string[] | 
       }
       const s = w.posture.status;
       out.posture[Object.hasOwn(out.posture, s) ? s : 'unknown'] += 1;
-      out.critical += count(w.findingCounts.critical);
-      out.high += count(w.findingCounts.high);
+      const critical = count(w.findingCounts.critical);
+      const high = count(w.findingCounts.high);
+      out.critical += critical;
+      out.high += high;
+      if (critical + high > 0) out.worst.push({ namespace: String(w.namespace), kind: String(w.kind), name: String(w.name), critical, high });
     }
+    out.worst = out.worst.sort(worstFirst).slice(0, WORST);
     after = page.nextAfter;
     if (after) continue;
     left.shift();
@@ -119,4 +142,51 @@ export function loadFleetCluster(base: string, get: FleetGet = defaultGet, only:
       };
     })),
   ]).then(([version, nodes, workloadsPart, frameworks]) => ({ version, nodes, workloads: workloadsPart, frameworks }));
+}
+
+export interface FleetHit {
+  namespace: string;
+  kind: string;
+  name: string;
+  running: boolean;
+}
+
+/** Where one vulnerability is in a cluster. */
+export interface FleetVulnerability {
+  images: number;
+  fixable: boolean;
+  hits: FleetHit[];
+  /** There are more than these. */
+  truncated: boolean;
+}
+
+/** What a person can look for: an id such as CVE-2024-1234 or GHSA-…, as the Broker takes it. */
+export const isVulnerabilityId = (s: string): boolean => /^[A-Za-z0-9_.:-]{4,128}$/.test(s) && /\d/.test(s) && s.includes('-');
+
+/** `null`: in no image that was scanned there. Without any scan that is not known. */
+export function findVulnerability(base: string, id: string, get: FleetGet = defaultGet, only: readonly string[] | null = null): Promise<Part<FleetVulnerability | null>> {
+  return part((async () => {
+    let v;
+    try {
+      v = (await get(`${base}/vulnerabilities/${encodeURIComponent(id)}/exposure`)) as { images: unknown[]; workloads: FleetHit[]; fixable: unknown; truncated: unknown };
+    } catch (e) {
+      if (!(e instanceof NoSuchVulnerability)) throw e;
+      const unread: string[] = [];
+      for (const ns of only ?? [null]) {
+        const page = (await get(`${base}/vulnerabilities?limit=1${ns === null ? '' : `&namespace=${encodeURIComponent(ns)}`}`)) as { items: unknown[] };
+        if (page.items.length === 0) unread.push(ns === null ? 'there' : ns);
+      }
+      if (unread.length === 0) return null;
+      throw new HttpError(only ? `no vulnerability scan has reported anything in ${unread.join(', ')}` : 'no vulnerability scan has reported there');
+    }
+    const hits = new Map<string, FleetHit>();
+    for (const w of v.workloads) {
+      const hit = { namespace: String(w.namespace), kind: String(w.kind), name: String(w.name), running: w.running === true };
+      const key = JSON.stringify([hit.namespace, hit.kind, hit.name]);
+      // One entry per container.
+      hits.set(key, { ...hit, running: hit.running || hits.get(key)?.running === true });
+    }
+    const list = [...hits.values()].sort((a, b) => Number(b.running) - Number(a.running) || a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name));
+    return { images: v.images.length, fixable: v.fixable === true, hits: list, truncated: v.truncated === true };
+  })());
 }

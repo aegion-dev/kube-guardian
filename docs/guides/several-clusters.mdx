@@ -43,7 +43,12 @@ cluster (`?cluster=staging`), so a link you share opens the same one. After you 
 token in a Secret, restart the frontend.
 
 **Clusters** in the menu shows all of them side by side: version, nodes, workloads at risk,
-findings, and each compliance framework per cluster.
+findings, and each compliance framework per cluster. Below that are the workloads of all
+clusters with the most critical and high findings.
+
+Type the id of a vulnerability there, such as `CVE-2024-3094`, to ask every cluster at once
+which of its workloads have it. A cluster where no scan has reported says so. It does not
+count as free of it.
 
 ## Good to know
 

@@ -3,7 +3,8 @@ import { Boxes } from 'lucide-react';
 import { limitIn, useAccess } from '../contexts/AccessContext';
 import { useCluster } from '../contexts/ClusterContext';
 import { apiBaseOf, clusterHref } from '../services/cluster';
-import { loadFleetCluster, type FleetCluster, type FleetGet, type Part } from '../utils/fleet';
+import { FleetVulnerability } from './FleetVulnerability';
+import { loadFleetCluster, WORST, worstFirst, type FleetCluster, type FleetGet, type Part } from '../utils/fleet';
 
 const TH = 'px-4 py-2 text-left text-[11px] font-medium uppercase tracking-wide text-tertiary whitespace-nowrap';
 const TD = 'px-4 py-3 align-top text-sm text-secondary';
@@ -42,8 +43,16 @@ export function ClustersView({ refreshTick = 0, get }: { refreshTick?: number; g
     if (f?.ok) for (const { id, name } of f.value.list) if (!frameworks.has(id)) frameworks.set(id, name);
   }
 
+  const worst = clusters.flatMap((c) => {
+    const w = data[c.id]?.workloads;
+    return w?.ok ? w.value.worst.map((x) => ({ ...x, cluster: c })) : [];
+  }).sort(worstFirst).slice(0, WORST);
+  const missing = clusters.filter((c) => data[c.id] && !(data[c.id].workloads.ok));
+  const waiting = clusters.filter((c) => !data[c.id]);
+  const cut = clusters.some((c) => { const w = data[c.id]?.workloads; return w?.ok && (!w.value.complete || w.value.notComputed > 0); });
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="mx-auto w-full min-w-0 max-w-6xl space-y-6 p-4 sm:p-6">
       <div>
         <h2 className="text-base font-semibold text-primary">Clusters</h2>
         <p className="mt-1 text-xs text-tertiary">Each row comes from that cluster's own Broker.</p>
@@ -104,6 +113,44 @@ export function ClustersView({ refreshTick = 0, get }: { refreshTick?: number; g
           </tbody>
         </table>
       </div>
+
+      <FleetVulnerability clusters={clusters} get={get} />
+
+      {worst.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-hubble-border bg-hubble-card">
+          <table className="w-full" aria-label="Workloads with the most serious findings">
+            <caption className="px-4 py-3 text-left">
+              <span className="block text-sm font-semibold text-primary">Workloads with the most serious findings</span>
+              <span className="block text-xs text-tertiary">
+                Of all clusters together, at most {WORST}.
+                {missing.length > 0 && ` Without ${missing.map((c) => c.name).join(', ')}, which did not answer.`}
+                {waiting.length > 0 && ` Still waiting for ${waiting.map((c) => c.name).join(', ')}.`}
+                {cut && ' Some workloads were not read or have no profile yet.'}
+              </span>
+            </caption>
+            <thead className="border-y border-hubble-border">
+              <tr><th className={TH}>Workload</th><th className={TH}>Cluster</th><th className={TH}>Findings</th></tr>
+            </thead>
+            <tbody className="divide-y divide-hubble-border">
+              {worst.map((w) => (
+                <tr key={`${w.cluster.id}/${w.namespace}/${w.kind}/${w.name}`}>
+                  <td className={TD}>
+                    <a href={clusterHref(w.cluster.id, `#/workload?ns=${encodeURIComponent(w.namespace)}&kind=${encodeURIComponent(w.kind)}&name=${encodeURIComponent(w.name)}`)} className="font-medium text-primary hover:underline">{w.namespace}/{w.name}</a>
+                    <span className="ml-2 text-xs text-tertiary">{w.kind}</span>
+                  </td>
+                  <td className={TD}>{w.cluster.name}</td>
+                  <td className={TD}>
+                    <span className="flex gap-3">
+                      <Count n={w.critical} label="critical" cls="text-severity-critical" />
+                      <Count n={w.high} label="high" cls="text-severity-high" />
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-lg border border-hubble-border bg-hubble-card">
         <table className="w-full" aria-label="Compliance by cluster">
