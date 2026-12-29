@@ -124,7 +124,7 @@ impl Nodes {
         if checks.contains(&SOFTWARE.id) {
             "No node reported its packages. Turn on nodeCatalog.nodePackages in the chart."
         } else if checks.iter().all(|c| of_provider(c)) {
-            if self.reports.iter().any(|r| r.managed()) {
+            if self.asked() {
                 "The cloud provider's API does not say."
             } else {
                 "Only a cloud provider can say. If this is EKS, GKE or AKS, set evaluator.managedCluster in the chart."
@@ -136,12 +136,24 @@ impl Nodes {
         }
     }
 
-    /// The same for one check, beside others that were seen.
-    pub fn why_unseen(&self, c: &Check) -> String {
+    /// Whether a cloud provider was asked about the control plane.
+    fn asked(&self) -> bool {
+        self.reports.iter().any(|r| r.managed())
+    }
+
+    /// The same for one check, beside others that were seen. `None` when nobody
+    /// expects an answer: a cluster of your own has no provider to ask.
+    pub fn why_unseen(&self, c: &Check) -> Option<String> {
         if of_provider(c.id) {
-            return "the cloud provider's API does not say".into();
+            return self
+                .asked()
+                .then(|| "the cloud provider's API does not say".into());
         }
-        format!("no node runs {} as a process of its own", c.component)
+        Some(if self.reports.iter().all(|r| r.managed()) {
+            "no node was checked: turn on controller.nodeChecks.enabled in the chart".into()
+        } else {
+            format!("no node runs {} as a process of its own", c.component)
+        })
     }
 
     /// When each node reported last, the older of the two.

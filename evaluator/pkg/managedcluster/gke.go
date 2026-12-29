@@ -32,12 +32,14 @@ type gkeCluster struct {
 	} `json:"masterAuth"`
 	ControlPlaneEndpoints struct {
 		IP *struct {
-			Enabled      bool                   `json:"enabled"`
-			EnablePublic bool                   `json:"enablePublicEndpoint"`
+			Enabled      *bool                  `json:"enabled"`
+			EnablePublic *bool                  `json:"enablePublicEndpoint"`
 			Authorized   *gkeAuthorizedNetworks `json:"authorizedNetworksConfig"`
 		} `json:"ipEndpointsConfig"`
 		DNS struct {
 			AllowExternal bool `json:"allowExternalTraffic"`
+			Tokens        bool `json:"enableK8sTokensViaDns"`
+			Certificates  bool `json:"enableK8sCertsViaDns"`
 		} `json:"dnsEndpointConfig"`
 	} `json:"controlPlaneEndpointsConfig"`
 	DatabaseEncryption struct {
@@ -71,7 +73,7 @@ type gkeAuthorizedNetworks struct {
 	Blocks  []struct {
 		CIDR string `json:"cidrBlock"`
 	} `json:"cidrBlocks"`
-	GooglePublic bool `json:"gcpPublicCidrsAccessEnabled"`
+	GooglePublic *bool `json:"gcpPublicCidrsAccessEnabled"`
 }
 
 func (g *GKE) Read(ctx context.Context) (Checks, error) {
@@ -137,7 +139,7 @@ func judgeGKE(c *gkeCluster) Checks {
 		if len(public) > 0 {
 			out[privateNodes] = fail("node pools whose nodes have public addresses: %s", names(public))
 		}
-		out[nodeIdentity] = pass("every node pool gives workloads an identity of their own")
+		out[nodeIdentity] = pass("in every node pool, except for pods on the node's own network")
 		if len(metadata) > 0 && !c.Autopilot.Enabled {
 			out[nodeIdentity] = fail("node pools where any pod can sign in to Google Cloud as the node: %s", names(metadata))
 		}
@@ -150,28 +152,42 @@ func gkeEndpoint(c *gkeCluster) Result {
 	if ip == nil {
 		return unknown("GKE did not send the endpoint's settings")
 	}
-	// Behind the DNS endpoint, Google asks for an IAM permission before
-	// anything reaches the API server.
-	dns := ""
-	if c.ControlPlaneEndpoints.DNS.AllowExternal {
-		dns = "; the DNS endpoint lets in only callers with an IAM permission"
-	}
-	a := ip.Authorized
+	r := gkeAddresses(ip.Enabled, ip.EnablePublic, ip.Authorized)
+	d := c.ControlPlaneEndpoints.DNS
 	switch {
-	case !ip.Enabled || !ip.EnablePublic:
-		return pass("no public address%s", dns)
+	case !d.AllowExternal || r.Status == "fail":
+	case d.Tokens || d.Certificates:
+		return unknown("the DNS endpoint is public and also takes Kubernetes tokens or certificates, so IAM may not be asked first")
+	default:
+		// Google asks for an IAM permission before anything reaches the API
+		// server.
+		r.Detail += "; the DNS endpoint lets in only callers with an IAM permission"
+	}
+	return r
+}
+
+// gkeAddresses judges access by address. What GKE did not send is not taken as
+// off.
+func gkeAddresses(enabled, public *bool, a *gkeAuthorizedNetworks) Result {
+	switch {
+	case enabled != nil && !*enabled:
+		return pass("no access by address")
+	case public != nil && !*public:
+		return pass("no public address")
+	case enabled == nil || public == nil:
+		return unknown("GKE did not send whether the endpoint is public")
 	case a == nil || !a.Enabled:
 		return fail("the endpoint is public and not limited to any addresses")
-	case a.GooglePublic:
+	case a.GooglePublic == nil:
+		return unknown("GKE did not send whether all of Google Cloud may use the public endpoint")
+	case *a.GooglePublic:
 		return fail("the endpoint is public and open to every address of Google Cloud, so to anyone with a machine there")
 	}
 	var ranges []string
 	for _, b := range a.Blocks {
 		ranges = append(ranges, b.CIDR)
 	}
-	r := reachable(ranges)
-	r.Detail += dns
-	return r
+	return reachable(ranges)
 }
 
 func gkeEncryption(c *gkeCluster) Result {

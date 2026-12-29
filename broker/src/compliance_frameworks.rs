@@ -353,10 +353,11 @@ const MITRE: Framework = Framework {
                 "kubeletReadOnlyPort",
             ],
         ),
-        c(
+        cn(
             "T1552.005",
             "Unsecured Credentials: Cloud Instance Metadata API",
             &["cloudNodeIdentity"],
+            "Read from GKE only. Pods on the node's own network can still use the node's identity.",
         ),
     ],
     gaps: &[

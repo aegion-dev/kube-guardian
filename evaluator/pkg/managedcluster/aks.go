@@ -36,7 +36,8 @@ func (a *AKS) Cluster() string {
 
 type aksCluster struct {
 	Properties *struct {
-		DisableLocalAccounts bool `json:"disableLocalAccounts"`
+		Version              string `json:"currentKubernetesVersion"`
+		DisableLocalAccounts bool   `json:"disableLocalAccounts"`
 		APIServer            struct {
 			Ranges  []string `json:"authorizedIPRanges"`
 			Private bool     `json:"enablePrivateCluster"`
@@ -75,6 +76,7 @@ type aksDiagnostics struct {
 // The API of each Azure cloud, by the host that signs in to it.
 var armHosts = map[string]string{
 	"login.microsoftonline.com":        "https://management.azure.com",
+	"login.chinacloudapi.cn":           "https://management.chinacloudapi.cn",
 	"login.microsoftonline.us":         "https://management.usgovcloudapi.net",
 	"login.partner.microsoftonline.cn": "https://management.chinacloudapi.cn",
 }
@@ -176,6 +178,8 @@ func judgeAKS(c *aksCluster) Checks {
 		out[encryption] = pass("encrypted with a key in your Key Vault")
 	case strings.EqualFold(p.Security.Objects.Infrastructure, "Enabled"):
 		out[encryption] = pass("encrypted with a key that Azure manages")
+	case !before137(p.Version):
+		out[encryption] = unknown("no encryption is set. AKS encrypts clusters created with Kubernetes 1.37 or later anyway, but not older ones that were upgraded")
 	default:
 		out[encryption] = fail("neither a Key Vault key nor encryption of Kubernetes objects is set: only Azure's disks are encrypted")
 	}
@@ -200,6 +204,11 @@ func judgeAKS(c *aksCluster) Checks {
 		out[privateNodes] = pass("in every node pool")
 	}
 	return out
+}
+
+func before137(version string) bool {
+	minor, err := minorOf(version)
+	return err == nil && minor < 37
 }
 
 func aksAudit(d *aksDiagnostics, err error) Result {

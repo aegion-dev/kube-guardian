@@ -2556,7 +2556,7 @@ evaluator:
     region: ""
     # -- Its Google Cloud project (GKE).
     project: ""
-    # -- Its Azure resource ID (AKS), as `az aks show --query id` prints it.
+    # -- Its Azure resource ID (AKS), the `id` that `az aks show` prints.
     resourceID: ""
     # -- How often the provider is asked (Go duration, 1m to 45m).
     interval: 30m

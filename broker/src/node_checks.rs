@@ -161,7 +161,7 @@ pub static CHECKS: [Check; 21] = [
     c(
         PROVIDER,
         "cloudNodeIdentity",
-        "Pods cannot use the node's cloud identity",
+        "Pods off the node's network cannot use its cloud identity",
     ),
     c(
         PROVIDER,

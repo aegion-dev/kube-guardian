@@ -151,6 +151,7 @@ async fn live_a_managed_cluster_has_one_row_and_needs_its_token() {
         App::new()
             .app_data(web::Data::new(pool))
             .app_data(web::Data::new(auth))
+            .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
             .service(add_managed_cluster),
     )
     .await;

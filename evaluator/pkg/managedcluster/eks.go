@@ -71,6 +71,9 @@ func eksEncryption(c *types.Cluster) Result {
 			return pass("encrypted with a KMS key of yours")
 		}
 	}
+	if c.OutpostConfig != nil {
+		return fail("a local cluster on an Outpost does not encrypt them")
+	}
 	// Since 1.28 EKS encrypts everything with a key of its own.
 	v := aws.ToString(c.Version)
 	minor, err := minorOf(v)
@@ -85,6 +88,7 @@ func eksEncryption(c *types.Cluster) Result {
 
 func minorOf(version string) (int, error) {
 	major, rest, ok := strings.Cut(version, ".")
+	rest, _, _ = strings.Cut(rest, ".") // AKS adds the patch
 	n, err := strconv.Atoi(rest)
 	if !ok || major != "1" || err != nil {
 		return 0, fmt.Errorf("version %q is not one kguardian knows", version)

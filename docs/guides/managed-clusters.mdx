@@ -19,7 +19,7 @@ The rest of your cloud account is not looked at.
 | `apiServerAuthorization` | GKE's legacy authorization is on | | Yes | |
 | `cloudSharedCredentials` | A password, a client certificate or a local admin account opens the API | | Yes | Yes |
 | `cloudNetworkPolicies` | The provider runs nothing that enforces network policies, so yours do nothing | | Yes | Yes |
-| `cloudNodeIdentity` | Pods can sign in to the cloud as the node | | Yes | |
+| `cloudNodeIdentity` | Pods can sign in to the cloud as the node. Pods on the node's own network always can | | Yes | |
 | `cloudPrivateNodes` | Nodes have public addresses | | Yes | Yes |
 
 An empty field is something kguardian does not read from that provider. The check
@@ -27,7 +27,9 @@ is then `not seen`, or `unknown` beside others in the compliance report. It is
 never a pass.
 
 EKS encrypts Secrets with a key that AWS owns since Kubernetes 1.28, so there the
-check passes without a key of your own. GKE always records changes; whether it
+check passes without a key of your own, except for local clusters on Outposts. AKS
+does the same for clusters created with 1.37 or later, but does not say so for one
+that was upgraded, so without a setting the check is `unknown` from 1.37 on. GKE always records changes; whether it
 records reads is a setting of the project.
 
 `cloudNetworkPolicies` only knows what the provider runs. If you installed Calico or
@@ -68,6 +70,9 @@ evaluator:
     name: prod
     region: eu-west-1
 ```
+
+If the role is missing, the AWS client tries the role of the node instead, where
+pods can reach it. When results appear although you set up no role, that is why.
 
 </Tab>
 <Tab title="GKE">

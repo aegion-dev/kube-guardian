@@ -92,6 +92,9 @@ func TestEKS(t *testing.T) {
 	}
 	expect(t, readEKS(t, `{"resourcesVpcConfig":{"endpointPublicAccess":true}}`),
 		map[string]string{apiEndpoint: "fail", auditLog: "unknown", encryption: "unknown"})
+	if c := readEKS(t, `{"version":"1.33","outpostConfig":{"outpostArns":["x"],"controlPlaneInstanceType":"m5.large"}}`); c[encryption].Status != "fail" {
+		t.Error(c)
+	}
 	expect(t, readEKS(t, `{"version":"2.0"}`),
 		map[string]string{apiEndpoint: "unknown", auditLog: "unknown", encryption: "unknown"})
 }
@@ -113,7 +116,7 @@ func readGKE(t *testing.T, cluster string) Checks {
 
 func TestGKE(t *testing.T) {
 	good := readGKE(t, `{"name":"prod","masterAuth":{"clusterCaCertificate":"x"},
-		"controlPlaneEndpointsConfig":{"ipEndpointsConfig":{"enabled":true,"enablePublicEndpoint":true,"authorizedNetworksConfig":{"enabled":true,"cidrBlocks":[{"cidrBlock":"203.0.113.7/32"}]}},"dnsEndpointConfig":{"allowExternalTraffic":true}},
+		"controlPlaneEndpointsConfig":{"ipEndpointsConfig":{"enabled":true,"enablePublicEndpoint":true,"authorizedNetworksConfig":{"enabled":true,"cidrBlocks":[{"cidrBlock":"203.0.113.7/32"}],"gcpPublicCidrsAccessEnabled":false}},"dnsEndpointConfig":{"allowExternalTraffic":true}},
 		"databaseEncryption":{"state":"ENCRYPTED","currentState":"CURRENT_STATE_ENCRYPTED"},
 		"networkConfig":{"datapathProvider":"ADVANCED_DATAPATH","defaultEnablePrivateNodes":true},
 		"nodePools":[{"name":"a","config":{"workloadMetadataConfig":{"mode":"GKE_METADATA"}}}]}`)
@@ -142,16 +145,25 @@ func TestGKE(t *testing.T) {
 	expect(t, readGKE(t, `{"networkConfig":{"datapathProvider":"MIGRATE_TO_ADVANCED_DATAPATH"}}`),
 		map[string]string{apiEndpoint: "unknown", encryption: "unknown", networkPolicies: "unknown", auditLog: "pass",
 			authorization: "pass", sharedCredentials: "unknown"})
-	for in, want := range map[string]string{
-		`"authorizedNetworksConfig":{"enabled":true,"gcpPublicCidrsAccessEnabled":true}`:             "fail",
-		`"authorizedNetworksConfig":{"enabled":true}`:                                                "pass",
-		`"authorizedNetworksConfig":{"enabled":true,"cidrBlocks":[{"cidrBlock":"128.0.0.0/1"}]}`:     "fail",
-		`"authorizedNetworksConfig":{"enabled":true,"cidrBlocks":[{"cidrBlock":"nonsense"}]}`:        "unknown",
-		`"authorizedNetworksConfig":{"enabled":false,"cidrBlocks":[{"cidrBlock":"203.0.113.7/32"}]}`: "fail",
+	const limited = `"enabled":true,"enablePublicEndpoint":true,"authorizedNetworksConfig":{"enabled":true,"gcpPublicCidrsAccessEnabled":false,"cidrBlocks":[{"cidrBlock":"203.0.113.7/32"}]}`
+	for _, in := range []struct{ ip, dns, want string }{
+		{limited, ``, "pass"},
+		{`"enabled":false`, ``, "pass"},
+		{`"enabled":true,"enablePublicEndpoint":false`, ``, "pass"},
+		// What was not sent.
+		{`"enabled":true`, ``, "unknown"},
+		{`"enablePublicEndpoint":true`, ``, "unknown"},
+		{strings.Replace(limited, `"gcpPublicCidrsAccessEnabled":false,`, ``, 1), ``, "unknown"},
+		{strings.Replace(limited, `Enabled":false`, `Enabled":true`, 1), ``, "fail"},
+		{strings.Replace(limited, `203.0.113.7/32`, `128.0.0.0/1`, 1), ``, "fail"},
+		{strings.Replace(limited, `203.0.113.7/32`, `nonsense`, 1), ``, "unknown"},
+		{strings.Replace(limited, `Config":{"enabled":true`, `Config":{"enabled":false`, 1), ``, "fail"},
+		{limited, `"allowExternalTraffic":true,"enableK8sTokensViaDns":true`, "unknown"},
+		{`"enabled":false`, `"allowExternalTraffic":true,"enableK8sCertsViaDns":true`, "unknown"},
 	} {
-		c := readGKE(t, `{"controlPlaneEndpointsConfig":{"ipEndpointsConfig":{"enabled":true,"enablePublicEndpoint":true,`+in+`}}}`)
-		if c[apiEndpoint].Status != want {
-			t.Errorf("%s: %v", in, c[apiEndpoint])
+		c := readGKE(t, `{"controlPlaneEndpointsConfig":{"ipEndpointsConfig":{`+in.ip+`},"dnsEndpointConfig":{`+in.dns+`}}}`)
+		if c[apiEndpoint].Status != in.want {
+			t.Errorf("%v: %v", in, c[apiEndpoint])
 		}
 	}
 	c := readGKE(t, `{"databaseEncryption":{"state":"ENCRYPTED","currentState":"CURRENT_STATE_ENCRYPTION_ERROR"},"autopilot":{"enabled":true},"nodePools":[{"name":"a"}]}`)
@@ -196,7 +208,7 @@ func TestAKS(t *testing.T) {
 		"networkProfile":{"networkPlugin":"azure","networkPolicy":"cilium"},"securityProfile":{"azureKeyVaultKms":{"enabled":true}},
 		"agentPoolProfiles":[{"name":"a","enableNodePublicIP":false}]}}`, logs(`{"category":"kube-audit","enabled":true}`)),
 		map[string]string{apiEndpoint: "pass", sharedCredentials: "pass", encryption: "pass", networkPolicies: "pass", privateNodes: "pass", auditLog: "pass"})
-	expect(t, readAKS(t, `{"properties":{"networkProfile":{"networkPlugin":"azure","networkPolicy":"none"},"agentPoolProfiles":[{"name":"a","enableNodePublicIP":true}]}}`,
+	expect(t, readAKS(t, `{"properties":{"currentKubernetesVersion":"1.36.4","networkProfile":{"networkPlugin":"azure","networkPolicy":"none"},"agentPoolProfiles":[{"name":"a","enableNodePublicIP":true}]}}`,
 		logs(`{"category":"kube-audit","enabled":false},{"category":"kube-apiserver","enabled":true}`)),
 		map[string]string{apiEndpoint: "fail", sharedCredentials: "fail", encryption: "fail", networkPolicies: "fail", privateNodes: "fail", auditLog: "fail"})
 	// Not allowed to read the diagnostic settings; a network plugin of its own.
@@ -215,6 +227,9 @@ func TestAKS(t *testing.T) {
 		if got := readAKS(t, `{"properties":{}}`, logs(in))[auditLog]; got.Status != want {
 			t.Errorf("%s: %v", in, got)
 		}
+	}
+	if c := readAKS(t, `{"properties":{"currentKubernetesVersion":"1.37.0"}}`, logs("")); c[encryption].Status != "unknown" {
+		t.Error(c)
 	}
 	if _, err := (&AKS{ResourceID: aksPath, Getenv: func(string) string { return "" }}).Read(context.Background()); err == nil || !strings.Contains(err.Error(), "workload identity") {
 		t.Error(err)
