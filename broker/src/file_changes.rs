@@ -502,11 +502,12 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
     }
     let fact = facts(r);
     // Since when each is known, by all that is kept of it: the first of many
-    // passing names ages out before the rest.
-    let mut known: BTreeMap<(&str, &str, String), NaiveDateTime> = BTreeMap::new();
+    // passing names ages out before the rest. A worse change to a file that is
+    // known already is news again.
+    let mut known: BTreeMap<(&str, &str, String, bool), NaiveDateTime> = BTreeMap::new();
     for c in &r.changes {
         let first = known
-            .entry((&c.kind, &c.container_name, fact(c)))
+            .entry((&c.kind, &c.container_name, fact(c), severity(c) == "high"))
             .or_insert(c.first_seen);
         *first = c.first_seen.min(*first);
     }
@@ -521,17 +522,17 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
         let mut seen = BTreeSet::new();
         let mut told: Vec<(NaiveDateTime, &Row)> = Vec::new();
         for c in &rows {
-            let key = (c.kind.as_str(), c.container_name.as_str(), fact(c));
-            let first = known[&key];
-            if seen.insert(key) {
-                told.push((first, *c));
+            if seen.insert(fact(c)) {
+                let bad = severity(c) == "high";
+                told.push((known[&(&*c.kind, &*c.container_name, fact(c), bad)], *c));
             }
         }
         let Some(i) = (0..told.len()).max_by_key(|i| (told[*i].0, &told[*i].1.path)) else {
             continue;
         };
-        let (since, newest) = told.remove(i);
-        told.push((since, newest));
+        let last = told.remove(i);
+        let newest = last.1;
+        told.push(last);
         let said: Vec<String> = told
             .iter()
             .map(|(_, c)| format!("{} ({})", c.path, did(&c.change)))
@@ -554,7 +555,7 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             format!(
                 "{} was first seen {} and last done by {}. If the workload needs this, build it into the image and make the root filesystem read-only. If not, find out what did it.",
                 newest.path,
-                since.format("%Y-%m-%d %H:%M UTC"),
+                newest.first_seen.format("%Y-%m-%d %H:%M UTC"),
                 if newest.process.is_empty() { "an unknown process" } else { &newest.process },
             ),
         ));

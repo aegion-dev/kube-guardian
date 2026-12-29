@@ -182,6 +182,20 @@ fn a_new_passing_name_does_not_change_the_title() {
 }
 
 #[test]
+fn a_worse_change_to_a_known_file_leads() {
+    let mut rows = vec![
+        row("/usr/bin/x", "create", "programs", "2026-12-28 07:00"),
+        row("/usr/bin/y", "create", "programs", "2026-12-28 08:00"),
+    ];
+    let title = |rows: &[Row]| findings(&of(rows.to_vec()), now())[0].title.clone();
+    assert!(title(&rows).ends_with("/usr/bin/y (new), and before that /usr/bin/x (new)"));
+    rows.push(row("/usr/bin/x", "write", "programs", "2026-12-28 09:00"));
+    assert!(
+        title(&rows).ends_with("/usr/bin/x (opened for writing), and before that /usr/bin/y (new)")
+    );
+}
+
+#[test]
 fn how_bad_a_change_is() {
     let of = |path, change, kind| severity(&row(path, change, kind, AT));
     assert_eq!(of("/usr/bin/x", "create", "programs"), "medium");
