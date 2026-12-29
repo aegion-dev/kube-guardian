@@ -1266,6 +1266,15 @@ async fn run(pool: DbPool, http: reqwest::Client, all: &'static [Config], cfg: &
     }
 }
 
+/// How many destinations can be used and how many cannot.
+pub(crate) fn destinations_on_and_off() -> (usize, usize) {
+    let off = config().iter().filter(|c| c.url.is_none()).count();
+    // One without even a name in the settings is not in the list.
+    let off = off.max(OFF.load(Ordering::Relaxed) as usize);
+    let on = config().iter().filter(|c| c.url.is_some()).count();
+    (on, off)
+}
+
 /// Counters for `/metrics`; empty while alerts are off.
 pub fn render_metrics() -> String {
     if config().is_empty() && OFF.load(Ordering::Relaxed) == 0 {

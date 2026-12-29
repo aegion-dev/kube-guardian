@@ -11306,6 +11306,112 @@
     }
    }
   },
+  "/setup": {
+   "get": {
+    "tags": [
+     "Administration"
+    ],
+    "summary": "Read which parts are on and still deliver",
+    "operationId": "getSetup",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "asOf": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "parts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "title": {
+              "type": "string"
+             },
+             "state": {
+              "type": "string",
+              "enum": [
+               "ok",
+               "problem",
+               "waiting",
+               "off",
+               "unknown"
+              ],
+              "description": "`waiting`: on, and nothing has arrived yet. `unknown`: nothing arrives, and the Broker was not told whether it should."
+             },
+             "detail": {
+              "type": "string",
+              "description": "For people; the wording can change."
+             },
+             "lastAt": {
+              "type": [
+               "string",
+               "null"
+              ],
+              "format": "date-time",
+              "description": "When it last delivered."
+             },
+             "setting": {
+              "type": "string",
+              "description": "The chart value that turns it on. Empty when it is always on."
+             },
+             "logs": {
+              "type": "string",
+              "description": "The component whose log says more."
+             }
+            }
+           }
+          },
+          "database": {
+           "type": "object",
+           "properties": {
+            "bytes": {
+             "type": "integer"
+            },
+            "largestTables": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "name": {
+                "type": "string"
+               },
+               "bytes": {
+                "type": "integer"
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
   "/version": {
    "get": {
     "tags": [

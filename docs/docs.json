@@ -47,6 +47,7 @@
               "guides/several-clusters",
               "guides/managed-clusters",
               "guides/outside-access",
+              "guides/health",
               "guides/roles",
               "guides/api-keys",
               "guides/siem",

@@ -1579,6 +1579,13 @@ assert_render_fails siem-no-log "there is nothing to send" --set broker.accessLo
 assert_render_fails siem-no-secret "existingSecret is required" "${AL_ON[@]}" --set broker.image.tag=99.0.0,broker.accessLog.forward.enabled=true
 assert_render_fails siem-format "must be json, ndjson or splunk" "${FW_ON[@]}" --set broker.accessLog.forward.format=syslog
 assert_render_fails siem-old-broker "send nothing on" "${FW_ON[@]}" --set broker.image.tag=1.20.1
+# What is on, for the Health page.
+render setup-parts-default && {
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q 'value: ""' || { echo "FAIL [setup-parts-default]: nothing optional is on"; fail=1; }
+}
+render setup-parts "${AL_ON[@]}" --set 'supplychain.enabled=true,supplychain.brokerIngest.enabled=true,supplychain.signatureDiscovery.enabled=true,evaluator.enabled=true,evaluator.outsideAccess.enabled=true,controller.nodeChecks.enabled=true' && {
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q '"vulnerabilities,signatures,nodeChecks,outsideAccess"' || { echo "FAIL [setup-parts]: the Broker is not told what is on"; fail=1; }
+}
 # API keys: only with the access log, and with their own token only for a role that has them.
 KEYS_ON=("${AL_ON[@]}" --set broker.apiKeys.enabled=true,broker.image.tag=99.0.0,frontend.image.tag=99.0.0)
 render api-keys-off "${AL_ON[@]}" && {

@@ -205,6 +205,7 @@ const NOT_LOGGED: &[&str] = &[
     "/resources/recommendations",
     "/compute/nodes",
     "/node/status",
+    "/setup",
     "/node/package-lists",
     "/node/package-lists/{id}",
     "/version",

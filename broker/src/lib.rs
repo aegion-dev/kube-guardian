@@ -65,6 +65,7 @@ mod runtime_threats;
 mod seccomp;
 mod seccomp_denial;
 mod seccomp_profiles_cache;
+mod setup;
 pub mod supplychain;
 mod supplychain_read;
 mod telemetry;
