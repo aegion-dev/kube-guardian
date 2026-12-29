@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::namespace_limit::Only;
 use crate::outside_access::{Scope, State as Access, View as Outside};
+use crate::pod_security::{Analysis, FailingCheck};
 use crate::profile_vulns::VulnView;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::workload_profile::{alive_sql, mk_finding, utc, Finding};
@@ -86,9 +87,59 @@ pub struct Known {
     pub permissions: bool,
     pub node: bool,
     pub secrets: bool,
-    /// No pod mounts a token where clients look for it: its permissions are
-    /// nothing to whoever gets into a container.
-    pub no_token: bool,
+    pub token: Token,
+}
+
+/// Whether whoever gets into a container finds a token to use the
+/// ServiceAccount's permissions with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Token {
+    /// There is one, or nobody said that there is none.
+    #[default]
+    Assumed,
+    /// None where client libraries look, but a volume that could hold one.
+    Elsewhere,
+    Absent,
+}
+
+/// The checks that say how a container could get at its node.
+const NODE_CHECKS: [&str; 5] = [
+    "hostProcess",
+    "hostNamespaces",
+    "privileged",
+    "capabilitiesBaseline",
+    "hostPathVolumes",
+];
+
+impl Known {
+    /// `secrets` is not part of the pod security analysis.
+    pub fn of(a: &Analysis, permissions: bool, secrets: bool) -> Self {
+        // These fail without a finding of their own: which directory of the
+        // node is mounted, and whether it can be written to, is not reported.
+        let unclear = |f: &FailingCheck| matches!(f.check, "hostPathVolumes" | "hostProcess");
+        let failing = a
+            .pod
+            .failing
+            .iter()
+            .chain(a.containers.iter().flat_map(|c| &c.failing));
+        Known {
+            permissions,
+            node: a.pod.known
+                && a.unreported_containers == Some(0)
+                && !a.unevaluated_checks.iter().any(|c| NODE_CHECKS.contains(c))
+                && !failing.into_iter().any(unclear),
+            secrets,
+            token: match (a.pod.service_account_token_mounted, &a.pod.volume_types) {
+                (Some(false), Some(types))
+                    if !types.iter().any(|t| t == "projected" || t == "secret") =>
+                {
+                    Token::Absent
+                }
+                (Some(false), _) => Token::Elsewhere,
+                _ => Token::Assumed,
+            },
+        }
+    }
 }
 
 fn gain(f: &Finding) -> Option<GainKind> {
@@ -134,6 +185,8 @@ pub fn view(
     known: Known,
 ) -> Option<View> {
     let outside = outside?;
+    // Permissions worth having, without a token where one is looked for.
+    let mut risky_account = false;
     let mut v = View {
         state: State::Unknown,
         scope: None,
@@ -149,10 +202,22 @@ pub fn view(
                     title: f.title.clone(),
                 })
             })
-            .filter(|g| !(known.no_token && g.kind == GainKind::Permissions))
+            .filter(|g| {
+                g.kind != GainKind::Permissions || known.token == Token::Assumed || {
+                    risky_account = true;
+                    false
+                }
+            })
             .collect(),
         not_judged: [
-            (known.permissions || known.no_token, GainKind::Permissions),
+            (
+                match known.token {
+                    Token::Assumed => known.permissions,
+                    Token::Elsewhere => known.permissions && !risky_account,
+                    Token::Absent => true,
+                },
+                GainKind::Permissions,
+            ),
             (known.node, GainKind::Node),
             (known.secrets, GainKind::Secrets),
         ]

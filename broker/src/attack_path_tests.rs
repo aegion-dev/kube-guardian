@@ -62,7 +62,7 @@ const ALL: Known = Known {
     permissions: true,
     node: true,
     secrets: true,
-    no_token: false,
+    token: Token::Assumed,
 };
 
 fn state(o: &Outside, v: Option<&VulnView>, fs: &[Finding]) -> (State, String) {
@@ -204,12 +204,69 @@ fn gains_nobody_looked_for_are_named() {
         got.not_judged,
         [GainKind::Permissions, GainKind::Node, GainKind::Secrets]
     );
-    // Permissions without a token to use them with.
-    let k = Known {
-        no_token: true,
-        ..ALL
+    // Permissions without a token to use them with. One may be mounted in an
+    // unusual place, which only matters when there is something to use it for.
+    let risky = [f("rbac.secretsAccess", "high")];
+    for (token, fs, not_judged) in [
+        (Token::Absent, &risky[..], vec![]),
+        (Token::Elsewhere, &risky[..], vec![GainKind::Permissions]),
+        (Token::Elsewhere, &[][..], vec![]),
+    ] {
+        let got = view(Some(&o), Some(&some), fs, Known { token, ..ALL }).unwrap();
+        assert_eq!((got.state, got.gains.len()), (State::Exposed, 0));
+        assert_eq!(got.not_judged, not_judged, "{token:?}");
+    }
+}
+
+#[test]
+fn the_node_is_judged_only_on_everything_about_it() {
+    let known = |change: fn(&mut Analysis)| {
+        let v = json!({
+            "hostNetwork": false, "hostPID": false, "hostIPC": false, "containerCount": 0,
+            "serviceAccountTokenMounted": false, "volumeTypes": ["emptyDir"]
+        });
+        let mut a = crate::pod_security::analyse(
+            "Deployment",
+            serde_json::from_value(v).ok().as_ref(),
+            &[],
+        );
+        a.pod.known = true;
+        a.unreported_containers = Some(0);
+        a.unevaluated_checks = vec!["seLinux"];
+        change(&mut a);
+        Known::of(&a, true, true)
     };
-    let got = view(Some(&o), Some(&some), &[f("rbac.secretsAccess", "high")], k).unwrap();
-    assert_eq!((got.state, got.gains.len()), (State::Exposed, 0));
-    assert!(got.not_judged.is_empty());
+    let sure = known(|_| ());
+    assert!(sure.node);
+    assert_eq!(sure.token, Token::Absent);
+    let gaps: [fn(&mut Analysis); 4] = [
+        |a| a.pod.known = false,
+        |a| a.unreported_containers = None,
+        |a| a.unreported_containers = Some(1),
+        |a| a.unevaluated_checks.push("hostPathVolumes"),
+    ];
+    for change in gaps {
+        assert!(!known(change).node);
+    }
+    assert_eq!(
+        known(|a| a.pod.volume_types = Some(vec!["projected".into()])).token,
+        Token::Elsewhere
+    );
+    assert_eq!(known(|a| a.pod.volume_types = None).token, Token::Elsewhere);
+    assert_eq!(
+        known(|a| a.pod.service_account_token_mounted = None).token,
+        Token::Assumed
+    );
+}
+
+#[test]
+fn a_directory_of_the_node_is_not_judged() {
+    let v = json!({ "volumeTypes": ["hostPath"], "containerCount": 0 });
+    let mut a =
+        crate::pod_security::analyse("DaemonSet", serde_json::from_value(v).ok().as_ref(), &[]);
+    a.pod.known = true;
+    a.unreported_containers = Some(0);
+    a.unevaluated_checks.clear();
+    assert!(a.pod.failing.iter().any(|f| f.check == "hostPathVolumes"));
+    assert!(!Known::of(&a, true, true).node);
 }

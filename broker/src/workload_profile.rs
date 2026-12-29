@@ -3445,13 +3445,12 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         dims.network.outside_access.as_ref(),
         dims.images.vulnerabilities.as_ref(),
         &findings,
-        crate::attack_path::Known {
-            permissions: dims.rbac.analysis.is_some() && !dims.rbac.truncated,
-            node: dims.pod_security.analysis.level_confidence == Some("confirmed"),
-            secrets: config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
+        crate::attack_path::Known::of(
+            &dims.pod_security.analysis,
+            dims.rbac.analysis.is_some() && !dims.rbac.truncated,
+            config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
                 && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
-            no_token: dims.pod_security.analysis.pod.service_account_token_mounted == Some(false),
-        },
+        ),
     );
     findings.extend(attack_path.as_ref().and_then(crate::attack_path::finding));
     findings.sort_by(|a, b| {
