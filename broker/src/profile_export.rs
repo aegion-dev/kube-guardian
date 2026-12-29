@@ -1113,10 +1113,11 @@ pub(crate) fn vex_doc(
     conn: &mut PgConnection,
     key: &Key,
     mode: &'static str,
+    only: &crate::namespace_limit::Only,
 ) -> Result<Document, DbError> {
-    use crate::in_use_store::{openvex_draft, VexOutcome};
+    use crate::in_use_store::{openvex_draft_for, VexOutcome};
     let artifact = "vex";
-    let draft = match openvex_draft(conn, key)? {
+    let draft = match openvex_draft_for(conn, key, only)? {
         VexOutcome::Draft(d) => d,
         VexOutcome::Unavailable(why) => {
             return Ok(unavailable(
@@ -1200,7 +1201,7 @@ pub fn build_documents(
                 docs.extend(sbom_docs(conn, p, mode, plan.sbom_components, &plan.only)?);
                 continue;
             }
-            "vex" => vex_doc(conn, key, mode)?,
+            "vex" => vex_doc(conn, key, mode, &plan.only)?,
             _ => admission_doc(conn, key, p, plan)?,
         };
         docs.push(d);

@@ -2201,11 +2201,22 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     );
 
     // The export bundle's `vex` artifact is that draft, as JSON.
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(vd.available, "{:?}", vd.reason);
     assert_eq!(vd.file_name, "vex.openvex.json");
     let parsed: serde_json::Value = serde_json::from_str(vd.content.as_deref().unwrap()).unwrap();
     assert_eq!(parsed, vex.doc);
+    // A limited reader gets the image's name in its own namespace.
+    conn.test_transaction::<_, diesel::result::Error, _>(|c| {
+        sql_query("UPDATE images SET repository = 'reg.example/theirs'").execute(c)?;
+        let named = |c: &mut PgConnection, only: &crate::namespace_limit::Only| {
+            let d = crate::profile_export::vex_doc(c, &key, "audit", only).unwrap();
+            d.content.unwrap().contains("reg.example/theirs")
+        };
+        assert!(named(c, &Default::default()));
+        assert!(!named(c, &crate::namespace_limit::Only::these(&[NS])));
+        Ok(())
+    });
 
     // Back to the real function: nothing is covered.
     drop(stub);
@@ -2280,7 +2291,7 @@ fn live_database_only_the_dlopened_library_is_loaded() {
 
     // Without coverage the artifact is unavailable, with the reason.
     iu::refresh_coverage(&mut conn, &t, &whole).unwrap();
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(!vd.available);
     assert!(vd.reason.unwrap().contains("installed-but-not-observed"));
 }
@@ -2509,7 +2520,13 @@ fn live_database_vex_cap_never_splits_a_version_group() {
     // Cut at 3: the v2 group loses 'side'. It must be dropped whole, not
     // judged on 'app' alone (which would state not_affected).
     for cap in 1..=4 {
-        let out = iu::openvex_draft_capped(&mut conn, &key, cap).unwrap();
+        let out = iu::openvex_draft_capped(
+            &mut conn,
+            &key,
+            cap,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert!(
             matches!(out, VexOutcome::Unavailable(_)),
             "cap {cap}: a statement from part of a group: {out:?}"

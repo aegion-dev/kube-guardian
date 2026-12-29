@@ -2,7 +2,7 @@
 //! it is a pod of another namespace, not which one.
 
 use crate::compute_api::FindingsScope;
-use crate::compute_types::{Finding, PodContentionRow};
+use crate::compute_types::{Finding, FindingKind, PodContentionRow};
 use crate::namespace_limit::Only;
 use serde_json::Value;
 
@@ -52,6 +52,14 @@ pub fn hide_in_scope(s: &mut FindingsScope, only: &Only) {
 }
 
 pub fn hide_uids(findings: &mut [Finding], only: &Only) {
+    if only.list().is_none() {
+        return;
+    }
+    for f in findings.iter_mut() {
+        if f.message.contains(REFERENCE) {
+            f.message = without_figures(f);
+        }
+    }
     for c in findings.iter_mut().filter_map(|f| f.culprit.as_mut()) {
         if hidden(&c.kind, &c.reference, only) {
             c.reference = REFERENCE.into();
@@ -61,6 +69,20 @@ pub fn hide_uids(findings: &mut [Finding], only: &Only) {
             c.cpu_request_millis = None;
         }
     }
+}
+
+/// The first clause of a message is about the victim. What follows can have
+/// what the neighbour uses and asks for.
+fn without_figures(f: &Finding) -> String {
+    let first = f.message.split("; ").next().unwrap_or_default();
+    if first.contains(REFERENCE) {
+        return format!("{}.", first.trim_end_matches('.'));
+    }
+    let most = match f.kind {
+        FindingKind::MemoryPressure => "is furthest over its memory request",
+        _ => "tops its wait",
+    };
+    format!("{first}; {REFERENCE} {most}.")
 }
 
 #[cfg(test)]

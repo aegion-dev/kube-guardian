@@ -971,7 +971,29 @@ mod tests {
         for name in ["batch", "etl", BULLY, BULLY.split('/').next().unwrap()] {
             assert!(!said.contains(name), "{name}: {said}");
         }
-        assert!(said.contains("another-namespace/a-pod"), "{said}");
+        assert_eq!(
+            findings[0].message,
+            "payments/api is starved for CPU by another-namespace/a-pod (70% of its wait)."
+        );
+        // One inside its request is not the culprit, and its request is its own.
+        let (mut history, pairs) = bully_victim();
+        for r in history.iter_mut().filter(|r| r.container_uid == BULLY) {
+            r.cpu_request_millis = Some(4321);
+        }
+        scope.history = history;
+        scope.pairs = pairs;
+        crate::neighbours::hide_in_scope(&mut scope, &only);
+        let mut findings = compute_findings(
+            &scope.history,
+            &scope.pairs,
+            &scope.nodes,
+            &ComputeThresholds::default(),
+        );
+        crate::neighbours::hide_uids(&mut findings, &only);
+        assert_eq!(
+            findings[0].message,
+            "payments/api is starved for CPU on node worker-3; another-namespace/a-pod tops its wait."
+        );
     }
 
     #[test]
