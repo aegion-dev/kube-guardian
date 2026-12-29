@@ -72,7 +72,7 @@ WITH stray AS ( \
     SELECT d.pod_namespace AS ns, COALESCE(d.workload_kind, 'Pod') AS wk, \
         COALESCE(d.workload_name, d.pod_name) AS wn, COUNT(*)::int AS silent_pods \
     FROM pod_details d WHERE NOT d.is_dead AND NOT EXISTS (SELECT 1 FROM node_compute_latest n \
-        WHERE n.node = d.node_name AND n.updated_at > timezone('UTC', NOW()) - INTERVAL '10 minutes') \
+        WHERE n.node = d.node_name AND n.compute_enabled AND n.compute_supported AND n.updated_at > timezone('UTC', NOW()) - INTERVAL '10 minutes') \
     GROUP BY 1, 2, 3 \
 ), live AS ( \
     SELECT l.namespace AS ns, COALESCE(d.workload_kind, 'Pod') AS wk, \
@@ -110,11 +110,13 @@ WITH stray AS ( \
     GROUP BY 1, 5 \
 ), pods AS ( \
     SELECT namespace, pod_name, container, COUNT(*) >= {settled} AS settled, \
-        MAX(cpu_limit) AS cpu_limit, \
         percentile_cont(0.95) WITHIN GROUP (ORDER BY cpu) AS cpu_p95, MAX(cpu) AS cpu_peak, \
-        MAX(mem) AS mem_peak, SUM(oom) AS oom, MAX(oom_limit) AS oom_limit, \
-        COALESCE(SUM(throttled)::float8 / NULLIF(SUM(periods), 0), 0) AS throttled \
+        MAX(mem) AS mem_peak, SUM(oom) AS oom, MAX(oom_limit) AS oom_limit \
     FROM rows GROUP BY 1, 2, 3 \
+), under AS ( \
+    SELECT namespace, pod_name, container, cpu_limit, COUNT(*) >= {settled} AS settled, \
+        COALESCE(SUM(throttled)::float8 / NULLIF(SUM(periods), 0), 0) AS throttled \
+    FROM rows WHERE cpu_limit IS NOT NULL GROUP BY 1, 2, 3, 4 \
 ), named AS ( \
     SELECT d.pod_namespace AS ns, d.pod_name, COALESCE(d.workload_kind, 'Pod') AS wk, \
         COALESCE(d.workload_name, d.pod_name) AS wn FROM pod_details d \
@@ -122,11 +124,14 @@ WITH stray AS ( \
     SELECT ns, wk, wn, p.container AS cn, \
         COALESCE(MAX(p.cpu_p95) FILTER (WHERE settled), MAX(p.cpu_p95)) AS cpu_p95, \
         MAX(p.cpu_peak) AS cpu_peak, MAX(p.mem_peak) AS mem_peak, SUM(p.oom)::bigint AS oom, \
-        MAX(p.oom_limit) AS oom_limit, \
-        COALESCE(MAX(p.throttled) FILTER (WHERE settled AND p.cpu_limit = l.cpu_limit), \
-            MAX(p.throttled) FILTER (WHERE p.cpu_limit = l.cpu_limit)) AS throttled \
+        MAX(p.oom_limit) AS oom_limit \
     FROM pods p JOIN named n ON n.pod_name = p.pod_name AND n.ns = p.namespace \
-    JOIN listed l USING (ns, wk, wn) WHERE l.cn = p.container \
+    GROUP BY 1, 2, 3, 4 \
+), held AS ( \
+    SELECT ns, wk, wn, l.cn, \
+        COALESCE(MAX(p.throttled) FILTER (WHERE settled), MAX(p.throttled)) AS throttled \
+    FROM under p JOIN named n ON n.pod_name = p.pod_name AND n.ns = p.namespace \
+    JOIN live l USING (ns, wk, wn) WHERE l.cn = p.container AND l.cpu_limit = p.cpu_limit \
     GROUP BY 1, 2, 3, 4 \
 ), time AS ( \
     SELECT ns, wk, wn, r.container AS cn, COUNT(DISTINCT r.bucket) / 12.0 AS hours \
@@ -138,9 +143,9 @@ INSERT INTO resource_usage (cluster_id, pod_namespace, workload_kind, workload_n
     hours, cpu_p95_millis, cpu_peak_millis, mem_peak, oom_kills, oom_limit, throttled_ratio) \
 SELECT $1, ns, wk, wn, cn, l.measured, l.pods, COALESCE(s.silent_pods, 0), l.cpu_request, l.cpu_limit, l.mem_request, \
     l.mem_limit, COALESCE(t.hours, 0), COALESCE(u.cpu_p95, 0), COALESCE(u.cpu_peak, 0), \
-    COALESCE(u.mem_peak, 0), COALESCE(u.oom, 0), u.oom_limit, COALESCE(u.throttled, 0) \
+    COALESCE(u.mem_peak, 0), COALESCE(u.oom, 0), u.oom_limit, COALESCE(h.throttled, 0) \
 FROM listed l LEFT JOIN used u USING (ns, wk, wn, cn) LEFT JOIN time t USING (ns, wk, wn, cn) \
-    LEFT JOIN silent s USING (ns, wk, wn)",
+    LEFT JOIN held h USING (ns, wk, wn, cn) LEFT JOIN silent s USING (ns, wk, wn)",
         running = crate::image_inventory::running_sql!("$3"),
         settled = SETTLED,
     )
@@ -354,7 +359,7 @@ pub struct Item {
     pub measured: bool,
     /// Measured when it was worked out.
     pub pods: i32,
-    /// More of its pods, on nodes that do not report now.
+    /// More of its pods, on nodes that measure nothing now.
     pub silent_pods: i32,
     /// Of history there is, at most the days that are kept.
     pub hours: f64,

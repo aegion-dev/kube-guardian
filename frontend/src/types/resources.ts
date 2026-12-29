@@ -18,7 +18,7 @@ export interface ResourceItem {
   /** False: it runs, and there are no samples of it now. */
   measured: boolean;
   pods: number;
-  /** More of its pods, on nodes that do not report now. */
+  /** More of its pods, on nodes that measure nothing now. */
   silentPods: number;
   /** Hours of history there are. */
   hours: number;

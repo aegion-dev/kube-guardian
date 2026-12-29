@@ -278,17 +278,28 @@ fn live_database_usage_is_worked_out_per_workload() {
     // The node of these pods reports nothing.
     assert_eq!((web.silent_pods, alone.silent_pods), (2, 1));
 
-    // Its limit was changed since: what the old one held back says nothing.
-    c.batch_execute(
-        "UPDATE pod_compute_latest SET cpu_limit_millis = 2000 WHERE namespace = 'kg-size'",
-    )
-    .unwrap();
-    refresh(&mut c, 7).unwrap();
     let web = |c: &mut PgConnection| {
         let got = load(c, Some("kg-size"), 7, Utc::now()).unwrap();
         got.items.into_iter().find(|i| i.name == "web").unwrap()
     };
-    assert_eq!(web(&mut c).throttled_ratio, 0.0);
+    // Its limit was changed, and a pod can keep its name through that. Only what
+    // the limit it has now held back counts, whichever of them is higher.
+    c.batch_execute(
+        "DELETE FROM pod_compute_history WHERE pod_name = 'web-2'; \
+         UPDATE pod_compute_history SET cpu_nr_throttled = 5 WHERE pod_name = 'web-1'; \
+         UPDATE pod_compute_history SET cpu_nr_throttled = 2, cpu_limit_millis = 500 \
+         WHERE pod_name = 'web-1' AND ts < timezone('UTC', NOW()) - INTERVAL '12 hours';",
+    )
+    .unwrap();
+    for (limit, held) in [(1000, 0.5), (500, 0.2), (2000, 0.0)] {
+        c.batch_execute(&format!(
+            "UPDATE pod_compute_latest SET cpu_limit_millis = {limit} WHERE namespace = 'kg-size'"
+        ))
+        .unwrap();
+        refresh(&mut c, 7).unwrap();
+        let got = web(&mut c).throttled_ratio;
+        assert!((got - held).abs() < 1e-9, "{limit}: {got}");
+    }
 
     // A pod whose name one in another namespace took may be any workload's here
     // that has such a container.

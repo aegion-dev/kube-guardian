@@ -44,7 +44,7 @@ test('lists what can hurt first, and says what is not known', async () => {
   expect(rows[1].textContent).toContain('256 MiBfits');
   expect(rows[2].textContent).toContain('3 h of history; a suggestion needs 24 h.');
   expect(rows[0].textContent).toContain('limit 512 MiB → 640 MiB');
-  expect(rows[3].textContent).toContain('One more pod is on a node that does not report now.');
+  expect(rows[3].textContent).toContain('One more pod is on a node that sends no measurements now.');
   expect(rows[3].textContent).toContain('no samples that kguardian can tie to it');
   expect(within(rows[2]).queryByRole('button', { name: /Copy/ })).toBeNull();
   expect(screen.getByText(/1 of them has too little history/)).toBeTruthy();

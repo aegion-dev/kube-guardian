@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS resource_usage (
     measured           BOOLEAN          NOT NULL,
     -- Running now, and with what: the largest where they differ.
     pods               INTEGER          NOT NULL,
-    -- More of the workload's pods, on nodes that do not report.
+    -- More of the workload's pods, on nodes that measure nothing.
     silent_pods        INTEGER          NOT NULL,
     cpu_request_millis BIGINT,
     cpu_limit_millis   BIGINT,

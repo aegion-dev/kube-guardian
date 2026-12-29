@@ -41,7 +41,7 @@ was mostly starting.
 | **not set** | There is no request, so the scheduler places the pod as if it needed nothing. |
 | **too high** | It requests more than one and a half times the suggestion, by at least 50m of CPU or 64 MiB of memory. |
 | **fits** | None of these. |
-| **not known yet** | There are fewer than 24 hours of samples, or it runs and none arrive that surely belong to it. There is no suggestion, and it is left out of the sums. |
+| **not known yet** | There are fewer than 24 hours of samples, or it runs and none arrive that surely belong to it. That also happens when two namespaces have a pod with the same name. There is no suggestion, and it is left out of the sums. |
 
 ## Before you apply one
 
