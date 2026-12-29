@@ -11,7 +11,7 @@ use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::peer::{self, PeerIdentity};
 use crate::rbac_inventory::clamp;
 use crate::watch_modes::{self, Modes, Watched as Guarded, RECENT_DAYS};
-use crate::workload_profile::{mk_finding, utc, Finding, Key};
+use crate::workload_profile::{mk_finding, newest_first, utc, Finding, Key};
 use actix_web::{web, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -546,7 +546,6 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for ((blocked, container), mut rows) in by {
-        // The first ones: a list of the latest would change all the time.
         rows.sort_by(|a, b| {
             let first = a.first_seen.cmp(&b.first_seen);
             first.then_with(|| (&a.address, a.port).cmp(&(&b.address, b.port)))
@@ -558,18 +557,7 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             .map(|c| c.said())
             .filter(|s| seen.insert(s.clone()))
             .collect();
-        // An alert sends the title only, cut to a length, and it is sent for
-        // the newest: that one goes first.
-        let named = match said.as_slice() {
-            [] => String::new(),
-            [only] => only.clone(),
-            [a, last] => format!("{last}, and before that to {a}"),
-            [a, b, last] => format!("{last}, and before that to {a} and {b}"),
-            [a, b, more @ .., last] => {
-                let n = more.len();
-                format!("{last}, and before that to {a}, {b} and {n} more")
-            }
-        };
+        let named = newest_first(&said, "to ");
         let who = if container.is_empty() {
             "A container".to_string()
         } else {
