@@ -148,7 +148,9 @@ the client is heard again.
 
 A policy that allows all pods of a large cluster is a long list, and is sent to every node with
 such a pod again whenever a pod comes or goes. With 5,000 pods and 20 such policies that is
-4.7 MB for each node. An `ipBlock` with the cluster's pod network says the same in one line.
+4.7 MB for each node. For the guard an `ipBlock` with the cluster's pod network says
+the same in one line. Some network plugins, Cilium among them, do not apply an `ipBlock` to pods,
+so keep the selector in a policy you want to use as a `NetworkPolicy` later.
 
 If your network plugin enforces policies, as Cilium and Calico do, use a `NetworkPolicy`
 there: it also covers incoming traffic and works while kguardian is down.

@@ -57,6 +57,8 @@
 #define KG_IP_HDRINCL 3
 #define KG_IPV6_HDRINCL 36
 #define KG_SOL_IP 0
+#define KG_SOL_IPV6 41
+#define KG_SOL_RAW 255
 #define KG_ETH_P_IP 0x0800
 #define KG_ETH_P_IPV6 0x86dd
 #define KG_MSG_FASTOPEN 0x20000000
@@ -491,9 +493,11 @@ int BPF_PROG(guard_setsockopt, struct socket *sock, int level, int optname, int 
     if (!sk || BPF_CORE_READ(sk, sk_type) != KG_SOCK_RAW)
         return 0;
     __u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
-    // IPv6 takes its own under the level of raw sockets as well.
+    // IPv6 takes its own under the level of raw sockets as well. Under others
+    // the number means something else: SO_MARK is one.
     if (!(family == KG_AF_INET && level == KG_SOL_IP && optname == KG_IP_HDRINCL) &&
-        !(family == KG_AF_INET6 && optname == KG_IPV6_HDRINCL))
+        !(family == KG_AF_INET6 && (level == KG_SOL_IPV6 || level == KG_SOL_RAW) &&
+          optname == KG_IPV6_HDRINCL))
         return 0;
     return judge(sk, 0, 0, 0, KG_PROTO_PACKET);
 }

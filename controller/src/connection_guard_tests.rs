@@ -482,6 +482,18 @@ fn a_connection_no_rule_allows_is_refused() {
             assert_eq!((seen[0].address, seen[0].protocol.as_str()), (None, "raw"));
         }
     }
+    // Other options are none of its business, nor is the level it is set at.
+    let option = |level, name| {
+        run(&|| {
+            let fd = socket(libc::AF_INET6, libc::SOCK_RAW, libc::IPPROTO_ICMPV6);
+            let on = 1i32;
+            let on = &on as *const _ as *const _;
+            errno(unsafe { libc::setsockopt(fd, level, name, on, 4) } as isize)
+        })
+    };
+    assert_eq!(option(libc::SOL_SOCKET, libc::SO_MARK), 0);
+    assert_eq!(option(libc::SOL_RAW, 36), EPERM);
+    k.seen();
     // The other sockets a program can get TCP with, where the kernel has them.
     let mptcp = run(&|| {
         let fd = socket(libc::AF_INET, libc::SOCK_STREAM, 262);
