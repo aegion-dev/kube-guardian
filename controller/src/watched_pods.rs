@@ -163,6 +163,8 @@ pub(crate) struct Watched {
     resolved: bool,
     /// The kernel has the mode.
     pub listed: bool,
+    /// Nothing of it runs any more, though the pod is still there.
+    finished: bool,
 }
 
 /// The pods to watch by generation, and the kernel's copy once it is loaded.
@@ -199,6 +201,7 @@ impl Registry {
             noted: Instant::now(),
             resolved,
             listed: !changed || self.write(generation, mode, userns),
+            finished: false,
         };
         self.pods.insert(generation, watched);
     }
@@ -225,13 +228,17 @@ impl Registry {
             .collect();
     }
 
-    /// How the pod is watched, in truth. One that lacks something only for a
-    /// moment, as every new one does, is not counted as such.
-    fn truly(&self, generation: u32, p: &Watched, now: Instant) -> Option<Mode> {
+    /// How the pod is watched, in truth. `None` when that says nothing about
+    /// its workload: every new pod lacks something for a moment, and one that
+    /// has finished for good.
+    fn truly(&self, generation: u32, p: &Watched, now: Instant) -> Option<Option<Mode>> {
         match self.lacking.get(&generation) {
-            _ if !p.listed => None,
-            Some((how, since)) if now.saturating_duration_since(*since) >= LACKING_FOR => *how,
-            _ => Some(p.mode),
+            _ if !p.listed => Some(None),
+            Some((how, since)) => {
+                let lasts = now.saturating_duration_since(*since) >= LACKING_FOR;
+                (lasts && !p.finished).then_some(*how)
+            }
+            None => Some(Some(p.mode)),
         }
     }
 
@@ -319,6 +326,7 @@ pub(crate) fn ended(reg: &mut Registry, pod: &Pod) {
     for g in generations(pod, &rt.uid) {
         if let Some(p) = reg.pods.get_mut(&g).filter(|p| p.pod.uid == rt.uid) {
             p.pod.containers.extend(rt.containers.clone());
+            p.finished = crate::pod_watcher::pod_is_finished(pod);
         }
     }
 }
@@ -541,7 +549,10 @@ pub(crate) fn watched(
     let on = |p: &Watched| p.resolved && p.mode != Mode::Off;
     let now = Instant::now();
     for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
-        let mode = reg.truly(*g, p, now).filter(|_| available);
+        let Some(mode) = reg.truly(*g, p, now) else {
+            continue;
+        };
+        let mode = mode.filter(|_| available);
         let w = by.entry(workload(&p.pod)).or_insert(mode);
         *w = mode.min(*w);
     }
@@ -641,7 +652,7 @@ impl<S: Sighting + Send> Feature<S> {
     }
 
     /// Something was not reported, and it is not known of which pod.
-    fn missed(&self) {
+    pub(crate) fn missed(&self) {
         let mut waiting = self.waiting();
         let mut reg = self.registry();
         reg.forget_gone(Instant::now());

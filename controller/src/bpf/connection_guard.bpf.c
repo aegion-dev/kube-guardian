@@ -303,7 +303,9 @@ static __always_inline void report(__u32 gen, const struct kg_addr *addr, __u16 
         .blocked = blocked,
         .port = port,
     };
-    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    // The program's name, not the thread's: a pool numbers its threads.
+    struct task_struct *task = (void *)bpf_get_current_task();
+    BPF_CORE_READ_INTO(&ev.comm, task, group_leader, comm);
     // Without a container the event still names the pod.
     if (!container_cgroup_name(ev.container))
         ev.container[0] = 0;

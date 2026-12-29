@@ -81,8 +81,14 @@ fn what_it_says_and_what_it_does_not_know() {
         ),
         (LISTED, 100, false)
     );
-    // A hundred addresses outside are one piece of news.
+    // A hundred addresses outside are one piece of news, and a program cannot
+    // make more than a few by calling itself something else.
     assert_eq!(v.news["runtime.blockedConnection/app"].len(), 1);
+    for (i, c) in r.connections.iter_mut().enumerate() {
+        c.process = format!("job{i}");
+    }
+    let v = view(&r, now()).unwrap();
+    assert_eq!(v.news["runtime.blockedConnection/app"].len(), NEWS_PROGRAMS);
 }
 
 #[test]
@@ -122,7 +128,7 @@ fn a_finding_per_container_that_names_who_it_went_to() {
             ("runtime.unallowedConnection/app", "medium",
              "Container app connected to what no policy allows: Deployment shop/db (raw packets)"),
             ("runtime.blockedConnection/app", "high",
-             "Container app was stopped from connecting to Deployment shop/db (port 5432/TCP), Service shop/api (port 5432/TCP), 203.0.113.7 (port 5432/TCP) and 1 more"),
+             "Container app was stopped from connecting to Deployment shop/db (port 5432/TCP), Service shop/api (port 5432/TCP) and 2 more, the newest a node (port 5432/TCP)"),
         ]
     );
     let news = view(&r, now()).unwrap().news;

@@ -681,7 +681,7 @@ test("trimProfile keeps the connection guard's mode and counts, and null for nev
   assert.equal(got.connectionGuard.connections.length, 5);
   assert.equal(got.connectionGuard.connectionsOmitted, 4);
   const small = shrinkProfile({ connectionGuard: got.connectionGuard, findings: [] }, 1000) as any;
-  assert.match(small.connectionGuard.note, /no policy limits it/);
+  assert.match(small.connectionGuard.note, /no policy limits some or all/);
   delete small.connectionGuard.note;
   assert.deepEqual(small.connectionGuard, { mode: "noPolicy", connectionsTotal: 40, connectionsComplete: false });
   assert.equal((trimProfile({ connectionGuard: null }) as any).connectionGuard, null);

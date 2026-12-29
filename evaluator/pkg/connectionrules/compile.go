@@ -147,8 +147,8 @@ func (c *Cluster) selects(p *policy, pod *corev1.Pod) bool {
 }
 
 // Compile returns the rules by node. problems has a line for each policy, or
-// set of them, that cannot be enforced; pods with such a set are left out, and
-// so not restricted. It also says where Services had to be left out.
+// set of them, that cannot be enforced. Pods with such a set are listed without
+// it: they are not restricted, and the Controller can say so. It also says where Services had to be left out.
 func (c *Cluster) Compile() (byNode map[string]*Node, problems []string) {
 	byNode = map[string]*Node{}
 	policies, problems := c.guarded()
@@ -195,16 +195,13 @@ func (c *Cluster) Compile() (byNode map[string]*Node, problems []string) {
 			}
 			sets[key] = set
 		}
-		if set == nil {
-			continue
-		}
 		on := byNode[pod.Spec.NodeName]
 		if on == nil {
 			on = &Node{}
 			byNode[pod.Spec.NodeName] = on
 		}
 		on.Pods = append(on.Pods, PodRule{UID: string(pod.UID), Set: key, Own: append(own, node...)})
-		if !slices.Contains(on.Sets, set) {
+		if set != nil && !slices.Contains(on.Sets, set) {
 			on.Sets = append(on.Sets, set)
 		}
 	}

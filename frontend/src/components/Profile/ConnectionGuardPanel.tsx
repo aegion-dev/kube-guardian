@@ -8,8 +8,8 @@ import { Panel } from './parts';
 const MODE_TEXT: Record<string, string> = {
   block: 'Connections that its guarded policies do not allow are refused.',
   audit: 'Connections that its guarded policies do not allow are reported. Nothing is refused.',
-  noPolicy: 'The connection guard is on, but some or all of its pods may connect to anything: no audit policy with the annotation kguardian.dev/connection-guard: "on" limits them.',
-  unavailable: 'The connection guard is on for this workload, but at least one of its nodes cannot run it or has no rules for it. Nothing is reported or refused there.',
+  noPolicy: 'The connection guard is on, but some or all of its pods may connect to anything: no audit policy with the annotation kguardian.dev/connection-guard: "on" limits them, or that policy has an error. No policy can limit pods on their node\'s network.',
+  unavailable: 'The connection guard is on for this workload, but not all of its pods are guarded: a node cannot run it or gets no rules, or the policies cannot be enforced. The logs of the Controller and the evaluator say which.',
 };
 
 /** Who it went to, or null when kguardian does not know the address. */
@@ -48,7 +48,7 @@ export function ConnectionGuardPanel({ guard }: { guard: ProfileConnectionGuard 
                   {c.container && <span className="text-tertiary">container <span className="font-mono">{c.container}</span></span>}
                 </div>
                 <p className="text-[11px] text-tertiary [overflow-wrap:anywhere]">
-                  {peerText(c) ?? (c.address ? 'not an address of a pod or Service that kguardian knows' : 'the program writes the address itself')}, tried by <span className="font-mono">{c.process || 'an unknown process'}</span>, {c.count === 1 ? 'once' : `at least ${c.count.toLocaleString('en-US')} times`}, last {formatAgo(asUtc(c.lastSeen))}
+                  {peerText(c) ?? (c.address ? 'not an address of a pod or Service that kguardian knows' : 'the program writes the address itself')}, first tried by <span className="font-mono">{c.process || 'an unknown process'}</span>, {c.count === 1 ? 'once' : `at least ${c.count.toLocaleString('en-US')} times`}, last {formatAgo(asUtc(c.lastSeen))}
                 </p>
               </li>
             ))}

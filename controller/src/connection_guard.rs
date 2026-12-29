@@ -560,6 +560,7 @@ fn keep(mut applied: Applied, stop: &AtomicBool) {
     let none = Rules::default();
     let mut last = String::new();
     while !crate::bpf::ebpf_shutdown_requested() && !stop.load(Ordering::Relaxed) {
+        let mut stale = false;
         {
             let mut held = rules();
             if held
@@ -570,6 +571,7 @@ fn keep(mut applied: Applied, stop: &AtomicBool) {
                     "connection guard: no rules for a minute; nothing is refused until there are"
                 );
                 *held = None;
+                stale = true;
             }
             let now = held.as_ref().map_or(&none, |(r, _)| r);
             let mut reg = GUARD.registry();
@@ -583,6 +585,11 @@ fn keep(mut applied: Applied, stop: &AtomicBool) {
             reg.set_lacking(lacking, Instant::now());
             // Without rules nothing is judged, whatever the kernel can do.
             GUARD.available.store(held.is_some(), Ordering::Relaxed);
+        }
+        // From here on nothing is judged. It can be over before the next
+        // report of the modes, and would leave no trace.
+        if stale {
+            GUARD.missed();
         }
         std::thread::sleep(PODS_EVERY);
     }

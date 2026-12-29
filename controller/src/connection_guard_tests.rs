@@ -90,24 +90,29 @@ fn what_the_broker_is_told() {
     assert_eq!(post, want, "{post}");
 
     // On, but no policy to hold it to, or none that could be applied. A pod
-    // that is new lacks one for a moment, which is not worth saying.
+    // that is new lacks one for a moment, which says nothing either way.
     let long_ago = Instant::now().checked_sub(Duration::from_secs(90)).unwrap();
     for (how, since, mode) in [
-        (Some(Mode::NoPolicy), Instant::now(), "audit"),
-        (Some(Mode::NoPolicy), long_ago, "noPolicy"),
-        (None, long_ago, "unavailable"),
+        (Some(Mode::NoPolicy), Instant::now(), None),
+        (Some(Mode::NoPolicy), long_ago, Some("noPolicy")),
+        (None, long_ago, Some("unavailable")),
     ] {
         reg.set_lacking(HashMap::new(), since);
         reg.set_lacking(HashMap::from([(g, how)]), since);
         // Known since then, not since now.
         reg.set_lacking(HashMap::from([(g, how)]), Instant::now());
-        assert_eq!(told(&reg)[0].mode, mode);
+        assert_eq!(told(&reg).first().map(|t| t.mode), mode);
     }
     // The least of its pods counts.
     note(&mut reg, &c, &running("u2", CID), true);
     watched_pods::name(&mut reg, &running("u2", CID), of);
     reg.set_lacking(HashMap::from([(g, Some(Mode::NoPolicy))]), long_ago);
     assert_eq!(told(&reg)[0].mode, "noPolicy");
+    // One that has finished has no rules any more, and needs none.
+    let mut done = running("u1", CID);
+    done.status.as_mut().unwrap().phase = Some("Failed".into());
+    watched_pods::ended(&mut reg, &done);
+    assert_eq!(told(&reg)[0].mode, "audit");
 }
 
 #[test]

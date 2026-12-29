@@ -58,13 +58,14 @@ selects may do everything. DNS has to be allowed like anything else.
 A connection no policy allows shows on the workload's page under **Connection guard**: the
 address and port, which workload or Service that was, and the program that tried. The panel also
 says how the workload is guarded now. `No audit policy … limits them` there means that the guard
-is on, but some of its pods may still connect to anything.
+is on, but some of its pods may still connect to anything. After a change to a policy, give the
+panel ten minutes before you rely on it.
 
 Each container that tried one gets a finding, which goes away 7 days after the last try. It is
 medium in `audit`, because a new policy often forgets something. In `block` it is high, and is
 sent as an alert where [alerts](/guides/alerts) are set up: once for each workload or Service
 and port. An address outside the cluster is often one of many that a name stands for, so there
-it is once for each program and port.
+it is once for each program and port, and for at most five programs of a container.
 
 It is also a warning in the log of the Controller on that node:
 

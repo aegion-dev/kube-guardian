@@ -28,8 +28,8 @@ test('where to, who that is, by what and how often', () => {
   ];
   render(<ConnectionGuardPanel guard={guard({ connections, connectionsTotal: 4 })} />);
   const [a, b, c, d] = screen.getAllByRole('listitem').map((li) => li.textContent);
-  expect(a).toMatch(/^Refused10\.0\.0\.2:5432 TCPcontainer webStatefulSet shop\/db, tried by psql, at least 5 times, last /);
-  expect(b).toMatch(/^Let through\[2001:db8::7\]:443 TCPnot an address of a pod or Service that kguardian knows, tried by an unknown process, once, last /);
+  expect(a).toMatch(/^Refused10\.0\.0\.2:5432 TCPcontainer webStatefulSet shop\/db, first tried by psql, at least 5 times, last /);
+  expect(b).toMatch(/^Let through\[2001:db8::7\]:443 TCPnot an address of a pod or Service that kguardian knows, first tried by an unknown process, once, last /);
   expect(c).toMatch(/^RefusedRaw packets, to an address that is not known/);
   expect(d).not.toContain('proxy');
   expect(screen.queryByTestId('connection-guard-more')).toBeNull();

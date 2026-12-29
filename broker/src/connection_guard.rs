@@ -37,6 +37,9 @@ const MAX_COUNT: u64 = 1 << 40;
 const KEPT_FIRST: i64 = 30;
 const KEPT_LATEST: i64 = 70;
 const READ_ROWS: i64 = 400;
+/// Programs that are news to addresses kguardian does not know, per container:
+/// one can call itself something else each time.
+const NEWS_PROGRAMS: usize = 5;
 /// Connections in a profile; `connectionsTotal` counts them all.
 const LISTED: usize = 20;
 /// Read-budget charge for one workload.
@@ -154,7 +157,7 @@ DO UPDATE SET \
     count = LEAST(r.count + EXCLUDED.count, 1::bigint << 60), \
     first_seen = LEAST(r.first_seen, EXCLUDED.first_seen), \
     last_seen = GREATEST(r.last_seen, EXCLUDED.last_seen), \
-    process = EXCLUDED.process, image_digest = EXCLUDED.image_digest, \
+    image_digest = EXCLUDED.image_digest, \
     last_pod_name = EXCLUDED.last_pod_name, \
     peer_kind = EXCLUDED.peer_kind, peer_namespace = EXCLUDED.peer_namespace, \
     peer_workload_kind = EXCLUDED.peer_workload_kind, peer_name = EXCLUDED.peer_name";
@@ -433,7 +436,7 @@ pub struct ConnectionView {
     pub protocol: String,
     /// Who had the address then; null when kguardian does not know.
     pub peer: Option<PeerView>,
-    /// The process that tried last.
+    /// The process that tried first.
     pub process: String,
     /// Refused; otherwise it was let through.
     pub blocked: bool,
@@ -501,8 +504,19 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
         last_seen: utc(c.last_seen),
     });
     let mut news: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for c in recent(r, now) {
-        news.entry(finding_id(c)).or_default().insert(c.news());
+    let mut programs: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut rows: Vec<&Row> = recent(r, now).collect();
+    rows.sort_by_key(|c| c.first_seen);
+    for c in rows {
+        let id = finding_id(c);
+        if c.peer().is_none() {
+            let known = programs.entry(id.clone()).or_default();
+            if known.len() >= NEWS_PROGRAMS && !known.contains(c.process.as_str()) {
+                continue;
+            }
+            known.insert(&c.process);
+        }
+        news.entry(id).or_default().insert(c.news());
     }
     let mut kept: BTreeMap<(&str, bool), i64> = BTreeMap::new();
     for c in &r.connections {
@@ -541,11 +555,14 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             .map(|c| c.said())
             .filter(|s| seen.insert(s.clone()))
             .collect();
-        let more = match said.len().saturating_sub(3) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
+        // An alert sends the title only, and it is sent for the newest.
+        let named = match said.as_slice() {
+            [a, b, more @ .., last] if !more.is_empty() => {
+                let n = more.len() + 1;
+                format!("{a}, {b} and {n} more, the newest {last}")
+            }
+            all => all.join(", "),
         };
-        let named = said[..said.len().min(3)].join(", ");
         let who = if container.is_empty() {
             "A container".to_string()
         } else {
@@ -571,7 +588,7 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             finding_id(rows[0]),
             severity,
             (!container.is_empty()).then(|| container.to_string()),
-            format!("{who} {title} {named}{more}"),
+            format!("{who} {title} {named}"),
             format!("First seen {first}. {detail} This goes away 7 days after it was last tried."),
         ));
     }

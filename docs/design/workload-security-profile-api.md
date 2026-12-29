@@ -1514,9 +1514,10 @@ Outgoing connections that no guarded audit policy allows, refused or reported as
 }
 ```
 
-- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or has no
-  rules it could apply), `noPolicy` (the guard is on, but no policy it may use limits one of its pods), `audit` or
-  `block`. `null` when none reported. Empty `connections` means nothing was tried only with `audit` or `block` and
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, gets no
+  rules, or the policies of a pod cannot be enforced), `noPolicy` (the guard is on, but no policy it may use limits one
+  of its pods, or that policy has a selector that is not valid), `audit` or `block`. Pods that have just started or have
+  finished do not count. `null` when none reported. Empty `connections` means nothing was tried only with `audit` or `block` and
   `connectionsComplete: true`.
 - `address`: `null` for packets with a header of their own; `protocol` is `raw` then.
 - `peer`: who had the address when it was last tried, looked up as the report came in. `kind` is `pod`, `service` or
@@ -1524,10 +1525,12 @@ Outgoing connections that no guarded audit policy allows, refused or reported as
   as for anything outside the cluster.
 - `connections`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and those
   reported each. `connectionsComplete` is `false` when there were or may have been more, or when a node lost reports in
-  the last 7 days.
+  the last 7 days, or was without rules for a while.
+- `process`: the one that tried first.
 - Findings, for the last 7 days: `runtime.blockedConnection/<container>`, high, and
   `runtime.unallowedConnection/<container>`, medium. An alert names a peer and port once. For an address without a
-  `peer` it is once per process and port, because one name outside often stands for many addresses.
+  `peer` it is once per process and port, because one name outside often stands for many addresses, and for at most 5
+  processes of a container.
 
 ## 3. Versions
 
