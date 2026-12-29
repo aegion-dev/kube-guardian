@@ -167,7 +167,11 @@ async fn live_a_managed_cluster_has_one_row_and_needs_its_token() {
             .insert_header(("Authorization", format!("Bearer {token}")))
             .set_json(body)
             .to_request();
-        assert_eq!(atest::call_service(&app, req).await.status(), code);
+        let got = match atest::try_call_service(&app, req).await {
+            Ok(r) => r.status(),
+            Err(e) => e.as_response_error().status_code(),
+        };
+        assert_eq!(got, code, "{name}");
     }
     let rows: Vec<_> = read(&mut conn).unwrap();
     let rows: Vec<&str> = rows
