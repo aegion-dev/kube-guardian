@@ -12,6 +12,31 @@ and both CLI generators depend on. This page explains where that
 resolution happens, why it moved, and how to read rows written before it
 moved.
 
+## One row per flow and pod
+
+The Broker keeps the first report of a flow and skips repeats. A repeat has
+the same pod, addresses, ports, protocol, direction and decision. The pod
+counts because addresses are used again: a new pod gets its own rows for DNS
+and everything else, even when an earlier pod on its address made the same
+connections. So does a pod that comes back with the same name and address, once it is an hour
+younger than the old rows.
+
+Pods on the node's own network are the exception. They share it, so nobody can tell which of them
+a flow belongs to, and it is stored once for the node's address.
+
+UDP has a limit, because a server's replies are sends too, each to a port its
+client picked. For one pod and one peer address the Broker keeps every port
+below 1024, the first eight from 1024 to 32767, and one from 32768 up.
+
+<Note>
+Until chart 1.30 the pod was not part of the comparison, and a UDP flow was
+skipped when any flow to the same peer was stored. Policies generated from
+those rows can lack rules, most often the one for DNS. The missing flows are
+recorded when the pod is replaced, or when the Controller on its node
+restarts and the pod makes the connection again. A cluster that runs many short Jobs stores more
+rows than before; they go with `POD_TRAFFIC_RETENTION_DAYS`.
+</Note>
+
 ## Peer identity is stamped at ingest
 
 When the Broker receives a traffic batch it resolves each row's peer IP
