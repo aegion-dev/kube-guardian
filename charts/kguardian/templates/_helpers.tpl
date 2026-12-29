@@ -1471,3 +1471,22 @@ controller.connectionGuard.mode, checked: off, audit or block.
 {{- end }}
 {{- $mode }}
 {{- end }}
+
+{{/*
+Where an alert destination's address and token come from. All optional: with
+one missing the Broker says so, leaves that destination out and still starts.
+*/}}
+{{- define "kguardian.alertSecretEnv" -}}
+- name: {{ .prefix }}_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret }}
+      key: {{ .to.urlKey | default "url" }}
+      optional: true
+- name: {{ .prefix }}_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret }}
+      key: {{ .to.tokenKey | default "token" }}
+      optional: true
+{{- end -}}

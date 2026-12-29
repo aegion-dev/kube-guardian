@@ -2327,6 +2327,29 @@ assert_render_fails admission-images-evaluator "requires evaluator.enabled" "${A
 assert_render_fails admission-images-check "unknown check" "${AI[@]}" --set 'admissionPolicies.images.checks={nope}'
 assert_render_fails admission-images-action "action" "${AI[@]}" --set admissionPolicies.images.action=Block
 
+# Alert routes: one Secret each, matched to the list by position.
+AR=(--set broker.image.tag=99.0.0,broker.alerts.enabled=true)
+AR_ONE=("${AR[@]}" --set 'broker.alerts.routes[0].name=on call,broker.alerts.routes[0].existingSecret=pd,broker.alerts.routes[0].format=pagerduty')
+render alerts-plain "${AR[@]}" --set broker.alerts.existingSecret=main && {
+  assert_has alerts-plain 'name: ALERT_WEBHOOK_URL'
+  assert_absent alerts-plain 'ALERT_ROUTE'
+}
+render alerts-route-only "${AR_ONE[@]}" && {
+  assert_absent alerts-route-only 'ALERT_WEBHOOK_URL'
+  assert_has alerts-route-only 'name: ALERT_ROUTE_0_TOKEN'
+  assert_has alerts-route-only 'value: "\[{\\"format\\":\\"pagerduty\\",\\"name\\":\\"on call\\"}\]"'
+}
+render alerts-null-routes "${AR[@]}" --set broker.alerts.existingSecret=main,broker.alerts.routes=null
+assert_render_fails alerts-shared-secret "shares the key" "${AR_ONE[@]}" --set broker.alerts.existingSecret=pd
+render alerts-shared-keys "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=pd-key' && assert_has alerts-shared-keys 'key: pd-key'
+assert_render_fails alerts-shared-token "shares the key" "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=token'
+assert_render_fails alerts-route-pattern "namespaces" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].namespaces={team-*}'
+assert_render_fails alerts-no-secret "existingSecret is required" "${AR[@]}"
+assert_render_fails alerts-old-broker "broker.alerts" "${AR_ONE[@]}" --set broker.image.tag=1.20.1
+assert_render_fails alerts-old-broker-teams "broker.alerts" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.format=teams
+assert_render_fails alerts-route-default "routes" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].name=default'
+assert_render_fails alerts-route-no-secret "existingSecret" "${AR[@]}" --set 'broker.alerts.routes[0].name=a'
+
 if [ "$fail" -ne 0 ]; then
   echo "G4 values-compatibility check FAILED"
   exit 1

@@ -108,10 +108,12 @@ The following table lists the configurable parameters of the kguardian chart and
 | broker.affinity | object | `{}` | Affinity rules for broker pod assignment |
 | broker.alerts.enabled | bool | `false` |  |
 | broker.alerts.existingSecret | string | `""` | Name of an existing Secret in the release namespace holding the webhook URL. REQUIRED when enabled=true. A Slack webhook URL is a credential, so it has no plain value here:   kubectl -n <ns> create secret generic kguardian-alerts \     --from-literal=url=https://hooks.slack.com/services/... |
-| broker.alerts.format | string | `"slack"` | "slack" (Slack, Mattermost, Rocket.Chat) or "webhook" (JSON with every field of the finding). |
+| broker.alerts.format | string | `"slack"` | "slack" (Slack, Mattermost, Rocket.Chat), "teams", "pagerduty" or "webhook" (JSON with every field of the finding). PagerDuty takes its integration key under tokenKey and needs no address. |
 | broker.alerts.minTier | string | `"P1"` | Lowest tier that alerts: "P1" (P0, P1 and drift) or "P0" (P0 only). |
+| broker.alerts.routes | list | `[]` | More destinations, such as one per team. Each has a `name`, an `existingSecret` (keys as above), and optionally `namespaces` (all of them when left out), `format`, `minTier`, `urlKey` and `tokenKey`. A finding goes to every one it fits. With routes, existingSecret above can stay empty. One that shares a Secret needs its own urlKey and tokenKey. |
 | broker.alerts.tokenKey | string | `"token"` | Secret key holding a bearer token to send. Optional: ignored when the Secret has no such key. |
 | broker.alerts.uiUrl | string | `""` | Base URL of the kguardian UI, e.g. https://kguardian.example.com. Messages then link to the workload. |
+| broker.alerts.unroutedOnly | bool | `false` | Send only what no route below takes to the destination above. |
 | broker.alerts.urlKey | string | `"url"` | Secret key holding the URL. |
 | broker.apiKeys.enabled | bool | `false` | Take API keys. They only read, expire, and can be limited to namespaces. Requires broker.accessLog.enabled=true. Make them in the UI with a role that has `apiKeys` (frontend.roles), or with `kubectl kguardian api-keys` and the admin token. With frontend.sso.enabled this adds an HTTPRoute that lets /v1 past the sign-in; the UI server takes nothing but these keys there. |
 | broker.audit.evalTimeoutMs | int | `500` | Per-call timeout (in milliseconds) on the broker's POST to the evaluator's /evaluate endpoint. 500ms is plenty for an in-cluster evaluator (matcher is in-memory, sub-ms) but operators running the evaluator across cells / regions / VPNs may need more. Clamped to a minimum 50ms broker-side. |

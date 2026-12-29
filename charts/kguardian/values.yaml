@@ -1038,14 +1038,31 @@ broker:
     # -- Secret key holding a bearer token to send. Optional: ignored when
     # the Secret has no such key.
     tokenKey: token
-    # -- "slack" (Slack, Mattermost, Rocket.Chat) or "webhook" (JSON with
-    # every field of the finding).
+    # -- "slack" (Slack, Mattermost, Rocket.Chat), "teams", "pagerduty" or
+    # "webhook" (JSON with every field of the finding). PagerDuty takes its
+    # integration key under tokenKey and needs no address.
     format: slack
     # -- Lowest tier that alerts: "P1" (P0, P1 and drift) or "P0" (P0 only).
     minTier: P1
     # -- Base URL of the kguardian UI, e.g. https://kguardian.example.com.
     # Messages then link to the workload.
     uiUrl: ""
+    # -- Send only what no route below takes to the destination above.
+    unroutedOnly: false
+    # -- More destinations, such as one per team. Each has a `name`, an
+    # `existingSecret` (keys as above), and optionally `namespaces` (all of
+    # them when left out), `format`, `minTier`, `urlKey` and `tokenKey`. A
+    # finding goes to every one it fits. With routes, existingSecret above can
+    # stay empty. One that shares a Secret needs its own urlKey and tokenKey.
+    routes: []
+    # - name: payments team
+    #   namespaces: [payments, checkout]
+    #   existingSecret: kguardian-alerts-payments
+    #   format: teams
+    # - name: on call
+    #   existingSecret: kguardian-alerts-pagerduty
+    #   format: pagerduty
+    #   minTier: P0
 
   # Image scans posted by CI with `kubectl kguardian images scan --record`,
   # listed in the UI under Images, CI scans. A record only: they never change

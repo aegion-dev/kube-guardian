@@ -1,10 +1,12 @@
-//! Outbound alerts: a message to Slack or a webhook when a workload gets a
-//! new P0/P1 finding or drifts from its baseline.
+//! Outbound alerts: a message to Slack, Teams, PagerDuty or a webhook when a
+//! workload gets a new P0/P1 finding or drifts from its baseline.
 //!
 //! The snapshotter calls [`record`] with each profile it stores. It compares
 //! the findings with what `alert_findings` already holds and marks the new
-//! ones `pending`; [`spawn`] sends everything pending as one message a
-//! minute and clears the mark on a 2xx. Both run on the leader only.
+//! ones as waiting for each destination they are for; [`spawn`] sends each
+//! destination what waits for it as one message a minute and clears the mark
+//! on a 2xx. A destination that is down holds up no other. Both run on the
+//! leader only.
 //! Delivery is at least once: a crash between the send and the update
 //! repeats one message.
 //!
@@ -31,11 +33,20 @@
 //!
 //! - `ALERT_WEBHOOK_URL`: where to POST. Unset or invalid: alerts are off.
 //!   A Slack URL is a credential, so it is never logged.
-//! - `ALERT_FORMAT`: `slack` (also what Mattermost and Rocket.Chat read) or
-//!   `webhook` (JSON, [`webhook_body`]). Default `slack`.
-//! - `ALERT_WEBHOOK_TOKEN`: optional, sent as `Authorization: Bearer`.
+//! - `ALERT_FORMAT`: `slack` (also what Mattermost and Rocket.Chat read),
+//!   `teams`, `pagerduty` or `webhook` (JSON, [`webhook_body`]). Default
+//!   `slack`.
+//! - `ALERT_WEBHOOK_TOKEN`: optional, sent as `Authorization: Bearer`, except
+//!   to Teams. For PagerDuty it is the integration key, and required.
 //! - `ALERT_MIN_TIER`: `P0` or `P1` (default).
 //! - `ALERT_UI_URL`: optional base URL of the UI, for links.
+//! - `ALERT_MAIN`: `true` when the destination above is meant to be there, so
+//!   that a missing address is a mistake.
+//! - `ALERT_ROUTES`: more destinations, a JSON list of [`Route`]. The address
+//!   and the token of the first are in `ALERT_ROUTE_0_URL` and
+//!   `ALERT_ROUTE_0_TOKEN`, and so on.
+//! - `ALERT_UNROUTED_ONLY`: `true` sends the destination above only what no
+//!   route takes.
 
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::workload_profile::{Finding, Key, Profile};
@@ -50,7 +61,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
@@ -73,6 +84,13 @@ const SLACK_LINES: usize = 20;
 const WEBHOOK_ALERTS: usize = 100;
 /// Webhook messages per pass.
 const MAX_MESSAGES: usize = 10;
+/// PagerDuty takes one finding at a time. How many it takes in a minute it
+/// says only by refusing more.
+const MAX_EVENTS: usize = 60;
+const PAGERDUTY_URL: &str = "https://events.pagerduty.com/v2/enqueue";
+const MAX_TEAMS_BYTES: usize = 20_000;
+/// The destination that is no route.
+const DEFAULT: &str = "default";
 const MAX_TITLE: usize = 200;
 const MAX_DETAIL: usize = 1000;
 
@@ -85,71 +103,240 @@ const DRIFT_ALERTS: [&str; 3] = [
 
 static SENT: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
+/// Destinations with a mistake in their settings.
+static OFF: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Slack,
+    Teams,
+    PagerDuty,
     Webhook,
 }
 
+impl Format {
+    fn parse(s: Option<&str>) -> Option<Self> {
+        match s {
+            None | Some("slack") => Some(Format::Slack),
+            Some("teams") => Some(Format::Teams),
+            Some("pagerduty") => Some(Format::PagerDuty),
+            Some("webhook") => Some(Format::Webhook),
+            Some(_) => None,
+        }
+    }
+
+    /// One message names the first few and counts the rest.
+    fn is_chat(self) -> bool {
+        matches!(self, Format::Slack | Format::Teams)
+    }
+}
+
+/// An entry of `ALERT_ROUTES`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Route {
+    name: String,
+    /// All of them when it is left out.
+    namespaces: Option<Vec<String>>,
+    format: Option<String>,
+    min_tier: Option<String>,
+}
+
+/// Somewhere to send alerts.
 #[derive(Clone)]
-pub struct Config {
-    url: reqwest::Url,
+struct Config {
+    name: String,
+    /// `None` when its settings have a mistake: what is for it waits, as for
+    /// one that is down.
+    url: Option<reqwest::Url>,
     format: Format,
     token: Option<String>,
     p0_only: bool,
+    /// `None` for all.
+    namespaces: Option<Vec<String>>,
+    /// Only what nothing else takes.
+    unrouted_only: bool,
     ui_url: Option<String>,
 }
 
 impl Config {
-    /// `Ok(None)` when alerts are not configured. The error never contains
-    /// the URL.
-    fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
-        let get = |k: &str| {
-            get(k)
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
-        let Some(url) = get("ALERT_WEBHOOK_URL") else {
-            return Ok(None);
-        };
-        let url = reqwest::Url::parse(&url)
-            .ok()
+    fn new(
+        name: &str,
+        url: Option<String>,
+        token: Option<String>,
+        format: Option<&str>,
+        min_tier: Option<&str>,
+    ) -> Result<Self, String> {
+        let format = Format::parse(format).ok_or_else(|| {
+            format!("{name}: the format must be slack, teams, pagerduty or webhook")
+        })?;
+        let url = url
+            .or_else(|| (format == Format::PagerDuty).then(|| PAGERDUTY_URL.to_string()))
+            .and_then(|u| reqwest::Url::parse(&u).ok())
             .filter(|u| matches!(u.scheme(), "https" | "http") && u.has_host())
-            .ok_or("ALERT_WEBHOOK_URL is not an http(s) URL")?;
-        let format = match get("ALERT_FORMAT").as_deref() {
-            None | Some("slack") => Format::Slack,
-            Some("webhook") => Format::Webhook,
-            Some(_) => return Err("ALERT_FORMAT must be slack or webhook".into()),
-        };
-        let p0_only = match get("ALERT_MIN_TIER").as_deref() {
+            .ok_or_else(|| format!("{name}: the address is not an http(s) URL"))?;
+        if format == Format::PagerDuty {
+            if token.is_none() {
+                return Err(format!("{name}: PagerDuty needs an integration key"));
+            }
+            // The key is part of the message, so never to anyone else: the
+            // address can come from a Secret that is shared with another.
+            let theirs = |h: &str| h == "pagerduty.com" || h.ends_with(".pagerduty.com");
+            if url.scheme() != "https" || !url.host_str().is_some_and(theirs) {
+                return Err(format!("{name}: the address is not one of PagerDuty's"));
+            }
+        }
+        let p0_only = match min_tier {
             None | Some("P1") => false,
             Some("P0") => true,
-            Some(_) => return Err("ALERT_MIN_TIER must be P0 or P1".into()),
+            Some(_) => return Err(format!("{name}: the lowest tier must be P0 or P1")),
         };
-        Ok(Some(Config {
-            url,
+        Ok(Config {
+            name: name.to_string(),
+            url: Some(url),
             format,
-            token: get("ALERT_WEBHOOK_TOKEN"),
+            token,
             p0_only,
-            ui_url: get("ALERT_UI_URL")
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-                .map(|u| u.trim_end_matches('/').to_string()),
-        }))
+            namespaces: None,
+            unrouted_only: false,
+            ui_url: None,
+        })
+    }
+
+    fn off(name: &str, min_tier: Option<&str>) -> Self {
+        Config {
+            name: name.to_string(),
+            url: None,
+            format: Format::Webhook,
+            token: None,
+            p0_only: min_tier == Some("P0"),
+            namespaces: None,
+            unrouted_only: false,
+            ui_url: None,
+        }
+    }
+
+    /// Whether a finding in `ns` is for it, other destinations aside.
+    fn wants(&self, ns: &str, id: &str, tier: Option<&str>) -> bool {
+        eligible(id, tier, self.p0_only)
+            && self
+                .namespaces
+                .as_ref()
+                .is_none_or(|all| all.iter().any(|n| n == ns))
     }
 }
 
-/// The process's configuration, read once. A bad one turns alerts off and
-/// says so once.
-fn config() -> Option<&'static Config> {
-    static C: OnceLock<Option<Config>> = OnceLock::new();
-    C.get_or_init(|| {
-        Config::parse(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
-            warn!(error = %e, "alerts are off: bad configuration");
-            None
-        })
+/// Every destination, and what is wrong with those that cannot be used;
+/// neither when alerts are not configured. What is wrong with all of the
+/// settings is an error. None of it contains an address.
+fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<String>), String> {
+    let get = |k: &str| {
+        get(k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let flag = |k: &str| match get(k).as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(format!("{k} must be true or false")),
+    };
+    let ui = get("ALERT_UI_URL")
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(|u| u.trim_end_matches('/').to_string());
+    let (mut all, mut wrong) = (Vec::new(), Vec::new());
+    let mut add = |c: Result<Config, String>, off: Config, namespaces, unrouted_only| {
+        let c = c.unwrap_or_else(|e| {
+            wrong.push(e);
+            off
+        });
+        all.push(Config {
+            namespaces,
+            unrouted_only,
+            ui_url: ui.clone(),
+            ..c
+        });
+    };
+    let unrouted_only = flag("ALERT_UNROUTED_ONLY")?;
+    let url = get("ALERT_WEBHOOK_URL");
+    if url.is_some() || flag("ALERT_MAIN")? {
+        let tier = get("ALERT_MIN_TIER");
+        let c = Config::new(
+            DEFAULT,
+            url,
+            get("ALERT_WEBHOOK_TOKEN"),
+            get("ALERT_FORMAT").as_deref(),
+            tier.as_deref(),
+        );
+        add(
+            c,
+            Config::off(DEFAULT, tier.as_deref()),
+            None,
+            unrouted_only,
+        );
+    }
+    let routes: Vec<Route> = match get("ALERT_ROUTES") {
+        None => Vec::new(),
+        Some(r) => serde_json::from_str(&r).map_err(|e| format!("ALERT_ROUTES: {e}"))?,
+    };
+    let mut names = vec![DEFAULT.to_string()];
+    for (i, r) in routes.into_iter().enumerate() {
+        if r.name.is_empty() || names.contains(&r.name) {
+            return Err(format!(
+                "ALERT_ROUTES: {:?} is empty, used twice or the name of the main destination",
+                r.name
+            ));
+        }
+        names.push(r.name.clone());
+        if let Some(ns) = &r.namespaces {
+            if ns.is_empty() || !ns.iter().all(|n| crate::namespace_limit::is_name(n)) {
+                return Err(format!(
+                    "ALERT_ROUTES: {} has no namespaces, or one that cannot be one; leave the list out for all, and give full names",
+                    r.name
+                ));
+            }
+        }
+        let c = Config::new(
+            &r.name,
+            get(&format!("ALERT_ROUTE_{i}_URL")),
+            get(&format!("ALERT_ROUTE_{i}_TOKEN")),
+            r.format.as_deref(),
+            r.min_tier.as_deref(),
+        );
+        let off = Config::off(&r.name, r.min_tier.as_deref());
+        add(c, off, r.namespaces, false);
+    }
+    Ok((all, wrong))
+}
+
+/// The process's destinations, read once. One with a mistake is not sent
+/// to, and silences no other; `/metrics` counts them.
+fn config() -> &'static [Config] {
+    static C: OnceLock<Vec<Config>> = OnceLock::new();
+    C.get_or_init(|| match parse(|k| std::env::var(k).ok()) {
+        Ok((all, wrong)) => {
+            for e in &wrong {
+                error!(error = %e, "an alert destination is off: bad configuration");
+            }
+            OFF.store(wrong.len() as u64, Ordering::Relaxed);
+            all
+        }
+        Err(e) => {
+            error!(error = %e, "alerts are off: bad configuration");
+            OFF.store(1, Ordering::Relaxed);
+            Vec::new()
+        }
     })
-    .as_ref()
+}
+
+/// The names of those a finding in `ns` is for.
+fn destinations(all: &[Config], ns: &str, id: &str, tier: Option<&str>) -> Vec<String> {
+    let routed = all
+        .iter()
+        .any(|c| c.name != DEFAULT && c.url.is_some() && c.wants(ns, id, tier));
+    all.iter()
+        .filter(|c| c.wants(ns, id, tier) && !(c.unrouted_only && routed))
+        .map(|c| c.name.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -157,12 +344,12 @@ fn config() -> Option<&'static Config> {
 // ---------------------------------------------------------------------
 
 /// Whether a finding is worth a message at all.
-fn eligible(f: &Finding, p0_only: bool) -> bool {
-    let kind = f.id.split('/').next().unwrap_or("");
-    if f.id.starts_with("drift.") {
+fn eligible(id: &str, tier: Option<&str>, p0_only: bool) -> bool {
+    let kind = id.split('/').next().unwrap_or("");
+    if id.starts_with("drift.") {
         return !p0_only && DRIFT_ALERTS.contains(&kind);
     }
-    match f.tier {
+    match tier {
         Some("P0") => true,
         Some("P1") => !p0_only,
         _ => false,
@@ -386,7 +573,7 @@ fn learning_until(
     sql_query(
         "INSERT INTO alert_workloads (cluster_id, pod_namespace, workload_kind, workload_name, silent) \
          SELECT cluster_id, pod_namespace, workload_kind, workload_name, true \
-         FROM workload_profile_latest",
+         FROM workload_profile_latest ON CONFLICT DO NOTHING",
     )
     .execute(conn)?;
     sql_query(
@@ -407,28 +594,33 @@ fn learning_until(
 /// Record a stored profile's findings and queue the new ones. A no-op while
 /// alerts are off; a failure is logged and never fails the snapshot.
 pub fn record(conn: &mut PgConnection, key: &Key, p: &Profile) {
-    let Some(cfg) = config() else {
+    let all = config();
+    if all.is_empty() {
         return;
-    };
+    }
     // Recorded whatever the minimum tier is, so lowering it later does not
     // announce everything that was already there.
     let found: Vec<Found> = p
         .findings
         .iter()
-        .filter(|f| eligible(f, false))
+        .filter(|f| eligible(&f.id, f.tier, false))
         .map(|f| covers(f, p))
         .collect();
-    if let Err(e) = record_with(conn, key, &found, cfg.p0_only, Utc::now()) {
+    if let Err(e) = record_with(conn, key, &found, all, Utc::now()) {
         warn!(namespace = %key.namespace, kind = %key.kind, name = %key.name, error = %e,
             "could not record findings for alerts");
     }
 }
 
+/// Of a row in `alert_findings`: gone, with a destination that never got it.
+const BACK: &str =
+    "(alert_findings.resolved_at IS NOT NULL AND cardinality(alert_findings.waiting) > 0)";
+
 fn record_with(
     conn: &mut PgConnection,
     key: &Key,
     found: &[Found],
-    p0_only: bool,
+    all: &[Config],
     now: DateTime<Utc>,
 ) -> QueryResult<()> {
     if matches!(key.kind.as_str(), "Job" | "Pod") {
@@ -471,7 +663,8 @@ fn record_with(
             present.push(f.id.clone());
             let prev = known.get(&f.id);
             let facts = hashed(conn, &found.facts)?;
-            let verdict = if learning || silent || !eligible(f, p0_only) {
+            let to = destinations(all, &key.namespace, &f.id, f.tier);
+            let verdict = if learning || silent || to.is_empty() {
                 News::No
             } else {
                 news(prev, f.severity, found.weight, &facts, now)
@@ -481,20 +674,29 @@ fn record_with(
                 (_, Some(k)) => (found.weight, remember(&k.facts, facts)),
                 (_, None) => (found.weight, remember(&[], facts)),
             };
+            // BACK: it had gone, and someone was not told yet. They are now.
             // News moves queued_at even while an older alert waits, so a
             // message being sent right now does not clear it.
-            sql_query(
+            sql_query(format!(
                 "INSERT INTO alert_findings (cluster_id, pod_namespace, workload_kind, \
                     workload_name, finding_id, dimension, severity, tier, title, detail, weight, \
-                    facts, pending, queued_at, alerted_at) \
+                    facts, pending, queued_at, alerted_at, waiting, routed_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                    CASE WHEN $13 THEN $14 END) \
+                    CASE WHEN $13 THEN $14 END, CASE WHEN $13 THEN $15 ELSE '{{}}' END, $14) \
                  ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name, finding_id) \
                  DO UPDATE SET severity = EXCLUDED.severity, tier = EXCLUDED.tier, \
                     title = EXCLUDED.title, detail = EXCLUDED.detail, weight = EXCLUDED.weight, \
                     facts = EXCLUDED.facts, \
-                    pending = alert_findings.pending OR EXCLUDED.pending, \
-                    queued_at = CASE WHEN EXCLUDED.pending THEN EXCLUDED.queued_at \
+                    pending = EXCLUDED.pending OR ((alert_findings.pending OR {BACK}) \
+                        AND (alert_findings.waiting && $15 OR alert_findings.routed_at IS DISTINCT FROM alert_findings.queued_at)), \
+                    delivered = alert_findings.delivered AND NOT EXCLUDED.pending, \
+                    waiting = CASE WHEN alert_findings.pending OR {BACK} \
+                        THEN ARRAY(SELECT w FROM unnest(alert_findings.waiting) w WHERE w = ANY($15) \
+                            UNION SELECT unnest(EXCLUDED.waiting)) \
+                        ELSE EXCLUDED.waiting END, \
+                    routed_at = CASE WHEN EXCLUDED.pending OR {BACK} THEN EXCLUDED.queued_at \
+                        ELSE alert_findings.routed_at END, \
+                    queued_at = CASE WHEN EXCLUDED.pending OR {BACK} THEN EXCLUDED.queued_at \
                         ELSE alert_findings.queued_at END, \
                     alerted_at = COALESCE(EXCLUDED.alerted_at, alert_findings.alerted_at), \
                     resolved_at = NULL \
@@ -503,7 +705,7 @@ fn record_with(
                         alert_findings.detail, alert_findings.weight, alert_findings.facts) \
                        IS DISTINCT FROM (EXCLUDED.severity, EXCLUDED.tier, EXCLUDED.title, \
                         EXCLUDED.detail, EXCLUDED.weight, EXCLUDED.facts)",
-            )
+            ))
             .bind::<Text, _>(DEFAULT_CLUSTER_ID)
             .bind::<Text, _>(&key.namespace)
             .bind::<Text, _>(&key.kind)
@@ -518,14 +720,15 @@ fn record_with(
             .bind::<Array<Text>, _>(&facts)
             .bind::<Bool, _>(verdict == News::Yes)
             .bind::<Timestamp, _>(now)
+            .bind::<Array<Text>, _>(&to)
             .execute(conn)?;
         }
-        // Gone again before it was sent: no longer true, so not sent. It
+        // Gone again before anyone got it: no longer true, so not sent. It
         // counts as new if it comes back.
         sql_query(
             "DELETE FROM alert_findings WHERE cluster_id = $1 AND pod_namespace = $2 \
              AND workload_kind = $3 AND workload_name = $4 AND NOT (finding_id = ANY($5)) \
-             AND (pending OR resolved_at < $6)",
+             AND ((pending AND NOT delivered) OR resolved_at < $6)",
         )
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .bind::<Text, _>(&key.namespace)
@@ -535,7 +738,9 @@ fn record_with(
         .bind::<Timestamp, _>(now - ChronoDuration::hours(RESOLVED_HOLD_HOURS))
         .execute(conn)?;
         sql_query(
-            "UPDATE alert_findings SET resolved_at = $6 WHERE cluster_id = $1 \
+            "UPDATE alert_findings SET resolved_at = $6, pending = false, \
+                 waiting = CASE WHEN pending THEN waiting ELSE '{}' END \
+             WHERE cluster_id = $1 \
              AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4 \
              AND NOT (finding_id = ANY($5)) AND resolved_at IS NULL",
         )
@@ -658,6 +863,92 @@ fn slack_body(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
     json!({ "text": text, "unfurl_links": false, "unfurl_media": false })
 }
 
+/// [`teams_card`] with as many of the alerts as fit: Teams refuses a message
+/// over about 28 KB, and names and titles can be long and of any script.
+fn teams_body(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
+    let mut n = alerts.len();
+    loop {
+        let card = teams_card(&alerts[..n], total, ui);
+        if n <= 1 || card.to_string().len() <= MAX_TEAMS_BYTES {
+            return card;
+        }
+        n -= 1;
+    }
+}
+
+/// An Adaptive Card, as a Teams workflow takes it. Its text runs are not
+/// Markdown, so what is in them stays text.
+fn teams_card(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
+    let line = |t: String| json!({ "type": "TextBlock", "text": t, "wrap": true });
+    let mut body = vec![json!({
+        "type": "TextBlock", "weight": "bolder", "size": "medium", "wrap": true,
+        "text": format!("kguardian: {total} new security finding{}", if total == 1 { "" } else { "s" }),
+    })];
+    for a in alerts {
+        let mut who = json!({ "type": "TextRun", "text": format!("{}/{}", a.ns, a.name) });
+        if let Some(ui) = ui {
+            who["selectAction"] = json!({ "type": "Action.OpenUrl", "url": link(ui, a) });
+        }
+        let run = |t: String| json!({ "type": "TextRun", "text": t });
+        body.push(json!({ "type": "RichTextBlock", "inlines": [
+            { "type": "TextRun", "weight": "bolder",
+              "text": format!("{} ", a.tier.as_deref().unwrap_or("Drift")) },
+            who,
+            run(format!(" ({}): {}", a.kind, a.title)),
+        ]}));
+    }
+    if total > alerts.len() {
+        body.push(line(format!("…and {} more", total - alerts.len())));
+    }
+    json!({ "type": "message", "attachments": [{
+        "contentType": "application/vnd.microsoft.card.adaptive",
+        "contentUrl": null,
+        "content": {
+            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "type": "AdaptiveCard", "version": "1.4", "body": body,
+        },
+    }]})
+}
+
+/// PagerDuty's Events API v2. The same finding is the same incident as long
+/// as that is open.
+fn pagerduty_body(a: &Alert, key: &str, ui: Option<&str>) -> Value {
+    let who = format!("{}/{}/{}", a.ns, a.kind, a.name);
+    let severity = match a.severity.as_str() {
+        "critical" => "critical",
+        "high" => "error",
+        "medium" => "warning",
+        _ => "info",
+    };
+    let links = ui.map(|ui| json!([{ "href": link(ui, a), "text": "Open in kguardian" }]));
+    json!({
+        "routing_key": key,
+        "event_action": "trigger",
+        // At most 255 characters, and names alone can be longer.
+        // With the severity: a worse one should call someone again, which a
+        // repeat of an acknowledged incident does not.
+        "dedup_key": hash(&format!("{DEFAULT_CLUSTER_ID}/{who}/{}/{}", a.finding_id, a.severity)),
+        "client": "kguardian",
+        "links": links.unwrap_or_else(|| json!([])),
+        "payload": {
+            "summary": format!("{who}: {}", a.title),
+            "source": who,
+            "severity": severity,
+            "timestamp": a.queued_at.and_utc(),
+            "component": a.name,
+            "group": a.ns,
+            "class": a.dimension,
+            "custom_details": { "finding": a.finding_id, "tier": a.tier, "detail": a.detail },
+        },
+    })
+}
+
+fn hash(s: &str) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+    let hex: String = d.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    format!("kguardian-{hex}")
+}
+
 /// The `webhook` format. `schemaVersion` changes only when a field is
 /// removed or changes meaning.
 fn webhook_body(alerts: &[Alert], total: usize, ui: Option<&str>, now: DateTime<Utc>) -> Value {
@@ -683,6 +974,8 @@ fn webhook_body(alerts: &[Alert], total: usize, ui: Option<&str>, now: DateTime<
 // ---------------------------------------------------------------------
 
 struct Batch {
+    /// When it was put together.
+    at: NaiveDateTime,
     alerts: Vec<Alert>,
     /// Everything waiting, `alerts` included.
     total: usize,
@@ -691,7 +984,13 @@ struct Batch {
 }
 
 /// Housekeeping, then what is waiting, worst first.
-fn take(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> QueryResult<Option<Batch>> {
+fn take(
+    conn: &mut PgConnection,
+    all: &[Config],
+    to: &str,
+    limit: usize,
+    now: DateTime<Utc>,
+) -> QueryResult<Option<Batch>> {
     let now = now.naive_utc();
     conn.transaction(|conn| {
         learning_until(conn, now, true)?;
@@ -704,9 +1003,53 @@ fn take(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> QueryResul
             .execute(conn)?;
         }
         let dropped =
-            sql_query("UPDATE alert_findings SET pending = false WHERE pending AND queued_at < $1")
+            sql_query("UPDATE alert_findings SET pending = false, waiting = '{}' WHERE pending AND queued_at < $1")
                 .bind::<Timestamp, _>(now - ChronoDuration::hours(GIVE_UP_HOURS))
                 .execute(conn)?;
+        // Queued by a Broker that knows no destinations.
+        #[derive(QueryableByName)]
+        struct Unrouted {
+            #[diesel(sql_type = Text)]
+            place: String,
+            #[diesel(sql_type = Text)]
+            ns: String,
+            #[diesel(sql_type = Text)]
+            finding_id: String,
+            #[diesel(sql_type = Nullable<Text>)]
+            tier: Option<String>,
+        }
+        let unrouted: Vec<Unrouted> = sql_query(
+            "SELECT ctid::text AS place, pod_namespace AS ns, finding_id, tier FROM alert_findings \
+             WHERE pending AND routed_at IS DISTINCT FROM queued_at",
+        )
+        .load(conn)?;
+        for u in unrouted {
+            // alert_state is locked, so the row is still where it was unless
+            // an older Broker wrote it, which leaves it for next time.
+            sql_query(
+                "UPDATE alert_findings SET waiting = $2, routed_at = queued_at, \
+                     pending = cardinality($2) > 0 \
+                 WHERE pending AND ctid = $1::tid AND finding_id = $3 AND pod_namespace = $4",
+            )
+            .bind::<Text, _>(&u.place)
+            .bind::<Array<Text>, _>(destinations(all, &u.ns, &u.finding_id, u.tier.as_deref()))
+            .bind::<Text, _>(&u.finding_id)
+            .bind::<Text, _>(&u.ns)
+            .execute(conn)?;
+        }
+        // For a destination that is no longer there.
+        let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
+        let removed = sql_query(
+            "UPDATE alert_findings SET \
+                 waiting = ARRAY(SELECT w FROM unnest(waiting) w WHERE w = ANY($1)), \
+                 pending = waiting && $1 \
+             WHERE pending AND NOT waiting <@ $1",
+        )
+        .bind::<Array<Text>, _>(names)
+        .execute(conn)?;
+        if removed > 0 {
+            warn!(findings = removed, "alerts were waiting for a destination that is no longer configured");
+        }
         if dropped > 0 {
             warn!(
                 dropped,
@@ -722,8 +1065,10 @@ fn take(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> QueryResul
             upto: Option<NaiveDateTime>,
         }
         let t = sql_query(
-            "SELECT count(*) AS n, max(queued_at) AS upto FROM alert_findings WHERE pending",
+            "SELECT count(*) AS n, max(queued_at) AS upto FROM alert_findings \
+             WHERE pending AND $1 = ANY(waiting)",
         )
+        .bind::<Text, _>(to)
         .get_result::<T>(conn)?;
         let Some(upto) = t.upto else {
             return Ok(None);
@@ -731,13 +1076,15 @@ fn take(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> QueryResul
         let alerts = sql_query(
             "SELECT pod_namespace AS ns, workload_kind AS kind, workload_name AS name, finding_id, \
                 dimension, severity, tier, title, detail, queued_at \
-             FROM alert_findings WHERE pending \
+             FROM alert_findings WHERE pending AND $2 = ANY(waiting) \
              ORDER BY COALESCE(tier, 'P2'), queued_at, pod_namespace, workload_name, finding_id \
              LIMIT $1",
         )
         .bind::<BigInt, _>(limit as i64)
+        .bind::<Text, _>(to)
         .load::<Alert>(conn)?;
         Ok(Some(Batch {
+            at: now,
             alerts,
             total: t.n as usize,
             upto,
@@ -745,22 +1092,35 @@ fn take(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> QueryResul
     })
 }
 
-/// Clear what a message covered: everything waiting for Slack, which names
-/// the first few and counts the rest; exactly what it listed for a webhook.
-fn mark_sent(conn: &mut PgConnection, format: Format, b: &Batch) -> QueryResult<()> {
-    if format == Format::Slack {
-        sql_query("UPDATE alert_findings SET pending = false WHERE pending AND queued_at <= $1")
-            .bind::<Timestamp, _>(b.upto)
-            .execute(conn)?;
-        return Ok(());
-    }
+/// Clear what a message covered: everything waiting for a chat, which names
+/// the first few and counts the rest; exactly what it listed for the others.
+/// `pending` goes with the last destination.
+fn mark_sent(conn: &mut PgConnection, to: &str, format: Format, b: &Batch) -> QueryResult<()> {
+    const CLEAR: &str =
+        "UPDATE alert_findings SET waiting = array_remove(waiting, $1), delivered = true, \
+         pending = pending AND cardinality(array_remove(waiting, $1)) > 0 WHERE $1 = ANY(waiting)";
     conn.transaction(|conn| {
+        // As everything that writes these rows: two at once would each hold
+        // some the other wants.
+        sql_query("SELECT 1 FROM alert_state WHERE id = 1 FOR UPDATE").execute(conn)?;
+        if format.is_chat() {
+            // Not what had gone before the message was put together: that is
+            // not in it, and still to be told if it comes back.
+            sql_query(format!(
+                "{CLEAR} AND queued_at <= $2 AND (pending OR resolved_at >= $3)"
+            ))
+            .bind::<Text, _>(to)
+            .bind::<Timestamp, _>(b.upto)
+            .bind::<Timestamp, _>(b.at)
+            .execute(conn)?;
+            return Ok(());
+        }
         for a in &b.alerts {
-            sql_query(
-                "UPDATE alert_findings SET pending = false WHERE cluster_id = $1 \
-                 AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4 \
-                 AND finding_id = $5 AND queued_at = $6",
-            )
+            sql_query(format!(
+                "{CLEAR} AND cluster_id = $2 AND pod_namespace = $3 AND workload_kind = $4 \
+                 AND workload_name = $5 AND finding_id = $6 AND queued_at = $7"
+            ))
+            .bind::<Text, _>(to)
             .bind::<Text, _>(DEFAULT_CLUSTER_ID)
             .bind::<Text, _>(&a.ns)
             .bind::<Text, _>(&a.kind)
@@ -786,12 +1146,18 @@ pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
 /// POST one message. The error never contains the URL.
 async fn send(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<(), String> {
     let ui = cfg.ui_url.as_deref();
-    let body = match cfg.format {
-        Format::Slack => slack_body(&b.alerts, b.total, ui),
-        Format::Webhook => webhook_body(&b.alerts, b.total, ui, Utc::now()),
+    let token = cfg.token.as_deref();
+    let body = match (cfg.format, b.alerts.first()) {
+        (Format::Slack, _) => slack_body(&b.alerts, b.total, ui),
+        (Format::Teams, _) => teams_body(&b.alerts, b.total, ui),
+        (Format::PagerDuty, Some(a)) => pagerduty_body(a, token.unwrap_or(""), ui),
+        _ => webhook_body(&b.alerts, b.total, ui, Utc::now()),
     };
-    let mut req = http.post(cfg.url.clone()).json(&body);
-    if let Some(t) = &cfg.token {
+    let Some(url) = cfg.url.clone() else {
+        return Err("it is off".into());
+    };
+    let mut req = http.post(url).json(&body);
+    if let Some(t) = token.filter(|_| !matches!(cfg.format, Format::PagerDuty | Format::Teams)) {
         req = req.bearer_auth(t);
     }
     let status = req
@@ -815,25 +1181,36 @@ async fn db<T: Send + 'static>(
 }
 
 /// Send what is waiting. `Ok(n)`: findings delivered.
-async fn deliver(pool: &DbPool, http: &reqwest::Client, cfg: &Config) -> Result<usize, DbError> {
-    let (format, limit, messages) = match cfg.format {
-        Format::Slack => (Format::Slack, SLACK_LINES, 1),
-        Format::Webhook => (Format::Webhook, WEBHOOK_ALERTS, MAX_MESSAGES),
+async fn deliver(
+    pool: &DbPool,
+    http: &reqwest::Client,
+    all: &[Config],
+    cfg: &Config,
+) -> Result<usize, DbError> {
+    let format = cfg.format;
+    let (limit, messages) = match format {
+        Format::Slack | Format::Teams => (SLACK_LINES, 1),
+        Format::PagerDuty => (1, MAX_EVENTS),
+        Format::Webhook => (WEBHOOK_ALERTS, MAX_MESSAGES),
     };
+    let all = std::sync::Arc::new(all.to_vec());
     let mut delivered = 0;
     for _ in 0..messages {
-        let Some(batch) = db(pool, move |c| take(c, limit, Utc::now())).await? else {
+        let (all, to) = (all.clone(), cfg.name.clone());
+        let Some(batch) = db(pool, move |c| take(c, &all, &to, limit, Utc::now())).await? else {
             break;
         };
         if let Err(e) = send(http, cfg, &batch).await {
             FAILED.fetch_add(1, Ordering::Relaxed);
             return Err(e.into());
         }
-        let n = match format {
-            Format::Slack => batch.total,
-            Format::Webhook => batch.alerts.len(),
+        let n = if format.is_chat() {
+            batch.total
+        } else {
+            batch.alerts.len()
         };
-        db(pool, move |c| mark_sent(c, format, &batch)).await?;
+        let to = cfg.name.clone();
+        db(pool, move |c| mark_sent(c, &to, format, &batch)).await?;
         SENT.fetch_add(n as u64, Ordering::Relaxed);
         delivered += n;
     }
@@ -841,10 +1218,11 @@ async fn deliver(pool: &DbPool, http: &reqwest::Client, cfg: &Config) -> Result<
 }
 
 pub fn spawn(pool: DbPool) {
-    let Some(cfg) = config() else {
-        info!("alerts are off (no webhook configured)");
+    let all = config();
+    if all.is_empty() {
+        info!("alerts are off (no destination configured)");
         return;
-    };
+    }
     let http = match client() {
         Ok(c) => c,
         Err(e) => {
@@ -852,37 +1230,45 @@ pub fn spawn(pool: DbPool) {
             return;
         }
     };
-    if cfg.url.scheme() == "http" {
-        warn!("the alert webhook is plain http: findings are sent unencrypted");
-    }
-    info!(format = ?cfg.format, p0_only = cfg.p0_only, "alerts are on");
-    actix_web::rt::spawn(async move {
-        let mut cadence = crate::leader::Cadence::new("alerts", PASS_INTERVAL);
-        let mut backoff = PASS_INTERVAL;
-        loop {
-            match cadence.pass(&pool, deliver(&pool, &http, cfg)).await {
-                Some(Err(e)) => {
-                    warn!(error = %e, retry_in_secs = backoff.as_secs(), "alert delivery failed");
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                    continue;
-                }
-                Some(Ok(n)) => {
-                    if n > 0 {
-                        info!(findings = n, "alert sent");
-                    }
-                    backoff = PASS_INTERVAL;
-                }
-                None => {}
-            }
-            cadence.wait(&pool).await;
+    for cfg in all {
+        let Some(url) = &cfg.url else {
+            continue;
+        };
+        if url.scheme() == "http" {
+            warn!(destination = %cfg.name, "this alert destination is plain http: findings are sent unencrypted");
         }
-    });
+        info!(destination = %cfg.name, format = ?cfg.format, p0_only = cfg.p0_only, namespaces = ?cfg.namespaces, "alerts are on");
+        actix_web::rt::spawn(run(pool.clone(), http.clone(), all, cfg));
+    }
+}
+
+/// One destination, for ever. Each has its own pauses.
+async fn run(pool: DbPool, http: reqwest::Client, all: &'static [Config], cfg: &'static Config) {
+    let mut cadence = crate::leader::Cadence::new("alerts", PASS_INTERVAL);
+    let mut backoff = PASS_INTERVAL;
+    loop {
+        match cadence.pass(&pool, deliver(&pool, &http, all, cfg)).await {
+            Some(Err(e)) => {
+                warn!(destination = %cfg.name, error = %e, retry_in_secs = backoff.as_secs(), "alert delivery failed");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+            Some(Ok(n)) => {
+                if n > 0 {
+                    info!(destination = %cfg.name, findings = n, "alert sent");
+                }
+                backoff = PASS_INTERVAL;
+            }
+            None => {}
+        }
+        cadence.wait(&pool).await;
+    }
 }
 
 /// Counters for `/metrics`; empty while alerts are off.
 pub fn render_metrics() -> String {
-    if config().is_none() {
+    if config().is_empty() && OFF.load(Ordering::Relaxed) == 0 {
         return String::new();
     }
     format!(
@@ -891,9 +1277,13 @@ pub fn render_metrics() -> String {
          kguardian_alert_findings_sent_total {}\n\
          # HELP kguardian_alert_delivery_failures_total Alert messages the webhook did not accept\n\
          # TYPE kguardian_alert_delivery_failures_total counter\n\
-         kguardian_alert_delivery_failures_total {}\n",
+         kguardian_alert_delivery_failures_total {}\n\
+         # HELP kguardian_alert_destinations_off Alert destinations not used because of a mistake in their settings\n\
+         # TYPE kguardian_alert_destinations_off gauge\n\
+         kguardian_alert_destinations_off {}\n",
         SENT.load(Ordering::Relaxed),
-        FAILED.load(Ordering::Relaxed)
+        FAILED.load(Ordering::Relaxed),
+        OFF.load(Ordering::Relaxed)
     )
 }
 

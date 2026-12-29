@@ -3,12 +3,35 @@ use crate::workload_profile::mk_finding;
 use diesel::connection::SimpleConnection;
 use std::io::{Read, Write};
 
-fn cfg(vars: &[(&str, &str)]) -> Result<Option<Config>, String> {
-    Config::parse(|k| {
+/// A mistake in one of them is an error here too.
+fn all(vars: &[(&str, &str)]) -> Result<Vec<Config>, String> {
+    let (all, wrong) = usable(vars)?;
+    wrong.into_iter().next().map_or(Ok(all), Err)
+}
+
+fn usable(vars: &[(&str, &str)]) -> Result<(Vec<Config>, Vec<String>), String> {
+    parse(|k| {
         vars.iter()
             .find(|(n, _)| *n == k)
             .map(|(_, v)| v.to_string())
     })
+}
+
+/// The one destination there is.
+fn cfg(vars: &[(&str, &str)]) -> Result<Option<Config>, String> {
+    let mut v = all(vars)?;
+    assert!(v.len() < 2);
+    Ok(v.pop())
+}
+
+const U: (&str, &str) = ("ALERT_WEBHOOK_URL", "https://hooks.example.com/s3cret");
+
+fn one(p0_only: bool) -> Vec<Config> {
+    all(&[U, ("ALERT_MIN_TIER", if p0_only { "P0" } else { "P1" })]).unwrap()
+}
+
+fn next(conn: &mut PgConnection, limit: usize, now: DateTime<Utc>) -> Option<Batch> {
+    take(conn, &one(false), DEFAULT, limit, now).unwrap()
 }
 
 fn finding(id: &str, severity: &'static str) -> Finding {
@@ -39,7 +62,6 @@ fn alert(name: &str, title: &str) -> Alert {
 
 #[test]
 fn configuration() {
-    const U: (&str, &str) = ("ALERT_WEBHOOK_URL", "https://hooks.example.com/s3cret");
     assert!(cfg(&[]).unwrap().is_none());
     assert!(cfg(&[("ALERT_WEBHOOK_URL", " ")]).unwrap().is_none());
     let c = cfg(&[U, ("ALERT_UI_URL", "https://kg.example.com/")])
@@ -51,7 +73,21 @@ fn configuration() {
         .unwrap()
         .unwrap();
     assert_eq!((c.format, c.p0_only), (Format::Webhook, true));
-    assert!(cfg(&[U, ("ALERT_FORMAT", "teams")]).is_err());
+    let c = cfg(&[U, ("ALERT_FORMAT", "teams")]).unwrap().unwrap();
+    assert_eq!(c.format, Format::Teams);
+    assert!(cfg(&[U, ("ALERT_FORMAT", "discord")]).is_err());
+    // PagerDuty has one address, and is nothing without a key.
+    let key = ("ALERT_WEBHOOK_TOKEN", "k3y");
+    let main = ("ALERT_MAIN", "true");
+    let c = cfg(&[("ALERT_FORMAT", "pagerduty"), main, key])
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.url.unwrap().as_str(), PAGERDUTY_URL);
+    assert!(cfg(&[main, ("ALERT_FORMAT", "pagerduty")]).is_err());
+    // Not to an address that is another's: the key is in the message.
+    assert!(cfg(&[U, ("ALERT_FORMAT", "pagerduty"), key]).is_err());
+    // Meant to be there, and no address.
+    assert!(cfg(&[main]).is_err());
     assert!(cfg(&[U, ("ALERT_MIN_TIER", "P3")]).is_err());
     for bad in [
         "hooks.example.com/s3cret",
@@ -74,7 +110,14 @@ fn only_serious_findings_and_real_drift_are_eligible() {
         ("drift.imageChangedSinceExport/app", "medium", false, false),
     ] {
         let f = finding(id, severity);
-        assert_eq!((eligible(&f, false), eligible(&f, true)), (p1, p0), "{id}");
+        assert_eq!(
+            (
+                eligible(&f.id, f.tier, false),
+                eligible(&f.id, f.tier, true)
+            ),
+            (p1, p0),
+            "{id}"
+        );
     }
 }
 
@@ -186,6 +229,7 @@ async fn a_redirect_is_a_failure_and_errors_hide_the_url() {
         .unwrap()
         .unwrap();
     let b = Batch {
+        at: Utc::now().naive_utc(),
         alerts: vec![alert("web", "t")],
         total: 1,
         upto: Utc::now().naive_utc(),
@@ -280,13 +324,13 @@ async fn live_database_alerts_once_per_new_finding() {
     let added = finding("rbac.added", "high");
     let vulns = finding("images.vulnerabilitiesP0/app", "critical");
     let put = |c: &mut PgConnection, k: &Key, f: &[(&Finding, i64)], p0: bool, t| {
-        record_with(c, k, &found(f), p0, t).unwrap();
+        record_with(c, k, &found(f), &one(p0), t).unwrap();
     };
 
     // Learning: recorded, not queued. A first visit after learning is still
     // silent for a workload that was there when it began.
     put(c, &web, &[(&old, 1)], false, at(0));
-    assert!(take(c, 20, at(1)).unwrap().is_none());
+    assert!(next(c, 20, at(1)).is_none());
     put(c, &late, &[(&old, 1)], false, at(90));
     assert!(pending(c).is_empty());
     // A workload that appeared since is news; one-off runs never are.
@@ -295,10 +339,10 @@ async fn live_database_alerts_once_per_new_finding() {
     put(c, &key("Job", "run-1"), &[(&vulns, 1)], false, at(91));
     put(c, &key("Pod", "bare"), &[(&vulns, 1)], false, at(91));
     assert_eq!(pending(c), ["rbac.old"]);
-    let b = take(c, 20, at(92)).unwrap().unwrap();
+    let b = next(c, 20, at(92)).unwrap();
     assert_eq!((b.total, b.alerts[0].name.as_str()), (1, "new"));
-    mark_sent(c, Format::Slack, &b).unwrap();
-    assert!(take(c, 20, at(92)).unwrap().is_none());
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    assert!(next(c, 20, at(92)).is_none());
 
     // New finding once; more P0s again, fewer never.
     put(
@@ -310,15 +354,15 @@ async fn live_database_alerts_once_per_new_finding() {
     );
     assert_eq!(pending(c), ["images.vulnerabilitiesP0/app", "rbac.added"]);
     // The webhook clears only what it listed, worst first.
-    let b = take(c, 1, at(96)).unwrap().unwrap();
+    let b = next(c, 1, at(96)).unwrap();
     assert_eq!(
         (b.total, b.alerts[0].finding_id.as_str()),
         (2, "images.vulnerabilitiesP0/app")
     );
-    mark_sent(c, Format::Webhook, &b).unwrap();
+    mark_sent(c, DEFAULT, Format::Webhook, &b).unwrap();
     assert_eq!(pending(c), ["rbac.added"]);
-    let b = take(c, 1, at(96)).unwrap().unwrap();
-    mark_sent(c, Format::Webhook, &b).unwrap();
+    let b = next(c, 1, at(96)).unwrap();
+    mark_sent(c, DEFAULT, Format::Webhook, &b).unwrap();
     put(
         c,
         &web,
@@ -352,12 +396,12 @@ async fn live_database_alerts_once_per_new_finding() {
     put(c, &web, &[(&old, 1), (&added, 1)], false, at(170));
     assert!(pending(c).is_empty());
     put(c, &web, &[(&old, 1)], false, at(180));
-    take(c, 20, at(1000)).unwrap();
-    take(c, 20, at(1500)).unwrap();
+    next(c, 20, at(1000));
+    next(c, 20, at(1500));
     put(c, &web, &[(&old, 1), (&added, 1)], false, at(180 + 1441));
     assert_eq!(pending(c), ["rbac.added"]);
-    let b = take(c, 20, at(1622)).unwrap().unwrap();
-    mark_sent(c, Format::Slack, &b).unwrap();
+    let b = next(c, 20, at(1622)).unwrap();
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
 
     // Rising to P0 is news at either minimum; a P1 is not at P0, and
     // lowering the minimum later does not announce it.
@@ -392,28 +436,35 @@ async fn live_database_alerts_once_per_new_finding() {
     };
     latest(c, "drops");
     let drops = key("Deployment", "drops");
-    record_with(c, &drops, &files(&["/tmp/a"]), false, at(1624)).unwrap();
-    let b = take(c, 20, at(1625)).unwrap().unwrap();
-    record_with(c, &drops, &files(&["/tmp/b"]), false, at(1690)).unwrap();
-    mark_sent(c, Format::Slack, &b).unwrap();
+    record_with(c, &drops, &files(&["/tmp/a"]), &one(false), at(1624)).unwrap();
+    let b = next(c, 20, at(1625)).unwrap();
+    record_with(c, &drops, &files(&["/tmp/b"]), &one(false), at(1690)).unwrap();
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
     assert_eq!(pending(c), ["drift.unshippedExecutable/app"]);
-    let b = take(c, 20, at(1691)).unwrap().unwrap();
-    mark_sent(c, Format::Slack, &b).unwrap();
-    record_with(c, &drops, &files(&["/tmp/a", "/tmp/b"]), false, at(1800)).unwrap();
+    let b = next(c, 20, at(1691)).unwrap();
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    record_with(
+        c,
+        &drops,
+        &files(&["/tmp/a", "/tmp/b"]),
+        &one(false),
+        at(1800),
+    )
+    .unwrap();
     assert!(pending(c).is_empty());
     put(c, &web, &[(&old, 1), (&vulns, 9)], false, at(1801));
     assert_eq!(pending(c), ["images.vulnerabilitiesP0/app"]);
 
     // Undeliverable for a day: dropped. Workload gone: forgotten.
     for t in [2550, 3242] {
-        take(c, 20, at(t)).unwrap();
+        next(c, 20, at(t));
     }
     assert!(pending(c).is_empty());
     c.batch_execute(&format!(
         "DELETE FROM workload_profile_latest WHERE pod_namespace = '{NS}' AND workload_name = 'web'"
     ))
     .unwrap();
-    take(c, 20, at(3243)).unwrap();
+    next(c, 20, at(3243));
     #[derive(QueryableByName)]
     struct N {
         #[diesel(sql_type = BigInt)]
@@ -440,7 +491,7 @@ async fn live_database_alerts_once_per_new_finding() {
         c,
         &new,
         &found(&[(&added, 1), (&vulns, 1)]),
-        false,
+        &one(false),
         Utc::now(),
     )
     .unwrap();
@@ -449,10 +500,22 @@ async fn live_database_alerts_once_per_new_finding() {
         .unwrap()
         .unwrap();
     let http = client().unwrap();
-    assert!(deliver(&pool, &http, &conf).await.is_err());
+    assert!(deliver(&pool, &http, std::slice::from_ref(&conf), &conf)
+        .await
+        .is_err());
     assert_eq!(pending(c).len(), 2);
-    assert_eq!(deliver(&pool, &http, &conf).await.unwrap(), 2);
-    assert_eq!(deliver(&pool, &http, &conf).await.unwrap(), 0);
+    assert_eq!(
+        deliver(&pool, &http, std::slice::from_ref(&conf), &conf)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        deliver(&pool, &http, std::slice::from_ref(&conf), &conf)
+            .await
+            .unwrap(),
+        0
+    );
     let got = h.join().unwrap();
     let body: Value = serde_json::from_str(got[1].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["remaining"], 0);
@@ -543,5 +606,274 @@ fn facts_come_from_what_the_profile_lists() {
             (weight, facts.iter().map(|s| s.to_string()).collect()),
             "{id}"
         );
+    }
+}
+
+fn routes() -> Vec<Config> {
+    all(&[
+        U,
+        (
+            "ALERT_ROUTES",
+            r#"[{"name":"shop team","namespaces":["shop","alerts-live"],"format":"teams","minTier":"P0"},
+                {"name":"on call","format":"pagerduty","minTier":"P0"}]"#,
+        ),
+        ("ALERT_ROUTE_0_URL", "https://teams.example.com/s3cret"),
+        ("ALERT_ROUTE_1_TOKEN", "k3y"),
+        ("ALERT_UI_URL", "https://kg.example.com"),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn a_finding_goes_to_everyone_it_is_for() {
+    let (p0, p1) = (
+        mk_finding(
+            "rbac",
+            "a".into(),
+            "critical",
+            Some("P0".into()),
+            "t".into(),
+            "d".into(),
+        ),
+        mk_finding(
+            "rbac",
+            "b".into(),
+            "high",
+            Some("P1".into()),
+            "t".into(),
+            "d".into(),
+        ),
+    );
+    let to = |all: &[Config], ns: &str, f: &Finding| destinations(all, ns, &f.id, f.tier);
+    let mut all = routes();
+    assert_eq!(to(&all, "shop", &p0), [DEFAULT, "shop team", "on call"]);
+    assert_eq!(to(&all, "pay", &p0), [DEFAULT, "on call"]);
+    assert_eq!(to(&all, "shop", &p1), [DEFAULT]);
+    // The main one only for what is left over.
+    all[0].unrouted_only = true;
+    assert_eq!(to(&all, "shop", &p0), ["shop team", "on call"]);
+    assert_eq!(to(&all, "shop", &p1), [DEFAULT]);
+    all.remove(0);
+    assert!(to(&all, "shop", &p1).is_empty());
+}
+
+#[test]
+fn a_mistake_in_a_route_is_an_error_without_the_address() {
+    let url = ("ALERT_ROUTE_0_URL", "https://x.example.com/s3cret");
+    for (bad, u) in [
+        (r#"[{"name":""}]"#, url),
+        (r#"[{"name":"default"}]"#, url),
+        (r#"[{"name":"a","namespaces":[]}]"#, url),
+        (r#"[{"name":"a","namespaces":["team-*"]}]"#, url),
+        (r#"[{"name":"a","namespaces":["Shop"]}]"#, url),
+        (r#"[{"name":"a","namespace":["x"]}]"#, url),
+        (r#"[{"name":"a","format":"fax"}]"#, url),
+        (r#"[{"name":"a","minTier":"P2"}]"#, url),
+        (r#"[{"name":"a","format":"pagerduty"}]"#, url),
+        (
+            r#"[{"name":"a"}]"#,
+            ("ALERT_ROUTE_0_URL", "x.example.com/s3cret"),
+        ),
+        (r#"[{"name":"a"}]"#, ("ALERT_ROUTE_1_URL", url.1)),
+        ("nonsense", url),
+    ] {
+        let e = all(&[U, ("ALERT_ROUTES", bad), u]).err().expect(bad);
+        assert!(!e.contains("s3cret"), "{e}");
+    }
+    // One team's mistake is not everyone's.
+    let two = r#"[{"name":"a"},{"name":"b"}]"#;
+    let (ok, wrong) = usable(&[U, ("ALERT_ROUTES", two), ("ALERT_ROUTE_1_URL", url.1)]).unwrap();
+    let on: Vec<(&str, bool)> = ok
+        .iter()
+        .map(|c| (c.name.as_str(), c.url.is_some()))
+        .collect();
+    // What is for it waits, and the main one takes it over if it is for the rest.
+    assert_eq!(on, [(DEFAULT, true), ("a", false), ("b", true)]);
+    assert!(wrong.len() == 1 && wrong[0].starts_with("a:"), "{wrong:?}");
+    let twice = r#"[{"name":"a"},{"name":"a"}]"#;
+    assert!(all(&[("ALERT_ROUTES", twice), url, ("ALERT_ROUTE_1_URL", url.1)]).is_err());
+}
+
+#[test]
+fn teams_and_pagerduty_get_what_they_take() {
+    let a = alert("web", "[click](https://evil) <at>all</at>");
+    let ui = Some("https://kg.example.com");
+    let t = teams_body(std::slice::from_ref(&a), 3, ui);
+    let card = &t["attachments"][0]["content"];
+    assert_eq!(
+        card["body"][0]["text"],
+        "kguardian: 3 new security findings"
+    );
+    // In a text run, which is no Markdown; a text block is.
+    let line = &card["body"][1];
+    assert_eq!(line["type"], "RichTextBlock");
+    assert!(line["inlines"][2]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[click]"));
+    assert_eq!(
+        line["inlines"][1]["selectAction"]["url"],
+        "https://kg.example.com/#/workload?ns=shop&kind=Deployment&name=web"
+    );
+    assert_eq!(card["body"][2]["text"], "…and 2 more");
+
+    // However long: what does not fit is counted.
+    let mut long = alert(&"n".repeat(253), &"\u{1f512}".repeat(MAX_TITLE));
+    long.ns = "s".repeat(63);
+    let t = teams_body(&vec![long; 20], 20, ui);
+    assert!(t.to_string().len() <= MAX_TEAMS_BYTES);
+    let body = t["attachments"][0]["content"]["body"].as_array().unwrap();
+    let shown = body.len() - 2;
+    assert!(shown > 5);
+    assert_eq!(
+        body.last().unwrap()["text"],
+        format!("…and {} more", 20 - shown)
+    );
+
+    let p = pagerduty_body(&a, "k3y", ui);
+    assert_eq!(
+        (&p["routing_key"], &p["event_action"]),
+        (&json!("k3y"), &json!("trigger"))
+    );
+    assert_eq!(p["payload"]["severity"], "critical");
+    assert_eq!(p["payload"]["source"], "shop/Deployment/web");
+    let key = p["dedup_key"].as_str().unwrap();
+    assert!(key.len() <= 255);
+    // The same finding is the same incident, whatever it says now.
+    let mut later = a.clone();
+    later.title = "other".into();
+    assert_eq!(pagerduty_body(&later, "k3y", None)["dedup_key"], key);
+    // Worse is another: an acknowledged one would tell nobody.
+    later.severity = "high".into();
+    assert_ne!(pagerduty_body(&later, "k3y", None)["dedup_key"], key);
+    later.severity = a.severity.clone();
+    later.name = "api".into();
+    assert_ne!(pagerduty_body(&later, "k3y", None)["dedup_key"], key);
+}
+
+/// In a transaction that is never committed, beside the other live test.
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_one_destination_does_not_wait_for_another() {
+    use diesel_migrations::MigrationHarness;
+    const M: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("./db/migrations");
+    let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+    let mut c = PgConnection::establish(&url).unwrap();
+    c.run_pending_migrations(M).unwrap();
+    c.begin_test_transaction().unwrap();
+    let c = &mut c;
+    c.batch_execute(
+        "DELETE FROM alert_findings; DELETE FROM alert_workloads; DELETE FROM alert_state; \
+         INSERT INTO alert_state VALUES (1, timezone('UTC', now()) - interval '1 hour', \
+             timezone('UTC', now()))",
+    )
+    .unwrap();
+    latest(c, "web");
+    let to = routes();
+    let names: Vec<String> = to.iter().map(|c| c.name.clone()).collect();
+    let web = key("Deployment", "web");
+    let p0 = mk_finding(
+        "rbac",
+        "rbac.x".into(),
+        "critical",
+        Some("P0".into()),
+        "t".into(),
+        "d".into(),
+    );
+    let t0 = Utc::now();
+    let at = |m: i64| t0 + ChronoDuration::minutes(m);
+    let put = |c: &mut PgConnection, f: &[(&Finding, i64)], t| {
+        record_with(c, &web, &found(f), &to, t).unwrap();
+    };
+    let get = |c: &mut PgConnection, d: &str, t| take(c, &to, d, 20, t).unwrap();
+    put(c, &[(&p0, 1)], at(0));
+    // The team gets it; PagerDuty is down and keeps its turn.
+    let b = get(c, "shop team", at(1)).unwrap();
+    mark_sent(c, "shop team", Format::Teams, &b).unwrap();
+    let b = get(c, DEFAULT, at(1)).unwrap();
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    assert!(get(c, "shop team", at(2)).is_none() && get(c, DEFAULT, at(2)).is_none());
+    assert_eq!(get(c, "on call", at(2)).unwrap().total, 1);
+    // It goes: nobody is told what is not true. It comes back: whoever got it
+    // is not told twice, and whoever did not is told now.
+    put(c, &[], at(3));
+    assert!(get(c, "on call", at(4)).is_none());
+    put(c, &[(&p0, 1)], at(5));
+    assert!(get(c, "shop team", at(6)).is_none() && get(c, DEFAULT, at(6)).is_none());
+    let b = get(c, "on call", at(6)).unwrap();
+    mark_sent(c, "on call", Format::PagerDuty, &b).unwrap();
+    put(c, &[], at(7));
+    put(c, &[(&p0, 1)], at(8));
+    for d in &names {
+        assert!(get(c, d, at(9)).is_none(), "{d}");
+    }
+    // Less bad while one is down: not for those who only want the worst.
+    let p1 = mk_finding(
+        "rbac",
+        "rbac.x".into(),
+        "high",
+        Some("P1".into()),
+        "t".into(),
+        "d".into(),
+    );
+    put(c, &[(&p0, 9)], at(80));
+    let b = get(c, "shop team", at(80)).unwrap();
+    mark_sent(c, "shop team", Format::Teams, &b).unwrap();
+    put(c, &[(&p1, 9)], at(81));
+    assert!(get(c, "on call", at(82)).is_none());
+    let b = get(c, DEFAULT, at(82)).unwrap();
+    // It goes while the message is on its way: told is told.
+    put(c, &[], at(83));
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    put(c, &[(&p1, 9)], at(84));
+    assert!(get(c, DEFAULT, at(85)).is_none());
+    // One that had gone before the message was put together is not in it.
+    let other = mk_finding(
+        "rbac",
+        "rbac.y".into(),
+        "critical",
+        Some("P0".into()),
+        "t".into(),
+        "d".into(),
+    );
+    put(c, &[(&other, 1)], at(85));
+    let b = get(c, "shop team", at(85)).unwrap();
+    mark_sent(c, "shop team", Format::Teams, &b).unwrap();
+    put(c, &[(&p1, 90)], at(150));
+    let b = get(c, DEFAULT, at(151)).unwrap();
+    assert_eq!((b.total, b.alerts[0].finding_id.as_str()), (1, "rbac.x"));
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    put(c, &[(&other, 1)], at(152));
+    assert_eq!(
+        get(c, DEFAULT, at(153)).unwrap().alerts[0].finding_id,
+        "rbac.y"
+    );
+    // Everything from here is about a finding seen for the first time.
+    c.batch_execute("DELETE FROM alert_findings").unwrap();
+    put(c, &[(&p0, 1)], at(86));
+    for d in &names {
+        let b = get(c, d, at(87)).unwrap();
+        mark_sent(c, d, Format::Slack, &b).unwrap();
+    }
+    // It grows: news for all again.
+    put(c, &[(&p0, 2)], at(150));
+    let b = get(c, "on call", at(151)).unwrap();
+    mark_sent(c, "on call", Format::PagerDuty, &b).unwrap();
+    assert_eq!(get(c, DEFAULT, at(151)).unwrap().total, 1);
+    // A destination that was taken out of the settings holds nothing up.
+    let left = one(false);
+    let b = take(c, &left, DEFAULT, 20, at(152)).unwrap().unwrap();
+    mark_sent(c, DEFAULT, Format::Slack, &b).unwrap();
+    assert!(pending(c).is_empty());
+    // Queued by a Broker that knows no destinations, over names from before:
+    // to all it is for.
+    c.batch_execute(
+        "UPDATE alert_findings SET pending = true, waiting = '{gone}', \
+             queued_at = queued_at + interval '1 minute'",
+    )
+    .unwrap();
+    for d in &names {
+        assert_eq!(get(c, d, at(153)).unwrap().total, 1, "{d}");
     }
 }
