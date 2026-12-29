@@ -138,6 +138,16 @@ fn what_was_missed_is_said_once_the_mode_is_known() {
     assert!(all.is_empty());
     assert!(left(&all, true).contains_key(&web));
 
+    // A Job's pod stays when it is done, and holds nothing back.
+    let mut done = running("u1", CID);
+    done.status.as_mut().unwrap().phase = Some("Succeeded".into());
+    let mut ended = Registry::default();
+    note(&mut ended, &c, &running("u1", CID), true);
+    watched_pods::name(&mut ended, &running("u1", CID), Some(("Deployment", "web")));
+    watched_pods::ended(&mut ended, &done);
+    ended.set_lacking(HashMap::from([(g, None)]), Instant::now());
+    assert!(told(&ended)[0].more);
+
     reg.set_lacking(HashMap::new(), Instant::now());
     let all = told(&reg);
     assert!(all[0].more && all[0].mode == "audit");

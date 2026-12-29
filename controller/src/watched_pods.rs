@@ -552,7 +552,10 @@ pub(crate) fn watched(
     let mut not_yet = HashSet::new();
     for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
         let Some(mode) = reg.truly(*g, p, now) else {
-            not_yet.insert(workload(&p.pod));
+            // Of one that has finished nothing more will be known.
+            if !p.finished {
+                not_yet.insert(workload(&p.pod));
+            }
             continue;
         };
         let mode = mode.filter(|_| available);
