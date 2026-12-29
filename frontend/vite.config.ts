@@ -6,7 +6,7 @@ import {
   clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
 import { fromOwnPage, noV1, v1Proxy } from './apiKeys.ts'
-import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, mayManageKeys, readsAccessLog, roleGate } from './roles.ts'
+import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, mayFollowUp, mayManageKeys, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -29,6 +29,9 @@ export const auditAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | 
 
 /** And for the one that manages API keys (apiKeys.ts). */
 export const keysAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_APIKEYS_TOKEN')
+
+/** And for the one that sets owners and dates and comments on findings (roles.ts). */
+export const followUpsAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_FOLLOWUPS_TOKEN')
 
 function bearerFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const token = env[name]?.trim()
@@ -90,6 +93,17 @@ export type ProxyDecision =
   | { allow: true }
   | { allow: false; status: 400 | 405; reason: string }
 
+/** Whether a path has only segments that mean what they say. */
+function plainPath(url: string | undefined): boolean {
+  const path = (url ?? '').split('?')[0].split('#')[0]
+  const segments = path.split('/').slice(1)
+  return (
+    path.startsWith('/') &&
+    !path.includes('\\') &&
+    segments.every((s, i) => (s === '' ? i === segments.length - 1 : SEGMENT.test(s) && s !== '.' && s !== '..'))
+  )
+}
+
 /**
  * Whether the /api proxy forwards a request. The proxy holds a broker
  * token, so it only forwards what the UI actually does: GET and HEAD
@@ -104,12 +118,7 @@ export type ProxyDecision =
 export function brokerProxyDecision(method: string | undefined, url: string | undefined): ProxyDecision {
   const raw = (url ?? '').split('?')[0].split('#')[0]
   const path = raw.replace(/^\/api(?=\/|$)/, '') || '/'
-  const segments = path.split('/').slice(1)
-  const pathOk =
-    path.startsWith('/') &&
-    !path.includes('\\') &&
-    segments.every((s, i) => (s === '' ? i === segments.length - 1 : SEGMENT.test(s) && s !== '.' && s !== '..'))
-  if (!pathOk) {
+  if (!plainPath(path)) {
     return { allow: false, status: 400, reason: 'path contains encoded or unsupported characters' }
   }
   const m = (method ?? '').toUpperCase()
@@ -149,15 +158,18 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
   const authHeader = brokerAuthHeader(env)
   const auditHeader = auditAuthHeader(env)
   const keysHeader = keysAuthHeader(env)
+  const followUpsHeader = followUpsAuthHeader(env)
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
     rewrite: (path) => path.replace(/^\/api/, ''),
     bypass: (req, res) => {
       applyUser(req.headers, env)
-      applyNamespaces(req, LOCAL_CLUSTER)
-      // The only writes from the UI. The path is still the browser's here.
-      if (mayManageKeys(req, req.url?.replace(/^\/api/, ''))) {
+      // The path is still the browser's here.
+      const url = req.url?.replace(/^\/api/, '')
+      applyNamespaces(req, LOCAL_CLUSTER, url)
+      // The only writes from the UI.
+      if (mayManageKeys(req, url) || (mayFollowUp(req, url) && plainPath(url))) {
         if (req.method === 'GET' || fromOwnPage(req.headers)) return undefined
         if (!res) return false
         res.statusCode = 403
@@ -172,7 +184,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
         // Second line of defence: never attach the token to a request the
         // allowlist refuses, even if the bypass hook were skipped.
         const ok = brokerProxyDecision(req.method, req.url).allow
-        applyBrokerAuth(proxyReq, mayManageKeys(req) ? keysHeader : !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
+        applyBrokerAuth(proxyReq, mayManageKeys(req) ? keysHeader : mayFollowUp(req) ? followUpsHeader : !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
       })
       proxy.on('proxyRes', refuseUnlimited)
     },

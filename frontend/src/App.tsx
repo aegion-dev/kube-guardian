@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, KeyRound, ScrollText, X } from 'lucide-react';
+import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, KeyRound, ListTodo, ScrollText, X } from 'lucide-react';
 import NetworkGraph from './components/NetworkGraph';
 import { RisksRoute } from './components/RisksView';
 import { ScopeChip } from './components/ScopeChip';
@@ -20,7 +20,7 @@ import { useClusterEnvironment } from './hooks/useClusterEnvironment';
 import { findingAction, policyTypeForFinding, type FindingKind } from './utils/findingPolicyType';
 import { recommendedPolicyType } from './utils/cniPolicySupport';
 import type { PolicyType } from './hooks/policyEditor';
-import { limitIn, useAccess } from './contexts/AccessContext';
+import { limitIn, mayFollowUpIn, useAccess } from './contexts/AccessContext';
 import { useCluster } from './contexts/ClusterContext';
 import { LOCAL_CLUSTER } from './services/cluster';
 import { paramsForSelection } from './utils/mapSelection';
@@ -45,6 +45,7 @@ const ClustersView = lazyRetry(() => import('./components/ClustersView'));
 const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
 const ResourcesView = lazyRetry(() => import('./components/ResourcesView'));
 const AccessLogView = lazyRetry(() => import('./components/AccessLogView'));
+const FollowUpsView = lazyRetry(() => import('./components/FollowUpsView'));
 const ApiKeysView = lazyRetry(() => import('./components/ApiKeysView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
@@ -211,7 +212,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters' && view !== 'access-log' && view !== 'api-keys') || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'follow-ups' && view !== 'clusters' && view !== 'access-log' && view !== 'api-keys') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -525,6 +526,7 @@ function App() {
       { id: 'view-workloads', group: 'Views', label: 'Workloads', icon: Layers, keywords: 'coverage controls network seccomp', run: () => setView('workloads') },
       { id: 'view-images', group: 'Views', label: 'Images', icon: Package, keywords: 'vulnerabilities cve sbom digest supply chain', run: () => setView('images') },
       { id: 'view-compliance', group: 'Views', label: 'Compliance', icon: ClipboardCheck, keywords: 'cis nsa cisa mitre attack pci dss soc2 iso 27001 nist 800-53 800-190 800-171 cmmc fedramp csf audit report framework', run: () => setView('compliance') },
+      { id: 'view-follow-ups', group: 'Views', label: 'Follow-ups', icon: ListTodo, keywords: 'owner assigned due overdue ticket jira comment', run: () => setView('follow-ups') },
       { id: 'view-resources', group: 'Views', label: 'Resources', icon: Gauge, keywords: 'cpu memory requests limits right-sizing rightsizing cost recommendation oom', run: () => setView('resources') },
       { id: 'view-seccomp', group: 'Views', label: 'Seccomp Profiles', icon: Lock, keywords: 'syscall publish enforce capture workloads', run: () => setView('workloads', { control: 'seccomp' }) },
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
@@ -607,6 +609,11 @@ function App() {
       active: view === 'compliance', onClick: () => setView('compliance'),
     },
     {
+      id: 'follow-ups', label: 'Follow-ups', icon: ListTodo, group: 'Views',
+      hint: 'Findings with an owner, a due date or a comment',
+      active: view === 'follow-ups', onClick: () => setView('follow-ups'),
+    },
+    {
       id: 'resources', label: 'Resources', icon: Gauge, group: 'Views',
       hint: 'CPU and memory requests next to what was used',
       active: view === 'resources', onClick: () => setView('resources'),
@@ -643,7 +650,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters', 'access-log': 'Access Log', 'api-keys': 'API Keys' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', 'follow-ups': 'Follow-ups', clusters: 'Clusters', 'access-log': 'Access Log', 'api-keys': 'API Keys' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -808,6 +815,7 @@ function App() {
               pods={pods}
               onBack={backToWorkloads}
               onOpenInMap={(podId) => navigate('map', { ns: loc.params.ns, pod: podId })}
+              mayFollowUp={mayFollowUpIn(access, activeCluster.id, loc.params.ns ?? effectiveNamespace)}
             />
           </Suspense>
         ) : view === 'images' ? (
@@ -865,6 +873,15 @@ function App() {
           ) : (
             <EmptyState icon={KeyRound} title="API keys are not open to you here" description="They need a role with apiKeys, and are only those of the cluster the UI runs in." />
           )
+        ) : view === 'follow-ups' ? (
+          <Suspense fallback={null}>
+            <FollowUpsView
+              refreshTick={refreshTick}
+              namespace={allNamespaces ? undefined : effectiveNamespace}
+              onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
+              mayWrite={(ns) => mayFollowUpIn(access, activeCluster.id, ns)}
+            />
+          </Suspense>
         ) : view === 'resources' ? (
           <Suspense fallback={null}>
             <ResourcesView

@@ -50,6 +50,7 @@
               "guides/roles",
               "guides/api-keys",
               "guides/siem",
+              "guides/follow-ups",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges",
               "guides/resource-requests"

@@ -1,4 +1,4 @@
-//! Reads limited to some namespaces, for people whose role in the UI is.
+//! Requests limited to some namespaces, for people whose role in the UI is.
 //!
 //! The UI's server names the namespaces in [`HEADER`], next to the read token.
 //! That token can read everything, so the header only ever takes away: whoever
@@ -48,7 +48,7 @@ pub enum Rule {
     Handler,
 }
 
-/// Reads that can be limited. Anything else is refused with the header.
+/// What can be limited. Anything else is refused with the header.
 const RULES: &[(&str, Rule)] = &[
     ("/health", Rule::Nothing),
     ("/version", Rule::Nothing),
@@ -89,6 +89,15 @@ const RULES: &[(&str, Rule)] = &[
     ("/compliance", Rule::Query),
     ("/compliance/results", Rule::Query),
     ("/compliance/history", Rule::Query),
+    ("/follow-ups", Rule::Handler),
+    (
+        "/workloads/{namespace}/{kind}/{name}/follow-ups",
+        Rule::Path,
+    ),
+    (
+        "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
+        Rule::Path,
+    ),
     ("/workloads", Rule::Query),
     (
         "/workloads/{namespace}/{kind}/{name}/containers",
@@ -121,7 +130,16 @@ fn rule_of(method: &Method, pattern: &str) -> Option<Rule> {
         // A read that carries its options in a body (auth.rs).
         || (method == Method::POST
             && pattern == "/seccomp/profiles/{namespace}/{kind}/{name}/export");
-    if !reads {
+    // Writes about the one workload in the path (follow_ups.rs).
+    let writes = matches!(
+        (method.as_str(), pattern),
+        ("PUT", "/workloads/{namespace}/{kind}/{name}/follow-ups")
+            | (
+                "POST",
+                "/workloads/{namespace}/{kind}/{name}/follow-ups/comments"
+            )
+    );
+    if !reads && !writes {
         return None;
     }
     RULES.iter().find(|r| r.0 == pattern).map(|r| r.1)

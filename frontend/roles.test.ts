@@ -34,6 +34,8 @@ describe('rolesFromEnv', () => {
     expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], apiKeys: true }])).toThrow(/whole cluster/)
     expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], apiKeys: true }])).toThrow(/does not include/)
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, apiKeys: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_APIKEYS_TOKEN/)
+    expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], followUps: true }])).toThrow(/does not include/)
+    expect(() => roleGate({ ...env([{ name: 'a', everyone: true, followUps: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_FOLLOWUPS_TOKEN/)
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, accessLog: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_AUDIT_TOKEN/)
     const many = (from: number) => Array.from({ length: 150 }, (_, i) => `n${from + i}`)
     expect(() => parse([{ name: 'a', everyone: true, namespaces: many(0) }, { name: 'b', everyone: true, namespaces: many(100) }])).toThrow(/more than 200/)
@@ -134,6 +136,10 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     'sess=ops': { user: '1', email: 'ops@example.com', groups: ['ops'] },
     'sess=qa': { user: '2', email: 'qä@example.com', groups: ['qa'] },
     'sess=team': { user: '4', email: 'team@example.com', groups: ['shop'] },
+    'sess=triage': { user: '7', email: 'triage@example.com', groups: ['triage'] },
+    'sess=pay': { user: '8', email: 'pay@example.com', groups: ['pay'] },
+    'sess=both': { user: '9', email: 'both@example.com', groups: ['pay', 'shop'] },
+    'sess=wide': { user: '10', email: 'wide@example.com', groups: ['pay', 'ops'] },
     'sess=keys': { user: '6', email: 'keys@example.com', groups: ['keys'] },
     'sess=none': { user: '3', email: 'none@example.com' },
   }
@@ -169,12 +175,14 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     })
     Object.assign(process.env, {
       VITE_API_URL: primary, VITE_LLM_BRIDGE_URL: primary, SSO_USERINFO_URL: `${oauth}/oauth2/userinfo`, SSO_USER_HEADER: 'x-auth-request-email',
-      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok', BROKER_APIKEYS_TOKEN: 'keys-tok', API_KEYS: 'true',
+      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok', BROKER_APIKEYS_TOKEN: 'keys-tok', BROKER_FOLLOWUPS_TOKEN: 'follow-tok', API_KEYS: 'true',
       CLUSTERS: JSON.stringify([{ id: 'staging', name: 'Staging', url: primary, allowHttp: true }]),
       ROLES: JSON.stringify([
         { name: 'Operators', groups: ['ops'], clusters: ['*'], assistant: true },
         { name: 'Auditors', groups: ['audit'], accessLog: true },
         { name: 'Key makers', groups: ['keys'], apiKeys: true },
+        { name: 'Triage', groups: ['triage'], followUps: true },
+        { name: 'Pay team', groups: ['pay'], clusters: ['primary', 'staging'], namespaces: ['pay'], followUps: true },
         { name: 'Testers', groups: ['qa'], clusters: ['staging'], assistant: true },
         { name: 'Shop', groups: ['shop'], clusters: ['primary', 'staging'], namespaces: ['shop', 'pay'] },
       ]),
@@ -215,7 +223,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, namespaces: {} })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, followUps: [], namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
   })
   it('reads the access log with its own token, and only for a role that has it', async () => {
@@ -272,6 +280,37 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     await get('/api/api-keys', 'sess=keys', { expect: '100-continue' })
     expect(JSON.stringify(seen)).not.toContain('keys-tok')
     seen.length = 0
+  })
+  it('writes follow-ups only where the role that allows it reaches', async () => {
+    const page = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
+    const at = '/workloads/pay/Deployment/api/follow-ups'
+    const writes = [['PUT', at], ['POST', `${at}/comments`]]
+    for (const [who, may, limit] of [['triage', true, undefined], ['pay', ['pay'], 'pay'], ['both', ['pay'], 'pay'], ['wide', ['pay'], 'pay']] as const) {
+      expect(JSON.parse((await get('/access.json', `sess=${who}`)).body), who).toMatchObject({ followUps: may })
+      for (const [m, p] of writes) {
+        expect((await get(`/api${p}`, `sess=${who}`, { ...page, authorization: 'Bearer mine', 'x-kguardian-namespaces': 'all' }, m)).status, `${who} ${m} ${p}`).toBe(200)
+        expect(seen.pop()).toMatchObject({ method: m, path: p, auth: 'Bearer follow-tok', user: `${who}@example.com` })
+        expect((await get(`/api${p}`, `sess=${who}`, page, m)).status).toBe(200)
+        expect(seen.pop()?.namespaces, `${who} ${m} ${p}`).toBe(limit)
+      }
+    }
+    // Reading has the ordinary token, and everything the person sees.
+    await get(`/api${at}`, 'sess=both')
+    expect(seen.pop()).toMatchObject({ auth: 'Bearer read-tok', namespaces: 'pay,shop' })
+    await get(`/api${at}`, 'sess=wide')
+    expect(seen.pop()).toMatchObject({ auth: 'Bearer read-tok', namespaces: undefined })
+    // Nothing near it, nobody else, no other cluster and no other site.
+    for (const [m, p] of [['POST', at], ['DELETE', at], ['PUT', `${at}/`], ['PUT', `${at}/comments`], ['PUT', '/workloads/pay/Deployment/../api/x/follow-ups'], ['PUT', '/workloads/%2e%2e/Deployment/api/follow-ups'], ['PUT', '/workloads/pay/Deployment/a%2fb/follow-ups'], ['PUT', '/workloads/pay/api/follow-ups'], ['PUT', '/follow-ups'], ['POST', '/pod/spec']]) {
+      expect((await get(`/api${p}`, 'sess=pay', page, m)).status, `${m} ${p}`).toBeGreaterThanOrEqual(400)
+    }
+    for (const who of ['sess=ops', 'sess=keys', 'sess=team', 'sess=none', undefined]) {
+      for (const [m, p] of writes) expect((await get(`/api${p}`, who, page, m)).status, `${who} ${p}`).toBeGreaterThanOrEqual(401)
+    }
+    for (const [m, p] of writes) expect((await get(`/clusters/staging/api${p}`, 'sess=pay', page, m)).status).toBeGreaterThanOrEqual(400)
+    for (const h of [{ 'sec-fetch-site': 'cross-site' }, { origin: 'https://other.example.com' }]) {
+      expect((await get(`/api${at}`, 'sess=pay', h as Record<string, string>, 'PUT')).status).toBe(403)
+    }
+    expect(seen).toEqual([])
   })
   it('makes no key for a page that is not its own', async () => {
     const host = new URL(base).host

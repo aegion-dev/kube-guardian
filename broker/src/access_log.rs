@@ -127,6 +127,16 @@ const LOGGED: &[(&str, &str, &str)] = &[
     ("GET", "/api-keys", VIEW),
     ("POST", "/api-keys", CHANGE),
     ("DELETE", "/api-keys/{id}", CHANGE),
+    (
+        "PUT",
+        "/workloads/{namespace}/{kind}/{name}/follow-ups",
+        CHANGE,
+    ),
+    (
+        "POST",
+        "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
+        CHANGE,
+    ),
     ("GET", "/attack-paths", VIEW),
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),
@@ -217,6 +227,9 @@ const NOT_LOGGED: &[&str] = &[
     "/runtime/connection-rules",
     "/catalog/coverage",
     "/catalog/status",
+    "/follow-ups",
+    "/workloads/{namespace}/{kind}/{name}/follow-ups",
+    "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
 ];
 
 /// What to log a finished request as, if at all.
@@ -262,6 +275,15 @@ fn known_method(m: &Method) -> &'static str {
         .into_iter()
         .find(|k| *k == m.as_str())
         .unwrap_or("OTHER")
+}
+
+/// Who asks, as the UI's server reports it.
+pub(crate) fn reported_user(req: &actix_web::HttpRequest) -> String {
+    let user = req
+        .headers()
+        .get(USER_HEADER)
+        .map_or(&b""[..], |v| v.as_bytes());
+    tidy(&String::from_utf8_lossy(user), MAX_USER)
 }
 
 /// At most `max` bytes, without control or invisible formatting characters.
@@ -507,7 +529,7 @@ impl AccessLog {
         // are one entry a day. Anyone with a token can pose as one, and gets
         // no more out of it than that.
         // No component has these tokens, so nobody hides behind one with them.
-        let personal = matches!(s.credential, Some("audit" | "apikeys"));
+        let personal = matches!(s.credential, Some("audit" | "apikeys" | "followups"));
         let evaluator = s.component == Some(b"evaluator") && !s.admin && !personal;
         let component = evaluator
             || matches!(
