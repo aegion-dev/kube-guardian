@@ -44,7 +44,7 @@ const RESULTS_MAX_LIMIT: i64 = 200;
 
 /// `(id, what passing means)`: the 18 Pod Security Standards checks
 /// (pod_security.rs), then the rest.
-pub const CHECKS: [(&str, &str); 47] = [
+pub const CHECKS: [(&str, &str); 48] = [
     ("hostProcess", "No Windows HostProcess container"),
     (
         "hostNamespaces",
@@ -169,6 +169,10 @@ pub const CHECKS: [(&str, &str); 47] = [
         "Every running image has signed proof of how it was built",
     ),
     ("runtimeThreats", "No known malware or attack tool has run"),
+    (
+        "malwareFiles",
+        "No file of its running containers matches known malware",
+    ),
     (
         "unshippedPrograms",
         "No program ran that was not in the image",
@@ -362,6 +366,23 @@ fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
         match &p.image_secrets {
             Some(v) => decide(v.found.clone(), v.gap),
             None => Unknown("its images were not searched".into()),
+        },
+    );
+    out.insert(
+        "malwareFiles",
+        match &p.malware {
+            Some(v) => {
+                let mut bad: Vec<String> = v
+                    .found
+                    .iter()
+                    .map(|f| format!("{}: {} ({})", f.container, f.path, f.name))
+                    .collect();
+                if v.more > 0 {
+                    bad.push(format!("{} more", v.more));
+                }
+                decide(bad, v.gap.as_deref())
+            }
+            None => Unknown("its files were not compared with known malware".into()),
         },
     );
     out.insert(

@@ -514,6 +514,8 @@ export interface WorkloadProfile {
   execGuard?: ProfileExecGuard | null;
   /** Null when it was never watched for them; absent before contract v1.18. */
   fileChanges?: ProfileFileChanges | null;
+  /** Null when none of its containers was compared with known malware. */
+  malware?: ProfileMalware | null;
   /** Observed capability use and its evidence (P2-7); absent from an older broker. */
   capabilities?: ProfileCapabilities;
 }
@@ -565,6 +567,28 @@ export interface ProfileFileChanges {
   changes: FileChange[];
   changesTotal: number;
   changesComplete: boolean;
+}
+
+/** Files of its running containers that match known malware (contract 2.13). */
+export interface ProfileMalware {
+  found: {
+    container: string;
+    path: string;
+    /** ClamAV's name for it. */
+    name: string;
+    /** It changed after the container started; else the image was built with it. */
+    added: boolean;
+    pod: string;
+    pods: number;
+  }[];
+  more: number;
+  /** Why an empty `found` does not mean that there is none. */
+  gap?: string;
+  /** Never looked at. */
+  volumes: string[];
+  signatures: string;
+  signaturesMade: string;
+  checkedAt: string;
 }
 
 /** A drift check that could not run for a container (null = the workload), and why. */

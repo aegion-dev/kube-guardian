@@ -234,6 +234,14 @@ spec:
           - name: NODE_PACKAGES_DIR
             value: /run/kguardian/node-packages
           {{- end }}
+          {{- if include "kguardian.malwareEnabled" . }}
+          # Files compared with signatures of malware (values.yaml
+          # `nodeCatalog.malware`), which come from the Broker.
+          - name: MALWARE_SCAN
+            value: "on"
+          - name: MALWARE_SCAN_INTERVAL_SECS
+            value: {{ dig "malware" "intervalSeconds" 3600 .Values.nodeCatalog | int64 | quote }}
+          {{- end }}
           # The Controller never offers its own pod's images.
           - name: POD_UID
             valueFrom:
@@ -448,10 +456,11 @@ spec:
           type: Directory
       {{- end }}
       {{- if $nc.enabled }}
-      # Shared by the Controller and the cataloger; holds only the socket.
+      # Shared by the Controller and the cataloger; holds the socket, and the
+      # malware signatures when those are used (about 5 MB, 64 at most).
       - name: catalog-socket
         emptyDir:
-          sizeLimit: 1Mi
+          sizeLimit: {{ if include "kguardian.malwareEnabled" . }}140Mi{{ else }}1Mi{{ end }}
       # Scan temp space (archive extraction). Memory-backed, so its pages
       # count against the cataloger's memory limit; sizeLimit equals
       # CATALOG_TMP_LIMIT, which the worker's watchdog enforces too.

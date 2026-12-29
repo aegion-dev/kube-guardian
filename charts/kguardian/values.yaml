@@ -585,6 +585,41 @@ nodeCatalog:
   # `supplychain.enabled` and `supplychain.grype.enabled` to find
   # vulnerabilities.
   nodePackages: false
+  malware:
+    # -- Compare the files of running containers with ClamAV's signatures of
+    # malware for Linux. It reports what matches and never stops or removes
+    # anything. The supplychain pod downloads the signatures from
+    # `database.clamav.net`, so this needs `supplychain.enabled` and
+    # `supplychain.brokerIngest.enabled`. The nodes get them from the Broker.
+    # Volumes and the inside of archives are not looked at.
+    enabled: false
+    # -- How often files that changed since a container started are compared,
+    # in seconds, from 600 to 86400. All files are compared when a container
+    # starts and when there are new signatures, which is about once a day.
+    intervalSeconds: 3600
+    freshclam:
+      image:
+        # -- Image with freshclam, ClamAV's own updater, and a first copy of
+        # its databases
+        repository: docker.io/clamav/clamav
+        # -- freshclam image pull policy
+        pullPolicy: IfNotPresent
+        # -- ClamAV version tag, with the digest it had when it was tested. It
+        # must run as a user other than root.
+        tag: "1.5.5-debian-unprivileged@sha256:b3270869eb25ca2d1688186d10b6a5d0552bb7c675216eab7c41c5b1d3c8ae08"
+        # -- Overrides the image tag using SHA digest
+        sha: ""
+      # -- A mirror of your own to download from instead, such as
+      # `https://clamav.example.org`. Needed where nodes have no way out.
+      privateMirror: ""
+      # -- freshclam resources. The databases take about 200 MB of disk.
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
   worker:
     image:
       # -- Cataloger image repository

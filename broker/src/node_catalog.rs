@@ -226,7 +226,7 @@ pub fn catalog_allowed(cfg: Option<&AuthConfig>) -> bool {
     cfg.is_some_and(|c| c.enabled() && c.configured_by(TOKEN_ENV))
 }
 
-fn not_configured() -> HttpResponse {
+pub(crate) fn not_configured() -> HttpResponse {
     HttpResponse::ServiceUnavailable()
         .insert_header(("Retry-After", "60"))
         .body(format!(
@@ -237,13 +237,13 @@ fn not_configured() -> HttpResponse {
 
 /// The pool, taken inside the handler (not as an extractor) so the 503
 /// for an unconfigured catalog comes first.
-fn pool_of(req: &HttpRequest) -> actix_web::Result<web::Data<DbPool>> {
+pub(crate) fn pool_of(req: &HttpRequest) -> actix_web::Result<web::Data<DbPool>> {
     req.app_data::<web::Data<DbPool>>()
         .cloned()
         .ok_or_else(|| actix_web::error::ErrorInternalServerError("no database pool"))
 }
 
-fn auth_of(req: &HttpRequest) -> Option<&AuthConfig> {
+pub(crate) fn auth_of(req: &HttpRequest) -> Option<&AuthConfig> {
     req.app_data::<web::Data<AuthConfig>>().map(|d| d.get_ref())
 }
 

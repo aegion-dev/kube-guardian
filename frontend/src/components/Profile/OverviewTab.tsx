@@ -5,6 +5,7 @@ import { SEVERITY_BADGE_CLASS, TIER_BADGE_CLASS } from '../../utils/severity';
 import { DriftPanel } from './DriftPanel';
 import { ExecGuardPanel } from './ExecGuardPanel';
 import { FileChangesPanel } from './FileChangesPanel';
+import { MalwarePanel } from './MalwarePanel';
 import { DIMENSION_LABEL, driftGapsOf, driftNotEvaluatedText, findingDimensionLabel, findingSeverity } from '../../utils/posture';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -307,6 +308,7 @@ export function OverviewTab({ profile, onOpenTab }: { profile: WorkloadProfile; 
       <div className="space-y-4 min-w-0">
         <NeedsAttention profile={profile} onOpenTab={onOpenTab} />
         <Controls profile={profile} onOpenTab={onOpenTab} />
+        <MalwarePanel malware={profile.malware} />
         <ExecGuardPanel guard={profile.execGuard} />
         <FileChangesPanel files={profile.fileChanges} />
         <DriftPanel drift={profile.drift} />
