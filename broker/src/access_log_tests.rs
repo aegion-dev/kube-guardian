@@ -524,8 +524,10 @@ async fn live_database_access_log_records_requests_through_auth() {
         ))
         .unwrap();
     let (read, admin) = ("read-token-0123456789", "admin-token-0123456789");
+    let audit = "audit-token-0123456789";
     let auth = AuthConfig::from_lookup(|k| match k {
         "BROKER_TOKEN_READ" => Some(read.into()),
+        "BROKER_TOKEN_AUDIT" => Some(audit.into()),
         "BROKER_TOKEN_ADMIN" => Some(admin.into()),
         _ => None,
     })
@@ -566,6 +568,9 @@ async fn live_database_access_log_records_requests_through_auth() {
     assert_eq!(call("/access-log", None, "kg-ann").await, 401);
     assert_eq!(call("/version", Some(read), "kg-ann").await % 100, 0);
     assert_eq!(call("/access-log?action=nope", Some(admin), "").await, 400);
+    // The audit token has the log, who read it is in it, and it has nothing else.
+    assert_eq!(call("/access-log", Some(audit), "kg-bea").await, 200);
+    assert_eq!(call(ns, Some(audit), "kg-bea").await, 403);
     let got: Vec<_> = entries(&log)
         .into_iter()
         .map(|(k, n)| {
@@ -579,6 +584,15 @@ async fn live_database_access_log_records_requests_through_auth() {
         [
             e(REFUSED, "", 401, "none", "", 2),
             e(REFUSED, "/access-log", 403, "read", "kg-ann", 1),
+            e(
+                REFUSED,
+                "/compliance/history?namespace=kg-access",
+                403,
+                "audit",
+                "kg-bea",
+                1
+            ),
+            e(VIEW, "/access-log", 200, "audit", "kg-bea", 1),
             e(VIEW, "/access-log", 400, "admin", "", 1),
             e(VIEW, "/compliance/history", 400, "read", "kg-ann", 1),
             e(
@@ -596,7 +610,9 @@ async fn live_database_access_log_records_requests_through_auth() {
         .uri("/access-log?user=kg-ann&action=refused")
         .insert_header(("authorization", format!("Bearer {admin}")))
         .to_request();
-    let body: serde_json::Value = atest::call_and_read_body_json(&app, req).await;
+    let res = atest::call_service(&app, req).await;
+    assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
+    let body: serde_json::Value = atest::read_body_json(res).await;
     assert_eq!(
         (&body["enabled"], &body["keptDays"]),
         (&json!(true), &json!(30))

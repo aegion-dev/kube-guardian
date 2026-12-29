@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, X } from 'lucide-react';
+import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, ScrollText, X } from 'lucide-react';
 import NetworkGraph from './components/NetworkGraph';
 import { RisksRoute } from './components/RisksView';
 import { ScopeChip } from './components/ScopeChip';
@@ -44,6 +44,7 @@ const ImagesView = lazyRetry(() => import('./components/ImagesView'));
 const ClustersView = lazyRetry(() => import('./components/ClustersView'));
 const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
 const ResourcesView = lazyRetry(() => import('./components/ResourcesView'));
+const AccessLogView = lazyRetry(() => import('./components/AccessLogView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
 import { GraphSkeleton } from './components/ui/Skeleton';
@@ -73,6 +74,7 @@ function App() {
   const onlyNamespaces = limitIn(access, activeCluster.id);
   const limited = onlyNamespaces !== null;
   const assistantHere = activeCluster.id === LOCAL_CLUSTER && (access.state !== 'on' || access.assistant);
+  const accessLogHere = activeCluster.id === LOCAL_CLUSTER && access.state === 'on' && access.accessLog;
 
   // The whole location — view, namespace, selected workload — lives in the URL
   // hash so it's shareable and refreshable. Namespace is also remembered per
@@ -207,7 +209,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters') || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters' && view !== 'access-log') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -330,7 +332,7 @@ function App() {
   const unknownLens = view === 'map' && loc.params.lens !== undefined && !(MAP_LENSES as readonly string[]).includes(loc.params.lens);
   useEffect(() => {
     if (redirect || namespacesLoading || namespacesError || namespaces.length === 0) return;
-    if (!NAMESPACE_DATA_VIEWS.has(view) && !(limited && view !== 'workload' && view !== 'clusters')) return;
+    if (!NAMESPACE_DATA_VIEWS.has(view) && !(limited && view !== 'workload' && view !== 'clusters' && view !== 'access-log')) return;
     const requested = loc.params.ns;
     const unknownNamespace = requested !== undefined && requested !== effectiveNamespace;
     if (!unknownNamespace && !unknownLens) return;
@@ -527,6 +529,7 @@ function App() {
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
     ];
     if (isMultiCluster) list.push({ id: 'view-clusters', group: 'Views', label: 'Clusters', icon: Boxes, keywords: 'fleet all overview', run: () => setView('clusters') });
+    if (accessLogHere) list.push({ id: 'view-access-log', group: 'Tools', label: 'Access Log', icon: ScrollText, keywords: 'who viewed exported refused audit trail users', run: () => setView('access-log') });
     if (assistantHere) list.push({ id: 'tool-ai', group: 'Tools', label: 'AI Assistant', icon: Bot, keywords: 'chat ask', run: () => setIsAIAssistantOpen(true) });
     namespaces.forEach((ns) =>
       list.push({ id: `ns-${ns}`, group: 'Namespaces', label: ns, icon: Boxes, keywords: 'namespace switch', run: () => setNamespace(ns) }),
@@ -550,7 +553,7 @@ function App() {
         );
     }
     return list;
-  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere, isMultiCluster]);
+  }, [namespaces, pods, podDataEnabled, setView, openPolicyBuilder, setNamespace, handlePaletteSelect, assistantHere, accessLogHere, isMultiCluster]);
 
   // ⌘K jumps from what was typed: a CVE id opens its drawer, a full digest
   // its image.
@@ -615,6 +618,11 @@ function App() {
       hint: 'Flows an AuditNetworkPolicy would deny',
       active: isAuditPanelOpen, onClick: () => setIsAuditPanelOpen(true),
     },
+    ...(accessLogHere ? [{
+      id: 'access-log', label: 'Access Log', icon: ScrollText, group: 'Tools' as const,
+      hint: 'Who viewed, exported or changed what',
+      active: view === 'access-log', onClick: () => setView('access-log'),
+    }] : []),
     ...(assistantHere ? [{
       id: 'assistant', label: 'AI Assistant', icon: Bot, group: 'Tools' as const,
       hint: 'Ask about cluster traffic & policies',
@@ -627,7 +635,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters', 'access-log': 'Access Log' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -702,7 +710,7 @@ function App() {
               {isMultiCluster && view !== 'clusters' && (
                 <span data-testid="header-cluster" title="Cluster" className="shrink-0 max-w-40 truncate rounded-md border border-hubble-border px-1.5 py-px text-[11px] text-secondary">{activeCluster.name}</span>
               )}
-              {view !== 'clusters' && (
+              {view !== 'clusters' && view !== 'access-log' && (
                 <div className="hidden @2xl/content:block shrink-0">
                   <ScopeChip
                     namespace={effectiveNamespace}
@@ -725,7 +733,7 @@ function App() {
               <span className="text-xs">Search</span>
               <kbd className="text-[10px] font-mono border border-hubble-border rounded px-1 py-0.5 leading-none">{cmdKey}</kbd>
             </button>
-            {view !== 'clusters' && (
+            {view !== 'clusters' && view !== 'access-log' && (
               <NamespaceSelector
                 selectedNamespace={allNamespaces ? '' : effectiveNamespace}
                 onNamespaceChange={(ns) => (ns === '' ? showAllNamespaces() : setNamespace(ns))}
@@ -829,6 +837,16 @@ function App() {
               onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
             />
           </Suspense>
+        ) : view === 'access-log' ? (
+          accessLogHere ? (
+            <Suspense fallback={null}>
+              <AccessLogView refreshTick={refreshTick} />
+            </Suspense>
+          ) : access.state === 'loading' ? null : access.state === 'unknown' ? (
+            <EmptyState icon={ScrollText} title="Your role could not be read" description="The UI server did not say what you may see. Reload the page." />
+          ) : (
+            <EmptyState icon={ScrollText} title="The access log is not open to you here" description="It needs a role with accessLog, and is only that of the cluster the UI runs in." />
+          )
         ) : view === 'resources' ? (
           <Suspense fallback={null}>
             <ResourcesView

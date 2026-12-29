@@ -229,6 +229,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
+{{- if include "kguardian.accessLogInUi" . }}
+- name: BROKER_TOKEN_AUDIT
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.audit | default "audit" }}
+{{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
 - name: BROKER_TOKEN_CI
   valueFrom:
@@ -237,6 +244,26 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       key: {{ $keys.ci | default "ci" }}
 {{- end }}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI includes the access log, else "". The Broker and
+the UI server then both get the token that reads it and nothing else.
+*/}}
+{{- define "kguardian.accessLogInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .accessLog) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- if not (.Values.broker.accessLog | default dict).enabled -}}
+{{- fail "frontend.roles.rules has a role with accessLog, which needs broker.accessLog.enabled=true: there is no log otherwise" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know this setting and would not start") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know the audit token, so the page would stay empty") -}}
+true
 {{- end -}}
 {{- end -}}
 
@@ -357,7 +384,7 @@ Guard: the access log tells callers apart by their token.
 {{- $log := .Values.broker.accessLog | default dict -}}
 {{- if $log.enabled -}}
 {{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
-{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin token reads it." -}}
+{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin and audit tokens read it." -}}
 {{- end -}}
 {{- if and (hasKey $log "retentionDays") (lt ($log.retentionDays | int) 1) -}}
 {{- fail "broker.accessLog.retentionDays must be at least 1. To stop logging set broker.accessLog.enabled=false." -}}
@@ -1257,7 +1284,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
 {{- $seen = append $seen $name -}}
 {{- range $k, $v := $rule -}}
-{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant")) -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog")) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
 {{- end -}}
 {{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
@@ -1270,7 +1297,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and (has $k (list "everyone" "assistant")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- if and (has $k (list "everyone" "assistant" "accessLog")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
 {{- end -}}
 {{- end -}}
@@ -1286,15 +1313,28 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if $rule.assistant -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): the assistant reads the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
 {{- end -}}
+{{- if $rule.accessLog -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): the access log is about the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
+{{- end -}}
 {{- end -}}
 {{- if not (or $rule.groups $rule.users $rule.everyone) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s) is for nobody: set groups, users or everyone" $n $name) -}}
+{{- end -}}
+{{- if and $rule.accessLog $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): accessLog is the log of the cluster \"primary\", which this role does not include" $n $name) -}}
 {{- end -}}
 {{- range $c := $rule.clusters | default list -}}
 {{- if not (has (toString $c) $known) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): there is no cluster %q in frontend.clusters" $n $name (toString $c)) -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+{{- if include "kguardian.accessLogInUi" . }}
+- name: BROKER_AUDIT_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.audit | default "audit" }}
 {{- end }}
 - name: SSO_USERINFO_URL
   value: {{ $url | quote }}

@@ -24,6 +24,7 @@ export interface Role {
   /** null: all of them. */
   namespaces: string[] | null
   assistant: boolean
+  accessLog: boolean
 }
 
 export interface Access {
@@ -31,6 +32,8 @@ export interface Access {
   /** One per role: these namespaces (null: all) of these clusters (ids, or `*` among them for all). */
   grants: { clusters: string[]; namespaces: string[] | null }[]
   assistant: boolean
+  /** The Broker's access log, of the cluster this UI runs in. */
+  accessLog: boolean
 }
 
 export interface Identity {
@@ -40,7 +43,7 @@ export interface Identity {
   groups: string[]
 }
 
-const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant'])
+const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog'])
 
 /** Tells a Broker which namespaces the person asking may see. Set here only (broker/src/namespace_limit.rs). */
 export const NAMESPACES_HEADER = 'x-kguardian-namespaces'
@@ -105,9 +108,14 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
       clusters: strings(r.clusters, `${at}clusters`),
       namespaces: namespacesOf(r.namespaces, at),
       assistant: flag(r.assistant, `${at}assistant`),
+      accessLog: flag(r.accessLog, `${at}accessLog`),
     }
     if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
+    if (role.accessLog && role.namespaces) throw new Error(`${at}the access log is about the whole cluster; a role with namespaces cannot have it`)
     if (!role.clusters.length) role.clusters = [LOCAL_CLUSTER]
+    if (role.accessLog && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+      throw new Error(`${at}the access log is that of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
+    }
     const stranger = role.clusters.find((c) => !known.has(c))
     if (stranger) throw new Error(`${at}there is no cluster "${stranger}"`)
     if (!role.everyone && !role.groups.length && !role.users.length) {
@@ -130,6 +138,7 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
     roles: mine.map((r) => r.name),
     grants: mine.map(({ clusters, namespaces }) => ({ clusters, namespaces })),
     assistant: mine.some((r) => r.assistant),
+    accessLog: mine.some((r) => r.accessLog),
   }
 }
 
@@ -246,6 +255,16 @@ const accesses = new WeakMap<object, Access>()
 export const accessOf = (req: object): Access | undefined => accesses.get(req)
 
 /**
+ * Whether a request reads the access log and the person may. Without roles
+ * nobody may: the log says what other people looked at, and then everyone who
+ * reaches the UI could read it. `url` is the one the Broker gets, compared as it
+ * is: another way to write it gets the ordinary token, which is refused there.
+ */
+export function readsAccessLog(req: { method?: string; url?: string }): boolean {
+  return req.method === 'GET' && (req.url ?? '').split('?')[0] === '/access-log' && accessOf(req)?.accessLog === true
+}
+
+/**
  * Puts the person's limit on a request to a cluster's Broker, and takes off
  * whatever the browser sent as one.
  */
@@ -275,6 +294,10 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
     }
     who = identities(url)
   }
+  const hasLog = Boolean(env.BROKER_AUDIT_TOKEN?.trim())
+  if (roles?.some((r) => r.accessLog) && !hasLog) {
+    throw new Error('ROLES gives someone the access log, which needs BROKER_AUDIT_TOKEN')
+  }
   const userHeader = env.SSO_USER_HEADER?.trim().toLowerCase()
   let warned = 0
   return async (req: Req, res: Res, next: () => void): Promise<void> => {
@@ -300,14 +323,14 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
       }
       return say(503, 'could not check who is signed in')
     }
-    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false }) : say(401, 'not signed in')
+    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false }) : say(401, 'not signed in')
 
     const access = accessFor(id, roles)
     // It reads the cluster it runs in, all of it.
     const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
     if (own) {
       const limited = [LOCAL_CLUSTER, ...clusterIds].filter((c) => mayCluster(access, c)).map((c) => [c, namespacesIn(access, c)]).filter(([, n]) => n)
-      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, namespaces: Object.fromEntries(limited) })
+      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, namespaces: Object.fromEntries(limited) })
     }
     const ok =
       need.kind === 'role' ? access.roles.length > 0

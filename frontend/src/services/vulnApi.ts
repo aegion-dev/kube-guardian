@@ -4,6 +4,7 @@ import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageV
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
 import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
 import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
+import type { AccessLogPage, AccessLogQuery } from '../types/accessLog';
 import type { ResourceRecommendations } from '../types/resources';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
@@ -245,6 +246,18 @@ export class VulnApi {
   /** `GET /resources/recommendations`: what each running container requests and what it used. */
   getResourceRecommendations(q: { namespace?: string } = {}): Promise<ResourceRecommendations> {
     return this.json<ResourceRecommendations>('/resources/recommendations', q, 'This Broker does not work out resource requests. Upgrade the Broker.');
+  }
+
+  /** `GET /access-log`, newest first. Only with a role that includes it (roles.ts). */
+  async getAccessLog(q: AccessLogQuery): Promise<AccessLogPage> {
+    try {
+      return await this.json<AccessLogPage>('/access-log', { ...q }, 'This Broker keeps no access log. Upgrade the Broker.');
+    } catch (e) {
+      if (!(e instanceof VulnApiError) || e.kind !== 'auth') throw e;
+      throw new VulnApiError(e.status, 'auth', e.status === 401
+        ? 'You are signed out, or the Broker does not know the audit token. Sign in again; if that does not help, the Broker is too old for this page or has another token than the UI.'
+        : 'Your role does not include the access log any more.');
+    }
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */

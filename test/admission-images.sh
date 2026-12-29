@@ -87,8 +87,13 @@ got=$(object Pod never-seen:1 | judge)
 object Deployment hot:1 | kubectl apply -f - >/dev/null 2>&1 || bad "Warn blocked a Deployment"
 object Pod hot:1 | kubectl apply -f - >/dev/null 2>&1 || bad "Warn blocked a Pod"
 render Deny | kubectl apply -f - >/dev/null
-for _ in $(seq 60); do
-  object Deployment hot:1 | jq '.metadata.name = "u"' | kubectl create --dry-run=server -f - >"$LAST" 2>&1 || break; sleep .5
+# Each kind has a binding of its own, and they do not change at the same moment.
+for kind in Pod ReplicaSet Deployment; do
+  for _ in $(seq 60); do
+    object "${kind/ReplicaSet/Deployment}" hot:1 | jq --arg k $kind '.metadata.name = "u" | .kind = $k' |
+      kubectl create --dry-run=server -f - >"$LAST" 2>&1 || break
+    sleep .5
+  done
 done
 says 'denied request: kguardian exploitedVulnerabilities'
 object Deployment good:1 | jq '.metadata.name = "u"' | kubectl create --dry-run=server -f - >/dev/null 2>&1 || bad "Deny refused a good Deployment"

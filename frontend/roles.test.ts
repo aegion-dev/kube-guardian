@@ -6,7 +6,7 @@ import { createServer, preview } from 'vite'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { accessFor, identities, identityFrom, namespacesIn, needOf, rolesFromEnv } from './roles.ts'
+import { accessFor, identities, identityFrom, namespacesIn, needOf, roleGate, rolesFromEnv } from './roles.ts'
 
 const env = (roles: unknown) => ({ ROLES: JSON.stringify(roles) })
 const parse = (roles: unknown) => rolesFromEnv(env(roles), ['staging', 'lab'])
@@ -29,6 +29,9 @@ describe('rolesFromEnv', () => {
       expect(() => parse([{ name: 'a', everyone: true, namespaces }]), JSON.stringify(namespaces)).toThrow(/namespace/)
     }
     expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], assistant: true }])).toThrow(/whole cluster/)
+    expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], accessLog: true }])).toThrow(/whole cluster/)
+    expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], accessLog: true }])).toThrow(/does not include/)
+    expect(() => roleGate({ ...env([{ name: 'a', everyone: true, accessLog: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_AUDIT_TOKEN/)
     const many = (from: number) => Array.from({ length: 150 }, (_, i) => `n${from + i}`)
     expect(() => parse([{ name: 'a', everyone: true, namespaces: many(0) }, { name: 'b', everyone: true, namespaces: many(100) }])).toThrow(/more than 200/)
     expect(() => parse([{ name: 'a', everyone: true }, { name: 'a', everyone: true }])).toThrow(/taken/)
@@ -122,8 +125,9 @@ describe('identities', () => {
 
 /** The real server, with its real proxies, in both forms it runs in. */
 describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kind) => {
-  const seen: { path: string; user?: string; cookie?: string; namespaces?: string }[] = []
+  const seen: { path: string; user?: string; cookie?: string; namespaces?: string; auth?: string }[] = []
   const people: Record<string, unknown> = {
+    'sess=audit': { user: '5', email: 'audit@example.com', groups: ['audit'] },
     'sess=ops': { user: '1', email: 'ops@example.com', groups: ['ops'] },
     'sess=qa': { user: '2', email: 'qä@example.com', groups: ['qa'] },
     'sess=team': { user: '4', email: 'team@example.com', groups: ['shop'] },
@@ -141,7 +145,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
   }
   const broker: http.RequestListener = (req, res) => {
-    seen.push({ path: req.url!, user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
+    seen.push({ path: req.url!, user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, auth: req.headers.authorization, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
     const limit = req.headers['x-kguardian-namespaces']
     if (limit && !req.url!.includes('old')) res.setHeader('x-kguardian-namespaces-applied', req.url!.includes('other') ? 'other' : limit)
     if (req.url!.includes('missing')) res.statusCode = 404
@@ -159,9 +163,11 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     })
     Object.assign(process.env, {
       VITE_API_URL: primary, VITE_LLM_BRIDGE_URL: primary, SSO_USERINFO_URL: `${oauth}/oauth2/userinfo`, SSO_USER_HEADER: 'x-auth-request-email',
+      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok',
       CLUSTERS: JSON.stringify([{ id: 'staging', name: 'Staging', url: primary, allowHttp: true }]),
       ROLES: JSON.stringify([
         { name: 'Operators', groups: ['ops'], clusters: ['*'], assistant: true },
+        { name: 'Auditors', groups: ['audit'], accessLog: true },
         { name: 'Testers', groups: ['qa'], clusters: ['staging'], assistant: true },
         { name: 'Shop', groups: ['shop'], clusters: ['primary', 'staging'], namespaces: ['shop', 'pay'] },
       ]),
@@ -202,8 +208,34 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, namespaces: {} })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
+  })
+  it('reads the access log with its own token, and only for a role that has it', async () => {
+    expect(JSON.parse((await get('/access.json', 'sess=audit')).body)).toMatchObject({ roles: ['Auditors'], accessLog: true })
+    expect((await get('/api/access-log?limit=5', 'sess=audit', { authorization: 'Bearer mine' })).status).toBe(200)
+    expect(seen.pop()).toMatchObject({ path: '/access-log?limit=5', auth: 'Bearer audit-tok', user: 'audit@example.com' })
+    // Everything else of theirs, and another way to write the path, has the ordinary one.
+    for (const p of ['/api/compliance', '/api/access-log/', '/api//access-log', '/api/access-log/x', '/api/api/access-log', '/api/x?/access-log']) {
+      const { status } = await get(p, 'sess=audit')
+      if (status === 200) expect(seen.pop()?.auth, p).toBe('Bearer read-tok')
+      else expect(seen, p).toEqual([])
+    }
+    // The Broker refuses the ordinary token there.
+    for (const who of ['sess=ops', 'sess=team']) {
+      await get('/api/access-log', who, { 'x-auth-request-groups': 'audit' })
+      expect(seen.pop()?.auth, who).toBe('Bearer read-tok')
+    }
+    // Not the log of another cluster.
+    expect((await get('/clusters/staging/api/access-log', 'sess=ops')).status).toBe(200)
+    expect(JSON.stringify(seen)).not.toContain('audit-tok')
+    seen.length = 0
+    expect((await get('/api/access-log')).status).toBe(401)
+    expect(seen).toEqual([])
+    // node sends no proxyReq hook for this one; it must not get either token by accident.
+    await get('/api/access-log', 'sess=ops', { expect: '100-continue' })
+    expect(JSON.stringify(seen)).not.toContain('audit-tok')
+    seen.length = 0
   })
   it('keeps the rest from it, and does not name it', async () => {
     expect((await get('/clusters/staging/api/workloads', 'sess=qa')).status).toBe(200)

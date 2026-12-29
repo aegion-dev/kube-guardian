@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import {
   clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
-import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, roleGate } from './roles.ts'
+import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -17,6 +17,16 @@ const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
  */
 export function brokerAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const token = env.BROKER_AUTH_TOKEN?.trim()
+  return token ? `Bearer ${token}` : undefined
+}
+
+/**
+ * The same for the token that reads the access log and nothing else. It is
+ * used only for people whose role includes the log (roles.ts).
+ */
+export function auditAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const token = env.BROKER_AUDIT_TOKEN?.trim()
+  if (token && !BEARER_TOKEN.test(token)) throw new Error('BROKER_AUDIT_TOKEN is not usable as a bearer token: it must be printable ASCII with no spaces, at most 1024 characters')
   return token ? `Bearer ${token}` : undefined
 }
 
@@ -59,7 +69,7 @@ interface HeaderSink {
  */
 export function applyBrokerAuth(req: HeaderSink, authHeader: string | undefined): void {
   req.removeHeader('authorization')
-  if (authHeader) req.setHeader('authorization', authHeader)
+  if (authHeader) setAuthorization(req, authHeader)
 }
 
 /** One path segment: unreserved characters plus `:` and `@` (IPv6
@@ -131,6 +141,7 @@ export function refuseDisallowed(req: BypassRequest, res: BypassResponse | undef
 /** The /api → broker proxy shared by the dev server and vite preview. */
 export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions {
   const authHeader = brokerAuthHeader(env)
+  const auditHeader = auditAuthHeader(env)
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
@@ -145,7 +156,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
         // Second line of defence: never attach the token to a request the
         // allowlist refuses, even if the bypass hook were skipped.
         const ok = brokerProxyDecision(req.method, req.url).allow
-        applyBrokerAuth(proxyReq, ok ? authHeader : undefined)
+        applyBrokerAuth(proxyReq, !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
       })
       proxy.on('proxyRes', refuseUnlimited)
     },

@@ -31,7 +31,7 @@ var accessLogCmd = &cobra.Command{
 	Use:   "access-log",
 	Short: "Show who viewed or exported a report, changed something, or was refused",
 	Long: `Show the broker's access log, newest first. It is off unless the chart value
-broker.accessLog.enabled is true, and reading it needs the broker's admin token.
+broker.accessLog.enabled is true, and reading it needs the broker's admin or audit token.
 
 The token is what the broker checked. The user is what the frontend reported
 from SSO: anyone who holds a broker token can send any name.
@@ -81,7 +81,7 @@ func accessLog(since time.Time, action, user string, limit int, output string, o
 			}
 			var ae *api.BrokerAuthError
 			if errors.As(err, &ae) {
-				return errors.New("reading the access log needs the broker's admin token (the \"admin\" key of the broker auth Secret), and it was not given or not accepted, or broker auth is off; pass it with --broker-token-file or set KGUARDIAN_BROKER_TOKEN")
+				return errors.New("reading the access log needs the broker's admin or audit token (the \"admin\" or \"audit\" key of the broker auth Secret), and it was not given or not accepted, or broker auth is off; pass it with --broker-token-file or set KGUARDIAN_BROKER_TOKEN")
 			}
 			return fmt.Errorf("reading the access log: %w", err)
 		}
