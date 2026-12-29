@@ -1698,6 +1698,36 @@ database:
     # control comparable to the database itself.
     preUpgradeBackup: false
 
+  # A dump of the database on a volume of its own, on a schedule, and a job to
+  # go back to one. Works with an external database too, if database.image is of
+  # the same major version. Read docs/guides/backup-and-upgrade.mdx.
+  backup:
+    # -- Back up on a schedule.
+    enabled: false
+    # -- When, in cron's words, in the time zone of the cluster's
+    # kube-controller-manager.
+    schedule: "17 2 * * *"
+    # -- How many to keep. The oldest goes only after a new one was written
+    # and read back. Those of an earlier database, before a loss, stay.
+    keep: 7
+    # -- The Health page reports a problem when the last one is older than
+    # this. Raise it with a schedule that runs less than daily.
+    staleAfterHours: 48
+    # -- Use this PersistentVolumeClaim instead of creating one.
+    existingClaim: ""
+    # -- Size of the volume. It holds `keep` dumps and the one being written.
+    size: 10Gi
+    # -- StorageClass of the volume. Empty: the cluster's default. One on
+    # other disks than the database's survives losing those.
+    storageClassName: ""
+    # -- Resources of the backup and restore pods.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 512Mi
+
   container:
     # -- PostgreSQL container port
     port: 5432

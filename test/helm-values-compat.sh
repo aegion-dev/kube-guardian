@@ -1586,6 +1586,21 @@ render setup-parts-default && {
 render setup-parts "${AL_ON[@]}" --set 'supplychain.enabled=true,supplychain.brokerIngest.enabled=true,supplychain.signatureDiscovery.enabled=true,evaluator.enabled=true,evaluator.outsideAccess.enabled=true,controller.nodeChecks.enabled=true' && {
   grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q '"vulnerabilities,signatures,nodeChecks,outsideAccess"' || { echo "FAIL [setup-parts]: the Broker is not told what is on"; fail=1; }
 }
+# The database's backup: off unless asked for, and it survives an uninstall.
+render backup-off && assert_absent backup-off "db-backup"
+render backup-on --set database.backup.enabled=true && {
+  [ "$(grep -c '^kind: CronJob' <<<"$OUT")" = 2 ] || { echo "FAIL [backup-on]: a backup and a restore"; fail=1; }
+  [ "$(grep -c 'suspend: true' <<<"$OUT")" = 1 ] || { echo "FAIL [backup-on]: a restore must not start by itself"; fail=1; }
+  assert_has backup-on 'helm.sh/resource-policy: keep'
+  assert_has backup-on 'claimName: kguardian-db-backup'
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q '"backup"' || { echo "FAIL [backup-on]: the Broker is not told"; fail=1; }
+}
+render backup-external --set 'database.backup.enabled=true,database.backup.existingClaim=mine,database.enabled=false,database.external.host=db.example.com,database.external.sslMode=verify-full,database.existingSecret=s' && {
+  assert_has backup-external 'claimName: mine'
+  assert_absent backup-external 'kind: PersistentVolumeClaim'
+  [ "$(grep -A1 'name: PGSSLMODE' <<<"$OUT" | grep -c 'verify-full')" = 3 ] || { echo "FAIL [backup-external]: sslmode"; fail=1; }
+}
+assert_render_fails backup-keep "keep must be 1" --set database.backup.enabled=true,database.backup.keep=0
 # API keys: only with the access log, and with their own token only for a role that has them.
 KEYS_ON=("${AL_ON[@]}" --set broker.apiKeys.enabled=true,broker.image.tag=99.0.0,frontend.image.tag=99.0.0)
 render api-keys-off "${AL_ON[@]}" && {

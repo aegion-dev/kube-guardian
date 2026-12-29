@@ -445,6 +445,7 @@ Parts that send the Broker data, for its GET /setup (broker/src/setup.rs).
 {{- if include "kguardian.netpolInventoryEnabled" . -}}{{- $on = append $on "networkPolicies" -}}{{- end -}}
 {{- if include "kguardian.outsideAccessEnabled" . -}}{{- $on = append $on "outsideAccess" -}}{{- end -}}
 {{- if include "kguardian.configMapSecretsEnabled" . -}}{{- $on = append $on "configMapSecrets" -}}{{- end -}}
+{{- if (.Values.database.backup | default dict).enabled -}}{{- $on = append $on "backup" -}}{{- end -}}
 {{- join "," $on -}}
 {{- end -}}
 

@@ -565,6 +565,10 @@ spec:
             # that is off.
             - name: SETUP_PARTS
               value: {{ include "kguardian.setupParts" . | quote }}
+            {{- if (.Values.database.backup | default dict).enabled }}
+            - name: DB_BACKUP_STALE_HOURS
+              value: {{ .Values.database.backup.staleAfterHours | default 48 | int | quote }}
+            {{- end }}
             # VACUUM of the small high-churn tables when autovacuum falls
             # behind (leader only; see broker/README.md).
             - name: BROKER_MAINTENANCE_VACUUM_ENABLED

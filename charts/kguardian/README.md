@@ -309,6 +309,14 @@ The following table lists the configurable parameters of the kguardian chart and
 | database.autoscaling.maxReplicas | int | `100` | Maximum number of database replicas |
 | database.autoscaling.minReplicas | int | `1` | Minimum number of database replicas |
 | database.autoscaling.targetCPUUtilizationPercentage | int | `80` | Target CPU utilization percentage for autoscaling |
+| database.backup.enabled | bool | `false` | Back up on a schedule. |
+| database.backup.existingClaim | string | `""` | Use this PersistentVolumeClaim instead of creating one. |
+| database.backup.keep | int | `7` | How many to keep. The oldest goes only after a new one was written and read back. Those of an earlier database, before a loss, stay. |
+| database.backup.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"50m","memory":"64Mi"}}` | Resources of the backup and restore pods. |
+| database.backup.schedule | string | `"17 2 * * *"` | When, in cron's words, in the time zone of the cluster's kube-controller-manager. |
+| database.backup.size | string | `"10Gi"` | Size of the volume. It holds `keep` dumps and the one being written. |
+| database.backup.staleAfterHours | int | `48` | The Health page reports a problem when the last one is older than this. Raise it with a schedule that runs less than daily. |
+| database.backup.storageClassName | string | `""` | StorageClass of the volume. Empty: the cluster's default. One on other disks than the database's survives losing those. |
 | database.container.port | int | `5432` | PostgreSQL container port |
 | database.databaseName | string | `"kube"` | Database name used by the broker. Must exist on external Postgres. |
 | database.enabled | bool | `true` | Deploy the bundled in-cluster PostgreSQL. Set false to use an external PostgreSQL — populate `database.external.host` and provide credentials via `database.existingSecret`. |
