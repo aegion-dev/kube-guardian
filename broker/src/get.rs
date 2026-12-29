@@ -527,10 +527,10 @@ pub async fn get_svc_by_ip(
 
     Ok(match svc_detail {
         Some(p) if !only.allows(p.svc_namespace.as_deref()) => {
-            held_elsewhere(p2, ip2, only).await?
+            held_elsewhere(true, p2, ip2, only).await?
         }
         Some(p) => HttpResponse::Ok().json(p),
-        None => HttpResponse::NotFound().body("No data found"),
+        None => held_elsewhere(false, p2, ip2, only).await?,
     })
 }
 
@@ -538,16 +538,19 @@ pub async fn get_svc_by_ip(
 /// when the asker's own pods talk to it: that reads as "outside the cluster",
 /// and a policy written from it would allow the address and not the workload.
 /// For any other address it is one, or trying them all would give a map of the
-/// cluster.
+/// cluster. An address nobody holds is looked for in the same way (`held`
+/// false), or the time it takes would tell the two apart.
 async fn held_elsewhere(
+    held: bool,
     pool: web::Data<DbPool>,
     ip: String,
     only: Only,
 ) -> actix_web::Result<HttpResponse> {
-    let known = web::block(move || talks_to(&mut *pool.get()?, &ip, &only))
-        .await?
-        .map_err(crate::db_error_response)?;
-    Ok(if known {
+    let known = only.list().is_some()
+        && web::block(move || talks_to(&mut *pool.get()?, &ip, &only))
+            .await?
+            .map_err(crate::db_error_response)?;
+    Ok(if known && held {
         HttpResponse::Forbidden().body("this address belongs to another namespace")
     } else {
         HttpResponse::NotFound().body("No data found")
@@ -691,10 +694,10 @@ pub async fn get_pod_by_ip(
 
     Ok(match pod_detail {
         Some(p) if !only.allows(p.pod_namespace.as_deref()) => {
-            held_elsewhere(p2, ip2, only).await?
+            held_elsewhere(true, p2, ip2, only).await?
         }
         Some(p) => HttpResponse::Ok().json(p),
-        None => HttpResponse::NotFound().body("No data found"),
+        None => held_elsewhere(false, p2, ip2, only).await?,
     })
 }
 

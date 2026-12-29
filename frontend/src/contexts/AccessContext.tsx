@@ -18,8 +18,7 @@ const RECHECK_MS = 60_000;
 
 const AccessContext = createContext<Access>({ state: 'off' });
 
-function parse(body: unknown): Access {
-  if (!body || typeof body !== 'object') return { state: 'off' };
+function parse(body: object): Access {
   const { enabled, signedIn, user, roles, assistant, namespaces } = body as Record<string, unknown>;
   if (enabled !== true) return { state: 'off' };
   return {
@@ -37,13 +36,16 @@ export function AccessProvider({ children }: { children: ReactNode }) {
   const [access, setAccess] = useState<Access>({ state: 'loading' });
   useEffect(() => {
     let gone = false;
-    const read = () => fetch('/access.json', { headers: { Accept: 'application/json' } })
+    const read = (first: boolean) => fetch('/access.json', { headers: { Accept: 'application/json' } })
       // A server without roles has no such page: 404, or the app's own page.
       // Any other failure says nothing about roles.
       .then(async (r): Promise<Access> => {
         if (r.status === 404) return { state: 'off' };
         if (!r.ok) return { state: 'unknown' };
-        return parse(await r.json().catch(() => null));
+        const body: unknown = await r.json().catch(() => null);
+        if (body && typeof body === 'object') return parse(body);
+        // The app's own page, or later the sign-in page of a proxy.
+        return { state: first ? 'off' : 'unknown' };
       })
       .catch((): Access => ({ state: 'unknown' }))
       .then((a) => {
@@ -54,10 +56,10 @@ export function AccessProvider({ children }: { children: ReactNode }) {
           return JSON.stringify(a) === JSON.stringify(was) ? was : a;
         });
       });
-    void read();
+    void read(true);
     // Someone's groups can change while the page is open. The server goes by the
     // new ones at once; what the page says about them has to follow.
-    const timer = setInterval(() => void read(), RECHECK_MS);
+    const timer = setInterval(() => void read(false), RECHECK_MS);
     return () => { gone = true; clearInterval(timer); };
   }, []);
   return <AccessContext.Provider value={access}>{children}</AccessContext.Provider>;

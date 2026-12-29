@@ -45,9 +45,11 @@ describe('AccessGate', () => {
       let now = role(true);
       open(() => now());
       expect(await screen.findByText('the app true')).toBeTruthy();
-      now = json('', 503);
-      await vi.advanceTimersByTimeAsync(61_000);
-      expect(screen.getByText('the app true')).toBeTruthy();
+      for (const answer of [json('', 503), async () => new Response('<html>sign in</html>')]) {
+        now = answer;
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(screen.getByText('the app true')).toBeTruthy();
+      }
       now = role(false);
       await vi.advanceTimersByTimeAsync(61_000);
       expect(await screen.findByText('the app false')).toBeTruthy();

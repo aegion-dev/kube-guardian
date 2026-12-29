@@ -22,6 +22,7 @@ pub fn hide_in_blame(blame: &mut Value, only: &Only) {
         if hidden(&text("kind"), &text("ref"), only) {
             b["ref"] = REFERENCE.into();
             b["container_uid"] = Value::Null;
+            b["cgroup_id"] = 0.into();
         }
     }
 }
@@ -31,6 +32,7 @@ pub fn hide_in_pairs(pairs: &mut [PodContentionRow], only: &Only) {
         if hidden(&p.culprit_kind, &p.culprit_ref, only) {
             p.culprit_ref = REFERENCE.into();
             p.culprit_container_uid = None;
+            p.culprit_cgroup_id = 0;
         }
     }
 }
@@ -91,12 +93,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_neighbour_elsewhere_has_no_name_and_no_uid() {
+    fn a_neighbour_elsewhere_has_no_name_and_no_id() {
         let only = Only::these(&["mine"]);
         let mut blame = json!([
-            { "kind": "pod", "ref": "theirs/x/c", "container_uid": "u/c", "wait_ns": 3 },
-            { "kind": "pod", "ref": "mine/y/c", "container_uid": "v/c", "wait_ns": 2 },
-            { "kind": "pod", "ref": "pod:abcd1234", "container_uid": null, "wait_ns": 1 },
+            { "kind": "pod", "ref": "theirs/x/c", "container_uid": "u/c", "cgroup_id": 7, "wait_ns": 3 },
+            { "kind": "pod", "ref": "mine/y/c", "container_uid": "v/c", "cgroup_id": 8, "wait_ns": 2 },
+            { "kind": "pod", "ref": "pod:abcd1234", "container_uid": null, "cgroup_id": 9, "wait_ns": 1 },
             { "kind": "system", "ref": "kubelet.service", "container_uid": null, "wait_ns": 1 },
         ]);
         let all = blame.clone();
@@ -106,9 +108,9 @@ mod tests {
         assert_eq!(
             blame,
             json!([
-                { "kind": "pod", "ref": REFERENCE, "container_uid": null, "wait_ns": 3 },
-                { "kind": "pod", "ref": "mine/y/c", "container_uid": "v/c", "wait_ns": 2 },
-                { "kind": "pod", "ref": REFERENCE, "container_uid": null, "wait_ns": 1 },
+                { "kind": "pod", "ref": REFERENCE, "container_uid": null, "cgroup_id": 0, "wait_ns": 3 },
+                { "kind": "pod", "ref": "mine/y/c", "container_uid": "v/c", "cgroup_id": 8, "wait_ns": 2 },
+                { "kind": "pod", "ref": REFERENCE, "container_uid": null, "cgroup_id": 0, "wait_ns": 1 },
                 { "kind": "system", "ref": "kubelet.service", "container_uid": null, "wait_ns": 1 },
             ])
         );

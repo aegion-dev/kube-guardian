@@ -39,8 +39,13 @@ test('an address in no listing is never called external, whatever the Broker ans
 
 test('an address the Broker says is in another namespace is not external, public or not', async () => {
   for (const pods of [[web], []]) {
-    const r = await createRowIdentityResolver({ pods, services, partial: true });
-    expect(await r.resolve(row({ traffic_in_out_ip: '203.0.113.9' }))).toEqual(unattributed('203.0.113.9'));
+    for (const held of ['getServiceByIP', 'getPodDetailsByIP'] as const) {
+      vi.mocked(apiClient.getServiceByIP).mockResolvedValue(null);
+      vi.mocked(apiClient.getPodDetailsByIP).mockResolvedValue(null);
+      vi.mocked(apiClient[held]).mockRejectedValue(refused);
+      const r = await createRowIdentityResolver({ pods, services, partial: true });
+      expect(await r.resolve(row({ traffic_in_out_ip: '203.0.113.9' })), held).toEqual(unattributed('203.0.113.9'));
+    }
   }
 });
 

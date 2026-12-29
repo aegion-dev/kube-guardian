@@ -1025,8 +1025,9 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                     </tr>
                   </thead>
                   <tbody>
-                    {blameRows.map((b) => (
-                      <tr key={`${b.victim}:${b.cgroup_id}`} className="border-b border-hubble-border">
+                    {blameRows.map((b, i) => (
+                      // Pods of other namespaces all have the id 0.
+                      <tr key={`${b.victim}:${b.cgroup_id || `-${i}`}`} className="border-b border-hubble-border">
                         <td className="px-4 py-2 font-mono text-xs text-primary">{b.ref}</td>
                         <td className="px-4 py-2">
                           <span className={`px-2 py-0.5 rounded text-xs ${b.kind === 'pod' ? 'bg-hubble-error/15 text-hubble-error' : 'bg-hubble-border/30 text-secondary'}`}>{b.kind}</span>
