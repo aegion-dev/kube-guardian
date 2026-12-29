@@ -28,7 +28,8 @@ controller.nodeChecks.enabled is true.
 A check is "passing" only when every node it applies to passed. "unknown" means
 a node has not reported for two hours, or a setting could not be read. "not
 seen" means no node runs that component as a process of its own, as with a
-managed control plane or k3s. Neither is a pass.
+managed control plane or k3s. Neither is a pass. On EKS, GKE and AKS the chart value
+evaluator.managedCluster asks the provider about the control plane.
 
 Examples:
   kubectl kguardian nodes
@@ -69,7 +70,7 @@ func nodeChecks(check, output string, out, errOut io.Writer) error {
 	if output == "json" || output == "yaml" {
 		return writeRaw(out, raw, output)
 	}
-	if len(r.Nodes) == 0 {
+	if len(r.Nodes) == 0 && r.ManagedCluster == nil {
 		_, _ = fmt.Fprintln(errOut, "warning: no node has reported; set controller.nodeChecks.enabled=true in the chart")
 	}
 	if output == "csv" {
@@ -91,7 +92,15 @@ func nodeChecks(check, output string, out, errOut io.Writer) error {
 		}
 		return fmt.Errorf("there is no check named %q", check)
 	}
-	_, _ = fmt.Fprintf(out, "Nodes: %d\n\n", len(r.Nodes))
+	_, _ = fmt.Fprintf(out, "Nodes: %d\n", len(r.Nodes))
+	if m := r.ManagedCluster; m != nil {
+		old := ""
+		if m.Stale {
+			old = " (not read for over two hours)"
+		}
+		_, _ = fmt.Fprintf(out, "Control plane: %s%s\n", cell(m.Name), old)
+	}
+	_, _ = fmt.Fprintln(out)
 	_, _ = fmt.Fprintln(w, "COMPONENT\tCHECK\tSTATUS\tPASS\tFAIL\tUNKNOWN\tTITLE")
 	for _, c := range r.Checks {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\n", cell(c.Component), cell(c.ID), nodeStatus(c.Status), c.Pass, c.Fail, c.Unknown, cell(c.Title))

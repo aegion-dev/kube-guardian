@@ -46,6 +46,10 @@ func TestNodeChecks(t *testing.T) {
 	if err != nil || strings.Contains(out, ",=n1") || strings.Count(out, "\n") != 3 {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	out, warn, err = runNodes(t, `{"nodes":[],"managedCluster":{"name":"EKS cluster prod","stale":true},"checks":[]}`, "", "table")
+	if err != nil || warn != "" || !strings.Contains(out, "EKS cluster prod (not read") {
+		t.Fatalf("%v\n%s\n%s", err, out, warn)
+	}
 	_, warn, err = runNodes(t, `{"nodes":[],"checks":[]}`, "", "table")
 	if err != nil || !strings.Contains(warn, "controller.nodeChecks.enabled") {
 		t.Fatalf("%v %s", err, warn)

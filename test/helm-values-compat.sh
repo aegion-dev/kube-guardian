@@ -1306,6 +1306,30 @@ render "configmap-secrets-on" "${CM_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enab
 assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" "${CM_ON[@]}"
 assert_render_fails "configmap-secrets-shared" "broker.auth.mode=scoped" "${CM_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
+# Managed cluster: off by default, each provider with its own settings.
+MC=(--set evaluator.enabled=true --set evaluator.managedCluster.name=prod --set evaluator.managedCluster.region=r1 --set evaluator.managedCluster.project=p1 --set evaluator.managedCluster.resourceID=/subscriptions/x)
+render "managed-cluster-default-off" "${AUTH_ON[@]}" "${MC[@]}" && \
+  assert_absent "managed-cluster-default-off" "MANAGED_CLUSTER\|azure.workload.identity"
+for want in "eks NAME REGION" "gke NAME PROJECT REGION" "aks RESOURCE_ID"; do
+  p=${want%% *}
+  render "managed-cluster-$p" "${MC[@]}" "${AUTH_ON[@]}" --set evaluator.managedCluster.provider="$p" --set broker.networkPolicy.enabled=true && {
+    ev="$(workload Deployment kguardian-evaluator)"
+    got="$(grep -oE 'MANAGED_CLUSTER_[A-Z_]+' <<<"$ev" | grep -vE '_(PROVIDER|INTERVAL)$' | sed 's/MANAGED_CLUSTER_//' | sort | xargs)"
+    [ "$got" = "${want#* }" ] || { echo "FAIL [managed-cluster-$p]: evaluator told '$got'"; fail=1; }
+    [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [managed-cluster-$p]: want one token and one URL"; fail=1; }
+    [ "$(grep -c 'azure.workload.identity/use: "true"' <<<"$ev")" = "$([ "$p" = aks ] && echo 1 || echo 0)" ] || \
+      { echo "FAIL [managed-cluster-$p]: the label for Azure is for AKS only"; fail=1; }
+    workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+      { echo "FAIL [managed-cluster-$p]: broker must hold the rbac token"; fail=1; }
+    workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+      { echo "FAIL [managed-cluster-$p]: broker policy must admit the evaluator"; fail=1; }
+  }
+done
+assert_render_fails "managed-cluster-no-auth" "requires broker.auth.enabled=true" "${MC[@]}" --set evaluator.managedCluster.provider=eks
+assert_render_fails "managed-cluster-unknown" "must be eks, gke or aks" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=EKS
+assert_render_fails "managed-cluster-no-name" "requires evaluator.managedCluster.region" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=eks
+
 # Node identity: off by default, and the pieces only work together.
 NI_ON=(--set broker.auth.nodeIdentity.enabled=true)
 render "node-identity-default-off" "${AUTH_ON[@]}" && {

@@ -29,6 +29,11 @@ type NodeChecks struct {
 		UpdatedAt  string   `json:"updatedAt"`
 		Stale      bool     `json:"stale"`
 	} `json:"nodes"`
+	// ManagedCluster is null when no cloud provider was asked.
+	ManagedCluster *struct {
+		Name  string `json:"name"`
+		Stale bool   `json:"stale"`
+	} `json:"managedCluster"`
 	Checks []NodeCheck `json:"checks"`
 }
 

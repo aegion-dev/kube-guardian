@@ -45,6 +45,7 @@
               "guides/mcp-endpoint",
               "guides/alerts",
               "guides/several-clusters",
+              "guides/managed-clusters",
               "guides/roles",
               "guides/distributing-seccomp-profiles",
               "guides/compute-gauges",

@@ -95,9 +95,9 @@ const POLICY_NOTE: &str =
 const NOT_READ: &str = "Not read by kguardian.";
 const NODE_CONFIG: &str = "This part of the node's configuration is not read by kguardian.";
 const AUDIT_NOTE: &str =
-    "Shows that an audit policy and somewhere to send the log are set, not what is recorded or how long it is kept.";
+    "Shows that an audit policy and somewhere to send the log are set, or that a cloud provider keeps the log. Not what is recorded, or for how long.";
 const ENCRYPTION_NOTE: &str =
-    "Fails when no encryption is set up in Kubernetes. It never passes: the config holds the keys, so kguardian does not open it. Encrypted disks and etcd's own files are not read.";
+    "Fails when no encryption is set up in Kubernetes. On your own control plane it never passes: the config holds the keys, so kguardian does not open it. A cloud provider can say. Encrypted disks and etcd's own files are not read.";
 /// Certificates between the API server, kubelets and etcd.
 const IDENTITIES: &[&str] = &[
     "kubeletClientCA",
@@ -107,6 +107,10 @@ const IDENTITIES: &[&str] = &[
 ];
 const IDENTITIES_NOTE: &str =
     "Certificates between the API server, kubelets and etcd. Users and workloads are not covered.";
+const CLOUD_NOTE: &str =
+    "What the provider of a managed cluster says about it. The rest of the cloud account is not read.";
+const ENDPOINT_NOTE: &str =
+    "Fails when the endpoint is open to every address. Whether the allowed ones are the right ones is not known.";
 const PROCESS: &str = "An organisational process, not visible from the cluster.";
 
 const NSA: Framework = Framework {
@@ -235,6 +239,22 @@ const NSA: Framework = Framework {
             &["apiServerEncryption"],
             ENCRYPTION_NOTE,
         ),
+        cn(
+            "api-endpoint",
+            "The API server is not open to the internet",
+            &["cloudApiEndpoint"],
+            ENDPOINT_NOTE,
+        ),
+        c(
+            "network-plugin",
+            "The cluster's network enforces network policies",
+            &["cloudNetworkPolicies"],
+        ),
+        c(
+            "shared-credentials",
+            "No shared credential opens the API",
+            &["cloudSharedCredentials"],
+        ),
     ],
     gaps: &[
         g("users", "How users sign in", NOT_READ),
@@ -332,6 +352,12 @@ const MITRE: Framework = Framework {
                 "kubeletAnonymousAuth",
                 "kubeletReadOnlyPort",
             ],
+        ),
+        cn(
+            "T1552.005",
+            "Unsecured Credentials: Cloud Instance Metadata API",
+            &["cloudNodeIdentity"],
+            "Read from GKE only. Pods on the node's own network can still use the node's identity.",
         ),
     ],
     gaps: &[
@@ -621,6 +647,7 @@ const PCI: Framework = Framework {
         ),
         cn("5.3.2", "Files are compared with known malware", MALWARE, MALWARE_NOTE),
         cn("8.6.2", "Application passwords are not written in configuration", PLAIN, PLAIN_NOTE),
+        cn("8.2.2", "Nobody signs in to the API with a shared credential", &["cloudSharedCredentials"], CLOUD_NOTE),
         cn("10.2.1", "Access through the API server is recorded", &["apiServerAuditLog"], AUDIT_NOTE),
     ],
     gaps: &[
@@ -777,6 +804,8 @@ const NIST_800_53: Framework = Framework {
         cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes can be reported per workload (off by default), but are not judged here."),
         c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
         c("AC-14", "Little can be done without signing in", &["apiServerAnonymousAuth", "kubeletAnonymousAuth", "kubeletReadOnlyPort"]),
+        cn("AC-17", "The API server is not open to every address", &["cloudApiEndpoint"], ENDPOINT_NOTE),
+        cn("IA-2", "Nobody signs in with a shared credential", &["cloudSharedCredentials"], CLOUD_NOTE),
         cn("AU-12", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),
         cn("IA-5(7)", "Passwords and keys are not written in plain text", PLAIN, PLAIN_NOTE),
         cn("IA-9", "Cluster components prove who they are", IDENTITIES, IDENTITIES_NOTE),
@@ -1051,6 +1080,7 @@ const ISO_27001: Framework = Framework {
     name: "ISO/IEC 27001:2022 Annex A",
     reference: "https://www.iso.org/standard/27001",
     controls: &[
+        cn("A.5.23", "The managed cluster is set up safely", &["cloudApiEndpoint", "cloudSharedCredentials", "cloudNetworkPolicies", "cloudNodeIdentity", "cloudPrivateNodes"], CLOUD_NOTE),
         cn("A.8.2", "Privileged access is restricted", &["rbacClusterAdmin", "rbacWildcards", "rbacEscalate", "rbacCreatePods", "rbacNodeProxy", "rbacCertificates"], OWN_SA),
         cn("A.8.3", "Access to Secrets and workloads is restricted", &["rbacSecrets", "rbacTokens", "rbacExec", "tokenAutomount", "defaultServiceAccount"], OWN_SA),
         cn("A.8.8", "Known vulnerabilities are handled", &["urgentVulnerabilities"], IMAGES_ONLY),
@@ -1067,7 +1097,7 @@ const ISO_27001: Framework = Framework {
     ],
     gaps: &[
         g("4-10", "The management system itself", PROCESS),
-        g("A.5", "Organisational controls", PROCESS),
+        g("A.5", "Every other organisational control", PROCESS),
         g("A.6", "People", PROCESS),
         g("A.7", "Physical security", PROCESS),
         g("A.8.13", "Backups", NOT_READ),

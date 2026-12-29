@@ -53,6 +53,7 @@ the Broker can see the results, so turn on Broker authentication first.
 | Scheduler | `schedulerBindAddress` | It listens on the node itself only |
 | etcd | `etcdClientAuth` | Clients need a certificate |
 | | `etcdPeerAuth` | Other members need a certificate |
+| Cloud provider | `cloud…` | See [Managed clusters](/guides/managed-clusters) |
 
 `apiServerEncryption` fails when no encryption config is set. When one is set it
 is `unknown`, because the file holds the encryption keys and kguardian does not
@@ -73,7 +74,8 @@ the control plane and the kubelets.
   read. A config file that changed after its process started is also unknown,
   since the process may still run with the old one.
 - `not seen`: no node runs that component as a process of its own. The provider
-  runs a managed control plane, as on EKS, GKE and AKS. k3s and MicroK8s run
+  runs a managed control plane, as on EKS, GKE and AKS, and can be
+  [asked about it](/guides/managed-clusters). k3s and MicroK8s run
   everything in one program, which is not read. A control plane that runs in
   ordinary pods is not read either: any pod can call itself the API server.
 

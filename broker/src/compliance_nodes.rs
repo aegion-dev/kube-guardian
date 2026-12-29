@@ -1,5 +1,6 @@
 //! What the compliance report knows about the nodes: how the kubelets and the
-//! control plane are configured ([`crate::node_checks`]), and what is wrong
+//! control plane are configured ([`crate::node_checks`]), what the provider of a
+//! managed cluster says about it, and what is wrong
 //! with the nodes' own software ([`crate::node_packages`]).
 
 use crate::node_checks::{self, Check, NodeReport, NodeResult, Status};
@@ -26,6 +27,10 @@ pub fn all() -> impl Iterator<Item = &'static Check> {
 
 pub fn find(id: &str) -> Option<&'static Check> {
     all().find(|c| c.id == id)
+}
+
+fn of_provider(id: &str) -> bool {
+    find(id).is_some_and(|c| c.component == node_checks::PROVIDER)
 }
 
 #[derive(Debug, Default)]
@@ -94,7 +99,7 @@ impl Nodes {
         let silent = self
             .reports
             .iter()
-            .filter(|r| !known.contains(r.node.as_str()))
+            .filter(|r| !r.managed() && !known.contains(r.node.as_str()))
             .map(|r| NodeResult {
                 node: r.node.clone(),
                 status: Status::Unknown,
@@ -118,11 +123,37 @@ impl Nodes {
     pub fn not_seen(&self, checks: &[&str]) -> &'static str {
         if checks.contains(&SOFTWARE.id) {
             "No node reported its packages. Turn on nodeCatalog.nodePackages in the chart."
-        } else if self.reports.is_empty() {
+        } else if checks.iter().all(|c| of_provider(c)) {
+            if self.asked() {
+                "The cloud provider's API does not say."
+            } else {
+                "Only a cloud provider can say. If this is EKS, GKE or AKS, set evaluator.managedCluster in the chart."
+            }
+        } else if self.reports.iter().all(|r| r.managed()) {
             "No node was checked. Turn on controller.nodeChecks.enabled in the chart."
         } else {
-            "No node runs this component as a process of its own. A provider may run it for you."
+            "No node runs this component as a process of its own. If this is EKS, GKE or AKS, set evaluator.managedCluster in the chart: the provider can say some of it."
         }
+    }
+
+    /// Whether a cloud provider was asked about the control plane.
+    fn asked(&self) -> bool {
+        self.reports.iter().any(|r| r.managed())
+    }
+
+    /// The same for one check, beside others that were seen. `None` when nobody
+    /// expects an answer: a cluster of your own has no provider to ask.
+    pub fn why_unseen(&self, c: &Check) -> Option<String> {
+        if of_provider(c.id) {
+            return self
+                .asked()
+                .then(|| "the cloud provider's API does not say".into());
+        }
+        Some(if self.reports.iter().all(|r| r.managed()) {
+            "no node was checked: turn on controller.nodeChecks.enabled in the chart".into()
+        } else {
+            format!("no node runs {} as a process of its own", c.component)
+        })
     }
 
     /// When each node reported last, the older of the two.

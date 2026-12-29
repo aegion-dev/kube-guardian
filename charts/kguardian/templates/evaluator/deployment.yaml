@@ -3,6 +3,8 @@
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
 {{- include "kguardian.nodeIdentityGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
+{{- $cloud := include "kguardian.managedClusterProvider" . }}
 {{- /*
   Multi-replica guardrail. The evaluator's status aggregator keeps
   per-policy counters in process memory and writes back to the CRD's
@@ -48,6 +50,10 @@ spec:
       labels:
         {{- include "kguardian.labels" . | nindent 8 }}
         app.kubernetes.io/name: {{ .Values.evaluator.service.name }}
+        {{- if eq $cloud "aks" }}
+        # Asks AKS for a token of its own.
+        azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       automountServiceAccountToken: true
       {{- with .Values.evaluator.imagePullSecrets }}
@@ -140,6 +146,27 @@ spec:
             - name: POD_LOCATIONS_ENABLED
               value: "true"
             {{- end }}
+            {{- if $cloud }}
+            {{- $mc := .Values.evaluator.managedCluster }}
+            # Managed cluster: asks the provider how it runs the control plane.
+            - name: MANAGED_CLUSTER_PROVIDER
+              value: {{ $cloud | quote }}
+            - name: MANAGED_CLUSTER_INTERVAL
+              value: {{ $mc.interval | default "30m" | quote }}
+            {{- if eq $cloud "aks" }}
+            - name: MANAGED_CLUSTER_RESOURCE_ID
+              value: {{ $mc.resourceID | quote }}
+            {{- else }}
+            - name: MANAGED_CLUSTER_NAME
+              value: {{ $mc.name | quote }}
+            - name: MANAGED_CLUSTER_REGION
+              value: {{ $mc.region | quote }}
+            {{- end }}
+            {{- if eq $cloud "gke" }}
+            - name: MANAGED_CLUSTER_PROJECT
+              value: {{ $mc.project | quote }}
+            {{- end }}
+            {{- end }}
             {{- $aiOn := include "kguardian.admissionImagesEnabled" . }}
             {{- if $aiOn }}
             {{- $ai := .Values.admissionPolicies.images }}
@@ -155,10 +182,10 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
-            {{- if or $rbacOn $netpolOn $cmOn $niOn }}
+            {{- if or $rbacOn $netpolOn $cmOn $niOn $cloud }}
             {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $cmOn $niOn $aiOn }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $cmOn $niOn $cloud $aiOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}

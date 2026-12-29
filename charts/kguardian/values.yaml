@@ -2540,6 +2540,27 @@ evaluator:
     # -- How often they are read and reported (Go duration, 30s to 15m).
     interval: 10m
 
+  managedCluster:
+    # -- Ask the cloud provider how it runs this cluster's control plane:
+    # `eks`, `gke` or `aks`. Says whether the API server is open to the
+    # internet, whether requests are recorded and secrets encrypted, and on
+    # GKE and AKS a few things more. Reads this one cluster and changes
+    # nothing. Empty is off. Needs an identity that may read the cluster, in
+    # evaluator.serviceAccount.annotations: see the guide "Managed
+    # clusters". Requires broker.auth.enabled=true in scoped mode, with an
+    # `rbac` key in the auth Secret.
+    provider: ""
+    # -- The cluster's name at the provider (EKS and GKE).
+    name: ""
+    # -- Its AWS region, or its Google Cloud region or zone.
+    region: ""
+    # -- Its Google Cloud project (GKE).
+    project: ""
+    # -- Its Azure resource ID (AKS), the `id` that `az aks show` prints.
+    resourceID: ""
+    # -- How often the provider is asked (Go duration, 1m to 45m).
+    interval: 30m
+
   applicationSecurityProfiles:
     # -- Report each workload's security profile (#1533) as an
     # `ApplicationSecurityProfile` resource. You create one per workload

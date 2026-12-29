@@ -653,6 +653,45 @@ fn kubelets_alone_do_not_pass_for_the_control_plane() {
     let bad = json!({ "kubeletAuthorization": ok, "apiServerAuthorization": { "status": "fail" } });
     let plane = node("p", &["kubelet", "kube-apiserver"], bad);
     assert_eq!(node_tally("AC-3", &[worker("a"), plane]), (1, 1, 0));
+    // The provider of a managed one can answer for it.
+    let eks = node(
+        "EKS cluster prod",
+        &["cloud provider"],
+        json!({ "apiServerAuditLog": ok, "cloudApiEndpoint": { "status": "fail" } }),
+    );
+    assert_eq!(node_tally("AU-12", &[worker("a"), eks.clone()]), (1, 0, 0));
+    assert_eq!(node_tally("AC-17", &[worker("a"), eks.clone()]), (0, 1, 0));
+    assert_eq!(node_tally("IA-2", &[worker("a"), eks]), (0, 0, 0));
+    // Without one, nobody expects its answers.
+    let unseen = |reports: Vec<NodeReport>| -> Vec<(&str, String)> {
+        let nodes = Nodes {
+            reports,
+            ..Default::default()
+        };
+        let checks = [
+            "kubeletAuthorization",
+            "apiServerAuditLog",
+            "cloudPrivateNodes",
+        ];
+        let none = Exceptions::default();
+        let mut r = node_results(&checks, &nodes, &none, Utc::now());
+        let r = r.remove(NOT_SEEN).unwrap_or_default();
+        r.into_iter().map(|x| (x.0, x.2)).collect()
+    };
+    let got = unseen(vec![worker("a")]);
+    assert_eq!((got.len(), got[0].0), (1, "apiServerAuditLog"));
+    let eks = || {
+        node(
+            "EKS cluster prod",
+            &["cloud provider"],
+            json!({ "apiServerAuditLog": ok }),
+        )
+    };
+    let got = unseen(vec![worker("a"), eks()]);
+    assert_eq!((got.len(), got[0].0), (1, "cloudPrivateNodes"));
+    let got = unseen(vec![eks()]);
+    assert_eq!((got.len(), got[0].0), (2, "kubeletAuthorization"));
+    assert!(got[0].1.contains("controller.nodeChecks"), "{}", got[0].1);
     // Only the control plane's own check: nobody saw it, so it is not assessed.
     assert_eq!(node_tally("AU-12", &[worker("a")]), (0, 0, 0));
 }
