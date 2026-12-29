@@ -155,6 +155,8 @@ pub struct CountRow {
     pub p0_fixable: i64,
     #[diesel(sql_type = BigInt)]
     pub p1_fixable: i64,
+    #[diesel(sql_type = BigInt)]
+    pub likely_exploited: i64,
     #[diesel(sql_type = Jsonb)]
     pub top: Value,
 }
@@ -250,13 +252,15 @@ WITH cur AS ( \
         ORDER BY tier, kev DESC NULLS LAST, sr DESC, ep DESC NULLS LAST, vuln_id) AS rn \
     FROM t \
 ), w AS ( \
-    SELECT vuln_id, min(tier) AS tier, bool_or(fx) AS fx FROM t GROUP BY vuln_id \
+    SELECT vuln_id, min(tier) AS tier, bool_or(fx) AS fx, \
+        bool_or(kev) AS kev, max(ep) AS ep FROM t GROUP BY vuln_id \
 ) \
 SELECT container, digest, \
     count(*) FILTER (WHERE tier = 0) AS p0, count(*) FILTER (WHERE tier = 1) AS p1, \
     count(*) FILTER (WHERE tier = 2) AS p2, count(*) FILTER (WHERE tier = 3) AS background, \
     count(*) FILTER (WHERE tier = 0 AND fx) AS p0_fixable, \
     count(*) FILTER (WHERE tier = 1 AND fx) AS p1_fixable, \
+    count(*) FILTER (WHERE tier <= 1 AND (kev OR ep >= $10)) AS likely_exploited, \
     COALESCE(jsonb_agg(jsonb_build_object('id', left(vuln_id, 128), 'tier', 'P' || tier, \
         'severity', CASE sr WHEN 5 THEN 'CRITICAL' WHEN 4 THEN 'HIGH' WHEN 3 THEN 'MEDIUM' \
             WHEN 2 THEN 'LOW' WHEN 1 THEN 'NONE' ELSE 'UNKNOWN' END, \
@@ -267,6 +271,7 @@ UNION ALL \
 SELECT NULL, NULL, count(*) FILTER (WHERE tier = 0), count(*) FILTER (WHERE tier = 1), \
     count(*) FILTER (WHERE tier = 2), count(*) FILTER (WHERE tier = 3), \
     count(*) FILTER (WHERE tier = 0 AND fx), count(*) FILTER (WHERE tier = 1 AND fx), \
+    count(*) FILTER (WHERE tier <= 1 AND (kev OR ep >= $10)), \
     '[]'::jsonb FROM w";
 
 /// Read the reports and tier counts for `pairs` (container, digest).
@@ -356,6 +361,9 @@ pub struct TierCounts {
     pub background: i64,
     pub p0_fixable: i64,
     pub p1_fixable: i64,
+    /// Known or likely to be exploited, in software not shown to be unused,
+    /// whether or not traffic from outside was seen.
+    pub likely_exploited: i64,
 }
 
 impl From<&CountRow> for TierCounts {
@@ -367,6 +375,7 @@ impl From<&CountRow> for TierCounts {
             background: r.background,
             p0_fixable: r.p0_fixable,
             p1_fixable: r.p1_fixable,
+            likely_exploited: r.likely_exploited,
         }
     }
 }
@@ -707,6 +716,7 @@ mod tests {
             background: 0,
             p0_fixable: p0,
             p1_fixable: 0,
+            likely_exploited: p0,
             top: json!([]),
         }
     }

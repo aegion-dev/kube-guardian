@@ -1,3 +1,5 @@
+import type { AttackPath } from './attackPath';
+
 /**
  * Workload Security Profile — the broker's read model (contract v1,
  * `GET /workloads`, `…/profile`, `…/profile/versions`, `…/profile/diff`).
@@ -224,6 +226,8 @@ export interface AppliedPolicies {
   reportedAt: string;
 }
 
+export type WayInScope = 'public' | 'private' | 'unknown';
+
 /** One thing that opens a workload to addresses outside the cluster. */
 export interface WayIn {
   kind: string;
@@ -234,7 +238,7 @@ export interface WayIn {
   ports: string[];
   addresses: string[];
   hosts: string[];
-  scope: 'public' | 'private' | 'unknown';
+  scope: WayInScope;
   /** The load balancer lets in listed address ranges only. */
   limited: boolean;
   /** Ports, addresses and hosts that are not listed. */
@@ -547,6 +551,8 @@ export interface WorkloadProfile {
   fileChanges?: ProfileFileChanges | null;
   /** Null when none of its containers was compared with known malware. */
   malware?: ProfileMalware | null;
+  /** Null when nobody reported how it can be reached; absent before contract v1.21. */
+  attackPath?: AttackPath | null;
   /** Observed capability use and its evidence (P2-7); absent from an older broker. */
   capabilities?: ProfileCapabilities;
 }

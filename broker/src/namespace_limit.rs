@@ -85,6 +85,7 @@ const RULES: &[(&str, Rule)] = &[
     ("/attestations/running", Rule::Query),
     ("/attestations/policy", Rule::Query),
     ("/image-trust", Rule::Query),
+    ("/attack-paths", Rule::Handler),
     ("/compliance", Rule::Query),
     ("/compliance/results", Rule::Query),
     ("/compliance/history", Rule::Query),

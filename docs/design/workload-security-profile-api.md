@@ -1532,6 +1532,37 @@ Outgoing connections that no guarded audit policy allows, refused or reported as
   `peer` it is once per process and port, because one name outside often stands for many addresses, and for at most 5
   processes of a container.
 
+### 2.15 `attackPath` (v1.21; not a dimension, never sets posture)
+
+Whether a way in from outside, a vulnerability and something to gain come together. `null` when nobody reported
+how the workload can be reached (`evaluator.outsideAccess`).
+
+```json
+{
+  "state": "path",
+  "scope": "private",
+  "exploitable": 2,
+  "gains": [{ "kind": "permissions", "findingId": "rbac.secretsAccess", "title": "ServiceAccount web can read Secrets" }],
+  "notJudged": ["secrets"],
+  "reason": ""
+}
+```
+
+- `state`: `path` (all three), `exposed` (the first two, and `gains` is empty), `none` (no way in or no such
+  vulnerability was found) or `unknown`, with the `reason`.
+- `scope`: how far the widest way in reaches: `public`, `private` or `unknown`. `null` without a known way in.
+- `exploitable`: distinct vulnerabilities in KEV or at the EPSS threshold, in packages not shown to be unused
+  (`likelyExploited` of the workload's counts). `null` when no running image was scanned.
+- `gains`: high findings about the ServiceAccount, the node or secrets. `kind` is `permissions`, `node` or `secrets`.
+  Without a mounted token, permissions do not count.
+- `notJudged`: kinds that were not looked for, or not everywhere. An empty `gains` says nothing about them.
+- Finding: `attackPath.open` under `dimension: "network"`, critical when `scope` is `public`, else high.
+
+`GET /attack-paths` (read scope) lists the running workloads with a path as `items` (at most 500: internet first, then
+by `exploitable`), each with `namespace`, `kind`, `name`, `attackPath` and `computedAt`. `counts` covers every running
+workload by state, and `notReported` for those with `null`. It is read from the stored profiles, so it follows a change
+after the next snapshot.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -2208,6 +2239,10 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.21**, attack paths; additive):
+  - New `attackPath` in the profile (section 2.15) and in the items of `GET /workloads`, with a finding under
+    `dimension: "network"`. Outside posture, readiness and the snapshot hash. New `GET /attack-paths`.
+  - The vulnerability counts of a workload and its images gain `likelyExploited`.
 - 2026-12-29 (**v1.20**, connection guard; additive):
   - New `connectionGuard` in the profile (section 2.14), with findings under `dimension: "runtime"`. Outside
     posture, readiness and the snapshot hash.

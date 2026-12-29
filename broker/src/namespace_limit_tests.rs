@@ -420,6 +420,10 @@ fn seed(conn: &mut PgConnection) {
                 ("content_hash", "'h'"),
                 ("posture_status", "'risk'"),
                 ("compliance", "'{\"fail\": {\"hostPID\": \"x\"}}'"),
+                (
+                    "summary",
+                    "'{\"attackPath\": {\"state\": \"path\", \"scope\": \"public\"}}'",
+                ),
             ]),
         );
         put("resource_usage", of(&[("container_name", "'app'")]));
