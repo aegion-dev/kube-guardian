@@ -1495,6 +1495,40 @@ Files of its running containers that match ClamAV's signatures of malware for Li
   the time of the container that waited longest.
 - Findings: `podSecurity.malware/<container>`, critical.
 
+### 2.14 `connectionGuard` (v1.20; not a dimension, never sets posture)
+
+Outgoing connections that no guarded audit policy allows, refused or reported as they started
+(`controller.connectionGuard`). `null` when the guard never covered the workload.
+
+```json
+{
+  "mode": "audit",
+  "connections": [{
+    "container": "web", "address": "10.0.0.2", "port": 5432, "protocol": "TCP",
+    "peer": { "kind": "pod", "namespace": "shop", "workloadKind": "StatefulSet", "name": "db" },
+    "process": "psql", "blocked": false, "count": 5,
+    "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "connectionsTotal": 1,
+  "connectionsComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or has no
+  rules it could apply), `noPolicy` (the guard is on, but no policy it may use limits one of its pods), `audit` or
+  `block`. `null` when none reported. Empty `connections` means nothing was tried only with `audit` or `block` and
+  `connectionsComplete: true`.
+- `address`: `null` for packets with a header of their own; `protocol` is `raw` then.
+- `peer`: who had the address when it was last tried, looked up as the report came in. `kind` is `pod`, `service` or
+  `node`; for a node, `name` is one of the pods on its network. `null` when kguardian knows no one with that address,
+  as for anything outside the cluster.
+- `connections`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and those
+  reported each. `connectionsComplete` is `false` when there were or may have been more, or when a node lost reports in
+  the last 7 days.
+- Findings, for the last 7 days: `runtime.blockedConnection/<container>`, high, and
+  `runtime.unallowedConnection/<container>`, medium. An alert names a peer and port once. For an address without a
+  `peer` it is once per process and port, because one name outside often stands for many addresses.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -2171,6 +2205,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.20**, connection guard; additive):
+  - New `connectionGuard` in the profile (section 2.14), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
 - 2026-12-29 (**v1.19**, known malware; additive):
   - New `malware` in the profile (section 2.13), with critical findings under `dimension: "podSecurity"`. Outside
     posture, readiness and the snapshot hash.

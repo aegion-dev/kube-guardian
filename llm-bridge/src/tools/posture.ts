@@ -308,6 +308,9 @@ export const UNTRUSTED_NOTE =
 const EXEC_GUARD_NOTE =
   "Programs the image did not ship. blocked true = refused, false = it ran. mode is the weakest node's; null or unavailable = not known to be guarded, so an empty list says nothing then. programsComplete false = some are missing, so an empty list says nothing either.";
 
+const CONNECTION_GUARD_NOTE =
+  "Outgoing connections no guarded audit policy allows. blocked true = refused, false = it went through. peer null = not a pod or Service kguardian knows, often outside the cluster; peer.kind node = any pod on that node's network. mode is the weakest node's; noPolicy = no policy limits it, null or unavailable = not known to be guarded, so an empty list says nothing then. connectionsComplete false = some are missing. The fix is in the AuditNetworkPolicy, when the workload needs the connection.";
+
 const FILE_CHANGES_NOTE =
   "Changes containers made to programs, logins, certificates and start-up files; nothing was refused. change write = opened for writing, whether or not the content differs. mode is the weakest node's; null or unavailable = not known to be watched, writesOnly = deletes, moves, links and permissions are not seen, so an empty list says nothing, or less, then. changesComplete false = some are missing, so an empty list says nothing either.";
 
@@ -368,6 +371,13 @@ export function trimProfile(p: unknown): Rec {
     g.note = EXEC_GUARD_NOTE;
     out.execGuard = g;
   }
+  if (p.connectionGuard === null) out.connectionGuard = null;
+  if (isRecord(p.connectionGuard)) {
+    const g = pick(p.connectionGuard, ["mode", "connectionsTotal", "connectionsComplete"]);
+    capInto(g, p.connectionGuard, "connections", PROFILE_CAPS.driftFilesPerItem);
+    g.note = CONNECTION_GUARD_NOTE;
+    out.connectionGuard = g;
+  }
   // null = never watched.
   if (p.fileChanges === null) out.fileChanges = null;
   if (isRecord(p.fileChanges)) {
@@ -423,6 +433,7 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
     }],
     ["programs and changed files", () => {
       if (isRecord(out.fileChanges)) { delete out.fileChanges.changes; delete out.fileChanges.changesOmitted; }
+      if (isRecord(out.connectionGuard)) { delete out.connectionGuard.connections; delete out.connectionGuard.connectionsOmitted; }
       if (isRecord(out.execGuard)) { delete out.execGuard.programs; delete out.execGuard.programsOmitted; }
       if (isRecord(out.detections) && Array.isArray(out.detections.items)) {
         for (const i of out.detections.items) {

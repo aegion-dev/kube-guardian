@@ -35,14 +35,19 @@ const MAX_UNSENT: usize = 20;
 const MAX_TRIES: u32 = 60;
 /// How long an event waits for its container's name.
 const NAME_WAIT_SECS: i64 = 60;
+/// A pod counts as watched less than it should after this long.
+const LACKING_FOR: Duration = Duration::from_secs(60);
 /// How long a pod that is gone can still be named.
 const GONE_KEPT: Duration = Duration::from_secs(300);
 /// Workloads per POST.
 const MAX_WORKLOADS: usize = 1_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
     Off,
+    /// Only in reports: on, but there is nothing to hold the pod to.
+    NoPolicy,
     /// For a feature that only looks.
     On,
     Audit,
@@ -63,6 +68,7 @@ impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Off => "off",
+            Mode::NoPolicy => "noPolicy",
             Mode::On => "on",
             Mode::Audit => "audit",
             Mode::Block => "block",
@@ -72,7 +78,7 @@ impl Mode {
     /// Keep in sync with `guard_modes` in exec_guard.bpf.c.
     pub(crate) fn in_kernel(self) -> u32 {
         match self {
-            Mode::Off => 0,
+            Mode::Off | Mode::NoPolicy => 0,
             Mode::On | Mode::Audit => 1,
             Mode::Block => 2,
         }
@@ -167,6 +173,9 @@ pub(crate) struct Registry {
     /// Pods forgotten lately, whose reports may still be on their way.
     gone: HashMap<u32, (Watched, Instant)>,
     kernel: Option<MapHandle>,
+    /// Pods that are watched less than their mode says, since when, and how
+    /// they are: `None` is not at all.
+    lacking: HashMap<u32, (Option<Mode>, Instant)>,
 }
 
 impl Registry {
@@ -204,6 +213,25 @@ impl Registry {
             if let Some(map) = &self.kernel {
                 let _ = map.delete(&generation.to_ne_bytes());
             }
+        }
+    }
+
+    /// Replaces what is known of pods that are watched less than they should.
+    pub fn set_lacking(&mut self, now: HashMap<u32, Option<Mode>>, at: Instant) {
+        let before = std::mem::take(&mut self.lacking);
+        self.lacking = now
+            .into_iter()
+            .map(|(g, how)| (g, (how, before.get(&g).map_or(at, |(_, since)| *since))))
+            .collect();
+    }
+
+    /// How the pod is watched, in truth. One that lacks something only for a
+    /// moment, as every new one does, is not counted as such.
+    fn truly(&self, generation: u32, p: &Watched, now: Instant) -> Option<Mode> {
+        match self.lacking.get(&generation) {
+            _ if !p.listed => None,
+            Some((how, since)) if now.saturating_duration_since(*since) >= LACKING_FOR => *how,
+            _ => Some(p.mode),
         }
     }
 
@@ -511,12 +539,11 @@ pub(crate) fn watched(
 ) -> Vec<WatchedPost> {
     let mut by: BTreeMap<Workload, Option<Mode>> = BTreeMap::new();
     let on = |p: &Watched| p.resolved && p.mode != Mode::Off;
-    for p in reg.pods.values().filter(|p| on(p)) {
-        let mode = (available && p.listed).then_some(p.mode);
+    let now = Instant::now();
+    for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
+        let mode = reg.truly(*g, p, now).filter(|_| available);
         let w = by.entry(workload(&p.pod)).or_insert(mode);
-        if mode != Some(Mode::Block) && w.is_some() {
-            *w = mode;
-        }
+        *w = mode.min(*w);
     }
     for (w, mode) in short.iter().filter(|(_, m)| **m != Mode::Off) {
         by.entry(w.clone()).or_insert(available.then_some(*mode));

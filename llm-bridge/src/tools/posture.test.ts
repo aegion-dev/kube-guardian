@@ -673,3 +673,17 @@ test("trimProfile keeps the file changes' mode and counts, and null for never wa
   assert.equal((trimProfile({ fileChanges: null }) as any).fileChanges, null);
   assert.equal("fileChanges" in (trimProfile({}) as any), false);
 });
+
+test("trimProfile keeps the connection guard's mode and counts, and null for never covered", () => {
+  const connections = Array.from({ length: 9 }, (_, i) => ({ address: `203.0.113.${i}`, port: 443, process: "x".repeat(300) }));
+  const connectionGuard = { mode: "noPolicy", connections, connectionsTotal: 40, connectionsComplete: false };
+  const got = trimProfile({ connectionGuard }) as any;
+  assert.equal(got.connectionGuard.connections.length, 5);
+  assert.equal(got.connectionGuard.connectionsOmitted, 4);
+  const small = shrinkProfile({ connectionGuard: got.connectionGuard, findings: [] }, 1000) as any;
+  assert.match(small.connectionGuard.note, /no policy limits it/);
+  delete small.connectionGuard.note;
+  assert.deepEqual(small.connectionGuard, { mode: "noPolicy", connectionsTotal: 40, connectionsComplete: false });
+  assert.equal((trimProfile({ connectionGuard: null }) as any).connectionGuard, null);
+  assert.equal("connectionGuard" in (trimProfile({}) as any), false);
+});

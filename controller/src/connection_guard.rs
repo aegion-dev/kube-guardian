@@ -13,6 +13,7 @@ use crate::bpf::kernel_can_fentry;
 use crate::early_capture::container_id_from_segment;
 use crate::runtime_inventory::c_str;
 use crate::watched_pods::{self, counters, Config, Feature, Mode, Registry};
+use chrono::Utc;
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
 use libbpf_rs::{MapCore, MapFlags, MapHandle, OpenObject, RingBufferBuilder};
 use serde::{Deserialize, Serialize};
@@ -279,7 +280,7 @@ impl Applied {
     /// Makes the kernel's lists those of `rules`, for the pods in `reg`. What
     /// is new goes in before what is old goes out, so that nothing is refused
     /// on the way that both allow.
-    fn apply(&mut self, rules: &Rules, reg: &Registry) {
+    fn apply(&mut self, rules: &Rules, reg: &Registry) -> HashMap<u32, Option<Mode>> {
         let mut stale: Vec<(u32, Prefix)> = Vec::new();
         for s in &rules.sets {
             let Some(entries) = entries_of(s) else {
@@ -331,7 +332,7 @@ impl Applied {
             .filter(|s| entries_of(s).is_some())
             .map(|s| s.key.as_str())
             .collect();
-        self.pods(rules, reg, &keys);
+        let lacking = self.pods(rules, reg, &keys);
         // No pod points to these any more.
         self.sets.retain(|key, s| {
             let keep = keys.contains(key.as_str());
@@ -343,13 +344,23 @@ impl Applied {
         for (id, p) in stale {
             let _ = self.allowed.delete(&allowed_key(id, &p));
         }
+        lacking
     }
 
-    fn pods(&mut self, rules: &Rules, reg: &Registry, keys: &HashSet<&str>) {
+    /// Returns the pods that nothing is held to: `None` when it should be, but
+    /// cannot.
+    fn pods(
+        &mut self,
+        rules: &Rules,
+        reg: &Registry,
+        keys: &HashSet<&str>,
+    ) -> HashMap<u32, Option<Mode>> {
         let of: HashMap<&str, &PodRules> = rules.pods.iter().map(|p| (p.uid.as_str(), p)).collect();
         let mut want: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut lacking = HashMap::new();
         for (g, p) in &reg.pods {
             let Some(r) = of.get(p.pod.uid.as_str()) else {
+                lacking.insert(*g, Some(Mode::NoPolicy));
                 continue;
             };
             let set = self
@@ -358,19 +369,28 @@ impl Applied {
                 .filter(|s| s.whole && keys.contains(r.set.as_str()));
             if let Some(set) = set {
                 want.insert(*g, pod_value(set.id, set.open, &r.own));
+            } else {
+                lacking.insert(*g, None);
             }
         }
-        for (g, v) in &want {
-            if self.listed.get(g) != Some(v) {
-                if let Err(e) = self.pods.update(&g.to_ne_bytes(), v, MapFlags::ANY) {
+        want.retain(|g, v| {
+            if self.listed.get(g) == Some(v) {
+                return true;
+            }
+            match self.pods.update(&g.to_ne_bytes(), v, MapFlags::ANY) {
+                Ok(()) => true,
+                Err(e) => {
                     warn!(error = %e, "connection guard: a pod could not be listed and is left alone");
+                    lacking.insert(*g, None);
+                    false
                 }
             }
-        }
+        });
         for g in self.listed.keys().filter(|g| !want.contains_key(g)) {
             let _ = self.pods.delete(&g.to_ne_bytes());
         }
         self.listed = want;
+        lacking
     }
 }
 
@@ -552,14 +572,17 @@ fn keep(mut applied: Applied, stop: &AtomicBool) {
                 *held = None;
             }
             let now = held.as_ref().map_or(&none, |(r, _)| r);
-            let reg = GUARD.registry();
-            if now.revision != last {
+            let mut reg = GUARD.registry();
+            let lacking = if now.revision != last {
                 last.clone_from(&now.revision);
-                applied.apply(now, &reg);
+                applied.apply(now, &reg)
             } else {
                 let keys = now.sets.iter().map(|s| s.key.as_str()).collect();
-                applied.pods(now, &reg, &keys);
-            }
+                applied.pods(now, &reg, &keys)
+            };
+            reg.set_lacking(lacking, Instant::now());
+            // Without rules nothing is judged, whatever the kernel can do.
+            GUARD.available.store(held.is_some(), Ordering::Relaxed);
         }
         std::thread::sleep(PODS_EVERY);
     }
@@ -574,6 +597,7 @@ pub async fn run() -> Result<(), crate::Error> {
     }
     let node = std::env::var("CURRENT_NODE").unwrap_or_default();
     let following = tokio::spawn(follow(node));
+    tokio::spawn(GUARD.report());
     let ended = tokio::task::spawn_blocking(guard)
         .await
         .map_err(|e| crate::Error::Custom(format!("connection guard: {e}")))?;
@@ -597,6 +621,13 @@ fn guard() -> Result<(), crate::Error> {
     rb.add(&maps.guard_events, |data: &[u8]| {
         if let Some(ev) = GuardEventData::read(data) {
             log(&ev);
+            let mut waiting = GUARD.waiting();
+            waiting.add(
+                &GUARD.registry(),
+                ev.generation,
+                ev.sighting(),
+                Utc::now().naive_utc(),
+            );
         }
         0
     })
@@ -605,7 +636,6 @@ fn guard() -> Result<(), crate::Error> {
     let handle = |m: &libbpf_rs::MapMut| MapHandle::try_from(m).map_err(failed);
     GUARD.registry().attach(handle(&maps.guard_modes)?);
     let applied = Applied::new(handle(&maps.guard_allowed)?, handle(&maps.guard_pods)?);
-    GUARD.available.store(true, Ordering::Relaxed);
     info!(
         mode = GUARD.config.mode.as_str(),
         namespaces = ?GUARD.config.namespaces,

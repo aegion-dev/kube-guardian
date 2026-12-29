@@ -1,4 +1,4 @@
-//! What the exec guard and file changes have in common: how each node watches
+//! What the exec guard, the connection guard and file changes have in common: how each node watches
 //! the workloads it runs, as its controller reports it every five minutes.
 
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
@@ -57,7 +57,7 @@ pub(crate) fn container_words(s: &str) -> String {
     s[..end.unwrap_or(0)].to_string()
 }
 
-/// `table`: `exec_guard_modes` or `file_change_modes`.
+/// `table`: one of the `_modes` in [`PRUNES`].
 pub(crate) fn store(
     conn: &mut PgConnection,
     table: &'static str,
@@ -157,7 +157,7 @@ macro_rules! prune_sql {
 }
 
 /// (table, statement), pruned with the runtime inventory.
-pub(crate) const PRUNES: [(&str, &str); 4] = [
+pub(crate) const PRUNES: [(&str, &str); 6] = [
     (
         "exec_guard_events",
         prune_sql!("exec_guard_events", "last_seen"),
@@ -165,6 +165,14 @@ pub(crate) const PRUNES: [(&str, &str); 4] = [
     (
         "exec_guard_modes",
         prune_sql!("exec_guard_modes", "updated_at"),
+    ),
+    (
+        "connection_guard_events",
+        prune_sql!("connection_guard_events", "last_seen"),
+    ),
+    (
+        "connection_guard_modes",
+        prune_sql!("connection_guard_modes", "updated_at"),
     ),
     ("file_changes", prune_sql!("file_changes", "last_seen")),
     (
