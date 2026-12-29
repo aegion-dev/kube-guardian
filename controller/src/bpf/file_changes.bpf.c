@@ -379,8 +379,10 @@ static __always_inline bool root_is_the_nodes(struct super_block *root)
 
 // Where to look for `d`: on the filesystem of the container's root, whatever it
 // is mounted as, or by its mounts. A process that may mount can have another
-// root and the container's as a mount, so any overlay counts as it.
-static __always_inline void find_root(struct change_walk *c, struct vfsmount *mnt)
+// root and the container's as a mount, so any overlay counts as it. True for
+// such a one: it can also be one that the container put over a watched
+// directory, which only its mounts show.
+static __always_inline bool find_root(struct change_walk *c, struct vfsmount *mnt)
 {
     // Out of the local struct first, see file_path.h.
     struct dentry *d = c->d;
@@ -396,6 +398,9 @@ static __always_inline void find_root(struct change_walk *c, struct vfsmount *mn
         c->top = overlay ? 0 : BPF_CORE_READ(root, mnt.mnt_root);
     else if (!overlay || root_is_the_nodes(root_sb))
         c->mnt = real_mount(mnt);
+    else
+        return true;
+    return false;
 }
 
 // 1: there is room. 0: the container has used up its budget. 2: it has now.
@@ -434,34 +439,49 @@ static __always_inline void say_more(struct change_event *ev, __u32 gen)
         count_stat(KG_STAT_LOST);
 }
 
-// Fills event `slot` when `d` is watched. `dir_moves`: a directory is moved,
-// which moves what is watched below it.
-static __always_inline bool look(struct change_task *t, struct dentry *d, struct vfsmount *mnt,
-                                 __u32 gen, __u32 op, __u32 slot, bool dir_moves)
+// Looks for `d` among the watched files, by its mounts from `m` on when that is
+// not NULL. False when its path is too deep.
+static __always_inline bool find(struct change_task *t, struct change_walk *c, struct dentry *d,
+                                 struct mount___kg *m, struct dentry *top)
 {
-    struct change_walk c = { .d = d };
-    find_root(&c, mnt);
+    c->d = d;
+    c->mnt = m;
+    c->top = top;
     t->n = 0;
     t->whole = 0;
     t->node = KG_ROOT;
     t->watched = 0;
     t->skipped = 0;
     t->kind = 0;
-    bpf_loop(KG_MAX_DEPTH * 2, walk_up, &c, 0);
+    bpf_loop(KG_MAX_DEPTH * 2, walk_up, c, 0);
     if (!t->whole)
-    {
-        // A volume from the filesystem the root is a directory of.
-        c.d = d;
-        c.mnt = real_mount(mnt);
-        c.top = 0;
-        t->n = 0;
-        bpf_loop(KG_MAX_DEPTH * 2, walk_up, &c, 0);
-    }
-    if (!t->whole)
-        say_more(slot ? &t->ev[1] : &t->ev[0], gen);
-    if (!t->whole || !t->n)
         return false;
-    bpf_loop(KG_MAX_DEPTH, walk_down, &c, 0);
+    if (t->n)
+        bpf_loop(KG_MAX_DEPTH, walk_down, c, 0);
+    else
+        t->node = 0;
+    return true;
+}
+
+// Fills event `slot` when `d` is watched. `dir_moves`: a directory is moved,
+// which moves what is watched below it.
+static __always_inline bool look(struct change_task *t, struct dentry *d, struct vfsmount *mnt,
+                                 __u32 gen, __u32 op, __u32 slot, bool dir_moves)
+{
+    struct change_walk c = { .d = d };
+    bool foreign = find_root(&c, mnt);
+    struct mount___kg *m = c.mnt;
+    struct dentry *top = c.top;
+    bool whole = find(t, &c, d, m, top);
+    // The first when it is a volume from the filesystem the root is a directory
+    // of, the second when it is an overlay on another place.
+    if (!whole || (foreign && !(t->watched || (dir_moves && t->node))))
+        whole = find(t, &c, d, real_mount(mnt), 0);
+    if (!whole)
+    {
+        say_more(slot ? &t->ev[1] : &t->ev[0], gen);
+        return false;
+    }
     if (!(t->watched || (dir_moves && t->node)))
         return false;
     // Python makes a file under another name and then moves it.
@@ -525,6 +545,14 @@ static __always_inline void send(struct change_event *ev, struct change_seen_key
         if (room == 1)
             kg_unclaim(seen, before, n);
         count_stat(KG_STAT_LOST);
+        return;
+    }
+    // It was said to be gone. When it is made again, that has to be said too,
+    // however soon.
+    if (ev->op == KG_OP_DELETE || ev->op == KG_OP_RENAME)
+    {
+        key->op = KG_OP_CREATE;
+        bpf_map_delete_elem(&change_seen, key);
     }
 }
 

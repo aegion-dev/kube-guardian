@@ -389,6 +389,9 @@ fn act_for_the_test_below() {
 }
 
 fn root_with_volumes(base: &Path) -> PathBuf {
+    // The guest agent that runs this in CI has 077, and then only root can
+    // start anything in here.
+    unsafe { libc::umask(0o022) };
     std::fs::create_dir_all(base).unwrap();
     mount("none", base, "tmpfs", "");
     for d in ["lower", "upper", "work", "merged", "vol", "data"] {
@@ -529,6 +532,20 @@ fn a_containers_changes_to_its_files_are_reported() {
         (
             "unshare -m sh -c 'mount --bind /etc /mnt && mkdir -p /etc/none/old && cd /mnt && pivot_root . none/old && echo x > /group-; echo x >> /group'",
             &["write /etc/group"],
+        ),
+        // A filesystem of its own over what is watched.
+        (
+            "unshare -m sh -c 'mount -t tmpfs none /mnt && mkdir /mnt/u /mnt/w && mount -t overlay -o lowerdir=/etc,upperdir=/mnt/u,workdir=/mnt/w none /etc && echo x >> /etc/passwd'",
+            &["write /etc/passwd"],
+        ),
+        // Made again right after it was deleted: it is there.
+        (
+            "echo x > /usr/bin/back; rm /usr/bin/back; echo x > /usr/bin/back",
+            &[
+                "create /usr/bin/back",
+                "delete /usr/bin/back",
+                "create /usr/bin/back",
+            ],
         ),
         // A directory that something is looked for in.
         ("ln -s /tmp/x /usr/local", &["create /usr/local"]),

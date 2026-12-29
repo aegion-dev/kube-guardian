@@ -1429,7 +1429,7 @@ the exec guard never covered the workload.
   with `audit` or `block` and `programsComplete: true`.
 - `blocked: false`: it ran. `count` is a minimum.
 - `programs`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and
-  those reported each. `programsComplete` is `false` when there were more, or when a node lost reports in the last 7
+  those reported each. `programsComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7
   days.
 - Findings, for programs tried in the last 7 days: `runtime.blockedProgram/<container>`, and
   `runtime.unshippedProgram/<container>` for one that ran and that `drift.unshippedExecutable/<container>`
@@ -1460,7 +1460,7 @@ when the workload was never watched for them.
 - `kind`: `programs`, `logins`, `trust`, `startup`, or `other` for a path of `controller.fileChanges.paths`
   or a directory that watched files are in.
 - `changes`: 20 of them, taking turns between containers and kinds, the last seen first. kguardian keeps the first 30 and the last 70 per container and kind.
-  `changesComplete` is `false` when there were more, or when a node lost reports in the last 7 days.
+  `changesComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7 days.
 - Findings, for changes in the last 7 days: `runtime.fileChange.<kind>/<container>`. High for `logins` and
   `startup`, for `/etc/ld.so.preload`, and for a program that was written to, replaced or linked. Medium otherwise.
 

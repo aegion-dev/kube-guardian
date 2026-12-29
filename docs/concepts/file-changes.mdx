@@ -106,6 +106,8 @@ to move these steps into the image build, and to
 - A volume is watched by the path it is mounted at. A container that may mount can mount it
   again under another name, and write to it there. Where the node keeps containers without
   overlayfs, that also goes for the container's own files.
+- A container that may mount can also fill a filesystem of its own under another name and
+  then mount it over a watched directory. What it writes there after that is reported.
 - A file that something else was mounted on top of, and extended attributes.
 - A file that was opened, or given a second name, before kguardian watched the pod.
 - A container that runs containers of its own, such as Docker in Docker: their files are
