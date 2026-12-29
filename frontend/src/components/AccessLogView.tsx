@@ -102,7 +102,7 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
           </form>
         </div>
         {Boolean(error) && data && <p role="alert" className="text-xs text-severity-critical">Could not read it: {vulnErrorMessage(error)}</p>}
-        {!data && (error ? <VulnErrorState error={error} unsupportedTitle="Access log not available" onRetry={() => void load()} /> : <SectionSkeleton rows={6} />)}
+        {!data && (error ? <VulnErrorState error={error} unsupportedTitle="Access log not available" authTitle="The access log was refused" onRetry={() => void load()} /> : <SectionSkeleton rows={6} />)}
         {data && !data.enabled && <p role="alert" className="text-xs text-severity-medium">The Broker is not logging (broker.accessLog.enabled is false). What is listed is from before.</p>}
         {data && data.lost > 0 && <p role="alert" className="text-xs text-severity-medium">{data.lost} request{data.lost === 1 ? '' : 's'} in this time {data.lost === 1 ? 'is' : 'are'} not listed, because there were too many at once or the log is full.</p>}
         {data && data.items.length === 0 && <EmptyState icon={ScrollText} title="No entries" description={user ? `Nothing by "${user}" in this time. The name has to be complete, as your sign-in sends it.` : 'Nothing was logged in this time.'} />}

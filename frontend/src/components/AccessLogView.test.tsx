@@ -2,6 +2,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { AccessLogView } from './AccessLogView';
+import { VulnApiError } from '../services/vulnApi';
 import type { AccessEntry, AccessLogPage, AccessLogQuery } from '../types/accessLog';
 
 afterEach(cleanup);
@@ -68,6 +69,9 @@ test('a log that leaves something out, is off, empty or not readable says so', a
   cleanup();
   show(() => page({ items: [] }));
   expect(await screen.findByText('No entries')).toBeTruthy();
+  cleanup();
+  show(() => new VulnApiError(403, 'auth', 'Your role does not include it.'));
+  expect(await screen.findByText('The access log was refused')).toBeTruthy();
   cleanup();
   show(() => new Error('no route'));
   expect(await screen.findByText(/no route/)).toBeTruthy();
