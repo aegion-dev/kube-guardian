@@ -1,6 +1,7 @@
 {{- if .Values.evaluator.enabled }}
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
 {{- include "kguardian.nodeIdentityGuard" . }}
 {{- include "kguardian.managedClusterGuard" . }}
@@ -132,6 +133,14 @@ spec:
             - name: NETWORK_POLICY_INVENTORY_INTERVAL
               value: {{ .Values.evaluator.networkPolicyInventory.interval | default "5m" | quote }}
             {{- end }}
+            {{- $outsideOn := include "kguardian.outsideAccessEnabled" . }}
+            {{- if $outsideOn }}
+            # Outside access: posts how running pods can be reached from outside.
+            - name: OUTSIDE_ACCESS_ENABLED
+              value: "true"
+            - name: OUTSIDE_ACCESS_INTERVAL
+              value: {{ .Values.evaluator.outsideAccess.interval | default "5m" | quote }}
+            {{- end }}
             {{- $cmOn := include "kguardian.configMapSecretsEnabled" . }}
             {{- if $cmOn }}
             # Secrets in ConfigMaps: posts where they are, never the values.
@@ -182,10 +191,10 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
-            {{- if or $rbacOn $netpolOn $cmOn $niOn $cloud }}
+            {{- if or $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud }}
             {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $cmOn $niOn $cloud $aiOn }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud $aiOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}

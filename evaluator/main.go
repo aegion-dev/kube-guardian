@@ -20,8 +20,10 @@ import (
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/connectionrules"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/inventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/managedcluster"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/outsideaccess"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/podlocations"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/server"
@@ -106,6 +108,9 @@ func run() error {
 	}
 
 	if err := startNetworkPolicyInventory(ctx, cfg, dynClient, st, log); err != nil {
+		return err
+	}
+	if err := startOutsideAccess(ctx, cfg, dynClient, st, log); err != nil {
 		return err
 	}
 
@@ -281,9 +286,9 @@ func startNetworkPolicyInventory(ctx context.Context, cfg *rest.Config, dyn dyna
 	if err != nil {
 		return err
 	}
-	if interval > netpolicyinventory.MaxInterval {
+	if interval > inventory.MaxInterval {
 		return fmt.Errorf("NETWORK_POLICY_INVENTORY_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
-			interval, netpolicyinventory.MaxInterval)
+			interval, inventory.MaxInterval)
 	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -302,6 +307,43 @@ func startNetworkPolicyInventory(ctx context.Context, cfg *rest.Config, dyn dyna
 	}
 	go r.Run(ctx)
 	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("network policy inventory enabled")
+	return nil
+}
+
+// startOutsideAccess reports how the running pods can be reached from outside
+// the cluster, when OUTSIDE_ACCESS_ENABLED=true (set by the chart's
+// evaluator.outsideAccess.enabled).
+func startOutsideAccess(ctx context.Context, cfg *rest.Config, dyn dynamic.Interface, st *store.Store, log *logrus.Logger) error {
+	if !envBool("OUTSIDE_ACCESS_ENABLED") {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("OUTSIDE_ACCESS_ENABLED=true requires BROKER_URL")
+	}
+	interval, err := envDuration("OUTSIDE_ACCESS_INTERVAL", 5*time.Minute, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if interval > inventory.MaxInterval {
+		return fmt.Errorf("OUTSIDE_ACCESS_INTERVAL=%s is over the %s maximum: the broker treats older data as stale", interval, inventory.MaxInterval)
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	r := &outsideaccess.Runner{
+		Client:    kc,
+		Dynamic:   dyn,
+		Pods:      st.RunningPods,
+		BrokerURL: brokerURL,
+		Token:     strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Interval:  interval,
+		Log:       log,
+		HTTP:      &http.Client{Timeout: 30 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("broker", brokerURL).Info("outside access enabled")
 	return nil
 }
 

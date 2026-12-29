@@ -1,5 +1,5 @@
-import { ArrowDownLeft, ArrowUpRight, Network, ShieldAlert } from 'lucide-react';
-import type { AppliedPolicies, AppliedSide, NetworkDimension } from '../../types/profile';
+import { ArrowDownLeft, ArrowUpRight, DoorOpen, Network, ShieldAlert } from 'lucide-react';
+import type { AppliedPolicies, AppliedSide, NetworkDimension, OutsideAccess, WayIn } from '../../types/profile';
 import { peerLabel } from '../../utils/profileView';
 import { asStatus, formatAgo, formatTimestamp } from '../../utils/posture';
 import { EmptyState } from '../ui/EmptyState';
@@ -36,6 +36,52 @@ function Applied({ v }: { v: AppliedPolicies }) {
   );
 }
 
+const KIND: Record<string, string> = {
+  LoadBalancer: 'Load balancer',
+  NodePort: 'Port on every node',
+  ExternalIP: 'External IP',
+  HostPort: 'Port on its node',
+  HostNetwork: "On the node's network",
+  Ingress: 'Ingress',
+  Gateway: 'Gateway',
+};
+
+const FROM: Record<WayIn['scope'], string> = {
+  public: 'Internet address',
+  private: 'Private address',
+  unknown: 'Address not known to be public or private',
+};
+
+/** What opens this workload to addresses outside the cluster. */
+function Outside({ v }: { v: OutsideAccess }) {
+  return (
+    <div className="px-4 py-3 space-y-2 text-xs text-secondary">
+      {v.state === 'open' && (
+        <ul className="divide-y divide-hubble-border" aria-label="Ways in from outside the cluster">
+          {v.ways.map((w) => (
+            <li key={`${w.kind}-${w.name}-${w.through}-${w.scope}-${w.ports.join()}`} className="py-2 first:pt-0 last:pb-0 space-y-0.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="text-sm text-primary">{KIND[w.kind] ?? w.kind}</span>
+                <span className={w.scope === 'public' ? 'text-severity-high' : ''}>{FROM[w.scope]}{w.limited ? ', listed ranges only' : ''}</span>
+              </div>
+              <div className="font-mono [overflow-wrap:anywhere]">
+                {w.name === 'Pod' ? 'Set in the pod itself' : w.name}
+                {w.through && ` through ${w.through}`}
+              </div>
+              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">{[...w.hosts, ...w.addresses, ...w.ports].join(' ')}{w.more ? ` and ${w.more} more` : ''}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {v.state === 'none' && <p>No way in was found. Tunnels, proxies you run yourself and routing outside Kubernetes do not show here.</p>}
+      {v.state === 'unknown' && <p>Unknown: {v.reason}.</p>}
+      {v.state === 'open' && v.reason && <p>There may be more: {v.reason}.</p>}
+      {v.state === 'open' && <p>Network policies and logins on the way are not taken into account. A private address can still be forwarded from the internet.</p>}
+      <p className="text-tertiary" title={formatTimestamp(v.reportedAt)}>Reported {formatAgo(v.reportedAt)}</p>
+    </div>
+  );
+}
+
 export function NetworkTab({ dim }: { dim: NetworkDimension }) {
   // The Broker gave up reading flows within its bounded window: not the same as no flows.
   const unread = dim.reasons.find((r) => r.code === 'network_unread');
@@ -64,6 +110,12 @@ export function NetworkTab({ dim }: { dim: NetworkDimension }) {
           )}
         </div>
       </Panel>
+
+      {dim.outsideAccess && (
+        <Panel icon={DoorOpen} title="Access from outside" hint="From Services, Ingresses, Gateway routes and host ports.">
+          <Outside v={dim.outsideAccess} />
+        </Panel>
+      )}
 
       <Panel icon={Network} title="Observed peers" hint={dim.coverage.note || undefined}>
         {dim.peers.length === 0 ? (

@@ -1,36 +1,23 @@
 package netpolicyinventory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/inventory"
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-)
-
-const (
-	pageSize = 500
-	// maxBody bounds one post, under the broker's 2 MiB request limit.
-	maxBody = 1 << 20
-	// MaxInterval keeps rows well inside the hour after which the broker
-	// stops trusting them.
-	MaxInterval = 15 * time.Minute
-	retryMin    = 15 * time.Second
 )
 
 // Group is the pods of a namespace that share the same coverage.
@@ -91,25 +78,7 @@ type Runner struct {
 // Run makes a pass at once and then every Interval until ctx is done. A failed
 // pass is retried sooner.
 func (r *Runner) Run(ctx context.Context) {
-	backoff := retryMin
-	for {
-		wait := r.Interval
-		if sent, err := r.Pass(ctx); err != nil {
-			wait = min(backoff, r.Interval)
-			backoff = min(backoff*2, r.Interval)
-			if ctx.Err() == nil {
-				r.Log.WithError(err).WithFields(logrus.Fields{"sent": sent, "retry_in": wait.String()}).Warn("network policy inventory pass failed; retrying")
-			}
-		} else {
-			backoff = retryMin
-			r.Log.WithField("namespaces", sent).Debug("network policy inventory pass done")
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
+	inventory.Loop(ctx, r.Interval, r.Log, "network policy inventory", r.Pass)
 }
 
 // Pass reads the policies and posts every namespace. It returns how many
@@ -119,15 +88,16 @@ func (r *Runner) Pass(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	broker := inventory.Broker{URL: r.BrokerURL, Token: r.Token, HTTP: r.HTTP}
 	sent := 0
 	var failed error
 	for _, p := range e.posts(r.Pods()) {
-		body, err := encode(p, maxBody)
+		body, err := encode(p, inventory.MaxBody)
 		if err != nil {
 			return sent, err
 		}
-		err = r.post(ctx, body)
-		if errors.Is(err, errRefused) {
+		err = broker.Post(ctx, "/network/policies", body)
+		if errors.Is(err, inventory.ErrRefused) {
 			// One namespace's trouble does not hold up the rest.
 			failed = fmt.Errorf("namespace %s: %w", p.Namespace, err)
 			continue
@@ -149,12 +119,12 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 	cilium := false
 	for _, g := range groups.Groups {
 		cilium = cilium || g.Name == "cilium.io"
-		if o, ok := otherEngines[g.Name]; ok && !slices.Contains(e.unread, o.name) && r.inUse(ctx, g, o.resources) {
+		if o, ok := otherEngines[g.Name]; ok && !slices.Contains(e.unread, o.name) && inventory.InUse(ctx, r.Client.Discovery(), r.Dynamic, g, o.resources) {
 			e.unread = append(e.unread, o.name)
 		}
 	}
 	sort.Strings(e.unread)
-	o := metav1.ListOptions{Limit: pageSize}
+	o := metav1.ListOptions{Limit: inventory.PageSize}
 	for {
 		l, err := r.Client.NetworkingV1().NetworkPolicies(metav1.NamespaceAll).List(ctx, o)
 		if err != nil {
@@ -172,61 +142,19 @@ func (r *Runner) read(ctx context.Context) (*Evaluator, error) {
 		return e, nil
 	}
 	for _, gvr := range ciliumPolicies {
-		if err := r.each(ctx, gvr, func(u *unstructured.Unstructured) {
+		if err := inventory.Each(ctx, r.Dynamic, gvr, func(u *unstructured.Unstructured) {
 			e.policies = append(e.policies, fromCilium(u, r.NamespaceLabels)...)
 		}); err != nil {
 			return nil, err
 		}
 	}
 	e.managed = map[string]bool{}
-	if err := r.each(ctx, ciliumEndpoints, func(u *unstructured.Unstructured) {
+	if err := inventory.Each(ctx, r.Dynamic, ciliumEndpoints, func(u *unstructured.Unstructured) {
 		e.managed[u.GetNamespace()+"/"+u.GetName()] = true
 	}); err != nil {
 		return nil, err
 	}
 	return e, nil
-}
-
-// each calls f for every object of a kind. One that is not installed has none.
-func (r *Runner) each(ctx context.Context, gvr schema.GroupVersionResource, f func(*unstructured.Unstructured)) error {
-	o := metav1.ListOptions{Limit: pageSize}
-	for {
-		l, err := r.Dynamic.Resource(gvr).List(ctx, o)
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("listing %s: %w", gvr.Resource, err)
-		}
-		for i := range l.Items {
-			f(&l.Items[i])
-		}
-		if o.Continue = l.GetContinue(); o.Continue == "" {
-			return nil
-		}
-	}
-}
-
-// inUse reports whether any of the resources exists in the group, or might:
-// what cannot be listed counts.
-func (r *Runner) inUse(ctx context.Context, g metav1.APIGroup, resources []string) bool {
-	for _, v := range g.Versions {
-		l, err := r.Client.Discovery().ServerResourcesForGroupVersion(v.GroupVersion)
-		if err != nil {
-			return true
-		}
-		for _, res := range l.APIResources {
-			if !slices.Contains(resources, res.Name) {
-				continue
-			}
-			gvr := schema.GroupVersionResource{Group: g.Name, Version: v.Version, Resource: res.Name}
-			found, err := r.Dynamic.Resource(gvr).List(ctx, metav1.ListOptions{Limit: 1})
-			if err != nil || len(found.Items) > 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // posts groups pods by namespace and by equal coverage, in a stable order so
@@ -278,35 +206,3 @@ func encode(p Post, limit int) ([]byte, error) {
 		p.Groups = p.Groups[:len(p.Groups)-1]
 	}
 }
-
-func (r *Runner) post(ctx context.Context, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(r.BrokerURL, "/")+"/network/policies", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if r.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+r.Token)
-	}
-	c := r.HTTP
-	if c == nil {
-		c = http.DefaultClient
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("broker returned %d for /network/policies: check the rbac key of the broker auth Secret", resp.StatusCode)
-	}
-	return fmt.Errorf("%w with %d: %s", errRefused, resp.StatusCode, answer)
-}
-
-// errRefused is an answer about one post, not about the broker as a whole.
-var errRefused = errors.New("broker refused the post")

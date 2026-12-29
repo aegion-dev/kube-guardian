@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { NetworkTab } from './NetworkTab';
 import { vulnCapture } from '../../fixtures/vulns';
-import type { AppliedPolicies, WorkloadProfile } from '../../types/profile';
+import type { AppliedPolicies, OutsideAccess, WorkloadProfile } from '../../types/profile';
 
 afterEach(cleanup);
 
@@ -35,4 +35,38 @@ test('nothing reported says so', () => {
   show(null);
   expect(screen.queryByLabelText('Applied policies')).toBeNull();
   expect(screen.getByText(/not reported to the Broker/)).toBeTruthy();
+});
+
+const outside = (v: Partial<OutsideAccess>) =>
+  render(<NetworkTab dim={{ ...dim, outsideAccess: { state: 'none', ways: [], reason: '', pods: 1, reportedAt: new Date().toISOString(), ...v } }} />);
+
+test('ways in name what opens the workload and where it leads', () => {
+  outside({
+    state: 'open',
+    reason: 'Gateway net/old has no address yet',
+    ways: [
+      { kind: 'Gateway', name: 'HTTPRoute/web', through: 'net/edge', ports: ['TCP/443'], addresses: ['203.0.113.9'], hosts: ['shop.example.com'], scope: 'public', limited: false },
+      { kind: 'LoadBalancer', name: 'Service/web', through: '', ports: ['TCP/80'], addresses: ['192.168.1.9'], hosts: [], scope: 'private', limited: true, more: 3 },
+    ],
+  });
+  const list = within(screen.getByLabelText('Ways in from outside the cluster'));
+  expect(list.getByText('HTTPRoute/web through net/edge')).toBeTruthy();
+  expect(list.getByText('Internet address')).toBeTruthy();
+  expect(list.getByText('shop.example.com 203.0.113.9 TCP/443')).toBeTruthy();
+  expect(list.getByText('192.168.1.9 TCP/80 and 3 more')).toBeTruthy();
+  expect(screen.getByText('There may be more: Gateway net/old has no address yet.')).toBeTruthy();
+  expect(list.getByText('Private address, listed ranges only')).toBeTruthy();
+});
+
+test('no way in found is not shown as closed, and unknown says why', () => {
+  outside({});
+  expect(screen.getByText(/No way in was found\. Tunnels/)).toBeTruthy();
+  cleanup();
+  outside({ state: 'unknown', reason: 'not reported in the last hour' });
+  expect(screen.getByText('Unknown: not reported in the last hour.')).toBeTruthy();
+});
+
+test('an older Broker that does not send it shows nothing', () => {
+  show(null);
+  expect(screen.queryByText('Access from outside')).toBeNull();
 });

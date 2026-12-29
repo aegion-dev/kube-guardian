@@ -675,6 +675,8 @@ pub struct Sources {
     pub audit: Vec<AuditRow>,
     /// Applied network policies over the live pods; `None` = not reported.
     pub policies: Option<crate::netpolicy_inventory::Read>,
+    /// How its live pods can be reached from outside the cluster.
+    pub outside_access: Option<crate::outside_access::Read>,
     /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
     pub config_secrets: Option<crate::config_secrets::Read>,
     pub exec_guard: crate::exec_guard::Read,
@@ -950,6 +952,11 @@ pub fn load_sources_bounded(
     } else {
         crate::netpolicy_inventory::read(conn, &key.namespace, &live_pods)?
     };
+    let outside_access = if live_pods.is_empty() {
+        None
+    } else {
+        crate::outside_access::read(conn, &key.namespace, &live_pods)?
+    };
     let config_secrets = if live_pods.is_empty() {
         None
     } else {
@@ -982,6 +989,7 @@ pub fn load_sources_bounded(
         network_unread,
         audit,
         policies,
+        outside_access,
         config_secrets,
         exec_guard,
         connection_guard,
@@ -1028,6 +1036,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
     .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
     .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::outside_access::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::exec_guard::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::connection_guard::READ_COST_BYTES))
@@ -2434,6 +2443,9 @@ pub struct NetworkDim {
     pub peers: Vec<PeerRowView>,
     pub truncated: bool,
     pub policy: PolicyView,
+    /// How it can be reached from outside the cluster; null when that was never
+    /// reported.
+    pub outside_access: Option<crate::outside_access::View>,
 }
 
 fn direction(dir: &str) -> &'static str {
@@ -2593,6 +2605,10 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
             peers,
             truncated: s.network_truncated,
             policy: PolicyView { audit, enforced },
+            outside_access: s
+                .outside_access
+                .as_ref()
+                .map(|r| crate::outside_access::view(r, now)),
         },
         findings,
     )
@@ -7722,6 +7738,92 @@ mod live_tests {
             // Not a new version of the profile.
             assert_eq!(now, hash);
         }
+    }
+
+    /// `POST /network/outside-access` to the profile.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_outside_access_reaches_the_profile() {
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-outside";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM outside_access WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let k = key(ns);
+        let s = load_sources(&mut conn, &k).unwrap();
+        let before = build(&k, &s, Utc::now());
+        assert!(before.dimensions.network.outside_access.is_none());
+        let way = json!({ "kind": "LoadBalancer", "name": "Service/web", "scope": "public" });
+        let body = json!({ "namespace": ns, "groups": [
+            { "pods": ["someone-else"], "state": "none" },
+            { "pods": [s.live_pods[0]], "state": "open", "ways": [way] },
+        ]});
+        for (token, status, upserted) in [
+            ("", 503, None),
+            ("wrong-token-0123456789", 401, None),
+            ("ingest-token-0123456789", 403, None),
+            ("rbac-token-0123456789", 200, Some(1)),
+            // Unchanged inside the refresh window: no write.
+            ("rbac-token-0123456789", 200, Some(0)),
+        ] {
+            let auth = crate::auth::AuthConfig::from_lookup(|k| match k {
+                _ if token.is_empty() => None,
+                "BROKER_TOKEN_RBAC" => Some("rbac-token-0123456789".to_string()),
+                "BROKER_TOKEN_INGEST" => Some("ingest-token-0123456789".to_string()),
+                _ => None,
+            })
+            .unwrap();
+            let app = actix_web::test::init_service(
+                actix_web::App::new()
+                    .app_data(web::Data::new(pool.clone()))
+                    .app_data(web::Data::new(auth))
+                    .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                    .service(crate::outside_access::add_outside_access),
+            )
+            .await;
+            let req = actix_web::test::TestRequest::post()
+                .uri("/network/outside-access")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(&body)
+                .to_request();
+            match actix_web::test::try_call_service(&app, req).await {
+                Err(e) => assert_eq!(e.as_response_error().status_code(), status),
+                Ok(r) => {
+                    assert_eq!(r.status(), status);
+                    if let Some(n) = upserted {
+                        let b: Value = actix_web::test::read_body_json(r).await;
+                        assert_eq!(b["upserted"], n);
+                    }
+                }
+            }
+        }
+        let s = load_sources(&mut conn, &k).unwrap();
+        let p = build(&k, &s, Utc::now());
+        let v = serde_json::to_value(&p.dimensions.network).unwrap();
+        assert_eq!(
+            (
+                &v["outsideAccess"]["state"],
+                &v["outsideAccess"]["ways"][0]["name"]
+            ),
+            (&json!("open"), &json!("Service/web"))
+        );
+        // It says how a pod is reached, not whether that is wrong.
+        assert_eq!(p.dimensions.network.env, before.dimensions.network.env);
+        assert_eq!(p.findings, before.findings);
+        reset(&mut conn, ns);
+        conn.batch_execute(&format!(
+            "DELETE FROM outside_access WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
     }
 
     /// `POST /network/policies` to the profile and the compliance checks.
