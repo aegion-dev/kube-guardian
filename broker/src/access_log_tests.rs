@@ -611,7 +611,7 @@ async fn live_database_access_log_records_requests_through_auth() {
         .insert_header(("authorization", format!("Bearer {admin}")))
         .to_request();
     let res = atest::call_service(&app, req).await;
-    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
     let body: serde_json::Value = atest::read_body_json(res).await;
     assert_eq!(
         (&body["enabled"], &body["keptDays"]),
