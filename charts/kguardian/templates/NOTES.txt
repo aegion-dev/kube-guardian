@@ -247,9 +247,9 @@ UI roles: on. People see only what frontend.roles.rules gives them.
 {{- if ne (include "kguardian.imageAge" (dict "image" .Values.frontend.image "max" "1.21.1")) "new" }}
 The chart could not check the frontend image: a digest, or a tag that is not a version, does not
 say what the image contains. Releases up to frontend v1.21.1 know no roles and show everyone
-everything. This must print 401:
+everything. This must print "enabled":true:
   kubectl -n {{ include "kguardian.namespace" . }} port-forward svc/{{ .Values.frontend.service.name }} 8080:{{ .Values.frontend.service.port }}
-  curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/version
+  curl -s http://localhost:8080/access.json
 {{- end }}
 {{- else if $roles.rules }}
 
