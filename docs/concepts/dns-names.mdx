@@ -1,0 +1,90 @@
+---
+title: "DNS names"
+description: "Show the name behind an address outside the cluster, from the DNS answers containers get"
+---
+
+An address says little about where a container connects to. `203.0.113.9` can be your payment
+provider or somebody else's server, and behind a content delivery network it can be both.
+kguardian can read the answers containers get to their DNS lookups, and show the name next to
+the address.
+
+It is off by default:
+
+```yaml
+controller:
+  dnsNames:
+    enabled: true
+```
+
+The **Network** tab of a workload then lists the names its containers looked up, each with the
+addresses it led to. Under **Observed peers**, a connection to an address that belongs to
+nothing in the cluster has the names that led to that address below it. Names of Services and
+pods are left out, as kguardian knows those already. A Service of type ExternalName shows the
+name it stands for. If your cluster's DNS domain is not `cluster.local`, set
+`global.clusterDomain`.
+
+Only the workload's own lookups count: an answer has to match the socket, number and name of a
+question a container asked in the last 30 seconds. Others are ignored, so it is hard to plant a name
+by sending a container an answer it did not ask for. If two workloads connect to the same address and only
+one looked up a name for it, only that one shows a name.
+
+## What a name tells you, and what it does not
+
+A name is what the container asked for, not proof of who answers. Whoever runs the DNS server
+of a domain decides where it leads, and can point it at any address. Several names often lead
+to one address: up to three are shown, the last looked up first (to the minute), and any of them can be the one
+the program meant.
+
+A name is no finding and sends no alert. It does not change a workload's posture.
+
+## What is missed
+
+kguardian sees the answer to a question that a container sent over UDP to port 53, 1053 or 5353.
+That is how most programs look up names, but not all:
+
+- **DNS over TCP, TLS, HTTPS or QUIC.** Browsers, some service meshes and programs with their
+  own resolver use these. An answer that is too long for UDP is asked for again over TCP.
+- **A DNS server on another port.** With kube-proxy a program always asks port 53. Where Cilium
+  replaces kube-proxy, it can be the port the DNS pods listen on.
+- **Pods in a sandbox**, such as gVisor or Kata Containers. They have a kernel of their own.
+- **Lookups from before kguardian ran**, and those of the first moments of a new container, before
+  its pod is known. Names come back when they are looked up again, which most programs do every
+  few minutes.
+- **Addresses that were never looked up**, because they are written in the program or its settings.
+
+So an address without a name is not a sign of anything by itself.
+
+The latest 1,000 pairs of a name and an address are kept for each workload, and the latest 50
+addresses of each name. The tab says so when there were more, and when a node cannot read
+answers at all. They are deleted with the rest of the runtime inventory, after
+`broker.runtimeInventory.retentionDays`.
+
+## Choose what is watched
+
+`namespaces` limits it to those you list. Empty is all but `excludedNamespaces`:
+
+```yaml
+controller:
+  dnsNames:
+    enabled: true
+    namespaces: [shop, payments]
+```
+
+A pod can choose for itself with an annotation in its template, also in a namespace that
+`namespaces` leaves out. It takes `off` or `on`, and does nothing while the feature is off:
+
+```yaml
+metadata:
+  annotations:
+    kguardian.dev/dns-names: "off"
+```
+
+The names a workload looks up can say a lot about what it does and for whom. They are stored in
+the Broker's database, and whoever may read the workload's profile can read them.
+
+## Requirements
+
+The node's kernel must let kguardian attach to `udp_sendmsg` and `udp_recvmsg`. The Controller
+is tested on Linux 6.1, 6.6, 6.12 and 6.18. Where it cannot, the Controller logs
+`DNS names not available on this node`, the tab says that names can be missing, and
+everything else keeps working.

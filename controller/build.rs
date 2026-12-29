@@ -12,6 +12,7 @@ const SECCOMP_DENIAL_SRC: &str = "src/bpf/seccomp_denial.bpf.c";
 const EXEC_GUARD_SRC: &str = "src/bpf/exec_guard.bpf.c";
 const CONNECTION_GUARD_SRC: &str = "src/bpf/connection_guard.bpf.c";
 const FILE_CHANGES_SRC: &str = "src/bpf/file_changes.bpf.c";
+const DNS_NAMES_SRC: &str = "src/bpf/dns_names.bpf.c";
 const RUNTIME_INVENTORY_SRC: &str = "src/bpf/runtime_inventory.bpf.c";
 
 fn main() {
@@ -169,6 +170,16 @@ fn main() {
             OsStr::new("-mcpu=v3"),
         ])
         .build_and_generate(out_dir.join("file_changes.skel.rs"))
+        .unwrap();
+
+    SkeletonBuilder::new()
+        .source(DNS_NAMES_SRC)
+        .clang_args([
+            OsStr::new("-I"),
+            vmlinux::include_path_root().join(&arch).as_os_str(),
+            OsStr::new("-mcpu=v3"),
+        ])
+        .build_and_generate(out_dir.join("dns_names.skel.rs"))
         .unwrap();
 
     println!("cargo:rerun-if-changed=src/bpf");

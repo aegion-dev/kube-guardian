@@ -53,7 +53,10 @@ jq '{data: (reduce .[] as $k ({complete: "true"}; .[$k.key] = "imageSecrets: pri
   + ([range(3000) | {key: "reg.example..team..app\(.)_.1", value: "urgentVulnerabilities: 12, such as CVE-2026-10001, CVE-2026-10002"}]
      | from_entries))}' "$KEYS" >"$WORK/data.json"
 kubectl patch "${LIST[@]}" --type merge --patch-file "$WORK/data.json" >/dev/null
-for _ in $(seq 60); do [ -n "$(object Pod hot:1 | judge)" ] && break; sleep .5; done
+# Each kind has a policy of its own, and they do not start at the same moment.
+for kind in Pod Deployment CronJob; do
+  for _ in $(seq 60); do [ -n "$(object $kind hot:1 | judge)" ] && break; sleep .5; done
+done
 
 for kind in Pod Deployment CronJob; do
   got=$(object $kind good:1 | judge)

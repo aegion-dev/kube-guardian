@@ -78,6 +78,7 @@
               "concepts/exec-guard",
               "concepts/connection-guard",
               "concepts/file-changes",
+              "concepts/dns-names",
               "concepts/malware",
               "concepts/attack-paths",
               "cli/nodes",

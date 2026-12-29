@@ -682,6 +682,8 @@ pub struct Sources {
     pub exec_guard: crate::exec_guard::Read,
     pub connection_guard: crate::connection_guard::Read,
     pub file_changes: crate::file_changes::Read,
+    /// Names its containers looked up.
+    pub dns_names: crate::dns_names::Read,
     /// Secrets in the files of its images, by digest.
     pub image_secrets: crate::image_secrets::Read,
     /// Known malware in the files of its live pods.
@@ -965,6 +967,7 @@ pub fn load_sources_bounded(
     let exec_guard = crate::exec_guard::read(conn, key)?;
     let connection_guard = crate::connection_guard::read(conn, key)?;
     let file_changes = crate::file_changes::read(conn, key)?;
+    let dns_names = crate::dns_names::read(conn, key)?;
     let image_secrets = crate::image_secrets::read(
         conn,
         &crate::runtime_capabilities::current_pairs(&containers),
@@ -994,6 +997,7 @@ pub fn load_sources_bounded(
         exec_guard,
         connection_guard,
         file_changes,
+        dns_names,
         image_secrets,
         malware,
         compute,
@@ -1041,6 +1045,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(1, crate::exec_guard::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::connection_guard::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::file_changes::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::dns_names::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::malware::READ_COST_BYTES))
     .saturating_add(cost_kib(
         WORKLOAD_CONTAINERS_MAX,
@@ -2396,6 +2401,10 @@ pub struct PeerRowView {
     pub protocol: String,
     pub port: Option<u32>,
     pub peer: PeerView,
+    /// Names it looked up that led to this address, for a peer it connects to
+    /// that is nothing known in the cluster. The latest few of `namesTotal`.
+    pub names: Vec<String>,
+    pub names_total: usize,
     pub flows: i64,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
@@ -2446,6 +2455,8 @@ pub struct NetworkDim {
     /// How it can be reached from outside the cluster; null when that was never
     /// reported.
     pub outside_access: Option<crate::outside_access::View>,
+    /// Names its containers looked up; null when never watched for them.
+    pub dns_names: Option<crate::dns_names::View>,
 }
 
 fn direction(dir: &str) -> &'static str {
@@ -2479,17 +2490,29 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
         .policies
         .as_ref()
         .map(|r| crate::netpolicy_inventory::view(r, now));
+    let by_address = crate::dns_names::ByAddress::of(&s.dns_names);
     let peers: Vec<PeerRowView> = s
         .network
         .iter()
-        .map(|r| PeerRowView {
-            direction: direction(&r.dir),
-            protocol: r.proto.clone(),
-            port: r.port.as_deref().and_then(|p| p.trim().parse().ok()),
-            peer: PeerView::from_row(r),
-            flows: r.flows,
-            first_seen: utc(r.first_seen),
-            last_seen: utc(r.last_seen),
+        .map(|r| {
+            let (direction, peer) = (direction(&r.dir), PeerView::from_row(r));
+            let outside = matches!(peer.kind, "external" | "unresolved");
+            let (names, names_total) = if direction == "egress" && outside {
+                by_address.names(peer.ip.as_deref())
+            } else {
+                Default::default()
+            };
+            PeerRowView {
+                direction,
+                protocol: r.proto.clone(),
+                port: r.port.as_deref().and_then(|p| p.trim().parse().ok()),
+                peer,
+                names,
+                names_total,
+                flows: r.flows,
+                first_seen: utc(r.first_seen),
+                last_seen: utc(r.last_seen),
+            }
         })
         .collect();
     let mut summary = BTreeMap::new();
@@ -2609,6 +2632,7 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
                 .outside_access
                 .as_ref()
                 .map(|r| crate::outside_access::view(r, now)),
+            dns_names: crate::dns_names::view(&s.dns_names),
         },
         findings,
     )
@@ -6537,6 +6561,52 @@ mod tests {
             .note
             .starts_with("Flows from"));
         assert!(p.snapshot["network"]["rules"].is_array());
+    }
+
+    #[test]
+    fn names_stand_beside_what_is_nothing_in_the_cluster() {
+        let out = "203.0.113.10";
+        let mut s = Sources {
+            network: vec![
+                net("EGRESS", "443", None, None, out),
+                net("EGRESS", "445", None, None, "192.168.1.5"),
+                net("INGRESS", "443", None, None, out),
+                net("EGRESS", "80", Some("pod"), Some("web"), out),
+                net("EGRESS", "443", None, None, "203.0.113.11"),
+            ],
+            ..Default::default()
+        };
+        let row = |name: &str, address: &str| crate::dns_names::Row {
+            name: name.into(),
+            address: address.into(),
+            first_seen: ts(1),
+            last_seen: ts(5),
+        };
+        let k = Key::parse("shop".into(), "Deployment".into(), "checkout".into()).unwrap();
+        let before = build(&k, &with_rules(s.clone()), Utc::now());
+        assert_eq!(before.dimensions.network.dns_names, None);
+        s.dns_names.names = vec![
+            row("api.example.com", out),
+            row("nas.example.com", "192.168.1.5"),
+        ];
+        let p = build(&k, &with_rules(s), Utc::now());
+        let n = &p.dimensions.network;
+        let names: Vec<Vec<String>> = n.peers.iter().map(|p| p.names.clone()).collect();
+        let none: Vec<String> = vec![];
+        assert_eq!(
+            names,
+            [
+                vec!["api.example.com".to_string()],
+                vec!["nas.example.com".to_string()],
+                none.clone(),
+                none.clone(),
+                none
+            ]
+        );
+        assert_eq!(n.dns_names.as_ref().unwrap().names_total, 2);
+        // A name says nothing about how safe it is, and is not news.
+        assert_eq!(p.findings, before.findings);
+        assert_eq!(p.snapshot, before.snapshot);
     }
 
     #[test]

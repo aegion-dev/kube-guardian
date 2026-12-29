@@ -794,6 +794,14 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   or `unknown`: a `restricted` side has an effect only when it is `enforced`. Informational: it does not
   change `network.status`, posture or the snapshot hash. Posted to `POST /network/policies` (RBAC scope;
   `503` without scoped auth) when `evaluator.networkPolicyInventory.enabled` is on.
+- `dnsNames` (v1.22): `null` when the workload was never watched for them (`controller.dnsNames`). Then
+  `{ mode, names, namesTotal, namesComplete }`: the names its containers looked up, the latest first and at most 50,
+  each `{ name, addresses, addressesTotal, firstSeen, lastSeen }` with at most 8 addresses. `mode` is `on` or
+  `unavailable`, the weaker of what its nodes reported in the last 15 minutes, or `null` when none did.
+  `namesComplete: false` = there were more than are kept. Informational: no finding, and no change to
+  `network.status`, posture or the snapshot hash.
+- `peers[].names` (v1.22): for an `egress` peer that is `external` or `unresolved`, up to 3 of those names that led
+  to its address, the latest first. `namesTotal` counts them all. A name is what was asked for, not proof of who answers.
 - `configSecrets` (top level): `null` until the evaluator has reported on the namespace's ConfigMaps. Then
   `{ found, gap?, reportedAt }`, where `found` lists entries like `ConfigMap app: DB_PASSWORD`, never a value,
   and `gap` says why an empty `found` does not mean there are none. With entries it adds the finding
@@ -2246,6 +2254,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.22**, DNS names; additive):
+  - New `dimensions.network.dnsNames`, and `names` and `namesTotal` for each of `dimensions.network.peers`
+    (section 2.4). Outside posture, readiness and the snapshot hash.
 - 2026-12-29 (**v1.21**, attack paths; additive):
   - New `attackPath` in the profile (section 2.15) and in the items of `GET /workloads`, with a finding under
     `dimension: "network"`. Outside posture, readiness and the snapshot hash. New `GET /attack-paths`.

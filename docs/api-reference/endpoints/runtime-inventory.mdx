@@ -497,6 +497,31 @@ and `kind` is `programs`, `logins`, `trust`, `startup` or `other`. `mode` is
 }
 ```
 
+### POST /runtime/dns
+
+Controller ingest for [DNS names](/concepts/dns-names); requires the `ingest`
+scope. At most 1,000 entries per list, and 64 `addresses` for each name. A
+name must be in lower case and one a host can have; other entries are dropped
+and counted in the answer. `mode` is `on` or `unavailable`. The workload
+profile returns the names as `dimensions.network.dnsNames`, and beside the
+peers they led to.
+
+```json
+{
+  "node": "node-1",
+  "watched": [
+    { "pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web", "mode": "on", "more": false }
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web",
+      "name": "api.example.com", "addresses": ["203.0.113.9", "2001:db8::9"],
+      "first_seen": "2026-12-29T10:00:00", "last_seen": "2026-12-29T10:00:05"
+    }
+  ]
+}
+```
+
 ### GET /runtime/connection-rules
 
 What the pods of a node may connect to, for the

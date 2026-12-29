@@ -20,6 +20,7 @@ mod compute_types;
 pub mod config_secrets;
 pub mod connection_guard;
 mod connection_rules;
+pub mod dns_names;
 mod error;
 pub mod exec_guard;
 pub mod file_changes;

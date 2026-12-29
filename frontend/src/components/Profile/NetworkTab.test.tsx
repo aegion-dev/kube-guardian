@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { NetworkTab } from './NetworkTab';
 import { vulnCapture } from '../../fixtures/vulns';
-import type { AppliedPolicies, OutsideAccess, WorkloadProfile } from '../../types/profile';
+import type { AppliedPolicies, DnsNames, OutsideAccess, WorkloadProfile } from '../../types/profile';
 
 afterEach(cleanup);
 
@@ -69,4 +69,56 @@ test('no way in found is not shown as closed, and unknown says why', () => {
 test('an older Broker that does not send it shows nothing', () => {
   show(null);
   expect(screen.queryByText('Access from outside')).toBeNull();
+});
+
+const seen = (v: Partial<DnsNames>) =>
+  render(
+    <NetworkTab
+      dim={{
+        ...dim,
+        peers: [
+          {
+            direction: 'egress',
+            protocol: 'TCP',
+            port: 443,
+            peer: { kind: 'external', namespace: null, workloadKind: null, workloadName: null, name: null, ip: '203.0.113.9' },
+            names: ['api.example.com', 'www.example.com'],
+            namesTotal: 4,
+            flows: 1,
+            firstSeen: applied.reportedAt,
+            lastSeen: applied.reportedAt,
+          },
+        ],
+        dnsNames: {
+          mode: 'on',
+          names: [{ name: 'api.example.com', addresses: ['203.0.113.9'], addressesTotal: 3, firstSeen: applied.reportedAt, lastSeen: applied.reportedAt }],
+          namesTotal: 1,
+          namesComplete: true,
+          ...v,
+        },
+      }}
+    />,
+  );
+
+test('an address outside has the names that led to it', () => {
+  seen({});
+  expect(screen.getByText('api.example.com, www.example.com and 2 more')).toBeTruthy();
+  expect(within(screen.getByLabelText('Names and where they led')).getByText('203.0.113.9 and 2 more')).toBeTruthy();
+  expect(screen.queryByText(/can be missing/)).toBeNull();
+});
+
+test('names that can be missing are said to be', () => {
+  seen({ mode: 'unavailable', namesComplete: false, namesTotal: 60 });
+  expect(screen.getByText(/cannot read DNS answers/)).toBeTruthy();
+  expect(screen.getByText('Showing the latest 1 of 60 names.')).toBeTruthy();
+  expect(screen.getByText(/more than kguardian could keep/)).toBeTruthy();
+  cleanup();
+  seen({ mode: null, names: [], namesTotal: 0 });
+  expect(screen.getByText(/None of its nodes reported/)).toBeTruthy();
+  expect(screen.getByText(/No names seen/)).toBeTruthy();
+});
+
+test('without the feature there is no list of names', () => {
+  show(applied);
+  expect(screen.queryByText('Names looked up')).toBeNull();
 });

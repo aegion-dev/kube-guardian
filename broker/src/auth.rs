@@ -170,6 +170,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/runtime/guard", INGEST),
     rule("POST", "/runtime/connections", INGEST),
     rule("POST", "/runtime/files", INGEST),
+    rule("POST", "/runtime/dns", INGEST),
     rule("GET", "/runtime/connection-rules", INGEST),
     rule("PUT", "/seccomp/crs/{namespace}/{name}", INGEST),
     rule("DELETE", "/seccomp/crs/{namespace}/{name}", INGEST),
