@@ -83,7 +83,8 @@ The chart mounts each key only where it's needed: the controller gets
 when a role in the UI includes the
 [access log](/guides/roles#the-access-log-in-the-ui), the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
-`evaluator.networkPolicyInventory.enabled`, `evaluator.configMapSecrets.enabled`,
+`evaluator.networkPolicyInventory.enabled`, `evaluator.outsideAccess.enabled`,
+`evaluator.configMapSecrets.enabled`,
 `evaluator.managedCluster.provider` or `broker.auth.nodeIdentity.enabled` is on, and the broker gets all of
 them. The broker won't start with the same token under two scopes. A
 Secret missing the `read` or `ingest` key keeps the pods in
@@ -133,7 +134,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_READ` | read |
 | `BROKER_TOKEN_INGEST` | ingest, read |
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
-| `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /config/secrets`, `POST /pod/locations` and `POST /cloud/cluster` only) |
+| `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /network/outside-access`, `POST /config/secrets`, `POST /pod/locations` and `POST /cloud/cluster` only) |
 | `BROKER_TOKEN_AUDIT` | `audit` |
 | `BROKER_TOKEN_ADMIN` | all |
 | `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |

@@ -1,0 +1,52 @@
+---
+title: 'Access from outside'
+description: 'See which workloads can be reached from outside the cluster, and what opens them.'
+---
+
+kguardian can read what opens a workload to addresses outside the cluster and
+show it on the workload's **Network** tab, next to the traffic it has seen. That
+includes ways in that nobody has used yet.
+
+## Turn it on
+
+It needs [scoped Broker auth](/api-reference/introduction) with an `rbac` key in the
+auth Secret.
+
+```yaml
+evaluator:
+  outsideAccess:
+    enabled: true
+```
+
+The evaluator then lists Services, EndpointSlices, Ingresses, Gateway API objects
+and nodes every five minutes. It only gets `list` on them.
+
+## What counts as a way in
+
+| Shown as | What opens it |
+|---|---|
+| Load balancer | A `LoadBalancer` Service that has an address |
+| Port on every node | A `NodePort` Service, or the node ports of a load balancer when they let in more than the load balancer does |
+| External IP | `externalIPs` of a Service |
+| Ingress | An Ingress that a controller has given an address |
+| Gateway | A Gateway API route that the Gateway's own controller has accepted |
+| Port on its node | `hostPort` of a container |
+| On the node's network | `hostNetwork: true`. Any port the pod listens on can be reached |
+
+Each way in says whether its address is an internet address or a private one. For
+an address that is only a name, as AWS load balancers have, kguardian cannot tell.
+
+## What it does not tell you
+
+- **"No way in was found" does not mean the workload is out of reach.** A tunnel, such
+  as `cloudflared` or a VPN, connects from the inside and leaves no trace in the
+  configuration.
+- A private address can be forwarded from the internet by a router that kguardian
+  does not know about.
+- Network policies, logins and firewalls on the way are not taken into account.
+- Pods behind an ExternalName Service that points outside the cluster are not looked for.
+
+Routes of Istio, Traefik, Contour, OpenShift, Emissary, Kong, APISIX, Gloo, NGINX
+(`VirtualServer`) and Knative are not read, nor are AWS target group bindings and
+standalone GKE network endpoint groups. While the cluster has any of them, a
+workload without a known way in is `unknown`.

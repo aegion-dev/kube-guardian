@@ -224,6 +224,30 @@ export interface AppliedPolicies {
   reportedAt: string;
 }
 
+/** One thing that opens a workload to addresses outside the cluster. */
+export interface WayIn {
+  kind: string;
+  /** `Kind/name` of the object that opens it. */
+  name: string;
+  /** The Gateway, as `namespace/name`. */
+  through: string;
+  ports: string[];
+  addresses: string[];
+  hosts: string[];
+  scope: 'public' | 'private' | 'unknown';
+  /** The load balancer lets in listed address ranges only. */
+  limited: boolean;
+}
+
+export interface OutsideAccess {
+  /** `none`: no way in was found, which does not mean there is none. */
+  state: 'open' | 'none' | 'unknown';
+  ways: WayIn[];
+  reason: string;
+  pods: number;
+  reportedAt: string;
+}
+
 export interface NetworkDimension extends DimensionEnvelope {
   summary: {
     ingress: { peers: number; external: number; ports: string[] };
@@ -242,6 +266,8 @@ export interface NetworkDimension extends DimensionEnvelope {
     /** Applied policies over the live pods; null until the inventory reports them (an older Broker always sends null). */
     enforced: AppliedPolicies | null;
   };
+  /** Null until it is reported; missing from an older Broker. */
+  outsideAccess?: OutsideAccess | null;
 }
 
 export interface SyscallsDimension extends DimensionEnvelope {
