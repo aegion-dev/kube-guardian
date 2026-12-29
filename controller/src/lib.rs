@@ -30,11 +30,12 @@ pub mod catalog;
 pub mod compute_config;
 pub mod compute_registry;
 pub mod compute_sampler;
+/// Programs the image did not ship: reported or refused.
+pub mod connection_guard;
 pub mod contention;
 /// Startup syscall capture: containers that run before the pod watcher
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;
-/// Programs the image did not ship: reported or refused.
 pub mod exec_guard;
 pub mod file_changes;
 pub mod log;

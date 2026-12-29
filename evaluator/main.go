@@ -18,6 +18,7 @@ import (
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/admissionimages"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/appprofile"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/connectionrules"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/podlocations"
@@ -77,6 +78,13 @@ func run() error {
 	ctx, cancel := signalContext()
 	defer cancel()
 
+	var rules *connectionrules.Server
+	if envBool("CONNECTION_GUARD_ENABLED") {
+		if rules, err = connectionRules(ctx, cfg, st, log); err != nil {
+			return err
+		}
+	}
+
 	if err := st.Start(ctx); err != nil {
 		return fmt.Errorf("starting informers: %w", err)
 	}
@@ -114,6 +122,13 @@ func run() error {
 
 	srv := server.New(addr, st, agg, log)
 
+	if rules != nil {
+		// BROKER_AUTH_TOKEN is the token the Broker shows here as well.
+		srv.Handle("/connection-rules", rules.Handler(os.Getenv("BROKER_AUTH_TOKEN")))
+		go rules.Run(ctx)
+		log.Info("rules for the connection guard enabled")
+	}
+
 	// ImageTrustPolicy evaluation (#1533 P2-2): off unless enabled; reads
 	// running images and their verified signers from the broker.
 	itc, err := loadImageTrustConfig(os.Getenv)
@@ -137,6 +152,31 @@ func run() error {
 		return fmt.Errorf("server: %w", err)
 	}
 	return nil
+}
+
+// connectionRules works out what the pods of each node may connect to, for the
+// Controller's connection guard, when CONNECTION_GUARD_ENABLED=true (set by the
+// chart's controller.connectionGuard.mode). Call before the store is started.
+func connectionRules(ctx context.Context, cfg *rest.Config, st *store.Store, log *logrus.Logger) (*connectionrules.Server, error) {
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("constructing kubernetes client: %w", err)
+	}
+	s := &connectionrules.Server{Log: log}
+	services, err := connectionrules.WatchServices(ctx, kc, s.Changed)
+	if err != nil {
+		return nil, fmt.Errorf("watching Services: %w", err)
+	}
+	s.Cluster = func() (*connectionrules.Cluster, error) {
+		c := &connectionrules.Cluster{
+			Pods:            st.RunningPods(),
+			NamespaceLabels: st.GetNamespaceLabels,
+			Policies:        st.Policies(),
+			ClusterPolicies: st.ClusterPolicies(),
+		}
+		return c, services.Fill(c)
+	}
+	return s, st.OnChange(s.Changed)
 }
 
 // startAppProfiles runs the ApplicationSecurityProfile status controller

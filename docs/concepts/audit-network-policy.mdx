@@ -4,7 +4,7 @@ description: "Push policies, see what would be blocked — without blocking anyt
 icon: "clipboard-check"
 ---
 
-`AuditNetworkPolicy` is a kguardian CRD that lets you preview the impact of a Kubernetes NetworkPolicy *before* you enforce it. The spec is byte-identical to upstream `networking.k8s.io/v1.NetworkPolicy`. The only thing that changes is what kguardian does with it: the `kguardian-evaluator` watches observed pod traffic and reports flows that the policy *would* deny — but never drops a single packet.
+`AuditNetworkPolicy` is a kguardian CRD that lets you preview the impact of a Kubernetes NetworkPolicy *before* you enforce it. The spec is byte-identical to upstream `networking.k8s.io/v1.NetworkPolicy`. The only thing that changes is what kguardian does with it: the `kguardian-evaluator` watches observed pod traffic and reports flows that the policy *would* deny — but never drops a single packet. (To have its egress rules enforced without a CNI that can, see the [connection guard](/concepts/connection-guard).)
 
 ## Why
 
@@ -193,7 +193,7 @@ kguardian audit promote-cluster platform-default-deny-ingress \
 
 ## What kguardian does *not* do
 
-- It does not enforce anything. Even with an `AuditNetworkPolicy` in place, *all traffic flows*. If you want enforcement, promote the policy as above and rely on your CNI.
+- It does not enforce anything by itself. With an `AuditNetworkPolicy` in place *all traffic flows*, unless you switch on the [connection guard](/concepts/connection-guard) and annotate the policy for it. Otherwise promote the policy as above and rely on your CNI.
 - It does not aggregate verdicts across multiple evaluator replicas — the evaluator's status updater is single-replica by design (a Helm guardrail blocks `replicaCount > 1`). Multi-replica HA is a future story.
 
 ## Limits + caveats

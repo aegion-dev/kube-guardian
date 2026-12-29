@@ -1551,6 +1551,11 @@ pub(crate) mod tests {
             .map(drop)
             .expect("exec guard");
 
+        let mut storage = MaybeUninit::uninit();
+        crate::connection_guard::load(&mut storage)
+            .map(drop)
+            .expect("connection guard");
+
         for writes_only in [false, true] {
             let mut storage = MaybeUninit::uninit();
             crate::file_changes::load_as(&mut storage, writes_only)

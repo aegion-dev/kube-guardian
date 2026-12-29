@@ -165,6 +165,14 @@ spec:
           - name: EXEC_GUARD_NAMESPACES
             value: {{ join "," ($guard.namespaces | default list) | quote }}
           {{- end }}
+          {{- $connMode := include "kguardian.connectionGuardMode" . }}
+          {{- if ne $connMode "off" }}
+          # Connections no rule allows (values.yaml `controller.connectionGuard`).
+          - name: CONNECTION_GUARD
+            value: {{ $connMode | quote }}
+          - name: CONNECTION_GUARD_NAMESPACES
+            value: {{ join "," (.Values.controller.connectionGuard.namespaces | default list) | quote }}
+          {{- end }}
           {{- $files := .Values.controller.fileChanges | default dict }}
           {{- if $files.enabled }}
           {{- range $files.paths }}

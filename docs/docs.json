@@ -73,6 +73,7 @@
               "cli/compliance",
               "concepts/admission-policies",
               "concepts/exec-guard",
+              "concepts/connection-guard",
               "concepts/file-changes",
               "concepts/malware",
               "cli/nodes",

@@ -497,6 +497,29 @@ and `kind` is `programs`, `logins`, `trust`, `startup` or `other`. `mode` is
 }
 ```
 
+### GET /runtime/connection-rules
+
+What the pods of a node may connect to, for the
+[connection guard](/concepts/connection-guard); requires the `ingest` scope.
+The Broker gets it from the evaluator. With `since` set to the `revision` of
+the previous answer it waits up to 20 seconds for a change, and then answers
+`{"revision": "…", "unchanged": true}`. Sets whose revision is in the
+comma-separated `have` come with `"same": true` instead of `entries`. `503` when there is no evaluator, or it
+cannot say.
+
+```json
+{
+  "revision": "5f0c…",
+  "pods": [{ "uid": "8a4e…", "set": "shop: shop/web", "own": ["10.0.0.1", "192.168.0.1"] }],
+  "sets": [
+    { "key": "shop: shop/web", "revision": "09ab…", "entries": [{ "cidr": "10.0.0.2/32", "ports": [[6, 5432, 5432]] }] }
+  ]
+}
+```
+
+Each of `ports` is a protocol number (0 is any), a first and a last port. No
+ports means nothing is allowed. The narrowest entry an address is in counts.
+
 ### GET /malware/signatures
 
 The current set of [malware](/concepts/malware) signatures, gzipped, for the

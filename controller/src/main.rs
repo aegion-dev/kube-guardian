@@ -339,6 +339,10 @@ async fn main() -> Result<(), Error> {
         kguardian::runtime_inventory::run(runtime_event_receiver, cap_receiver, runtime_mode),
     );
     supervisor.spawn(Subsystem::ExecGuard, kguardian::exec_guard::run());
+    supervisor.spawn(
+        Subsystem::ConnectionGuard,
+        kguardian::connection_guard::run(),
+    );
     supervisor.spawn(Subsystem::FileChanges, kguardian::file_changes::run());
     supervisor.spawn(
         Subsystem::NetpolicyDropEvents,

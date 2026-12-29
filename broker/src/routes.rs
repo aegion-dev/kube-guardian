@@ -109,6 +109,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_attestation_policy)
         .service(get_attestations)
         .service(get_image_trust)
+        .service(crate::connection_rules::get_connection_rules)
         .service(crate::admission_images::get_admission_images)
         .service(image_sbom_resource())
         .service(image_sbom_cyclonedx_resource())

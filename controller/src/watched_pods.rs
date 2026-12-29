@@ -1,5 +1,5 @@
 //! The pods a probe of its own watches ([`crate::exec_guard`],
-//! [`crate::file_changes`]): which ones and how, what was seen in them until
+//! [`crate::file_changes`], [`crate::connection_guard`]): which ones and how, what was seen in them until
 //! the Broker has it, and the reports to the Broker.
 //!
 //! A probe looks at a pod only while the pod is in its list in the kernel. The
@@ -754,21 +754,25 @@ impl<S: Sighting + Send> Feature<S> {
 pub fn note_pod(pod: &Pod, tracked: bool) {
     crate::exec_guard::GUARD.note_pod(pod, tracked);
     crate::file_changes::CHANGES.note_pod(pod, tracked);
+    crate::connection_guard::GUARD.note_pod(pod, tracked);
 }
 
 pub fn note_workload(pod: &Pod, workload: Option<(&str, &str)>) {
     crate::exec_guard::GUARD.note_workload(pod, workload);
     crate::file_changes::CHANGES.note_workload(pod, workload);
+    crate::connection_guard::GUARD.note_workload(pod, workload);
 }
 
 pub fn note_ended(pod: &Pod) {
     crate::exec_guard::GUARD.note_ended(pod);
     crate::file_changes::CHANGES.note_ended(pod);
+    crate::connection_guard::GUARD.note_ended(pod);
 }
 
 pub fn retain_pods(live: &HashSet<String>, listed_at: Instant) {
     crate::exec_guard::GUARD.retain_pods(live, listed_at);
     crate::file_changes::CHANGES.retain_pods(live, listed_at);
+    crate::connection_guard::GUARD.retain_pods(live, listed_at);
 }
 
 /// A per-CPU counter array with `N` counters, summed.

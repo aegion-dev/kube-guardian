@@ -58,6 +58,16 @@ rules:
     resources: [roles, clusterroles, rolebindings, clusterrolebindings]
     verbs: [list]
   {{- end }}
+  {{- if ne (include "kguardian.connectionGuardMode" .) "off" }}
+  # Connection guard: a pod that may reach what is behind a Service may use the
+  # Service's address.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  {{- end }}
   {{- if include "kguardian.configMapSecretsEnabled" . }}
   # The ConfigMaps running pods name. No list: it cannot look for others.
   - apiGroups: [""]

@@ -1,0 +1,164 @@
+---
+title: "Connection guard"
+description: "Report or refuse connections that your network policies do not allow, without a CNI that enforces them"
+---
+
+A `NetworkPolicy` does nothing on a cluster whose network plugin does not enforce it, such
+as Flannel on its own. The connection guard enforces egress rules without one: it looks at a
+connection in the kernel at the moment a container starts it, and reports it or refuses it.
+
+The rules are those of your [audit network policies](/concepts/audit-network-policy), so
+you can see what a policy would do before it does anything.
+
+## Try it
+
+Turn it on in `audit`. It needs the evaluator, which is on by default:
+
+```yaml
+controller:
+  connectionGuard:
+    mode: audit
+```
+
+Then say which policies it should hold pods to, with an annotation on the policy. Without
+the annotation a policy is still only evaluated:
+
+```yaml
+apiVersion: kguardian.dev/v1alpha1
+kind: AuditNetworkPolicy
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    kguardian.dev/connection-guard: "on"
+spec:
+  podSelector:
+    matchLabels: {app: web}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: db}
+      ports:
+        - port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53}
+```
+
+`AuditClusterNetworkPolicy` works the same way. As with a `NetworkPolicy`, a pod that
+several of these policies select may do what any of them allows, and a pod that none of them
+selects may do everything. DNS has to be allowed like anything else.
+
+A connection no policy allows becomes a warning in the log of the Controller on that node:
+
+```
+WARN connection guard: would block a connection no guarded policy allows namespace="shop"
+pod="web-7d9f" container="web" address="203.0.113.7" port=443 protocol="TCP" process="curl" count=1
+```
+
+`count` is how often it was tried since the last report. The first try is reported at once,
+and after that at most one report comes every ten seconds for each destination.
+
+## Block
+
+Leave `audit` on until every workload has done all it normally does: a full day at least,
+and a backup, a restart and a scheduled job where it has them. Then block where the log
+stayed empty:
+
+```yaml
+controller:
+  connectionGuard:
+    mode: block
+    namespaces: [shop, payments]
+```
+
+The program then gets `Operation not permitted` from `connect()` or `sendto()` at once,
+instead of waiting for a timeout. Connections that are already open stay open.
+
+You can also choose per pod with an annotation in the pod template. It takes `off`, `audit`
+or `block` and wins over the settings above, also in a namespace that `namespaces` leaves
+out:
+
+```yaml
+metadata:
+  annotations:
+    kguardian.dev/connection-guard: block
+```
+
+Whoever may create or change a pod can set this annotation, and so can turn the guard off
+for it. Whoever may change an audit policy can change what is refused.
+
+## How rules become addresses
+
+The kernel sees the address a program connects to, so the evaluator turns each policy into
+addresses and keeps them up to date as pods come and go:
+
+- A pod or namespace selector becomes the addresses of the pods it selects. As with a
+  `NetworkPolicy`, pods on their node's network are not among them. Use an `ipBlock` for
+  those. The Kubernetes API is the usual case: allow the addresses and port that
+  `kubectl get endpointslices kubernetes` shows, and the `kubernetes` Service is allowed
+  with them.
+- A Service's cluster address is allowed on a port when every pod behind that port is
+  allowed. If a policy allows only some of them, the Service is refused, because the guard
+  cannot tell which pod the connection will end at. A Service with nothing behind it is
+  allowed, as there is nothing to reach. Its external and load balancer addresses need an
+  `ipBlock`.
+- An `ipBlock` means the addresses in it, including those of pods and Services.
+- A pod may always reach itself and its own node, and answer what reached it. That includes
+  every NodePort on its node, and so whatever is behind one.
+- A raw socket that writes its own packet headers can name any destination, so it may only
+  send where a policy allows everything to everywhere. Turning that on for a socket is refused
+  as well, which some versions of `traceroute` do. `ping` is always allowed.
+
+NodeLocal DNSCache listens on an address of its own, usually `169.254.20.10`. Where you use
+it, allow that address with an `ipBlock`.
+
+A set of policies that cannot be turned into rules is logged as an error by the evaluator,
+and its pods are left alone. That happens above 16 separate port ranges for one address, or
+above 20,000 addresses. Ports by name and Services are left out instead where there is no
+room for them: a Service with more than 16 ports that do not follow each other gets the first
+ones, and connections to the rest are refused. The evaluator logs that too. A policy with a selector that is not valid is logged the same way
+and restricts nothing.
+
+## What it does not catch
+
+- Incoming connections. `ingress` rules are only evaluated.
+- Connections that were open before the policy or the pod's rules arrived. For a new pod
+  that takes up to a few seconds, and until then everything is allowed.
+- A new pod that others may connect to is refused for the same moment, until its address is
+  known. Programs that retry do not notice.
+- A privileged container, or one that may load eBPF programs. It can remove the guard.
+- A UDP server answers whoever a datagram came from, and a sender can be forged. Someone
+  outside the pod who works with a program in it can so open the way to one address and port
+  at a time.
+- Pods on their node's network, and pods in `controller.excludedNamespaces`.
+- SCTP connections opened with `sctp_connectx()`.
+
+The guard only exists while the Controller runs. When the Controller cannot get rules for a
+minute, because the Broker or the evaluator is away, everything is allowed until it can.
+After a restart it does not know who sent something to a UDP server before. If the server goes
+on sending to a client that is silent, and no policy allows that client, it is refused until
+the client is heard again.
+
+A policy that allows all pods of a large cluster is a long list, and is sent to every node with
+such a pod again whenever a pod comes or goes. With 5,000 pods and 20 such policies that is
+4.7 MB for each node. For the guard an `ipBlock` with the cluster's pod network says
+the same in one line. Some network plugins, Cilium among them, do not apply an `ipBlock` to pods,
+so keep the selector in a policy you want to use as a `NetworkPolicy` later.
+
+If your network plugin enforces policies, as Cilium and Calico do, use a `NetworkPolicy`
+there: it also covers incoming traffic and works while kguardian is down.
+
+## Requirements
+
+Linux 5.17 or later with BTF and cgroup v2, and on arm64 Linux 6.4 or later. It is tested on 6.1, 6.6,
+6.12 and 6.18. The kernel does not need `bpf` in its list of security modules.
+
+On a node where the guard cannot be loaded the Controller logs `connection guard not
+available on this node` and carries on without it.

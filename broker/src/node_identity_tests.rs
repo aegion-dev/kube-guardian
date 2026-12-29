@@ -146,7 +146,9 @@ fn every_agent_write_is_checked_or_left_out_on_purpose() {
         "/node/packages",
     ];
     // Listed in the docs as not checked.
-    const NOT: [&str; 12] = [
+    const NOT: [&str; 13] = [
+        // A read: a node may ask what the pods of another may reach.
+        "/runtime/connection-rules",
         "/svc/spec",
         "/pod/compute/batch",
         "/pod/compute/history/batch",
