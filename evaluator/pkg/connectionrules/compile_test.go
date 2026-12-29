@@ -271,7 +271,8 @@ func TestWhatCannotBeEnforced(t *testing.T) {
 		"selector": "egress: [{to: [{podSelector: {matchExpressions: [{key: a, operator: Maybe}]}}]}]",
 		"too much": "egress: [{ports: [" + strings.Join(many, ",") + "]}]",
 	} {
-		if nodes, problems := cluster(t, spec).Compile(); len(nodes) != 0 || len(problems) != 1 {
+		// The pod is there, so that the Controller can say that it is not guarded.
+		if nodes, problems := cluster(t, spec).Compile(); len(nodes["n1"].Pods) != 1 || len(nodes["n1"].Sets) != 0 || len(problems) != 1 {
 			t.Errorf("%s: %v %v", name, nodes, problems)
 		}
 	}

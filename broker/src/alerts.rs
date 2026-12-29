@@ -229,6 +229,8 @@ fn covers<'a>(f: &'a Finding, p: &Profile) -> Found<'a> {
     } else if let Some(paths) = p.exec_guard.as_ref().and_then(|g| g.paths.get(&f.id)) {
         found.facts = paths.iter().cloned().collect();
         found.weight = paths.len() as i64;
+    } else if let Some(news) = p.connection_guard.as_ref().and_then(|g| g.news.get(&f.id)) {
+        found.facts = news.iter().cloned().collect();
     } else if let Some(paths) = p.file_changes.as_ref().and_then(|c| c.paths.get(&f.id)) {
         found.facts = paths.iter().cloned().collect();
     } else if f.id == "syscalls.denials" {

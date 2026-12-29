@@ -513,6 +513,8 @@ fn facts_come_from_what_the_profile_lists() {
     }];
     let guard: crate::exec_guard::Read = crate::exec_guard::test_read(&["/tmp/b", "/tmp/a"]);
     p.exec_guard = crate::exec_guard::view(&guard, &[], seen);
+    let guard = crate::connection_guard::tests::to_peers(&["db", "db"]);
+    p.connection_guard = crate::connection_guard::view(&guard, seen);
     for (id, weight, facts) in [
         ("runtime.attackTool/app", 3, vec!["nmap", "hydra"]),
         (
@@ -527,6 +529,11 @@ fn facts_come_from_what_the_profile_lists() {
             vec![r#""privileged""#],
         ),
         ("runtime.blockedProgram/app", 2, vec!["/tmp/a", "/tmp/b"]),
+        (
+            "runtime.blockedConnection/app",
+            1,
+            vec!["Deployment shop/db port 5432/TCP"],
+        ),
         ("compute.oomKilled/app", 1, vec![]),
     ] {
         let f = finding(id, "high");

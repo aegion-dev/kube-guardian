@@ -1,5 +1,5 @@
 use super::*;
-use crate::exec_guard::tests::{pod, Cgroup, CID};
+use crate::exec_guard::tests::{pod, running, Cgroup, CID};
 use crate::models::pod_flags;
 use crate::watched_pods::note;
 use std::net::{SocketAddr, UdpSocket};
@@ -53,6 +53,121 @@ fn what_the_evaluator_writes_is_read() {
     assert_eq!(entries_of(&r.sets[0]).unwrap().len(), 2);
     let r: Rules = serde_json::from_str(r#"{"revision":"a","unchanged":true}"#).unwrap();
     assert!(r.unchanged && r.pods.is_empty());
+}
+
+/// The Broker's test reads this same file.
+#[test]
+fn what_the_broker_is_told() {
+    let c = config(Some("audit"), None);
+    let mut reg = Registry::default();
+    let mut w = watched_pods::Waiting::default();
+    let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap();
+    let (t0, t1) = (at("2026-12-28T10:00:00"), at("2026-12-28T10:00:05"));
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    note(&mut reg, &c, &running("u1", CID), true);
+    let of = Some(("Deployment", "web"));
+    watched_pods::name(&mut reg, &running("u1", CID), of);
+    let s = |count| Sighting {
+        container: Some(CID.into()),
+        address: Some("203.0.113.7".parse().unwrap()),
+        port: 443,
+        protocol: "TCP".into(),
+        blocked: false,
+        process: "curl".into(),
+        count,
+    };
+    w.add(&reg, g, s(1), t0);
+    w.add(&reg, g, s(4), t1);
+    let told =
+        |reg: &Registry| watched_pods::watched(reg, true, &Default::default(), GUARD.mode_name);
+    let post = serde_json::json!({
+        "node": "node-1", GUARD.workloads: told(&reg), "events": w.take(&reg, t1),
+    });
+    let want: serde_json::Value = serde_json::from_str(include_str!(
+        "../../test/fixtures/contracts/runtime-connections-post.json"
+    ))
+    .unwrap();
+    assert_eq!(post, want, "{post}");
+
+    // On, but no policy to hold it to, or none that could be applied. A pod
+    // that is new lacks one for a moment, which says nothing either way.
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(90)).unwrap();
+    for (how, since, mode) in [
+        (Some(Mode::NoPolicy), Instant::now(), None),
+        (Some(Mode::NoPolicy), long_ago, Some("noPolicy")),
+        (None, long_ago, Some("unavailable")),
+    ] {
+        reg.set_lacking(HashMap::new(), since);
+        reg.set_lacking(HashMap::from([(g, how)]), since);
+        // Known since then, not since now.
+        reg.set_lacking(HashMap::from([(g, how)]), Instant::now());
+        assert_eq!(told(&reg).first().map(|t| t.mode), mode);
+    }
+    // The least of its pods counts.
+    note(&mut reg, &c, &running("u2", CID), true);
+    watched_pods::name(&mut reg, &running("u2", CID), of);
+    reg.set_lacking(HashMap::from([(g, Some(Mode::NoPolicy))]), long_ago);
+    assert_eq!(told(&reg)[0].mode, "noPolicy");
+    // One that has finished has no rules any more, and needs none.
+    let mut done = running("u1", CID);
+    done.status.as_mut().unwrap().phase = Some("Failed".into());
+    watched_pods::ended(&mut reg, &done);
+    assert_eq!(told(&reg)[0].mode, "audit");
+}
+
+/// What was missed of a workload is not said while its only pod here is too
+/// new for a mode, and is not forgotten either.
+#[test]
+fn what_was_missed_is_said_once_the_mode_is_known() {
+    let c = config(Some("audit"), None);
+    let mut reg = Registry::default();
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    note(&mut reg, &c, &running("u1", CID), true);
+    watched_pods::name(&mut reg, &running("u1", CID), Some(("Deployment", "web")));
+    let web = (
+        reg.pods[&g].pod.namespace.clone(),
+        "Deployment".to_string(),
+        "web".to_string(),
+    );
+    let short = watched_pods::Short::from([(web.clone(), Mode::Audit)]);
+    let told = |reg: &Registry| watched_pods::watched(reg, true, &short, GUARD.mode_name);
+    let left = |all: &[_], taken| watched_pods::unsaid(short.clone(), all, taken);
+
+    reg.set_lacking(HashMap::from([(g, None)]), Instant::now());
+    let all = told(&reg);
+    assert!(all.is_empty());
+    assert!(left(&all, true).contains_key(&web));
+
+    // A Job's pod stays when it is done, and holds nothing back.
+    let mut done = running("u1", CID);
+    done.status.as_mut().unwrap().phase = Some("Succeeded".into());
+    let mut ended = Registry::default();
+    note(&mut ended, &c, &running("u1", CID), true);
+    watched_pods::name(&mut ended, &running("u1", CID), Some(("Deployment", "web")));
+    watched_pods::ended(&mut ended, &done);
+    ended.set_lacking(HashMap::from([(g, None)]), Instant::now());
+    assert!(told(&ended)[0].more);
+
+    reg.set_lacking(HashMap::new(), Instant::now());
+    let all = told(&reg);
+    assert!(all[0].more && all[0].mode == "audit");
+    assert!(left(&all, true).is_empty());
+    assert!(left(&all, false).contains_key(&web), "not taken");
+}
+
+#[test]
+fn a_long_time_without_rules_is_noticed_when_it_ends() {
+    let t = Instant::now();
+    let at = |s| t + Duration::from_secs(s);
+    let mut w = Without::default();
+    // From the start, with the Broker away for minutes.
+    assert!(!w.over(false, at(0)));
+    assert!(!w.over(false, at(100)));
+    assert!(w.over(true, at(240)));
+    assert!(!w.over(true, at(241)), "once");
+    // A start as usual.
+    assert!(!w.over(false, at(300)));
+    assert!(!w.over(true, at(305)));
 }
 
 #[test]

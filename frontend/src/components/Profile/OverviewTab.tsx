@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronRight, ClipboardCheck, Package, Radar, ShieldCheck, SlidersHorizontal, Lock } from 'lucide-react';
 import type { Control, DimensionName, Finding, WorkloadProfile } from '../../types/profile';
 import { SEVERITY_BADGE_CLASS, TIER_BADGE_CLASS } from '../../utils/severity';
+import { ConnectionGuardPanel } from './ConnectionGuardPanel';
 import { DriftPanel } from './DriftPanel';
 import { ExecGuardPanel } from './ExecGuardPanel';
 import { FileChangesPanel } from './FileChangesPanel';
@@ -310,6 +311,7 @@ export function OverviewTab({ profile, onOpenTab }: { profile: WorkloadProfile; 
         <Controls profile={profile} onOpenTab={onOpenTab} />
         <MalwarePanel malware={profile.malware} />
         <ExecGuardPanel guard={profile.execGuard} />
+        <ConnectionGuardPanel guard={profile.connectionGuard} />
         <FileChangesPanel files={profile.fileChanges} />
         <DriftPanel drift={profile.drift} />
         <ImageSummary profile={profile} onOpenTab={onOpenTab} />

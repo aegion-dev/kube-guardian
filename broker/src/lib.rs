@@ -17,6 +17,7 @@ mod compute;
 mod compute_api;
 mod compute_types;
 pub mod config_secrets;
+pub mod connection_guard;
 mod connection_rules;
 mod error;
 pub mod exec_guard;

@@ -520,6 +520,34 @@ cannot say.
 Each of `ports` is a protocol number (0 is any), a first and a last port. No
 ports means nothing is allowed. The narrowest entry an address is in counts.
 
+### POST /runtime/connections
+
+Controller ingest for the [connection guard](/concepts/connection-guard); requires the
+`ingest` scope. Limits and `count` are as for `POST /runtime/guard`. `mode` is `block`,
+`audit`, `noPolicy` or `unavailable`. `address` is `null` for packets with a header of their
+own. The Broker looks up who has the address as the report comes in. The workload profile
+returns this as `connectionGuard`.
+
+```json
+{
+  "node": "node-1",
+  "guarded": [
+    { "pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web",
+      "mode": "audit", "more": false }
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop", "pod_name": "web-7d9f-abcde",
+      "workload_kind": "Deployment", "workload_name": "web",
+      "container_name": "web", "image_digest": "sha256:…",
+      "address": "203.0.113.7", "port": 443, "protocol": "TCP",
+      "blocked": false, "process": "curl", "count": 5,
+      "first_seen": "2026-12-28T10:00:00", "last_seen": "2026-12-28T10:00:05"
+    }
+  ]
+}
+```
+
 ### GET /malware/signatures
 
 The current set of [malware](/concepts/malware) signatures, gzipped, for the

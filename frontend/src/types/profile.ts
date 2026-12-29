@@ -512,6 +512,8 @@ export interface WorkloadProfile {
   drift?: ProfileDrift;
   /** Null when the exec guard never covered it; absent before contract v1.16. */
   execGuard?: ProfileExecGuard | null;
+  /** Null when the connection guard never covered it; absent before contract v1.20. */
+  connectionGuard?: ProfileConnectionGuard | null;
   /** Null when it was never watched for them; absent before contract v1.18. */
   fileChanges?: ProfileFileChanges | null;
   /** Null when none of its containers was compared with known malware. */
@@ -543,6 +545,40 @@ export interface ProfileExecGuard {
   programs: ExecGuardProgram[];
   programsTotal: number;
   programsComplete: boolean;
+}
+
+/** A connection no guarded policy allows (contract section 2.14). */
+export interface GuardedConnection {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  /** Null for packets with a header of their own. */
+  address: string | null;
+  port: number;
+  /** TCP | UDP | SCTP | raw, or a number */
+  protocol: string;
+  /** Who had the address then; null when kguardian does not know. */
+  peer: {
+    /** pod | node | service. For a node, `name` is one of the pods on its network. */
+    kind: string;
+    namespace: string | null;
+    workloadKind: string | null;
+    name: string;
+  } | null;
+  process: string;
+  /** Refused; otherwise it was let through. */
+  blocked: boolean;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileConnectionGuard {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'block' | 'audit' | 'noPolicy' | 'unavailable' | null;
+  connections: GuardedConnection[];
+  connectionsTotal: number;
+  connectionsComplete: boolean;
 }
 
 /** A change a container made to a watched file (contract section 2.12). */
