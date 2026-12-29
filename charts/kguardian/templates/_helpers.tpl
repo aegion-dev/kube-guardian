@@ -494,6 +494,30 @@ Usage: include "kguardian.durationSeconds" (dict "d" "5m" "name" "supplychain.so
 {{- end -}}
 
 {{/*
+The image that has freshclam.
+*/}}
+{{- define "kguardian.freshclamImage" -}}
+{{- $i := .Values.nodeCatalog.malware.freshclam.image -}}
+{{- if $i.sha -}}{{ $i.repository }}@{{ $i.sha }}{{- else -}}{{ $i.repository }}:{{ $i.tag }}{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when container files are compared with malware signatures.
+*/}}
+{{- define "kguardian.malwareEnabled" -}}
+{{- $m := dig "malware" dict (.Values.nodeCatalog | default dict) | default dict -}}
+{{- if eq (toString $m.enabled) "true" -}}
+{{- if ne (include "kguardian.nodeCatalogEnabled" .) "true" -}}
+{{- fail "nodeCatalog.malware.enabled=true requires nodeCatalog.enabled=true: the node cataloger is what reads the containers' files." -}}
+{{- end -}}
+{{- if not (and .Values.supplychain.enabled .Values.supplychain.brokerIngest.enabled) -}}
+{{- fail "nodeCatalog.malware.enabled=true requires supplychain.enabled=true and supplychain.brokerIngest.enabled=true: supplychain downloads the signatures and gives them to the Broker." -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 kguardian.nodeCatalog: the nodeCatalog values, resolved and validated, as
 JSON (callers use `include "kguardian.nodeCatalog" . | fromJson`). Every
 key falls back to the same default as values.yaml, so a partial block

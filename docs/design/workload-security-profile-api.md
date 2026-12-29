@@ -1464,6 +1464,37 @@ when the workload was never watched for them.
 - Findings, for changes in the last 7 days: `runtime.fileChange.<kind>/<container>`. High for `logins` and
   `startup`, for `/etc/ld.so.preload`, and for a program that was written to, replaced or linked. Medium otherwise.
 
+### 2.13 `malware` (v1.19; not a dimension, never sets posture)
+
+Files of its running containers that match ClamAV's signatures of malware for Linux
+(`nodeCatalog.malware`). `null` when none of its live pods was looked at.
+
+```json
+{
+  "found": [{
+    "container": "web", "path": "/tmp/x", "name": "Unix.Trojan.Mirai-1", "added": true,
+    "pod": "web-7d9f-abcde", "pods": 3
+  }],
+  "more": 0,
+  "gap": "3 files could not be read",
+  "volumes": ["/data", "/dev/shm"],
+  "signatures": "daily 28224, main 63",
+  "signaturesMade": "2026-12-28T06:25:39Z",
+  "checkedAt": "2026-12-28T10:00:05Z"
+}
+```
+
+- `found`: 20 of them, each container's first, and those that were added first. `added` is `true` when the file changed after the container
+  started, `false` when the image was built with it. `pod` is one of the `pods` it is in. `more` counts the rest.
+- `gap`: why an empty `found` does not mean that there is none: a container that was not looked at yet or not in full,
+  a last look over 26 hours ago, or signatures over 7 days old. Absent when there is no such reason. A result is for
+  one container id. The Controllers report the containers each pod should have running, those that crash or wait and
+  debug containers too, and each needs a result of its own.
+- `volumes`: mounts whose files are never looked at, `/dev` too. They are no `gap`.
+- `signatures` and `signaturesMade` are the oldest that any of its containers was compared with, and `checkedAt` is
+  the time of the container that waited longest.
+- Findings: `podSecurity.malware/<container>`, critical.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -2140,6 +2171,9 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.19**, known malware; additive):
+  - New `malware` in the profile (section 2.13), with critical findings under `dimension: "podSecurity"`. Outside
+    posture, readiness and the snapshot hash.
 - 2026-12-29 (**v1.18**, file changes; additive):
   - New `fileChanges` in the profile (section 2.12), with findings under `dimension: "runtime"`. Outside
     posture, readiness and the snapshot hash.

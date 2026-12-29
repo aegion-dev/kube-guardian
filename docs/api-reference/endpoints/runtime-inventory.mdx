@@ -496,3 +496,40 @@ and `kind` is `programs`, `logins`, `trust`, `startup` or `other`. `mode` is
   ]
 }
 ```
+
+### GET /malware/signatures
+
+The current set of [malware](/concepts/malware) signatures, gzipped, for the
+Controllers; requires the `catalog` token. `404` until there is one. It has an
+`ETag`; send that as `If-None-Match` to get `304` when nothing changed.
+supplychain sends the set to `POST /malware/signatures`, which requires the
+`supplychain` scope. Both answer `503` while that token is not configured.
+
+### POST /malware/scans
+
+Controller ingest; requires the `catalog` token. At most 200 results and 500
+pods, 4 MiB body. `pods` says which containers each pod should have running,
+by id, with an empty id for one that waits to start. A result counts only for
+the `container_id` that `pods` has for its container, and an empty `found`
+means none only when `gap` is `null`. Invalid entries are dropped and counted
+in the response. The workload profile returns this as `malware`.
+
+```json
+{
+  "node": "node-1",
+  "pods": [
+    { "namespace": "shop", "name": "web-7d9f-abcde", "created_at": "2026-12-28T09:59:00Z",
+      "containers": { "web": "0123…cdef" } }
+  ],
+  "scans": [
+    {
+      "pod_namespace": "shop", "pod_name": "web-7d9f-abcde",
+      "container_name": "web", "container_id": "0123…cdef",
+      "signatures": "daily 28224, main 63", "signatures_made": "2026-12-28T06:25:39Z",
+      "found": [{ "path": "/tmp/x", "name": "Unix.Trojan.Mirai-1", "added": true }],
+      "more": 0, "volumes": ["/data", "/dev"], "gap": null,
+      "checked_at": "2026-12-28T10:00:05Z"
+    }
+  ]
+}
+```

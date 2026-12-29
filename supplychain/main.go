@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/broker"
+	"github.com/kguardian-dev/kguardian/supplychain/pkg/clamav"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/dispatch"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/match"
 	"github.com/kguardian-dev/kguardian/supplychain/pkg/metrics"
@@ -115,8 +116,11 @@ type config struct {
 	// GrypeNodeGroupMaxWait caps how long a group last matched with a node
 	// SBOM waits for the other SBOMs of that match after an eviction.
 	GrypeNodeGroupMaxWait time.Duration
-	BrokerURL             string
-	BrokerToken           string
+	// ClamAVDir is where freshclam keeps ClamAV's databases. The signatures
+	// for Linux in them go to the broker. Empty: off.
+	ClamAVDir   string
+	BrokerURL   string
+	BrokerToken string
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -134,6 +138,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		// Set by the chart only when supplychain.grype.enabled: the
 		// matcher sidecar's loopback address.
 		GrypeMatcherURL: strings.TrimSpace(getenv("GRYPE_MATCHER_URL")),
+		ClamAVDir:       strings.TrimSpace(getenv("CLAMAV_DB_DIR")),
 	}
 	var err error
 	if c.TrivyEnabled, err = strconv.ParseBool(env("TRIVY_OPERATOR_ENABLED", "true")); err != nil {
@@ -282,6 +287,23 @@ func serve() error {
 				np.Run(ctx)
 			}()
 		}
+	}
+
+	if c.ClamAVDir != "" && !c.BrokerIngest {
+		log.Warn("CLAMAV_DB_DIR has no effect without BROKER_INGEST_ENABLED; malware signatures are not sent")
+	}
+	if c.ClamAVDir != "" && c.BrokerIngest {
+		bc, err := broker.NewHTTPClient(c.BrokerURL, c.BrokerToken)
+		if err != nil {
+			return err
+		}
+		// Not part of readiness either.
+		src := &clamav.Source{Dir: c.ClamAVDir, Broker: bc, Log: log}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			src.Run(ctx)
+		}()
 	}
 
 	if ac.Enabled {

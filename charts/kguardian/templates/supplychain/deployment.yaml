@@ -34,6 +34,9 @@ spec:
       {{- if and $sdA.enabled $sdA.trustedRoot }}
       {{- $_ := set $roll "checksum/sigstore-root" ($sdA.trustedRoot | sha256sum) }}
       {{- end }}
+      {{- if include "kguardian.malwareEnabled" . }}
+      {{- $_ := set $roll "checksum/freshclam" (toYaml .Values.nodeCatalog.malware.freshclam.privateMirror | sha256sum) }}
+      {{- end }}
       {{- $ann := merge $roll (.Values.supplychain.podAnnotations | default dict) }}
       {{- with $ann }}
       annotations:
@@ -54,6 +57,7 @@ spec:
       serviceAccountName: {{ default "supplychain" .Values.supplychain.serviceAccount.name }}
       securityContext:
         {{- toYaml .Values.supplychain.podSecurityContext | nindent 8 }}
+      {{- $malware := include "kguardian.malwareEnabled" . }}
       containers:
         - name: supplychain
           securityContext:
@@ -173,6 +177,10 @@ spec:
             - name: GRYPE_MATCHER_URL
               value: "http://127.0.0.1:{{ .Values.supplychain.grype.port }}"
             {{- end }}
+            {{- if $malware }}
+            - name: CLAMAV_DB_DIR
+              value: /var/lib/clamav
+            {{- end }}
             {{- with .Values.supplychain.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -195,6 +203,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if $malware }}
+            - name: clamav
+              mountPath: /var/lib/clamav
+              readOnly: true
+            {{- end }}
             {{- if .Values.supplychain.sources.trivyOperator.enabled }}
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
@@ -210,6 +223,39 @@ spec:
               mountPath: /etc/kguardian/sigstore
               readOnly: true
             {{- end }}
+        {{- if $malware }}
+        {{- $fc := .Values.nodeCatalog.malware.freshclam }}
+        # Keeps ClamAV's databases up to date and checks their signatures. It
+        # has no Kubernetes or broker token. It starts with the databases its
+        # image has, if any, so that only what is newer has to be downloaded.
+        # Not in an init container: without the image, or when that fails, the
+        # rest of supplychain goes on.
+        - name: freshclam
+          securityContext:
+            {{- toYaml .Values.supplychain.securityContext | nindent 12 }}
+          image: {{ include "kguardian.freshclamImage" . | quote }}
+          imagePullPolicy: {{ $fc.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              for f in main daily; do
+                if [ ! -e /clamav/$f.cvd ] && [ ! -e /clamav/$f.cld ] && [ -e /var/lib/clamav/$f.cvd ]; then
+                  cp /var/lib/clamav/$f.cvd /clamav/$f.part && mv /clamav/$f.part /clamav/$f.cvd || rm -f /clamav/$f.part
+                fi
+              done
+              exec /usr/bin/freshclam --daemon --foreground --stdout --config-file=/etc/kguardian/freshclam/freshclam.conf
+          {{- with $fc.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: clamav
+              mountPath: /clamav
+            - name: freshclam-config
+              mountPath: /etc/kguardian/freshclam
+              readOnly: true
+        {{- end }}
         {{- if .Values.supplychain.grype.enabled }}
         {{- $g := .Values.supplychain.grype }}
         # Grype matcher (#1533, option B): separate image, loopback only, no
@@ -311,6 +357,14 @@ spec:
         - name: grype-tmp
           emptyDir:
             sizeLimit: 64Mi
+        {{- end }}
+        {{- if $malware }}
+        - name: clamav
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: freshclam-config
+          configMap:
+            name: {{ .Values.supplychain.service.name }}-freshclam
         {{- end }}
         {{- if and $sd.enabled $sd.publicKeys }}
         - name: signing-keys

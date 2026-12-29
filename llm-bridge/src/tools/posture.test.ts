@@ -633,6 +633,18 @@ test("trimProfile: image vulnerabilities keep status and counts and cap the imag
   assert.equal(v.images[0].counts, null, "not scanned stays null, never zero");
 });
 
+test("trimProfile keeps why a malware list may be short", () => {
+  const found = Array.from({ length: 9 }, (_, i) => ({ path: `/tmp/${i}`, name: "Unix.A-1", added: true }));
+  const malware = { found, more: 2, gap: "1 file could not be read", volumes: ["/data"], signatures: "daily 1" };
+  const got = trimProfile({ malware }) as any;
+  assert.equal(got.malware.found.length, 5);
+  assert.equal(got.malware.foundOmitted, 4);
+  assert.equal(got.malware.gap, "1 file could not be read");
+  assert.deepEqual(got.malware.volumes, ["/data"]);
+  assert.match(got.malware.note, /can be wrong/);
+  assert.equal((trimProfile({ malware: null }) as any).malware, null);
+});
+
 test("trimProfile keeps the exec guard's mode and counts, and null for never covered", () => {
   const programs = Array.from({ length: 9 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}`, blocked: true }));
   const execGuard = { mode: "audit", programs, programsTotal: 40, programsComplete: false };

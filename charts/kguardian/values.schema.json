@@ -146,6 +146,32 @@
         "maxPressureDeferSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
         "readOnlyClone": { "type": "boolean" },
         "nodePackages": { "type": "boolean" },
+        "malware": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "intervalSeconds": { "type": "integer", "minimum": 600, "maximum": 86400 },
+            "freshclam": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": { "type": "string", "minLength": 1 },
+                    "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
+                    "tag": { "type": "string" },
+                    "sha": { "type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$" }
+                  }
+                },
+                "privateMirror": { "type": "string", "pattern": "^(https?://[A-Za-z0-9._:/-]+)?$" },
+                "resources": { "type": "object" }
+              }
+            }
+          }
+        },
         "worker": {
           "type": "object",
           "additionalProperties": false,

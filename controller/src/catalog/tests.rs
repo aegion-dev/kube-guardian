@@ -362,6 +362,7 @@ fn inventory(digests: &[char]) -> Arc<Mutex<Inventory>> {
         })
         .collect();
     inv.apply(FeedMsg::Pod {
+        state: Default::default(),
         uid: "u".into(),
         containers,
     });
@@ -377,6 +378,7 @@ fn ctx() -> Arc<LoopCtx> {
         },
         node: "n1".into(),
         platform: "linux/amd64".into(),
+        turn: Arc::default(),
     })
 }
 
@@ -433,6 +435,7 @@ async fn pressure_defers_claims_up_to_the_maximum() {
         config: c,
         node: "n1".into(),
         platform: "linux/amd64".into(),
+        turn: Arc::default(),
     });
     let started = Instant::now();
     run_for(

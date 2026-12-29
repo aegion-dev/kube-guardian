@@ -681,6 +681,8 @@ pub struct Sources {
     pub file_changes: crate::file_changes::Read,
     /// Secrets in the files of its images, by digest.
     pub image_secrets: crate::image_secrets::Read,
+    /// Known malware in the files of its live pods.
+    pub malware: crate::malware::Read,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
     /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
@@ -959,6 +961,12 @@ pub fn load_sources_bounded(
         &crate::runtime_capabilities::current_pairs(&containers),
     )?;
 
+    let malware = if live_pods.is_empty() {
+        crate::malware::Read::default()
+    } else {
+        crate::malware::read(conn, &key.namespace, &live_pods)?
+    };
+
     let mut sources = Sources {
         containers,
         containers_truncated: truncated,
@@ -976,6 +984,7 @@ pub fn load_sources_bounded(
         exec_guard,
         file_changes,
         image_secrets,
+        malware,
         compute,
         compute_truncated,
         rbac: None,
@@ -1019,6 +1028,7 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::exec_guard::READ_COST_BYTES))
     .saturating_add(cost_kib(1, crate::file_changes::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::malware::READ_COST_BYTES))
     .saturating_add(cost_kib(
         WORKLOAD_CONTAINERS_MAX,
         crate::image_secrets::ROW_COST_BYTES,
@@ -3020,6 +3030,9 @@ pub struct Profile {
     pub config_secrets: Option<crate::config_secrets::View>,
     /// Secrets in the files of its images; null when none was searched.
     pub image_secrets: Option<crate::image_secrets::View>,
+    /// Known malware in the files of its running containers; null when none
+    /// was looked at.
+    pub malware: Option<crate::malware::View>,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -3381,6 +3394,8 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
             .as_ref()
             .and_then(crate::image_secrets::finding),
     );
+    let malware = crate::malware::view(&s.malware, now);
+    findings.extend(malware.iter().flat_map(crate::malware::findings));
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -3437,6 +3452,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         file_changes,
         config_secrets,
         image_secrets,
+        malware,
         capabilities,
         dimensions: dims,
         snapshot,

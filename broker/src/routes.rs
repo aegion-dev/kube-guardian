@@ -64,6 +64,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(crate::netpolicy_inventory::add_network_policies)
         .service(crate::config_secrets::add_config_secrets)
         .service(crate::node_identity::add_pod_locations)
+        .service(crate::malware::signatures_resource())
+        .service(crate::malware::scans_resource())
         // /pod/compute/{batch,history/batch} with their own 16 MiB
         // JsonConfig (compute_api::COMPUTE_JSON_LIMIT_BYTES).
         .service(compute_ingest_scope())

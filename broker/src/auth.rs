@@ -279,6 +279,11 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/catalog/claims", CATALOG),
     rule("PUT", "/catalog/claims/{digest}", CATALOG),
     rule("POST", "/catalog/images/{digest}/sbom", CATALOG),
+    // Signatures of known malware, from supplychain to the Controllers, and
+    // what they found with them.
+    rule("POST", "/malware/signatures", SUPPLYCHAIN),
+    rule("GET", "/malware/signatures", CATALOG),
+    rule("POST", "/malware/scans", CATALOG),
     rule("GET", "/catalog/coverage", READ),
     rule("GET", "/catalog/status", READ),
     // RBAC inventory, from the evaluator (#1533).

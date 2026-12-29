@@ -74,6 +74,7 @@
               "concepts/admission-policies",
               "concepts/exec-guard",
               "concepts/file-changes",
+              "concepts/malware",
               "cli/nodes",
               "cli/access-log",
               "cli/images",
