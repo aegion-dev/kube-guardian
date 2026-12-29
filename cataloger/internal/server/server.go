@@ -428,7 +428,6 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 		s.reply(c, protocol.Failed(req, protocol.ReasonBusy, "another scan is running"))
 		return
 	}
-	defer s.busy.Store(false)
 
 	// Closing the connection cancels the scan.
 	sctx, cancel := context.WithCancel(ctx)
@@ -439,6 +438,8 @@ func (s *Server) Handle(ctx context.Context, c *net.UnixConn) {
 		cancel()
 	}()
 	resp := s.Scan(sctx, req, root)
+	// Before the answer: whoever reads it may ask again at once.
+	s.busy.Store(false)
 	if sctx.Err() != nil && ctx.Err() == nil && resp.Reason != protocol.ReasonTimeout {
 		s.log.WithField("scanId", req.ScanID).Info("controller closed the connection: scan cancelled")
 		return
