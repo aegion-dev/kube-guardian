@@ -12,6 +12,7 @@
 //! | `catalog`     | controller node catalog (node SBOMs) | catalog                    |
 //! | `rbac`        | evaluator (RBAC inventory)           | rbac                       |
 //! | `ci`          | CI pipelines (`images scan --record`) | post CI scans              |
+//! | `audit`       | frontend proxy, for a role that has it | read the access log      |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -26,12 +27,16 @@
 //! `ci` is the only token meant to leave the cluster, so it can do one
 //! thing: add a row to a list nothing else reads (ci_scans.rs).
 //!
+//! `audit` is its own token because the log says what other people looked at.
+//! The frontend holds it next to the read token, and uses it for people whose
+//! role includes the log (frontend/roles.ts).
+//!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
-//!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_ADMIN`
+//!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
 //!
@@ -73,6 +78,8 @@ pub enum Scope {
     Rbac,
     /// Image scans from CI (ci_scans.rs).
     Ci,
+    /// The access log (access_log.rs).
+    Audit,
 }
 
 impl Scope {
@@ -85,6 +92,7 @@ impl Scope {
             Scope::Catalog => 16,
             Scope::Rbac => 32,
             Scope::Ci => 64,
+            Scope::Audit => 128,
         }
     }
 
@@ -97,6 +105,7 @@ impl Scope {
             Scope::Catalog => "catalog",
             Scope::Rbac => "rbac",
             Scope::Ci => "ci",
+            Scope::Audit => "audit",
         }
     }
 }
@@ -135,6 +144,7 @@ const ADMIN: Access = Access::Requires(Scope::Admin);
 const CATALOG: Access = Access::Requires(Scope::Catalog);
 const RBAC: Access = Access::Requires(Scope::Rbac);
 const CI: Access = Access::Requires(Scope::Ci);
+const AUDIT: Access = Access::Requires(Scope::Audit);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -301,7 +311,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/ci/scans/{id}", READ),
     // Who read, exported or changed what (access_log.rs): it is about
     // other people, so not for the token everyone in the UI shares.
-    rule("GET", "/access-log", ADMIN),
+    rule("GET", "/access-log", AUDIT),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.
@@ -323,6 +333,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ("BROKER_TOKEN_CATALOG", &[Scope::Catalog]),
     ("BROKER_TOKEN_RBAC", &[Scope::Rbac]),
     ("BROKER_TOKEN_CI", &[Scope::Ci]),
+    ("BROKER_TOKEN_AUDIT", &[Scope::Audit]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -333,6 +344,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Catalog,
             Scope::Rbac,
             Scope::Ci,
+            Scope::Audit,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -451,6 +463,7 @@ fn credential_name(var: &str) -> &'static str {
         "BROKER_TOKEN_CATALOG" => "catalog",
         "BROKER_TOKEN_RBAC" => "rbac",
         "BROKER_TOKEN_CI" => "ci",
+        "BROKER_TOKEN_AUDIT" => "audit",
         "BROKER_TOKEN_ADMIN" => "admin",
         _ => "shared",
     }
@@ -735,6 +748,7 @@ mod tests {
     const CAT_TOK: &str = "catalog-token-0123456789";
     const RBAC_TOK: &str = "rbac-token-0123456789";
     const CI_TOK: &str = "ci-token-0123456789";
+    const AUDIT_TOK: &str = "audit-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -744,6 +758,7 @@ mod tests {
             ("BROKER_TOKEN_CATALOG", CAT_TOK),
             ("BROKER_TOKEN_RBAC", RBAC_TOK),
             ("BROKER_TOKEN_CI", CI_TOK),
+            ("BROKER_TOKEN_AUDIT", AUDIT_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -780,7 +795,8 @@ mod tests {
         assert_eq!(s(CAT_TOK), Scope::Catalog.bit());
         assert_eq!(s(RBAC_TOK), Scope::Rbac.bit());
         assert_eq!(s(CI_TOK), Scope::Ci.bit());
-        assert_eq!(s(ADMIN_TOK), 0b1111111);
+        assert_eq!(s(AUDIT_TOK), Scope::Audit.bit());
+        assert_eq!(s(ADMIN_TOK), 0b11111111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);
@@ -1075,6 +1091,7 @@ mod tests {
             let cat = status_of!(app, r.method, &path, Some(CAT_TOK));
             let rbac = status_of!(app, r.method, &path, Some(RBAC_TOK));
             let ci = status_of!(app, r.method, &path, Some(CI_TOK));
+            let audit = status_of!(app, r.method, &path, Some(AUDIT_TOK));
             let admin = status_of!(app, r.method, &path, Some(ADMIN_TOK));
             let label = format!("{} {}", r.method, r.pattern);
             match r.access {
@@ -1120,6 +1137,11 @@ mod tests {
                         allowed(ci),
                         expect(&[Scope::Ci]),
                         "{label}: ci token got {ci}"
+                    );
+                    assert_eq!(
+                        allowed(audit),
+                        expect(&[Scope::Audit]),
+                        "{label}: audit token got {audit}"
                     );
                     if !allowed(read) {
                         assert_eq!(

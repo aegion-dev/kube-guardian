@@ -67,7 +67,7 @@ tokens, so they stay stable across upgrades.
 kubectl -n kguardian create secret generic kguardian-broker-auth \
   --from-literal=read="$(openssl rand -hex 32)" \
   --from-literal=ingest="$(openssl rand -hex 32)"
-# add --from-literal=supplychain=..., rbac=..., ci=... and/or admin=... when you need them
+# add --from-literal=supplychain=..., rbac=..., ci=..., audit=... and/or admin=... when you need them
 ```
 
 ```yaml
@@ -78,7 +78,9 @@ broker:
 ```
 
 The chart mounts each key only where it's needed: the controller gets
-`ingest`, the frontend and llm-bridge get `read`, the evaluator gets `rbac`
+`ingest`, the frontend and llm-bridge get `read`, the frontend also `audit`
+when a role in the UI includes the
+[access log](/guides/roles#the-access-log-in-the-ui), the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
 `evaluator.networkPolicyInventory.enabled`, `evaluator.configMapSecrets.enabled`
 or `broker.auth.nodeIdentity.enabled` is on, and the broker gets all of

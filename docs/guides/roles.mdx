@@ -18,6 +18,7 @@ frontend:
         groups: [platform-team]
         clusters: ["*"]
         assistant: true
+        accessLog: true
       - name: Staging testers
         groups: [qa]
         users: [contractor@example.com]
@@ -35,6 +36,7 @@ frontend:
 | `clusters` | Ids from [`frontend.clusters`](/guides/several-clusters), `primary` for the cluster the UI runs in, or `"*"` for all. Left out, it is `primary`. |
 | `namespaces` | The namespaces of those clusters they see, by exact name. Left out, all of them. |
 | `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it needs all of that cluster and cannot be combined with `namespaces`. |
+| `accessLog` | Whether they may read who looked at what in the `primary` cluster, see [below](#the-access-log-in-the-ui). It cannot be combined with `namespaces` either. |
 
 Someone with several roles has all of them together: two roles with namespaces of the same cluster
 give both, and one without `namespaces` gives the whole cluster. Someone with none can sign in, but sees only
@@ -54,6 +56,23 @@ and tags their own workloads use, without saying who else runs them.
 
 The Broker of each cluster does the limiting, so it has to be new enough. The UI shows nothing from
 one that is not, instead of everything.
+
+## The access log in the UI
+
+The Broker can keep a [log](/cli/access-log) of who read, exported or changed something. A role with
+`accessLog: true` gets it as a page under **Tools**, with filters for the person, the time and what
+was done. Give it to few people: it says what their colleagues looked at. Reading it is logged too.
+
+It needs `broker.accessLog.enabled: true` and one more key in the Broker's token Secret. Add it to
+the Secret the way you made it, for example:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"audit\":\"$(openssl rand -hex 32)\"}}"
+```
+
+That token reads the log and nothing else. The UI server keeps it to itself and uses it only for
+people with such a role. The log of another cluster is not shown: use the command line there.
 
 ## Before you turn it on
 

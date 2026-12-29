@@ -113,6 +113,8 @@ const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 /// The routes that are logged for every token. A route that takes the read
 /// token is here or in [`NOT_LOGGED`]; a test fails for one in neither.
 const LOGGED: &[(&str, &str, &str)] = &[
+    // Who looked at the log is part of it.
+    ("GET", "/access-log", VIEW),
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),
     ("GET", "/node/packages", VIEW),
@@ -862,7 +864,8 @@ fn lost(conn: &mut PgConnection, q: &LogQuery) -> QueryResult<i64> {
     .map(|r| r.n)
 }
 
-/// The log, for the admin token only: it says what other people looked at.
+/// The log, for the audit and the admin token: it says what other people
+/// looked at.
 #[get(
     "/access-log",
     wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
@@ -880,7 +883,7 @@ pub async fn get_access_log(
         return Ok(crate::workload_profile::error(
             StatusCode::FORBIDDEN,
             "auth_disabled",
-            "the access log is only readable with the admin token, and broker auth is off",
+            "the access log is only readable with the audit or admin token, and broker auth is off",
         ));
     }
     let q = query.into_inner();

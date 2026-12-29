@@ -4,6 +4,7 @@ import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageV
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
 import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
 import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
+import type { AccessLogPage, AccessLogQuery } from '../types/accessLog';
 import type { ResourceRecommendations } from '../types/resources';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
@@ -245,6 +246,11 @@ export class VulnApi {
   /** `GET /resources/recommendations`: what each running container requests and what it used. */
   getResourceRecommendations(q: { namespace?: string } = {}): Promise<ResourceRecommendations> {
     return this.json<ResourceRecommendations>('/resources/recommendations', q, 'This Broker does not work out resource requests. Upgrade the Broker.');
+  }
+
+  /** `GET /access-log`, newest first. Only with a role that includes it (roles.ts). */
+  getAccessLog(q: AccessLogQuery): Promise<AccessLogPage> {
+    return this.json<AccessLogPage>('/access-log', { ...q }, 'This Broker keeps no access log. Upgrade the Broker.');
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */
