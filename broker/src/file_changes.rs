@@ -8,7 +8,7 @@
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::rbac_inventory::clamp;
 use crate::watch_modes::{self, container_words, Modes, Watched, RECENT_DAYS};
-use crate::workload_profile::{mk_finding, utc, Finding, Key};
+use crate::workload_profile::{mk_finding, newest_first, utc, Finding, Key};
 use actix_web::{web, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -388,6 +388,34 @@ fn recent(r: &Read, now: DateTime<Utc>) -> impl Iterator<Item = &Row> {
     r.changes.iter().filter(move |c| c.last_seen >= since)
 }
 
+/// What a change is news of: the path, or for a passing name its directory.
+fn facts(r: &Read) -> impl Fn(&Row) -> String + '_ {
+    // `sed -i` makes a file with a random name and moves it away, each time.
+    // The news is that it happens in that directory, and only once.
+    type Times = Option<(NaiveDateTime, NaiveDateTime)>;
+    let mut names: BTreeMap<(&str, &str), (Times, Times)> = BTreeMap::new();
+    for c in &r.changes {
+        let n = names.entry((&c.container_name, &c.path)).or_default();
+        let t = match c.change.as_str() {
+            "create" => &mut n.0,
+            "delete" | "rename" => &mut n.1,
+            _ => continue,
+        };
+        let (first, last) = t.unwrap_or((c.first_seen, c.last_seen));
+        *t = Some((first.min(c.first_seen), last.max(c.last_seen)));
+    }
+    // Made first and gone last. One that was there before, or is there again,
+    // is not.
+    let passing = move |c: &Row| match names[&(c.container_name.as_str(), c.path.as_str())] {
+        (Some(made), Some(gone)) => made.0 <= gone.0 && gone.1 >= made.1,
+        _ => false,
+    };
+    move |c| {
+        let dir = c.path.rfind('/').filter(|_| passing(c));
+        dir.map_or_else(|| c.path.clone(), |i| c.path[..=i].to_string())
+    }
+}
+
 /// Null when the workload was never watched.
 pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
     let mode = watch_modes::weakest(&MODES, &r.modes);
@@ -416,31 +444,10 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> Option<View> {
         first_seen: utc(c.first_seen),
         last_seen: utc(c.last_seen),
     });
-    // `sed -i` makes a file with a random name and moves it away, each time.
-    // The news is that it happens in that directory, and only once.
-    type Times = Option<(NaiveDateTime, NaiveDateTime)>;
-    let mut names: BTreeMap<(&str, &str), (Times, Times)> = BTreeMap::new();
-    for c in &r.changes {
-        let n = names.entry((&c.container_name, &c.path)).or_default();
-        let t = match c.change.as_str() {
-            "create" => &mut n.0,
-            "delete" | "rename" => &mut n.1,
-            _ => continue,
-        };
-        let (first, last) = t.unwrap_or((c.first_seen, c.last_seen));
-        *t = Some((first.min(c.first_seen), last.max(c.last_seen)));
-    }
-    // Made first and gone last. One that was there before, or is there again,
-    // is not.
-    let passing = |c: &Row| match names[&(c.container_name.as_str(), c.path.as_str())] {
-        (Some(made), Some(gone)) => made.0 <= gone.0 && gone.1 >= made.1,
-        _ => false,
-    };
+    let fact = facts(r);
     let mut paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in recent(r, now) {
-        let of = paths.entry(finding_id(c)).or_default();
-        let dir = c.path.rfind('/').filter(|_| passing(c));
-        of.insert(dir.map_or_else(|| c.path.clone(), |i| c.path[..=i].to_string()));
+        paths.entry(finding_id(c)).or_default().insert(fact(c));
     }
     let mut kept: BTreeMap<(&str, &str), i64> = BTreeMap::new();
     for c in &r.changes {
@@ -493,23 +500,44 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
         };
         by.entry((kind, &c.container_name)).or_default().push(c);
     }
+    let fact = facts(r);
+    // Since when each is known, by all that is kept of it: the first of many
+    // passing names ages out before the rest. A worse change to a file that is
+    // known already is news again.
+    let mut known: BTreeMap<(&str, &str, String, bool), NaiveDateTime> = BTreeMap::new();
+    for c in &r.changes {
+        let first = known
+            .entry((&c.kind, &c.container_name, fact(c), severity(c) == "high"))
+            .or_insert(c.first_seen);
+        *first = c.first_seen.min(*first);
+    }
     let mut out = Vec::new();
     for ((kind, container), mut rows) in by {
-        // The worst first, and of those the first ones: a list of the latest
-        // would change all the time.
+        // The worst first, and of those the first ones.
         rows.sort_by(|a, b| {
             let worst = (severity(a) != "high").cmp(&(severity(b) != "high"));
             worst.then_with(|| (a.first_seen, &a.path).cmp(&(b.first_seen, &b.path)))
         });
-        let named: Vec<String> = rows
-            .iter()
-            .take(3)
-            .map(|c| format!("{} ({})", c.path, did(&c.change)))
-            .collect();
-        let more = match rows.len().saturating_sub(3) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
+        // One for each piece of news, and the newest of those last.
+        let mut seen = BTreeSet::new();
+        let mut told: Vec<(NaiveDateTime, &Row)> = Vec::new();
+        for c in &rows {
+            if seen.insert(fact(c)) {
+                let bad = severity(c) == "high";
+                told.push((known[&(&*c.kind, &*c.container_name, fact(c), bad)], *c));
+            }
+        }
+        let Some(i) = (0..told.len()).max_by_key(|i| (told[*i].0, &told[*i].1.path)) else {
+            continue;
         };
+        let last = told.remove(i);
+        let newest = last.1;
+        told.push(last);
+        let said: Vec<String> = told
+            .iter()
+            .map(|(_, c)| format!("{} ({})", c.path, did(&c.change)))
+            .collect();
+        let named = newest_first(&said, "");
         let who = if container.is_empty() {
             "A container".to_string()
         } else {
@@ -521,14 +549,14 @@ pub fn findings(r: &Read, now: DateTime<Utc>) -> Vec<Finding> {
             severity(rows[0]),
             (!container.is_empty()).then(|| container.to_string()),
             format!(
-                "{who} changed {} while it ran: {}{more}",
-                KINDS[kind].1,
-                named.join(", ")
+                "{who} changed {} while it ran: {named}",
+                KINDS[kind].1
             ),
             format!(
-                "The first of these was first seen {} and last done by {}. If the workload needs this, build it into the image and make the root filesystem read-only. If not, find out what did it.",
-                rows[0].first_seen.format("%Y-%m-%d %H:%M UTC"),
-                if rows[0].process.is_empty() { "an unknown process" } else { &rows[0].process },
+                "{} was first seen {} and last done by {}. If the workload needs this, build it into the image and make the root filesystem read-only. If not, find out what did it.",
+                newest.path,
+                newest.first_seen.format("%Y-%m-%d %H:%M UTC"),
+                if newest.process.is_empty() { "an unknown process" } else { &newest.process },
             ),
         ));
     }

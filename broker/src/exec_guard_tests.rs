@@ -91,7 +91,7 @@ fn a_finding_per_container_and_no_second_one_for_the_same_program() {
         titles,
         [
             "Container web ran a program its image does not have: /tmp/y",
-            "Container web was stopped from running a program its image does not have: /tmp/a, /tmp/b, /tmp/c and 1 more",
+            "Container web was stopped from running a program its image does not have: /tmp/d, and before that /tmp/a, /tmp/b and 1 more",
         ]
     );
     // Drift names one program that ran: only that one is not said twice.

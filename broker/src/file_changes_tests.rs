@@ -127,7 +127,7 @@ fn a_finding_per_container_and_kind() {
     let r = of(vec![
         row("/usr/bin/a", "create", "programs", "2026-12-28 07:00"),
         row("/usr/bin/b", "create", "programs", "2026-12-28 08:00"),
-        row("/usr/bin/c", "create", "programs", "2026-12-28 09:00"),
+        row("/usr/bin/c", "create", "programs", "2026-12-28 11:00"),
         row("/usr/bin/ls", "replace", "programs", "2026-12-28 10:00"),
         row("/etc/shadow", "write", "logins", AT),
         row("/etc/hosts", "write", "trust", AT),
@@ -141,18 +141,58 @@ fn a_finding_per_container_and_kind() {
         [
             ("high", "Container web changed files that decide who may log in while it ran: /etc/shadow (opened for writing)"),
             ("medium", "A container changed its programs or libraries while it ran: /usr/bin/x (new)"),
-            ("high", "Container web changed its programs or libraries while it ran: /usr/bin/ls (replaced), /usr/bin/a (new), /usr/bin/b (new) and 1 more"),
+            ("high", "Container web changed its programs or libraries while it ran: /usr/bin/c (new), and before that /usr/bin/ls (replaced), /usr/bin/a (new) and 1 more"),
             ("medium", "Container web changed certificates or files that decide where names lead while it ran: /etc/hosts (opened for writing)"),
         ]
     );
-    assert!(f[2].detail.starts_with(
-        "The first of these was first seen 2026-12-28 10:00 UTC and last done by sh."
-    ));
+    assert!(f[2]
+        .detail
+        .starts_with("/usr/bin/c was first seen 2026-12-28 11:00 UTC and last done by sh."));
     // The alerts find the paths by the finding's id.
     let v = view(&r, now()).unwrap();
     let mut ids: Vec<&String> = f.iter().map(|f| &f.id).collect();
     ids.sort();
     assert!(v.paths.keys().eq(ids));
+}
+
+#[test]
+fn a_new_passing_name_does_not_change_the_title() {
+    let mut rows = vec![row("/etc/passwd", "write", "logins", "2026-12-28 09:00")];
+    let mut sed = |name: &str, at: &str| {
+        for change in ["create", "rename"] {
+            rows.push(row(&format!("/etc/{name}"), change, "logins", at));
+        }
+        let f = findings(&of(rows.clone()), now());
+        assert_eq!(f.len(), 1);
+        f[0].title.clone()
+    };
+    let before = sed("sedA", "2026-12-28 08:00");
+    assert_eq!(before, "Container web changed files that decide who may log in while it ran: /etc/passwd (opened for writing), and before that /etc/sedA (new)");
+    assert_eq!(sed("sedB", "2026-12-28 10:00"), before);
+
+    // Nor when the first of them is a week old.
+    for r in rows.iter_mut().filter(|r| r.path == "/etc/sedA") {
+        r.first_seen -= chrono::Duration::days(20);
+        r.last_seen -= chrono::Duration::days(20);
+    }
+    let f = findings(&of(rows), now());
+    assert!(f[0]
+        .title
+        .contains("ran: /etc/passwd (opened for writing), and before that /etc/sedB"));
+}
+
+#[test]
+fn a_worse_change_to_a_known_file_leads() {
+    let mut rows = vec![
+        row("/usr/bin/x", "create", "programs", "2026-12-28 07:00"),
+        row("/usr/bin/y", "create", "programs", "2026-12-28 08:00"),
+    ];
+    let title = |rows: &[Row]| findings(&of(rows.to_vec()), now())[0].title.clone();
+    assert!(title(&rows).ends_with("/usr/bin/y (new), and before that /usr/bin/x (new)"));
+    rows.push(row("/usr/bin/x", "write", "programs", "2026-12-28 09:00"));
+    assert!(
+        title(&rows).ends_with("/usr/bin/x (opened for writing), and before that /usr/bin/y (new)")
+    );
 }
 
 #[test]

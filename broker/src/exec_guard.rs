@@ -12,7 +12,7 @@ use crate::image_inventory::DEFAULT_CLUSTER_ID;
 use crate::profile_drift::DriftItem;
 use crate::rbac_inventory::clamp;
 use crate::watch_modes::{self, container_words as path, Modes, Watched as Guarded, RECENT_DAYS};
-use crate::workload_profile::{mk_finding, utc, Finding, Key};
+use crate::workload_profile::{mk_finding, newest_first, utc, Finding, Key};
 use actix_web::{web, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -414,20 +414,15 @@ pub fn findings(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Vec<Findin
     }
     let mut out = Vec::new();
     for ((blocked, container), rows) in by {
-        // The first ones: a list of the latest would change all the time.
         let mut rows = rows;
         rows.sort_by(|a, b| (a.first_seen, &a.path).cmp(&(b.first_seen, &b.path)));
         let mut seen = BTreeSet::new();
-        let paths: Vec<&str> = rows
+        let paths: Vec<String> = rows
             .iter()
-            .map(|p| p.path.as_str())
-            .filter(|p| seen.insert(*p))
+            .map(|p| p.path.clone())
+            .filter(|p| seen.insert(p.clone()))
             .collect();
-        let more = match paths.len().saturating_sub(3) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
-        };
-        let named = paths[..paths.len().min(3)].join(", ");
+        let named = newest_first(&paths, "");
         let who = if container.is_empty() {
             "A container".to_string()
         } else {
@@ -449,7 +444,7 @@ pub fn findings(r: &Read, drift: &[DriftItem], now: DateTime<Utc>) -> Vec<Findin
             format!("{id}{container}"),
             "high",
             (!container.is_empty()).then(|| container.to_string()),
-            format!("{who} {title}: {named}{more}"),
+            format!("{who} {title}: {named}"),
             format!(
                 "First seen {}. {detail}",
                 first.format("%Y-%m-%d %H:%M UTC")
