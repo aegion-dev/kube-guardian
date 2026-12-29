@@ -8,7 +8,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
   if (access.state === 'off' || (access.state === 'on' && access.signedIn && access.roles.length > 0)) return children;
   const [title, text] =
     access.state === 'unknown'
-      ? ['Could not check who you are', 'The sign-in service did not answer, so nothing is shown. Try again in a moment.']
+      ? ['Could not check who you are', 'kguardian or its sign-in service did not answer, so nothing is shown. Try again in a moment.']
       : access.signedIn
         ? ['You have no role in kguardian', 'You are signed in, but none of the roles set up here include you. Ask whoever runs kguardian to add you or one of your groups.']
         : ['You are not signed in', 'This kguardian only shows data to people it knows. Open it at the address that asks you to sign in.'];

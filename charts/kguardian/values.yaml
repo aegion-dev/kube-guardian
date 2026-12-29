@@ -1864,7 +1864,8 @@ frontend:
     # oauth2-proxy who is signed in, for every request, and refuses anyone
     # without a role. Needs oauth2-proxy: `sso.enabled`, or `userinfoUrl` for
     # one you run in front of the UI yourself. It limits the UI only; turn on
-    # `broker.auth.enabled` too, or anything in the cluster can read the Broker.
+    # `broker.auth.enabled` too, and `ai.chat.auth` with the assistant, or
+    # anything in the cluster can go around it. Read docs/guides/roles.mdx.
     enabled: false
     # -- Address of oauth2-proxy's `/oauth2/userinfo` as the UI pod reaches it.
     # Empty is the Service in `sso.oauth2Proxy`.

@@ -5,8 +5,10 @@ import { clusterHref } from '../services/cluster';
 
 /** In place of the app when the address names a cluster this kguardian does not show. */
 export function ClusterGate({ children }: { children: ReactNode }) {
-  const { unknownCluster, activeCluster, clusters } = useCluster();
+  const { settled, unknownCluster, activeCluster, clusters } = useCluster();
   const roles = useAccess().state === 'on';
+  // Until then this may be a cluster the person's role leaves out.
+  if (roles && !settled) return null;
   if (!unknownCluster) return children;
   return (
     <main className="flex h-screen items-center justify-center bg-hubble-darker p-6">

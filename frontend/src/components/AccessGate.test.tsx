@@ -18,7 +18,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('AccessGate', () => {
   it('shows the app when no roles are set up, on an older server too', async () => {
-    for (const answer of [json({ enabled: false }), async () => new Response('<html>'), json('', 404), async () => { throw new Error('offline'); }]) {
+    for (const answer of [json({ enabled: false }), async () => new Response('<html>'), json('', 404)]) {
       open(answer);
       expect(await screen.findByText('the app off')).toBeTruthy();
       cleanup();
@@ -39,8 +39,11 @@ describe('AccessGate', () => {
     expect(await screen.findByText('You are not signed in')).toBeTruthy();
   });
   it('does not take a failed check for no roles', async () => {
-    open(json('', 503));
-    await waitFor(() => expect(screen.getByText('Could not check who you are')).toBeTruthy());
-    expect(screen.queryByText(/the app/)).toBeNull();
+    for (const answer of [json('', 503), json('', 401), json('', 502), async () => { throw new Error('offline'); }]) {
+      open(answer);
+      await waitFor(() => expect(screen.getByText('Could not check who you are')).toBeTruthy());
+      expect(screen.queryByText(/the app/)).toBeNull();
+      cleanup();
+    }
   });
 });

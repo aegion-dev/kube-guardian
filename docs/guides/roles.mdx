@@ -40,11 +40,20 @@ a page that says so. The account menu at the bottom left shows a person's roles.
 - oauth2-proxy has to pass groups on. With most providers that takes a `groups` scope or claim.
   Open `https://<ui-host>/oauth2/userinfo` while signed in: your groups are listed there, or
   kguardian will not see them either.
-- Turn on [Broker authentication](/api-reference/introduction#authentication) as well. Roles limit
-  the UI. Without tokens, any pod in the cluster can read the Broker directly.
+- Roles limit the UI. Close the ways around it: turn on
+  [Broker authentication](/api-reference/introduction#authentication), or any pod in the cluster can
+  read the Broker directly. If you use the assistant, set `ai.chat.auth.existingSecret` too, or
+  any pod can ask it.
+- With the chart's own Ingress, set `frontend.ingress.apiPath: false`. Otherwise `/api` goes
+  straight to the Broker, past the roles, and the chart refuses to install. Make sure that no
+  route of your own leads to the Broker either.
 - If you run oauth2-proxy yourself instead of using `frontend.sso`, set `roles.userinfoUrl` to its
   `/oauth2/userinfo`, as the UI pod reaches it. Other sign-in proxies do not have that address, and
-  roles do not work with them.
+  roles do not work with them. The address must answer without a redirect: with `--force-https` on
+  oauth2-proxy, use its https address.
+- With `--cookie-refresh` on oauth2-proxy, keep its sessions in Redis (`--session-store-type=redis`).
+  In a cookie, the refreshed session can get lost between the gateway, the UI server and the
+  browser. Identity providers that allow a refresh token only once then sign the person out.
 
 ## How it is enforced
 
@@ -53,9 +62,10 @@ not include before anything reaches a Broker. It does not trust the identity hea
 adds. A request that goes straight to the UI's Service, past the gateway, needs a valid session
 too, so `kubectl port-forward` to the UI shows nothing once roles are on.
 
-An answer is kept for 30 seconds, so a person you remove from a group can still see data for that
-long, and until oauth2-proxy refreshes their session (its `--cookie-refresh` setting). While
-oauth2-proxy cannot be reached, everything is refused.
+oauth2-proxy reads a person's groups when they sign in, and again only if `--cookie-refresh` is
+set. Without it, someone you remove from a group keeps the role until their session ends, which is
+after a week unless you set `--cookie-expire`. The UI server itself keeps an answer for 30 seconds.
+While oauth2-proxy cannot be reached, everything is refused.
 
 The name in the [access log](/cli/access-log) is then the one that was checked.
 

@@ -13,6 +13,8 @@ export interface Cluster {
 const LOCAL: Cluster = { id: LOCAL_CLUSTER, name: 'Primary' };
 
 interface ClusterContextValue {
+  /** The server has said which clusters there are, or will not. */
+  settled: boolean;
   clusters: Cluster[];
   activeCluster: Cluster;
   setActiveClusterId: (id: string) => void;
@@ -38,13 +40,25 @@ function switchTo(id: string) {
 
 export function ClusterProvider({ children }: { children: ReactNode }) {
   const [listed, setListed] = useState<Cluster[] | null>(null);
+  const [settled, setSettled] = useState(false);
 
   useEffect(() => {
     let gone = false;
     fetch('/clusters.json', { headers: { Accept: 'application/json' } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((body) => { if (!gone) setListed(parse(body)); })
-      .catch(() => { /* an older server: the one cluster */ });
+      .then((body) => {
+        if (gone) return;
+        const list = parse(body);
+        // The plain address means the local cluster. For someone whose role
+        // leaves that out, it is the first one they have.
+        if (list && !list.some((c) => c.id === LOCAL_CLUSTER) && !new URLSearchParams(window.location.search).has('cluster')) {
+          window.location.replace(clusterHref(list[0].id, window.location.hash));
+          return;
+        }
+        setListed(list);
+        setSettled(true);
+      })
+      .catch(() => { if (!gone) setSettled(true); /* an older server: the one cluster */ });
     return () => { gone = true; };
   }, []);
 
@@ -52,13 +66,14 @@ export function ClusterProvider({ children }: { children: ReactNode }) {
     const clusters = listed ?? [LOCAL];
     const found = clusters.find((c) => c.id === ACTIVE_CLUSTER);
     return {
+      settled,
       clusters,
       activeCluster: found ?? { id: ACTIVE_CLUSTER, name: ACTIVE_CLUSTER },
       setActiveClusterId: (id) => { if (id !== ACTIVE_CLUSTER) switchTo(id); },
       isMultiCluster: clusters.length > 1,
       unknownCluster: !isClusterId(ACTIVE_CLUSTER) || (listed !== null && !found),
     };
-  }, [listed]);
+  }, [listed, settled]);
 
   return <ClusterContext.Provider value={value}>{children}</ClusterContext.Provider>;
 }

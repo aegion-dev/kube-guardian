@@ -9,7 +9,7 @@ export type Access =
   | { state: 'loading' }
   /** No roles are set up: everyone who reaches the UI sees all of it. */
   | { state: 'off' }
-  /** The server could not find out who is asking, and refuses everything meanwhile. */
+  /** Not found out, or no answer. With roles, the server refuses everything meanwhile. */
   | { state: 'unknown' }
   | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean };
 
@@ -33,10 +33,14 @@ export function AccessProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let gone = false;
     fetch('/access.json', { headers: { Accept: 'application/json' } })
-      // 503 is this server saying it could not check. Anything else that is
-      // not an answer is a server without roles.
-      .then(async (r): Promise<Access> => (r.status === 503 ? { state: 'unknown' } : r.ok ? parse(await r.json()) : { state: 'off' }))
-      .catch((): Access => ({ state: 'off' }))
+      // A server without roles has no such page: 404, or the app's own page.
+      // Any other failure says nothing about roles.
+      .then(async (r): Promise<Access> => {
+        if (r.status === 404) return { state: 'off' };
+        if (!r.ok) return { state: 'unknown' };
+        return parse(await r.json().catch(() => null));
+      })
+      .catch((): Access => ({ state: 'unknown' }))
       .then((a) => { if (!gone) setAccess(a); });
     return () => { gone = true; };
   }, []);
