@@ -159,3 +159,6 @@ pub(crate) mod test_support {
         ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
+
+#[cfg(test)]
+mod openapi_tests;
