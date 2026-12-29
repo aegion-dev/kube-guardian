@@ -586,7 +586,7 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
         let silent = pattern.ends_with("/capabilities")
             || matches!(
                 *pattern,
-                "/image-trust" | "/compute/findings" | "/compliance/history"
+                "/api-key" | "/image-trust" | "/compute/findings" | "/compliance/history"
             );
         let shown = status == 200 && body.contains(MARK);
         if marked || !(silent || shown) {

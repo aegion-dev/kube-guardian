@@ -7,6 +7,10 @@
  * can do more, do not work from outside. The Broker checks the key, and what
  * the caller says about itself is dropped.
  *
+ * `/v1/clusters` lists the clusters a key is for, and `/v1/clusters/<id>/…`
+ * reads another one: this cluster's Broker says what the key is, and the other
+ * one is asked with its own token, for the key's namespaces only.
+ *
  * Making and revoking keys goes through `/api/api-keys`, for people whose role
  * includes it (roles.ts).
  */
@@ -44,12 +48,107 @@ function say(res: Res, status: number, message: string): void {
   res.end(message)
 }
 
+/** What of a Broker's answer goes to the holder of a key. */
+export function forPrograms(proxyRes: IncomingMessage, res: ServerResponse): void {
+  const status = proxyRes.statusCode ?? 0
+  if (status >= 500) {
+    // Its text can name things in the cluster. Ended here, so vite sends none of it.
+    const again = proxyRes.headers['retry-after']
+    if (again) res.setHeader('Retry-After', again)
+    say(res, status <= 599 ? status : 502, status === 503 ? 'the Broker is busy or cannot check API keys right now' : 'the Broker could not answer this')
+    proxyRes.resume()
+    return
+  }
+  // Somebody's cluster: not for a cache on the way.
+  proxyRes.headers['cache-control'] = 'no-store'
+  // Any page may ask; without a key it learns nothing. But keys do not
+  // belong into pages, so this does not invite them.
+  for (const name of Object.keys(proxyRes.headers)) if (name.startsWith('access-control-')) delete proxyRes.headers[name]
+}
+
 /** Without keys there is no such path. Vite would answer with the app's page and 200. */
 export function noV1(env: Env = process.env) {
   const on = apiKeysOn(env)
   return (req: Req, res: Res, next: () => void): void => {
     if (!isV1(req.url) || (on && req.url!.startsWith('/v1/'))) return next()
     say(res, 404, on ? 'the API is under /v1/' : 'API keys are off')
+  }
+}
+
+/** The name and limits of the key behind a request to another cluster. Only this file puts one here. */
+export interface V1Key { name: string; namespaces: string[] | null }
+const keys = new WeakMap<object, V1Key>()
+export const v1KeyOf = (req: object): V1Key | undefined => keys.get(req)
+
+/** Of the cluster itself, not of what runs in it. The other Broker would refuse it too, unless its token is too strong. */
+const NOT_ELSEWHERE = /^\/(?:access-log|api-keys?)(?:[/?#]|$)/
+const ASK_MS = 10_000
+const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((n) => typeof n === 'string')
+
+/**
+ * Answers `/v1/clusters`, and turns `/v1/clusters/<id>/…` into a request for that
+ * cluster's proxy once the key is known to be for it.
+ */
+export function v1Clusters(env: Env, clusters: readonly { id: string; name: string }[], decide: Decide) {
+  const broker = (env.VITE_API_URL || 'http://localhost:9090').replace(/\/$/, '')
+  const [local] = clusters
+  const answerOne = async (req: Req, res: Res, next: () => void): Promise<void> => {
+    const m = /^\/v1\/clusters(?:\/([^/?#]*)(\/[^?#]*)?)?(\?.*)?$/.exec(req.url ?? '')
+    if (!m || !apiKeysOn(env)) return next()
+    const [, id, path = '/', query = ''] = m
+    const auth = req.headers.authorization
+    if (typeof auth !== 'string' || !KEY.test(auth)) return say(res, 401, 'send an API key: Authorization: Bearer kgk_…')
+    if (id === local.id) {
+      // This one: the same as without the cluster in the path.
+      req.url = `/v1${path}${query}`
+      return next()
+    }
+    const list = id === undefined || id === ''
+    const d = req.method === 'HEAD' ? { allow: false as const, status: 405, reason: 'HEAD is not supported' } : decide(req.method, list ? '/' : path)
+    if (!d.allow) return say(res, d.status, d.reason)
+    if (list && req.method !== 'GET') return say(res, 405, 'this only reads')
+    if (!list && (OPEN.test(path) || NOT_ELSEWHERE.test(path))) return say(res, 404, 'not part of the API of another cluster')
+
+    // For the access log. The last one counts, as it does for the Broker.
+    const namespace = new URLSearchParams(query).getAll('namespace').at(-1)
+    // Asked every time: a key that was revoked ends here as well.
+    const why = list ? '' : `?${new URLSearchParams({ cluster: id.slice(0, 64), path: path.slice(0, 500), ...(namespace && { namespace: namespace.slice(0, 64) }) })}`
+    let answer: Response
+    let key: { name?: unknown; namespaces?: unknown; clusters?: unknown }
+    try {
+      answer = await fetch(`${broker}/api-key${why}`, { headers: { authorization: auth }, redirect: 'error', signal: AbortSignal.timeout(ASK_MS) })
+      key = answer.ok ? ((await answer.json()) as typeof key | null) ?? {} : {}
+    } catch {
+      return say(res, 502, 'the Broker could not be asked about this key')
+    }
+    if (!answer.ok) {
+      void answer.body?.cancel().catch(() => {})
+      const again = answer.headers.get('retry-after')
+      if (again) res.setHeader('Retry-After', again)
+      if (answer.status === 403) return say(res, 403, 'this key is not for that cluster')
+      if (answer.status === 401) return say(res, 401, 'this API key is wrong, expired or revoked')
+      if (answer.status === 429) return say(res, 429, 'too many requests with this API key')
+      if (answer.status === 503) return say(res, 503, 'the Broker is busy or cannot check API keys right now')
+      return say(res, 502, answer.status === 404 ? 'this Broker is too old for keys to other clusters' : 'the Broker could not be asked about this key')
+    }
+    const { name, namespaces, clusters: also } = key
+    if (typeof name !== 'string' || !isNames(also) || !(namespaces === null || isNames(namespaces))) return say(res, 502, 'the Broker gave no usable answer about this key')
+    if (list) {
+      const items = clusters.filter((c) => c === local || also.includes(c.id)).map(({ id, name }) => ({ id, name }))
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/json')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(JSON.stringify({ items }))
+      return
+    }
+    // The same for one that does not exist: it is not this key's to know.
+    if (!also.includes(id) || !clusters.some((c) => c.id === id)) return say(res, 403, 'this key is not for that cluster')
+    keys.set(req, { name, namespaces })
+    req.url = `/clusters/${id}/api${path}${query}`
+    next()
+  }
+  return (req: Req, res: Res, next: () => void): void => {
+    answerOne(req, res, next).catch(() => say(res, 502, 'this could not be answered'))
   }
 }
 
@@ -86,22 +185,7 @@ export function v1Proxy(env: Env, decide: Decide): Record<string, ProxyOptions> 
         return undefined
       },
       configure: (proxy) => {
-        proxy.on('proxyRes', (proxyRes: IncomingMessage, _req: IncomingMessage, res: ServerResponse) => {
-          const status = proxyRes.statusCode ?? 0
-          if (status >= 500) {
-            // Its text can name things in the cluster. Ended here, so vite sends none of it.
-            const again = proxyRes.headers['retry-after']
-            if (again) res.setHeader('Retry-After', again)
-            say(res, status <= 599 ? status : 502, status === 503 ? 'the Broker is busy or cannot check API keys right now' : 'the Broker could not answer this')
-            proxyRes.resume()
-            return
-          }
-          // Somebody's cluster: not for a cache on the way.
-          proxyRes.headers['cache-control'] = 'no-store'
-          // Any page may ask; without a key it learns nothing. But keys do not
-          // belong into pages, so this does not invite them.
-          for (const name of Object.keys(proxyRes.headers)) if (name.startsWith('access-control-')) delete proxyRes.headers[name]
-        })
+        proxy.on('proxyRes', (proxyRes: IncomingMessage, _req: IncomingMessage, res: ServerResponse) => forPrograms(proxyRes, res))
       },
     },
   }

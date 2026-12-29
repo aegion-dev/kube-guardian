@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { ApiKeysView } from './ApiKeysView';
 import type { ApiKey, ApiKeyList, NewApiKey } from '../types/apiKeys';
 
-afterEach(cleanup);
+const LOCAL = { id: 'primary', name: 'Production' };
+let clusters = [LOCAL];
+vi.mock('../contexts/ClusterContext', () => ({ useCluster: () => ({ clusters }) }));
+afterEach(() => { cleanup(); clusters = [LOCAL]; });
 
 const DAY = 86_400_000;
 const at = (days: number) => new Date(Date.now() + days * DAY).toISOString();
@@ -87,4 +90,18 @@ test('a failed read is no empty list', async () => {
   render(<ApiKeysView api={api} />);
   expect((await screen.findByRole('alert')).textContent).toContain('Could not reach');
   expect(screen.queryByText('No keys yet')).toBeNull();
+});
+
+test('a key can be for other clusters too, if there are any', async () => {
+  show([]);
+  await screen.findByLabelText('What is it for?');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  cleanup();
+  clusters = [LOCAL, { id: 'staging', name: 'Staging' }];
+  const api = show([key({ clusters: ['staging', 'gone'] })]);
+  expect((await table())[0].textContent).toContain('All namespacesAlso in Staging, gone (not set up, or not for your role)');
+  fireEvent.change(screen.getByLabelText('What is it for?'), { target: { value: 'report' } });
+  fireEvent.click(screen.getByLabelText('Staging'));
+  fireEvent.click(screen.getByRole('button', { name: 'Create key' }));
+  await waitFor(() => expect(api.make).toHaveBeenCalledWith({ name: 'report', expiresInDays: 90, clusters: ['staging'] }));
 });

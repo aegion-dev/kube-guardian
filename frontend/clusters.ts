@@ -89,6 +89,8 @@ const SENT = new Set([
 
 export function onlySentHeaders(headers: Headers, token: string | undefined): void {
   for (const name of Object.keys(headers)) if (!SENT.has(name)) delete headers[name]
+  // Never one that came with the request.
+  delete headers.authorization
   if (token) headers.authorization = `Bearer ${token}`
 }
 

@@ -19,6 +19,7 @@ var (
 	apiKeysOutput     string
 	apiKeysDays       int
 	apiKeysNamespaces []string
+	apiKeysClusters   []string
 )
 
 var apiKeysCmd = &cobra.Command{
@@ -54,7 +55,7 @@ var apiKeysCreateCmd = &cobra.Command{
 	Short: "Make a key and print it, once",
 	Args:  cobra.ExactArgs(1),
 	RunE: withBroker(func(args []string) error {
-		return createAPIKey(api.NewAPIKey{Name: args[0], ExpiresInDays: apiKeysDays, Namespaces: apiKeysNamespaces}, os.Stdout, os.Stderr)
+		return createAPIKey(api.NewAPIKey{Name: args[0], ExpiresInDays: apiKeysDays, Namespaces: apiKeysNamespaces, Clusters: apiKeysClusters}, os.Stdout, os.Stderr)
 	}),
 }
 
@@ -83,6 +84,7 @@ func init() {
 	f := apiKeysCreateCmd.Flags()
 	f.IntVar(&apiKeysDays, "expires-in-days", 90, "How long it is valid, at most 366 days")
 	f.StringArrayVar(&apiKeysNamespaces, "only-namespace", nil, "Limit it to this namespace; repeat for more")
+	f.StringArrayVar(&apiKeysClusters, "also-cluster", nil, "Let it read this cluster too, by its id in the chart's frontend.clusters; repeat for more")
 }
 
 func withBroker(run func(args []string) error) func(*cobra.Command, []string) error {
@@ -150,11 +152,15 @@ func listAPIKeys(output string, now time.Time, out, errOut io.Writer) error {
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tNAME\tBEGINS\tNAMESPACES\tMADE BY (REPORTED)\tLAST USED\tSTATE")
+	_, _ = fmt.Fprintln(w, "ID\tNAME\tBEGINS\tNAMESPACES\tALSO IN\tMADE BY (REPORTED)\tLAST USED\tSTATE")
 	for _, k := range list.Items {
 		ns := "all"
 		if k.Namespaces != nil {
 			ns = strings.Join(k.Namespaces, ",")
+		}
+		also := "-"
+		if len(k.Clusters) > 0 {
+			also = strings.Join(k.Clusters, ",")
 		}
 		used := "never"
 		if k.LastUsedAt != nil {
@@ -169,7 +175,7 @@ func listAPIKeys(output string, now time.Time, out, errOut io.Writer) error {
 		} else if t, err := time.Parse(time.RFC3339Nano, k.ExpiresAt); err != nil || !t.After(now) {
 			state = "expired " + apiKeyDay(k.ExpiresAt)
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, cell(k.Name), cell(k.Hint), cell(ns), cell(orDash(&k.CreatedBy)), used, state)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, cell(k.Name), cell(k.Hint), cell(ns), cell(also), cell(orDash(&k.CreatedBy)), used, state)
 	}
 	return w.Flush()
 }

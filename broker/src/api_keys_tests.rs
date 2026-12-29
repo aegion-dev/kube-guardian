@@ -19,6 +19,7 @@ fn with(expires: DateTime<Utc>, at: Instant) -> ApiKeys {
         id: 7,
         name: "grafana".into(),
         namespaces: None,
+        clusters: Vec::new(),
         expires: expires.naive_utc(),
     };
     let mut st = k.lock();
@@ -206,7 +207,8 @@ async fn live_database_api_key_from_making_it_to_revoking_it() {
             }
         }
     };
-    let want = json!({"name": "kgt-one", "expiresInDays": 30, "namespaces": ["kgt-a"]});
+    let want = json!({"name": "kgt-one", "expiresInDays": 30, "namespaces": ["kgt-a"],
+        "clusters": ["staging", "lab"]});
     assert_eq!(
         call("POST", "/api-keys", READ, Some(want.clone())).await.0,
         403
@@ -268,6 +270,40 @@ async fn live_database_api_key_from_making_it_to_revoking_it() {
 
     // The list has no secret, and says when it was used.
     keys.write_used(&mut pool.get().unwrap()).unwrap();
+    // Not for a cluster that whoever asks cannot see.
+    for (may, status) in [("lab,staging", 409), ("staging", 403), ("", 403)] {
+        let r = atest::TestRequest::post()
+            .uri("/api-keys")
+            .insert_header((CLUSTERS_HEADER, may))
+            .insert_header(("authorization", format!("Bearer {MANAGE}")))
+            .peer_addr("10.9.9.9:5".parse().unwrap())
+            .set_json(&want);
+        let got = atest::call_service(&app, r.to_request()).await.status();
+        assert_eq!(got.as_u16(), status, "{may:?}");
+    }
+    // What it is, for the UI's server.
+    let own = made["key"].as_str().unwrap();
+    let (status, me, _) = call(
+        "GET",
+        // Whether it may read that namespace there is that Broker's to say.
+        "/api-key?cluster=staging&path=%2Fworkloads&namespace=kgt-b",
+        own,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(me["name"], "kgt-one");
+    assert_eq!(me["namespaces"], json!(["kgt-a"]));
+    assert_eq!(me["clusters"], json!(["lab", "staging"]));
+    let (status, _, _) = call("GET", "/api-key?cluster=prod&path=%2Fimages", own, None).await;
+    assert_eq!(status, 403);
+    let (_, me, _) = call("GET", "/api-key", made_all["key"].as_str().unwrap(), None).await;
+    assert_eq!(
+        (&me["namespaces"], &me["clusters"]),
+        (&json!(null), &json!([]))
+    );
+    let (status, me, _) = call("GET", "/api-key", READ, None).await;
+    assert_eq!((status, &me["name"]), (200, &json!(null)));
     let (_, list, _) = call("GET", "/api-keys", MANAGE, None).await;
     let text = list.to_string();
     assert!(
@@ -364,4 +400,24 @@ async fn live_database_api_key_from_making_it_to_revoking_it() {
     .unwrap();
     assert_eq!(prune(c, 30).unwrap(), 1);
     clean(c);
+}
+
+#[test]
+fn clusters_are_ids_of_others() {
+    let check = |c: serde_json::Value| {
+        let w = json!({"name": "a", "expiresInDays": 1, "clusters": c});
+        serde_json::from_value::<Wanted>(w).unwrap().check()
+    };
+    let ok = check(json!(["b", "a", "b"])).ok().unwrap();
+    assert_eq!(ok.clusters.unwrap(), ["a", "b"]);
+    for bad in [
+        json!([]),
+        json!(["primary"]),
+        json!(["A"]),
+        json!(["a/b"]),
+        json!([""]),
+        json!(["*"]),
+    ] {
+        assert!(check(bad.clone()).is_err(), "{bad}");
+    }
 }

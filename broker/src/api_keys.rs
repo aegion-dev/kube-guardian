@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use actix_web::http::{header, StatusCode};
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -46,11 +46,15 @@ const REFRESH_SECS: u64 = 5;
 const STALE_SECS: u64 = 60;
 /// When a key was last used is written this often.
 const USED_EVERY: u32 = 12;
+/// The other clusters whoever asks may make a key for, set by the UI's server
+/// from their roles (frontend/roles.ts). Without it, the token decides.
+pub const CLUSTERS_HEADER: &str = "x-kguardian-key-clusters";
 /// Usable at the same time.
 const MAX_KEYS: i64 = 100;
 const MAX_NAME: usize = 60;
 const MAX_DAYS: i32 = 366;
 const MAX_NAMESPACES: usize = 200;
+const MAX_CLUSTERS: usize = 100;
 /// One key's requests per minute and Broker.
 const PER_MINUTE: u32 = 600;
 const BODY_LIMIT: usize = 64 * 1024;
@@ -62,6 +66,8 @@ pub struct Key {
     pub name: String,
     /// `None` for all.
     pub namespaces: Option<Vec<String>>,
+    /// Other clusters it is also for.
+    clusters: Vec<String>,
     expires: NaiveDateTime,
 }
 
@@ -186,13 +192,15 @@ impl ApiKeys {
             hash: String,
             #[diesel(sql_type = Nullable<Array<Text>>)]
             namespaces: Option<Vec<String>>,
+            #[diesel(sql_type = Nullable<Array<Text>>)]
+            clusters: Option<Vec<String>>,
             #[diesel(sql_type = Timestamp)]
             expires_at: NaiveDateTime,
         }
         // From before the query: what is revoked during it may be missed.
         let at = Instant::now();
         let rows: Vec<Row> = sql_query(
-            "SELECT id, name, hash, namespaces, expires_at FROM api_keys \
+            "SELECT id, name, hash, namespaces, clusters, expires_at FROM api_keys \
              WHERE revoked_at IS NULL AND expires_at > timezone('UTC', NOW())",
         )
         .load(conn)?;
@@ -203,6 +211,7 @@ impl ApiKeys {
                     id: r.id,
                     name: r.name,
                     namespaces: r.namespaces,
+                    clusters: r.clusters.unwrap_or_default(),
                     expires: r.expires_at,
                 };
                 (r.hash, Arc::new(key))
@@ -305,7 +314,7 @@ fn prune(conn: &mut PgConnection, days: i64) -> QueryResult<usize> {
     .execute(conn)
 }
 
-const COLUMNS: &str = "id, name, hint, namespaces, created_by, created_at, expires_at, \
+const COLUMNS: &str = "id, name, hint, namespaces, clusters, created_by, created_at, expires_at, \
     last_used_at, revoked_at, revoked_by";
 
 #[derive(Debug, QueryableByName, Serialize)]
@@ -320,6 +329,9 @@ struct Row {
     /// null: all of them.
     #[diesel(sql_type = Nullable<Array<Text>>)]
     namespaces: Option<Vec<String>>,
+    /// null: only this one.
+    #[diesel(sql_type = Nullable<Array<Text>>)]
+    clusters: Option<Vec<String>>,
     /// As the caller reported them, like the users in the access log.
     #[diesel(sql_type = Text)]
     created_by: String,
@@ -354,6 +366,14 @@ pub struct Wanted {
     expires_in_days: i32,
     /// Left out: all of them.
     namespaces: Option<Vec<String>>,
+    /// Other clusters it is also for. Left out: none.
+    clusters: Option<Vec<String>>,
+}
+
+/// The id of another cluster, as the UI's settings take it (clusters.ts).
+pub(crate) fn is_cluster(s: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=63).contains(&s.len()) && s != "primary" && s.bytes().all(plain)
 }
 
 impl Wanted {
@@ -378,6 +398,15 @@ impl Wanted {
                 return Err("namespaces has an entry that cannot be one, or more than 200");
             }
         }
+        if let Some(c) = &mut self.clusters {
+            c.sort();
+            c.dedup();
+            if c.is_empty() || c.len() > MAX_CLUSTERS || !c.iter().all(|c| is_cluster(c)) {
+                return Err(
+                    "clusters lists the ids of other clusters, at most 100: leave it out for none",
+                );
+            }
+        }
         Ok(self)
     }
 }
@@ -391,8 +420,8 @@ enum Made {
 fn make(conn: &mut PgConnection, w: &Wanted, by: &str) -> Result<Made, DbError> {
     let key = new_key()?;
     let row = sql_query(format!(
-        "INSERT INTO api_keys (name, hash, hint, namespaces, created_by, expires_at) \
-         SELECT $1, $2, $3, $4, $5, timezone('UTC', NOW()) + make_interval(days => $6) \
+        "INSERT INTO api_keys (name, hash, hint, namespaces, created_by, expires_at, clusters) \
+         SELECT $1, $2, $3, $4, $5, timezone('UTC', NOW()) + make_interval(days => $6), $8 \
          WHERE (SELECT COUNT(*) FROM api_keys \
                 WHERE revoked_at IS NULL AND expires_at > timezone('UTC', NOW())) < $7 \
          RETURNING {COLUMNS}"
@@ -404,6 +433,7 @@ fn make(conn: &mut PgConnection, w: &Wanted, by: &str) -> Result<Made, DbError> 
     .bind::<Text, _>(by)
     .bind::<Integer, _>(w.expires_in_days)
     .bind::<BigInt, _>(MAX_KEYS)
+    .bind::<Nullable<Array<Text>>, _>(&w.clusters)
     .get_result::<Row>(conn)
     .optional();
     use diesel::result::{DatabaseErrorKind::UniqueViolation, Error::DatabaseError};
@@ -483,6 +513,17 @@ async fn make_key(
         Ok(w) => w,
         Err(e) => return Ok(problem(StatusCode::BAD_REQUEST, "bad_request", e)),
     };
+    if let Some(may) = req.headers().get(CLUSTERS_HEADER) {
+        let may: Vec<&str> = may.to_str().unwrap_or("").split(',').collect();
+        let asked = wanted.clusters.iter().flatten();
+        if let Some(c) = asked.into_iter().find(|c| !may.contains(&c.as_str())) {
+            return Ok(problem(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                &format!("your role does not include all of the cluster {c}"),
+            ));
+        }
+    }
     let by = reported_user(&req);
     let made = web::block(move || -> Result<Made, DbError> {
         let mut conn = pool.get()?;
@@ -544,6 +585,50 @@ async fn revoke_key(
         }
         None => problem(StatusCode::NOT_FOUND, "not_found", "there is no such key"),
     })
+}
+
+/// Only `cluster` is looked at here: the access log reads all three.
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct There {
+    cluster: Option<String>,
+    path: Option<String>,
+    namespace: Option<String>,
+}
+
+/// What the key that asks is and may read. The UI's server asks this before it
+/// passes a request on to another cluster (frontend/apiKeys.ts), and says
+/// which: `?cluster=&path=&namespace=`. The access log keeps those, also when
+/// the key is not for that cluster.
+async fn own_key(
+    req: HttpRequest,
+    query: web::Query<There>,
+    only: crate::namespace_limit::Only,
+) -> HttpResponse {
+    let ext = req.extensions();
+    let key = ext.get::<Arc<Key>>();
+    if let Some(cluster) = &query.cluster {
+        if !key.is_some_and(|k| k.clusters.contains(cluster)) {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "this key is not for that cluster",
+            );
+        }
+    }
+    no_store(HttpResponse::Ok().json(json!({
+        // null: it is one of kguardian's own tokens.
+        "name": key.map(|k| &k.name),
+        "namespaces": only.list(),
+        "clusters": key.map_or(&[][..], |k| &k.clusters),
+        "expiresAt": key.map(|k| k.expires.and_utc()),
+    })))
+}
+
+pub fn own_key_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/api-key")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .route(web::get().to(own_key))
 }
 
 pub fn keys_resource() -> impl actix_web::dev::HttpServiceFactory {

@@ -339,6 +339,7 @@ pub const ROUTES: &[RouteRule] = &[
     // Who read, exported or changed what (access_log.rs): it is about
     // other people, so not for the token everyone in the UI shares.
     rule("GET", "/access-log", AUDIT),
+    rule("GET", "/api-key", READ),
     rule("GET", "/api-keys", APIKEYS),
     rule("POST", "/api-keys", APIKEYS),
     rule("DELETE", "/api-keys/{id}", APIKEYS),
@@ -743,6 +744,7 @@ fn for_key(req: &mut ServiceRequest, key: Arc<Key>) -> Granted {
             list,
         );
     }
+    req.extensions_mut().insert(key.clone());
     Granted(Scope::Read.bit(), API_KEY, Some(key))
 }
 

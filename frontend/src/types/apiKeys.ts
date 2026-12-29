@@ -7,6 +7,8 @@ export interface ApiKey {
   hint: string;
   /** null: all of them. */
   namespaces: string[] | null;
+  /** Other clusters it is also for. An older Broker does not say. */
+  clusters?: string[] | null;
   createdBy: string;
   createdAt: string;
   expiresAt: string;
@@ -29,4 +31,6 @@ export interface NewApiKey {
   expiresInDays: number;
   /** Left out: all of them. */
   namespaces?: string[];
+  /** Other clusters it is also for. Left out: none. */
+  clusters?: string[];
 }

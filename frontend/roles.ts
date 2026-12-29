@@ -321,6 +321,15 @@ export function applyNamespaces(req: { method?: string; url?: string; headers: H
   if (list) req.headers[NAMESPACES_HEADER] = list.join(',')
 }
 
+/** Tells the Broker which other clusters this person may make an API key for (broker/src/api_keys.rs). */
+export const KEY_CLUSTERS_HEADER = 'x-kguardian-key-clusters'
+
+/** A key reads all of a cluster unless it is told not to, so only those this person sees whole. */
+export function applyKeyClusters(req: { headers: Headers }, others: readonly string[]): void {
+  const access = accessOf(req)
+  req.headers[KEY_CLUSTERS_HEADER] = access ? others.filter((id) => mayCluster(access, id) && !namespacesIn(access, id)).join(',') : ''
+}
+
 /** Whether an answer may go to the browser: without a limit, or when the Broker says it kept to it. */
 export function keptToNamespaces(req: { headers: Headers }, res: { statusCode?: number; headers: Headers }): boolean {
   const limit = req.headers[NAMESPACES_HEADER]
