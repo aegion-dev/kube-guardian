@@ -346,6 +346,26 @@ true
 {{- end -}}
 
 {{/*
+Parts that send the Broker data, for its GET /setup (broker/src/setup.rs).
+*/}}
+{{- define "kguardian.setupParts" -}}
+{{- $on := list -}}
+{{- $sc := .Values.supplychain | default dict -}}
+{{- if and (include "kguardian.supplychainEnabled" .) ($sc.brokerIngest | default dict).enabled -}}
+{{- if or ($sc.grype | default dict).enabled (dig "sources" "trivyOperator" "enabled" false $sc) -}}{{- $on = append $on "vulnerabilities" -}}{{- end -}}
+{{- if ($sc.signatureDiscovery | default dict).enabled -}}{{- $on = append $on "signatures" -}}{{- end -}}
+{{- end -}}
+{{- if include "kguardian.nodeCatalogEnabled" . -}}{{- $on = append $on "nodeCatalog" -}}{{- end -}}
+{{- if include "kguardian.malwareEnabled" . -}}{{- $on = append $on "malware" -}}{{- end -}}
+{{- if (.Values.controller.nodeChecks | default dict).enabled -}}{{- $on = append $on "nodeChecks" -}}{{- end -}}
+{{- if include "kguardian.rbacInventoryEnabled" . -}}{{- $on = append $on "rbac" -}}{{- end -}}
+{{- if include "kguardian.netpolInventoryEnabled" . -}}{{- $on = append $on "networkPolicies" -}}{{- end -}}
+{{- if include "kguardian.outsideAccessEnabled" . -}}{{- $on = append $on "outsideAccess" -}}{{- end -}}
+{{- if include "kguardian.configMapSecretsEnabled" . -}}{{- $on = append $on "configMapSecrets" -}}{{- end -}}
+{{- join "," $on -}}
+{{- end -}}
+
+{{/*
 RBAC inventory in the evaluator: "true" or "". Used by the evaluator
 Deployment, its ClusterRole, the broker's tokens and the broker
 NetworkPolicy, so they cannot disagree. Missing values (--reuse-values from

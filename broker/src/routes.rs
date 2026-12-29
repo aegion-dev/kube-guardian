@@ -131,6 +131,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         // Image scans from CI (ci_scans.rs): the POST needs the ci token.
         .service(crate::access_log::get_access_log)
         .service(crate::api_keys::keys_resource())
+        .service(crate::setup::resource())
         .service(crate::api_keys::key_resource())
         .service(crate::follow_ups::list_resource())
         .service(crate::follow_ups::workload_resource())

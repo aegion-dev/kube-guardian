@@ -551,6 +551,10 @@ spec:
               {{- if .Values.broker.networkPolicy.enabled }}{{- $features = append $features "netpol" }}{{- end }}
               {{- if .Values.frontend.sso.enabled }}{{- $features = append $features "sso" }}{{- end }}
               value: {{ join "," $features | quote }}
+            # Which parts are on, so GET /setup can tell a silent one from one
+            # that is off.
+            - name: SETUP_PARTS
+              value: {{ include "kguardian.setupParts" . | quote }}
             # VACUUM of the small high-churn tables when autovacuum falls
             # behind (leader only; see broker/README.md).
             - name: BROKER_MAINTENANCE_VACUUM_ENABLED

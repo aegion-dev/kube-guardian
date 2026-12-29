@@ -228,6 +228,25 @@ fn waiting(conn: &mut PgConnection, now: DateTime<Utc>) -> QueryResult<i64> {
     Ok(n.n)
 }
 
+/// Whether something has been waiting to be sent for more than an hour. Asks
+/// the database, so any replica can tell.
+pub(crate) fn is_late(conn: &mut PgConnection) -> QueryResult<bool> {
+    #[derive(QueryableByName)]
+    struct B {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        late: bool,
+    }
+    if !is_on() {
+        return Ok(false);
+    }
+    Ok(sql_query(
+        "SELECT EXISTS (SELECT 1 FROM access_log WHERE count > forwarded AND forwarded = 0 \
+             AND first_at < timezone('UTC', NOW()) - INTERVAL '1 hour') AS late",
+    )
+    .get_result::<B>(conn)?
+    .late)
+}
+
 /// Whether the log should keep what was not sent for a day longer.
 pub(crate) fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
