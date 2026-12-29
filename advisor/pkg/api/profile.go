@@ -231,6 +231,37 @@ func (p *Profile) SupplyChain() *ProfileSupplyChain {
 	return d.SupplyChain
 }
 
+// NetworkDimension is the network dimension's fields the policy generator reads:
+// who the workload talks to, and the names it looked up.
+type NetworkDimension struct {
+	Dimension
+	Peers []struct {
+		Direction string `json:"direction"`
+		Peer      struct {
+			Kind string  `json:"kind"`
+			IP   *string `json:"ip"`
+		} `json:"peer"`
+		// Names led to the address: the latest few of NamesTotal.
+		Names      []string `json:"names"`
+		NamesTotal int      `json:"namesTotal"`
+	} `json:"peers"`
+	// DNSNames is nil from a broker that does not know names.
+	DNSNames *struct {
+		Mode          string `json:"mode"`
+		NamesComplete bool   `json:"namesComplete"`
+	} `json:"dnsNames"`
+}
+
+// Network decodes the network dimension; nil when absent or malformed.
+func (p *Profile) Network() *NetworkDimension {
+	var d NetworkDimension
+	raw, ok := p.Dimensions["network"]
+	if !ok || json.Unmarshal(raw, &d) != nil {
+		return nil
+	}
+	return &d
+}
+
 // RBACDimension is the rbac dimension's fields the CLI reads (contract
 // section 2.7a). Analysis is nil when RBAC was not reported: unknown.
 type RBACDimension struct {

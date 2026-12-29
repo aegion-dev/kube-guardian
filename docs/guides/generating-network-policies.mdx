@@ -230,8 +230,17 @@ A name allows every address it leads to, and whoever runs its DNS server decides
 are. Pick only names you know: a program that was broken into can look up a name of the
 attacker's that leads to an address you trust, and later point it elsewhere. That is
 why none is picked for you. An address with more than three names stays an address, and so does one
-without a name or with a note on its rule. NetworkPolicy has no names, so this is for Cilium only. The `kubectl` plugin and the
-assistant still write addresses.
+without a name or with a note on its rule. NetworkPolicy has no names, so this is for Cilium only.
+
+The `kubectl` plugin and the assistant can write names too. The plugin logs the ones it could use for a
+Cilium policy, and `--dns-names` takes those you pick:
+
+```bash
+kubectl kguardian gen netpol web -n shop --type cilium --dns-names api.example.com,cdn.example.com
+```
+
+The assistant lists them with the policy; tell it which to use. Both accept only the cluster's own DNS
+server: for another one, use the Policy Builder.
 
 ### Cross-namespace peers
 

@@ -672,7 +672,7 @@ function mappedIPv4(groups: number[]): string | null {
 // the whole policy if one fails to parse, so a single bad observed row would
 // otherwise take every legitimate rule down with it. Dropping fails closed -
 // the peer we could not describe is simply not allowed.
-function peerCIDR(ip: string): string | null {
+export function peerCIDR(ip: string): string | null {
   const v4 = parseIPv4(ip);
   if (v4 !== null) return `${v4.join(".")}/32`;
 

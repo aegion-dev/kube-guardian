@@ -62,12 +62,26 @@ type CiliumEgressRule struct {
 	ToEndpoints []CiliumEndpointSelector `json:"toEndpoints,omitempty"`
 	ToCIDR      []string                 `json:"toCIDR,omitempty"`
 	ToEntities  []string                 `json:"toEntities,omitempty"`
+	ToFQDNs     []CiliumFQDN             `json:"toFQDNs,omitempty"`
 	ToPorts     []CiliumPortRule         `json:"toPorts,omitempty"`
+}
+
+// CiliumFQDN is a DNS name: one of the fields is set.
+type CiliumFQDN struct {
+	MatchName    string `json:"matchName,omitempty"`
+	MatchPattern string `json:"matchPattern,omitempty"`
 }
 
 // CiliumPortRule is a set of L4 ports.
 type CiliumPortRule struct {
 	Ports []CiliumPortProtocol `json:"ports,omitempty"`
+	Rules *CiliumL7Rules       `json:"rules,omitempty"`
+}
+
+// CiliumL7Rules has Cilium read the traffic of these ports: the names that may be
+// looked up.
+type CiliumL7Rules struct {
+	DNS []CiliumFQDN `json:"dns,omitempty"`
 }
 
 // CiliumPortProtocol is a single port/protocol pair. Port is a string to match
