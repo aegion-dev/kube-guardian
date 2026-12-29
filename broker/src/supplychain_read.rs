@@ -1687,6 +1687,9 @@ const FOR_VULN: &str = "l.image_digest IN (SELECT l2.image_digest FROM supplycha
 /// the same snapshot and touch disjoint keys (a deleted key is not in
 /// `fresh`, an upserted one is), so one statement does both.
 ///
+/// The packages and sources of a scope are those of its own images: someone
+/// who may see one namespace reads the row of that namespace.
+///
 /// `iu` is MATERIALIZED: it calls `kg_pkg_in_use`, a few hundred buffer
 /// reads each, once per (container, package). Inlined, the planner evaluates
 /// it in the aggregate of `b`, once per finding of every container.
@@ -1724,10 +1727,13 @@ fn refresh_cve_summary_sql() -> String {
             FROM hp0 LEFT JOIN vuln_cve_facts f ON f.vuln_id = hp0.vuln_id \
          ), \
          pk AS ( \
-            SELECT v.vuln_id, (array_agg(DISTINCT v.pkg_name ORDER BY v.pkg_name))[1:5] AS packages, \
+            SELECT COALESCE(n.ns, '') AS scope, v.vuln_id, \
+                (array_agg(DISTINCT v.pkg_name ORDER BY v.pkg_name))[1:5] AS packages, \
                 array_agg(DISTINCT v.source ORDER BY v.source) AS sources \
             FROM eff e JOIN image_vulnerabilities v ON v.digest = e.digest AND v.source = e.source \
-            GROUP BY v.vuln_id \
+            JOIN (SELECT DISTINCT image_digest, pod_namespace AS ns FROM workload_containers) n \
+                ON n.image_digest = e.image_digest \
+            GROUP BY GROUPING SETS ((v.vuln_id), (v.vuln_id, n.ns)) \
          ), \
          iu AS MATERIALIZED ( \
             SELECT p.image_digest, p.pkg_name, wc.cluster_id, wc.pod_namespace, \
@@ -1789,7 +1795,7 @@ fn refresh_cve_summary_sql() -> String {
                     WHEN 3 THEN 'installed_not_observed' ELSE 'unknown' END, \
                 aw.executed, aw.loaded, aw.unknown, aw.not_observed, aw.exposed \
             FROM ai JOIN aw ON aw.scope = ai.scope AND aw.vuln_id = ai.vuln_id \
-            JOIN pk ON pk.vuln_id = ai.vuln_id \
+            JOIN pk ON pk.scope = ai.scope AND pk.vuln_id = ai.vuln_id \
          ), \
          gone AS ( \
             DELETE FROM vuln_cve_summary s WHERE NOT EXISTS ( \

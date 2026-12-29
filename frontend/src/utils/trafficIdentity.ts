@@ -266,7 +266,10 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
         const found = await lookupService(ip);
         const svc = found === LOOKUP_FAILED ? null : found;
         const same = svc && svc.svc_name === peer.name && (svc.svc_namespace || undefined) === (peer.namespace || undefined);
-        if (!same || !svc) return { isExternal: true, unattributed: { ip, at: row.time_stamp, ...elsewhere } };
+        if (!same || !svc) {
+          const named = sources.partial && !svc && peer.name && { service: `${peer.namespace || 'default'}/${peer.name}` };
+          return { isExternal: true, unattributed: { ip, at: row.time_stamp, ...elsewhere, ...named } };
+        }
         if (!serviceSelector(svc) && !serviceHasNoSelector(svc)) return { isExternal: true, unattributed: { ip, at: row.time_stamp } };
         return { ...serviceIdentity(svc), stored: true };
       }

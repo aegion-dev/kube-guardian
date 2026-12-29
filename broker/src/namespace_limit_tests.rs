@@ -248,7 +248,7 @@ fn seed(conn: &mut PgConnection) {
                     ("digest", &dig),
                     ("source", "'grype'"),
                     ("vuln_id", &id),
-                    ("pkg_name", "'p'"),
+                    ("pkg_name", name),
                     ("severity", "'HIGH'"),
                     ("severity_rank", "4"),
                     ("class", "'os-pkgs'"),

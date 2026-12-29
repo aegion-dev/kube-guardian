@@ -37,8 +37,13 @@ test('an address in no listing is never called external, whatever the Broker ans
 
 test('stored peers of another namespace have nothing to select, and say why', async () => {
   const r = await createRowIdentityResolver({ pods: [web], services, partial: true });
-  expect(await r.resolve(row({ peer_kind: 'service', peer_namespace: 'pay', peer_name: 'api' }))).toEqual(unattributed('10.96.0.9'));
+  expect(await r.resolve(row({ peer_kind: 'service', peer_namespace: 'pay', peer_name: 'api' }))).toEqual({ isExternal: true, unattributed: { ...unattributed('10.96.0.9').unattributed, service: 'pay/api' } });
   expect(await r.resolve(row({ traffic_in_out_ip: '10.0.0.9', peer_kind: 'pod', peer_namespace: 'pay', peer_name: 'api-1' }))).toEqual(unattributed('10.0.0.9'));
+});
+
+test('the policy names a Service it cannot select', async () => {
+  const pod = { pod: web, traffic: [row({ peer_kind: 'service', peer_namespace: 'pay', peer_name: 'api' })] } as never;
+  expect(policyToYAML(await generateNetworkPolicy(pod, { pods: [web], services, partial: true }))).toContain("ClusterIP of Service pay/api, selector unknown: will not match after DNAT; replace with the Service's selector");
 });
 
 test('both kinds of policy say it above the rule, and only then', async () => {
