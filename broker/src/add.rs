@@ -72,10 +72,12 @@ pub async fn add_pods_batch(
 }
 
 /// The content columns that identify a duplicate `PodTraffic` event —
-/// the same set `get_row` dedups on. `uuid` and `time_stamp` differ on
+/// the same set `PodTraffic::is_stored` compares. `uuid` and `time_stamp` differ on
 /// every eBPF emit by design and are intentionally excluded so that
 /// repeated emits of the same flow collapse to one row.
 type TrafficContentKey = (
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -87,6 +89,8 @@ type TrafficContentKey = (
 
 fn traffic_content_key(e: &PodTraffic) -> TrafficContentKey {
     (
+        e.pod_namespace.clone(),
+        e.pod_name.clone(),
         e.pod_ip.clone(),
         e.pod_port.clone(),
         e.ip_protocol.clone(),
@@ -101,7 +105,7 @@ fn traffic_content_key(e: &PodTraffic) -> TrafficContentKey {
 /// in place.
 ///
 /// This has to run ahead of the dedup, not just ahead of the insert.
-/// `traffic_content_key` and `PodTraffic::get_row` both compare these
+/// `traffic_content_key` and `PodTraffic::is_stored` both compare these
 /// strings, so the same IPv6 flow rendered "FD00::1" on one eBPF emit
 /// and "fd00::1" on the next looks like two distinct flows — duplicate
 /// rows in pod_traffic AND a duplicate evaluator round-trip for each.
@@ -142,28 +146,63 @@ fn create_pod_traffic_batch(
     // Collapse byte-identical events within THIS batch before the
     // per-event DB check. eBPF re-emits the same flow every cycle and a
     // batch accumulates over BATCH_TIMEOUT, so identical events commonly
-    // arrive together. Without this, both pass get_row (neither is
+    // arrive together. Without this, both pass is_stored (neither is
     // committed yet), double-insert into pod_traffic, AND double-fire
     // the audit evaluator — inflating verdict/flow counts. Key on the
-    // same content columns get_row dedups on; uuid/time_stamp differ per
+    // same content columns is_stored compares; uuid/time_stamp differ per
     // event by design and are excluded.
     let mut seen_in_batch = std::collections::HashSet::new();
+    // Ports kept per pod, address and range of ports: those stored and those
+    // of this batch.
+    let mut udp_ports = std::collections::HashMap::new();
+    let subjects = subjects(conn, &batch)?;
     for event in batch.iter() {
-        if !seen_in_batch.insert(traffic_content_key(event)) {
+        let of = event
+            .pod_name
+            .as_ref()
+            .and_then(|n| subjects.get(n))
+            .filter(|(ns, _)| {
+                ns.is_none() || event.pod_namespace.is_none() || *ns == event.pod_namespace
+            })
+            .map(|(_, of)| *of)
+            .unwrap_or_default();
+        if !seen_in_batch.insert(event.key(of)) {
             debug!(
                 "Skipping in-batch duplicate traffic event for pod: {:?}",
                 event.pod_name
             );
             continue;
         }
-        if event.get_row(conn)?.is_none() {
-            events_to_insert.push(event.clone());
-        } else {
+        if event.is_stored(conn, of)? {
             debug!(
                 "Skipping duplicate traffic event for pod: {:?}",
                 event.pod_name
             );
+            continue;
         }
+        let limit = (event.ip_protocol.as_deref() == Some("UDP"))
+            .then(|| udp_limit(event.traffic_in_out_port.as_deref()))
+            .flatten();
+        if let Some((range, max)) = limit {
+            let mut key = event.key(of);
+            // The range stands in for the port.
+            key.7 = Some(range.start().to_string());
+            let kept = match udp_ports.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(event.stored_ports(conn, of, &range)?)
+                }
+            };
+            if *kept >= max {
+                debug!(
+                    "Enough UDP ports of this address are stored for pod: {:?}",
+                    event.pod_name
+                );
+                continue;
+            }
+            *kept += 1;
+        }
+        events_to_insert.push(event.clone());
     }
 
     if events_to_insert.is_empty() {
@@ -197,57 +236,140 @@ fn create_pod_traffic_batch(
     Ok(events_to_insert)
 }
 
-impl PodTraffic {
-    pub fn get_row(&self, conn: &mut PgConnection) -> Result<Option<PodTraffic>, DbError> {
-        use schema::pod_traffic::dsl::*;
-        if self.ip_protocol.eq(&Some("UDP".to_string())) {
-            let out: Option<PodTraffic> = pod_traffic
-                .filter(pod_ip.eq(&self.pod_ip))
-                .filter(traffic_type.eq(&self.traffic_type))
-                .filter(traffic_in_out_ip.eq(&self.traffic_in_out_ip))
-                .filter(traffic_in_out_port.eq(&self.traffic_in_out_port))
-                .filter(decision.eq(&self.decision))
-                .first::<PodTraffic>(conn)
-                .optional()?;
-            if out.is_none() {
-                let second: Option<PodTraffic> = pod_traffic
-                    .filter(pod_ip.eq(&self.pod_ip))
-                    .filter(pod_port.eq(&self.pod_port))
-                    .filter(traffic_type.eq(&self.traffic_type))
-                    .filter(traffic_in_out_ip.eq(&self.traffic_in_out_ip))
-                    .filter(decision.eq(&self.decision))
-                    .first::<PodTraffic>(conn)
-                    .optional()?;
-                return Ok(second);
-            }
-            return Ok(out);
-        }
+/// The ports a UDP flow shares its limit with, and how many of them are kept
+/// for one pod and one address. `None` for a port that is always kept.
+///
+/// A UDP server's replies are sends too, each to whichever port its client
+/// happened to use. Without a limit a DNS server would leave a row for every
+/// question it answers. A port below 1024 is a service's own.
+fn udp_limit(port: Option<&str>) -> Option<(std::ops::RangeInclusive<u16>, usize)> {
+    match port?.parse::<u16>().ok()? {
+        0..=1023 => None,
+        1024..=32767 => Some((1024..=32767, 8)),
+        // Where Linux takes the ports from that nobody asked for.
+        32768..=u16::MAX => Some((32768..=u16::MAX, 1)),
+    }
+}
 
-        // Single-line structured log — the previous "\n"-joined
-        // multi-line format broke log-aggregator parsing (each line
-        // looked like a separate logger emit) and the field name
-        // "pod_trafic_type" was a typo. Use tracing's structured
-        // fields so operators querying by pod_ip / decision get
-        // clean filters in their log backend.
-        debug!(
-            pod_ip = ?self.pod_ip,
-            pod_port = ?self.pod_port,
-            traffic_type = ?self.traffic_type,
-            traffic_in_out_ip = ?self.traffic_in_out_ip,
-            traffic_in_out_port = ?self.traffic_in_out_port,
-            decision = ?self.decision,
-            "checking pod_traffic for existing row",
-        );
-        let row = pod_traffic
+/// What decides which stored rows a pod's flow is compared with.
+#[derive(Debug, Clone, Copy, Default)]
+struct Subject {
+    /// The pods on a node's network share it, and a flow there is reported as
+    /// whichever of them the Controller has at hand: the same flow under one
+    /// name now and another later. Only the address counts for them.
+    host_network: bool,
+    /// Older rows are of an earlier pod with this name and address, and
+    /// retention deletes them ([`crate::retention`]).
+    since: Option<chrono::NaiveDateTime>,
+}
+
+/// The pods of a batch, by name, with the namespace of the record: records are
+/// kept by name alone, so it can be of a pod elsewhere. One without a record of
+/// its own is taken for a pod with an address of its own.
+fn subjects(
+    conn: &mut PgConnection,
+    batch: &[PodTraffic],
+) -> Result<std::collections::HashMap<String, (Option<String>, Subject)>, DbError> {
+    use schema::pod_details::dsl::*;
+    let names: std::collections::BTreeSet<&str> =
+        batch.iter().filter_map(|e| e.pod_name.as_deref()).collect();
+    type Row = (
+        String,
+        Option<String>,
+        Option<bool>,
+        Option<chrono::NaiveDateTime>,
+    );
+    let rows: Vec<Row> = pod_details
+        .filter(pod_name.eq_any(names))
+        .select((pod_name, pod_namespace, host_network, started_at))
+        .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, namespace, host, started)| {
+            let host = host == Some(true);
+            let of = Subject {
+                host_network: host,
+                since: started
+                    .filter(|_| !host)
+                    .map(|at| at - chrono::Duration::hours(1)),
+            };
+            (name, (namespace, of))
+        })
+        .collect())
+}
+
+impl PodTraffic {
+    /// The stored rows of this pod with this peer. The pod's name is part of
+    /// the question: addresses are used again, and what an earlier pod on this
+    /// one did says nothing about this pod. Without it a new pod's policy lacks
+    /// each flow that its predecessor also had, DNS first of all.
+    fn stored_with_peer(&self, of: Subject) -> schema::pod_traffic::BoxedQuery<'_, diesel::pg::Pg> {
+        use schema::pod_traffic::dsl::*;
+        let mut rows = pod_traffic
             .filter(pod_ip.eq(&self.pod_ip))
             .filter(pod_port.eq(&self.pod_port))
             .filter(traffic_type.eq(&self.traffic_type))
             .filter(traffic_in_out_ip.eq(&self.traffic_in_out_ip))
-            .filter(traffic_in_out_port.eq(&self.traffic_in_out_port))
             .filter(decision.eq(&self.decision))
-            .first::<PodTraffic>(conn)
+            .filter(ip_protocol.is_not_distinct_from(&self.ip_protocol))
+            .into_boxed();
+        if !of.host_network {
+            rows = rows.filter(pod_namespace.is_not_distinct_from(&self.pod_namespace));
+            // `=` can use the index on the name.
+            rows = match &self.pod_name {
+                Some(name) => rows.filter(pod_name.eq(name)),
+                None => rows.filter(pod_name.is_null()),
+            };
+        }
+        if let Some(since) = of.since {
+            rows = rows.filter(time_stamp.ge(since));
+        }
+        rows
+    }
+
+    fn is_stored(&self, conn: &mut PgConnection, of: Subject) -> Result<bool, DbError> {
+        use schema::pod_traffic::dsl::*;
+        let row: Option<String> = self
+            .stored_with_peer(of)
+            .filter(traffic_in_out_port.eq(&self.traffic_in_out_port))
+            .select(uuid)
+            .first(conn)
             .optional()?;
-        Ok(row)
+        Ok(row.is_some())
+    }
+
+    /// How many ports in this range are stored for this pod and peer.
+    fn stored_ports(
+        &self,
+        conn: &mut PgConnection,
+        of: Subject,
+        range: &std::ops::RangeInclusive<u16>,
+    ) -> Result<usize, DbError> {
+        use schema::pod_traffic::dsl::*;
+        // At most 8 of one range and 1 of the other, and those below 1024
+        // that are in use: not worth a cast in SQL, which fails on a port
+        // that is not a number.
+        let ports: Vec<Option<String>> = self
+            .stored_with_peer(of)
+            .select(traffic_in_out_port)
+            .distinct()
+            .limit(2_000)
+            .load(conn)?;
+        Ok(ports
+            .iter()
+            .flatten()
+            .filter_map(|p| p.parse::<u16>().ok())
+            .filter(|p| range.contains(p))
+            .count())
+    }
+
+    /// What makes it the same flow within a batch.
+    fn key(&self, of: Subject) -> TrafficContentKey {
+        let mut key = traffic_content_key(self);
+        if of.host_network {
+            (key.0, key.1) = (None, None);
+        }
+        key
     }
 }
 
@@ -1376,6 +1498,149 @@ mod tests {
         let mut b = sample_traffic("y");
         b.traffic_in_out_port = Some("8443".to_string());
         assert_ne!(traffic_content_key(&a), traffic_content_key(&b));
+    }
+
+    #[test]
+    fn content_key_tells_pods_on_one_address_apart() {
+        let a = sample_traffic("x");
+        let mut b = sample_traffic("y");
+        b.pod_name = Some("web-2".to_string());
+        assert_ne!(traffic_content_key(&a), traffic_content_key(&b));
+        let mut c = sample_traffic("z");
+        c.pod_namespace = Some("test".to_string());
+        assert_ne!(traffic_content_key(&a), traffic_content_key(&c));
+    }
+
+    #[test]
+    fn a_services_own_udp_port_has_no_limit() {
+        assert_eq!(udp_limit(Some("53")), None);
+        assert_eq!(udp_limit(Some("1023")), None);
+        assert_eq!(udp_limit(Some("1024")).unwrap().1, 8);
+        assert_eq!(udp_limit(Some("32767")).unwrap().1, 8);
+        assert_eq!(udp_limit(Some("32768")).unwrap().1, 1);
+        assert_eq!(udp_limit(Some("65535")).unwrap().1, 1);
+        for not_a_port in [None, Some(""), Some("dns"), Some("65536")] {
+            assert_eq!(udp_limit(not_a_port), None);
+        }
+    }
+
+    /// Stored rows of one pod, as "protocol port", sorted.
+    fn stored(conn: &mut PgConnection, name: &str) -> Vec<String> {
+        use schema::pod_traffic::dsl::*;
+        let mut rows: Vec<String> = pod_traffic
+            .filter(pod_name.eq(name))
+            .select((ip_protocol, traffic_in_out_port))
+            .load::<(Option<String>, Option<String>)>(conn)
+            .unwrap()
+            .into_iter()
+            .map(|(a, b)| format!("{} {}", a.unwrap(), b.unwrap()))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_a_pod_keeps_its_own_flows_on_a_reused_address() {
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("./db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS)
+            .expect("apply the shipped migrations");
+        let send = |conn: &mut PgConnection, name: &str, flows: &[(&str, u16)]| {
+            let batch = flows
+                .iter()
+                .map(|(proto, port)| PodTraffic {
+                    uuid: uuid::Uuid::new_v4().to_string(),
+                    pod_name: Some(name.to_string()),
+                    pod_namespace: Some("dedup-live".to_string()),
+                    pod_ip: Some("10.99.7.1".to_string()),
+                    pod_port: Some("0".to_string()),
+                    ip_protocol: Some(proto.to_string()),
+                    traffic_type: Some("EGRESS".to_string()),
+                    traffic_in_out_ip: Some("10.99.7.2".to_string()),
+                    traffic_in_out_port: Some(port.to_string()),
+                    decision: Some("ALLOW".to_string()),
+                    time_stamp: chrono::Utc::now().naive_utc(),
+                    ..Default::default()
+                })
+                .collect();
+            create_pod_traffic_batch(conn, web::Json(batch))
+                .unwrap()
+                .len()
+        };
+        conn.test_transaction::<_, DbError, _>(|conn| {
+            // The first pod on the address, then the one that gets it next.
+            assert_eq!(send(conn, "old", &[("UDP", 53), ("TCP", 443)]), 2);
+            assert_eq!(send(conn, "new", &[("UDP", 53), ("TCP", 443)]), 2);
+            assert_eq!(stored(conn, "new"), ["TCP 443", "UDP 53"]);
+            // Said again, nothing is added.
+            assert_eq!(send(conn, "new", &[("UDP", 53), ("TCP", 443)]), 0);
+
+            // One address, two protocols, one port; and other known ports.
+            assert_eq!(
+                send(conn, "new", &[("TCP", 53), ("UDP", 443), ("UDP", 123)]),
+                3
+            );
+
+            // A server's replies to the ports its client used: one is enough,
+            // in one batch and in the next.
+            assert_eq!(
+                send(
+                    conn,
+                    "dns",
+                    &[("UDP", 40001), ("UDP", 40002), ("UDP", 40003)]
+                ),
+                1
+            );
+            assert_eq!(send(conn, "dns", &[("UDP", 50001)]), 0);
+            assert_eq!(send(conn, "dns", &[("TCP", 50001)]), 1);
+
+            // Ports a service may well have: eight, over two batches.
+            let ports = |from: u16| (from..from + 6).map(|p| ("UDP", p)).collect::<Vec<_>>();
+            assert_eq!(send(conn, "game", &ports(27000)), 6);
+            assert_eq!(send(conn, "game", &ports(28000)), 2);
+            assert_eq!(send(conn, "game", &[("UDP", 53)]), 1);
+
+            // Two pods on the node's network: one flow, whoever it is said of.
+            let pod = |conn: &mut PgConnection, name: &str, host: bool, started: &str| {
+                diesel::sql_query(format!(
+                    "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, is_dead, time_stamp, \
+                         node_name, host_network, started_at) \
+                     VALUES ('{name}', '10.99.7.1', 'dedup-live', false, now(), 'n1', {host}, \
+                         timezone('UTC', now()) + interval '{started}') \
+                     ON CONFLICT (pod_name) DO UPDATE SET started_at = EXCLUDED.started_at"
+                ))
+                .execute(conn)
+                .unwrap();
+            };
+            pod(conn, "agent-a", true, "0");
+            pod(conn, "agent-b", true, "0");
+            assert_eq!(send(conn, "agent-a", &[("TCP", 9100)]), 1);
+            assert_eq!(send(conn, "agent-b", &[("TCP", 9100), ("TCP", 9101)]), 1);
+
+            // The record is of a pod elsewhere with the same name: it says
+            // nothing about this one.
+            assert_eq!(send(conn, "agent-c", &[("TCP", 9102)]), 1);
+            pod(conn, "agent-d", true, "0");
+            diesel::sql_query(
+                "UPDATE pod_details SET pod_namespace = 'elsewhere' WHERE pod_name = 'agent-d'",
+            )
+            .execute(conn)
+            .unwrap();
+            assert_eq!(send(conn, "agent-d", &[("TCP", 9102)]), 1);
+
+            // A StatefulSet's pod comes back with its name and address. The old
+            // rows go before the new pod does, so it has its own.
+            pod(conn, "db-0", false, "0");
+            assert_eq!(send(conn, "db-0", &[("UDP", 53)]), 1);
+            assert_eq!(send(conn, "db-0", &[("UDP", 53)]), 0);
+            pod(conn, "db-0", false, "2 hours");
+            assert_eq!(send(conn, "db-0", &[("UDP", 53)]), 1);
+            Ok(())
+        });
     }
 
     // ---- peer identity (v4) ---------------------------------------

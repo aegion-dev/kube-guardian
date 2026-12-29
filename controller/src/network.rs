@@ -478,7 +478,7 @@ async fn build_policy_drop_event(
     // ALLOW EGRESS arms zero pod_port for the same reason.
     //
     // It also reaches `pod_port` on the emitted row, where the broker's TCP
-    // dedup (add.rs get_row) includes pod_port — so a real port there would
+    // dedup (add.rs is_stored) includes pod_port — so a real port there would
     // additionally defeat dedup at the DB and insert a row per attempt.
     //
     // Reviewed 2026-09 and kept: if you want the port for forensics, add a
