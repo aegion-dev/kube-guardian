@@ -1,0 +1,33 @@
+{
+  "namespace": "shop",
+  "groups": [
+    { "pods": ["db-0"], "state": "none", "ways": [], "reason": "" },
+    {
+      "pods": ["web-1", "web-2"],
+      "state": "open",
+      "ways": [
+        {
+          "kind": "Gateway",
+          "name": "HTTPRoute/web",
+          "through": "net/edge",
+          "ports": ["TCP/443"],
+          "addresses": ["203.0.113.9"],
+          "hosts": ["shop.example.com"],
+          "scope": "public",
+          "limited": false
+        },
+        {
+          "kind": "LoadBalancer",
+          "name": "Service/web",
+          "through": "",
+          "ports": ["TCP/80"],
+          "addresses": ["192.168.1.9"],
+          "hosts": [],
+          "scope": "private",
+          "limited": true
+        }
+      ],
+      "reason": ""
+    }
+  ]
+}

@@ -41,6 +41,7 @@ pub mod node_checks;
 pub mod node_identity;
 pub mod node_packages;
 mod node_status;
+pub mod outside_access;
 mod peer;
 mod pod_security;
 mod profile_drift;

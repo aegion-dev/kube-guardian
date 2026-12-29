@@ -226,7 +226,7 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
-{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) (include "kguardian.managedClusterProvider" .) }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.outsideAccessEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) (include "kguardian.managedClusterProvider" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
 {{- if include "kguardian.accessLogInUi" . }}
@@ -282,6 +282,13 @@ Network policy inventory in the evaluator: "true" or "". Same uses.
 */}}
 {{- define "kguardian.netpolInventoryEnabled" -}}
 {{- if and .Values.evaluator.enabled (.Values.evaluator.networkPolicyInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Outside access inventory in the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.outsideAccessEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.outsideAccess | default dict).enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/*
@@ -365,6 +372,17 @@ could read them or report itself clean.
 {{- if include "kguardian.configMapSecretsEnabled" . -}}
 {{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
 {{- fail "evaluator.configMapSecrets.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the findings say where passwords are, and any pod could report a workload as clean. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: on an open broker any pod could report itself out of reach.
+*/}}
+{{- define "kguardian.outsideAccessGuard" -}}
+{{- if include "kguardian.outsideAccessEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.outsideAccess.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any component, or any pod, could report a workload as out of reach. Add an rbac key to the auth Secret." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

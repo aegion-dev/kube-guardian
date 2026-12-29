@@ -63,6 +63,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         // for now; the dimension reads it directly through the builder.
         .service(add_rbac_spec)
         .service(crate::netpolicy_inventory::add_network_policies)
+        .service(crate::outside_access::add_outside_access)
         .service(crate::config_secrets::add_config_secrets)
         .service(crate::node_identity::add_pod_locations)
         .service(crate::malware::signatures_resource())

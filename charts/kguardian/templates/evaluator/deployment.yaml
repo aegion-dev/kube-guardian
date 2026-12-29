@@ -1,6 +1,7 @@
 {{- if .Values.evaluator.enabled }}
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
 {{- include "kguardian.nodeIdentityGuard" . }}
 {{- include "kguardian.managedClusterGuard" . }}
@@ -131,6 +132,14 @@ spec:
               value: "true"
             - name: NETWORK_POLICY_INVENTORY_INTERVAL
               value: {{ .Values.evaluator.networkPolicyInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $outsideOn := include "kguardian.outsideAccessEnabled" . }}
+            {{- if $outsideOn }}
+            # Outside access: posts how running pods can be reached from outside.
+            - name: OUTSIDE_ACCESS_ENABLED
+              value: "true"
+            - name: OUTSIDE_ACCESS_INTERVAL
+              value: {{ .Values.evaluator.outsideAccess.interval | default "5m" | quote }}
             {{- end }}
             {{- $cmOn := include "kguardian.configMapSecretsEnabled" . }}
             {{- if $cmOn }}

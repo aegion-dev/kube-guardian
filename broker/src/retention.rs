@@ -2105,6 +2105,14 @@ async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
     .await;
     run_batched_prune(
         pool,
+        "outside_access",
+        crate::outside_access::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
         "config_secrets",
         crate::config_secrets::PRUNE_SQL,
         days,

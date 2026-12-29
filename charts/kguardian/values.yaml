@@ -1330,9 +1330,10 @@ broker:
     # it the node catalog idles); rbac is read only when
     # evaluator.rbacInventory.enabled or
     # evaluator.networkPolicyInventory.enabled or
+    # evaluator.outsideAccess.enabled or
     # evaluator.configMapSecrets.enabled or
     # broker.auth.nodeIdentity.enabled, and optional (without it
-    # all four are refused); ci is read only when broker.ciScans.enabled, and
+    # all of them are refused); ci is read only when broker.ciScans.enabled, and
     # must then exist; audit reads the access log and nothing else, is read only
     # when a role in frontend.roles has accessLog, and must then exist.
     keys:
@@ -2512,6 +2513,19 @@ evaluator:
     # (broker.auth.keys.rbac) in the auth Secret.
     enabled: false
     # -- How often RBAC is listed and reported (Go duration, 30s to 15m).
+    interval: 5m
+
+  outsideAccess:
+    # -- Report how workloads can be reached from outside the cluster, for the
+    # workload profile. Reads Services, EndpointSlices, Ingresses, Gateway API
+    # routes and nodes. Istio, Traefik, Contour, OpenShift, Emissary, Kong,
+    # APISIX, Gloo, NGINX and Knative routes are not read: while the cluster has
+    # any, a workload without a known way in is `unknown`. Adds `list` on these
+    # kinds to the evaluator's ClusterRole. Off by default. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret.
+    enabled: false
+    # -- How often everything is listed and reported (Go duration, 30s to 15m).
     interval: 5m
 
   networkPolicyInventory:

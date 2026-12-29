@@ -303,6 +303,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/rbac/spec", RBAC),
     // The evaluator's other inventories, with the same token.
     rule("POST", "/network/policies", RBAC),
+    rule("POST", "/network/outside-access", RBAC),
     rule("POST", "/config/secrets", RBAC),
     rule("POST", "/pod/locations", RBAC),
     rule("POST", "/cloud/cluster", RBAC),
