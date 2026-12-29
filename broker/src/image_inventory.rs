@@ -1149,6 +1149,58 @@ pub struct ImagePage {
     pub next_after: Option<String>,
 }
 
+/// The repository a pod's image reference names. None for one that could not
+/// be read, or that is only a digest.
+pub fn repository_of(image_ref: &str) -> Option<String> {
+    let named = image_ref != MALFORMED_REFERENCE && !image_ref.starts_with("sha256:");
+    named.then(|| crate::admission::normalised(image_ref))
+}
+
+fn tag_of(image_ref: &str) -> Option<String> {
+    let r = image_ref.split('@').next()?;
+    let name = crate::admission::strip_ref(r);
+    r.get(name.len() + 1..).map(str::to_string)
+}
+
+/// The references by which containers of these namespaces name each image.
+/// `images` has one row for a digest, with the repository and the tags of
+/// everyone who runs it.
+pub fn own_refs(
+    conn: &mut PgConnection,
+    digests: &[&str],
+    namespaces: &[String],
+) -> QueryResult<BTreeMap<String, Vec<String>>> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        image_digest: String,
+        #[diesel(sql_type = Text)]
+        image_ref: String,
+    }
+    let rows: Vec<Row> = sql_query(
+        "SELECT DISTINCT image_digest, image_ref FROM workload_containers \
+         WHERE image_digest = ANY($1) AND pod_namespace = ANY($2) \
+         ORDER BY image_digest, image_ref",
+    )
+    .bind::<Array<Text>, _>(digests)
+    .bind::<Array<Text>, _>(namespaces)
+    .load(conn)?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in rows {
+        out.entry(r.image_digest).or_default().push(r.image_ref);
+    }
+    Ok(out)
+}
+
+/// The repository and tags in those references.
+pub fn own_names(refs: Option<&Vec<String>>) -> (Option<String>, Vec<String>) {
+    let refs = refs.map(Vec::as_slice).unwrap_or_default();
+    let mut tags: Vec<String> = refs.iter().filter_map(|r| tag_of(r)).collect();
+    tags.sort();
+    tags.dedup();
+    (refs.iter().find_map(|r| repository_of(r)), tags)
+}
+
 const IMAGES_LIST_SQL: &str = concat!(
     "SELECT i.digest, i.repository, i.tags, i.digest_kind, i.first_seen, i.last_seen, \
     (SELECT count(*) FROM workload_containers wc WHERE wc.image_digest = i.digest \
@@ -1177,11 +1229,14 @@ pub fn list_images(
     repository: Option<&str>,
     after: Option<&str>,
     limit: i64,
+    only: &Only,
 ) -> Result<ImagePage, DbError> {
     let mut items: Vec<ImageSummary> = sql_query(IMAGES_LIST_SQL)
         .bind::<Nullable<Text>, _>(after)
         .bind::<Nullable<Text>, _>(namespace)
-        .bind::<Nullable<Text>, _>(repository)
+        // A limited reader's filter is on the names it may see, below. Here it
+        // would tell by the paging whether others use a name.
+        .bind::<Nullable<Text>, _>(repository.filter(|_| only.list().is_none()))
         .bind::<BigInt, _>(limit + 1)
         .bind::<Double, _>(running_window_secs() as f64)
         .load(conn)?;
@@ -1191,6 +1246,16 @@ pub fn list_images(
     } else {
         None
     };
+    if let Some(ns) = only.list() {
+        let digests: Vec<&str> = items.iter().map(|i| i.digest.as_str()).collect();
+        let own = own_refs(conn, &digests, ns)?;
+        for i in &mut items {
+            (i.repository, i.tags) = own_names(own.get(&i.digest));
+        }
+        if repository.is_some() {
+            items.retain(|i| i.repository.as_deref() == repository);
+        }
+    }
     Ok(ImagePage { items, next_after })
 }
 
@@ -1202,6 +1267,7 @@ pub async fn get_images(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<ImagesQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let limit = clamp_images_limit(q.limit);
@@ -1229,6 +1295,7 @@ pub async fn get_images(
             repository.as_deref(),
             after.as_deref(),
             limit,
+            &only,
         )
     })
     .await?
@@ -1319,7 +1386,7 @@ pub fn image_detail(
     only: &Only,
 ) -> Result<Option<ImageDetail>, DbError> {
     use schema::images::dsl as im;
-    let Some(image) = im::images
+    let Some(mut image) = im::images
         .find(d)
         .select(Image::as_select())
         .first(conn)
@@ -1333,8 +1400,11 @@ pub fn image_detail(
         .bind::<BigInt, _>(IMAGE_WORKLOADS_MAX + 1)
         .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
-    if only.list().is_some() && workloads.is_empty() {
-        return Ok(None);
+    if let Some(ns) = only.list() {
+        if workloads.is_empty() {
+            return Ok(None);
+        }
+        (image.repository, image.tags) = own_names(own_refs(conn, &[d], ns)?.get(d));
     }
     let truncated = workloads.len() as i64 > IMAGE_WORKLOADS_MAX;
     workloads.truncate(IMAGE_WORKLOADS_MAX as usize);
@@ -2206,7 +2276,7 @@ mod tests {
         assert_eq!(upsert_inventory(&mut conn, &inv).unwrap(), 0);
         assert_eq!(upsert_inventory(&mut conn, &inv).unwrap(), 0);
 
-        let page = list_images(&mut conn, None, None, None, 10).unwrap();
+        let page = list_images(&mut conn, None, None, None, 10, &Only::default()).unwrap();
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.next_after, None);
         let nginx = page.items.iter().find(|i| i.digest == D).unwrap();
@@ -2318,7 +2388,7 @@ mod tests {
         assert_eq!(app.digests[0].digest, D2);
         assert_eq!(app.previous_digests.len(), 1);
         assert_eq!(app.previous_digests[0].digest, D);
-        let old = list_images(&mut conn, None, None, None, 10)
+        let old = list_images(&mut conn, None, None, None, 10, &Only::default())
             .unwrap()
             .items
             .into_iter()
@@ -2356,7 +2426,7 @@ mod tests {
             .unwrap();
         };
         let running_count = |conn: &mut PgConnection, d: &str| {
-            list_images(conn, None, None, None, 10)
+            list_images(conn, None, None, None, 10, &Only::default())
                 .unwrap()
                 .items
                 .into_iter()
@@ -2571,7 +2641,7 @@ mod tests {
     }
 
     fn running_count_of(conn: &mut PgConnection, d: &str) -> i64 {
-        list_images(conn, None, None, None, 100)
+        list_images(conn, None, None, None, 100, &Only::default())
             .unwrap()
             .items
             .into_iter()
@@ -2675,20 +2745,36 @@ mod tests {
                 "tag": "1"}]);
             upsert_inventory(&mut conn, &inventory_from_post(&p, Some(&list), None)).unwrap();
         }
-        let p1 = list_images(&mut conn, None, None, None, 2).unwrap();
+        let p1 = list_images(&mut conn, None, None, None, 2, &Only::default()).unwrap();
         assert_eq!(p1.items.len(), 2);
         let after = p1.next_after.clone().unwrap();
         assert_eq!(after, p1.items[1].digest);
-        let p2 = list_images(&mut conn, None, None, Some(&after), 2).unwrap();
+        let p2 = list_images(&mut conn, None, None, Some(&after), 2, &Only::default()).unwrap();
         assert_eq!(p2.items.len(), 2);
         assert!(p2.items[0].digest > after);
-        let p3 = list_images(&mut conn, None, None, p2.next_after.as_deref(), 2).unwrap();
+        let p3 = list_images(
+            &mut conn,
+            None,
+            None,
+            p2.next_after.as_deref(),
+            2,
+            &Only::default(),
+        )
+        .unwrap();
         assert_eq!(p3.items.len(), 1);
         assert_eq!(p3.next_after, None);
 
-        let even = list_images(&mut conn, Some("even"), None, None, 100).unwrap();
+        let even = list_images(&mut conn, Some("even"), None, None, 100, &Only::default()).unwrap();
         assert_eq!(even.items.len(), 3);
-        let repo = list_images(&mut conn, None, Some("docker.io/r/i1"), None, 100).unwrap();
+        let repo = list_images(
+            &mut conn,
+            None,
+            Some("docker.io/r/i1"),
+            None,
+            100,
+            &Only::default(),
+        )
+        .unwrap();
         assert_eq!(repo.items.len(), 1);
 
         assert!(image_detail(&mut conn, D, &Only::default())

@@ -23,15 +23,24 @@ beforeEach(() => {
   vi.mocked(apiClient.getAllPods).mockReset().mockResolvedValue([]);
 });
 
+const none = () => Promise.resolve(null);
+
 test('an address in no listing is never called external, whatever the Broker answers', async () => {
   for (const pods of [[web], []]) {
-    for (const answer of [() => Promise.reject(refused), () => Promise.resolve(null)]) {
+    for (const answer of [() => Promise.reject(refused), none]) {
       vi.mocked(apiClient.getServiceByIP).mockImplementation(answer);
       vi.mocked(apiClient.getPodDetailsByIP).mockImplementation(answer);
       const r = await createRowIdentityResolver({ pods, services, partial: true });
       expect(await r.resolve(row({}))).toMatchObject({ isExternal: true, unattributed: { ip: '10.96.0.9', at, reason: expect.any(String) } });
-      expect(await r.resolve(row({ traffic_in_out_ip: '8.8.8.8' }))).toEqual({ isExternal: true });
+      if (answer === none) expect(await r.resolve(row({ traffic_in_out_ip: '8.8.8.8' }))).toEqual({ isExternal: true });
     }
+  }
+});
+
+test('an address the Broker says is in another namespace is not external, public or not', async () => {
+  for (const pods of [[web], []]) {
+    const r = await createRowIdentityResolver({ pods, services, partial: true });
+    expect(await r.resolve(row({ traffic_in_out_ip: '203.0.113.9' }))).toEqual(unattributed('203.0.113.9'));
   }
 });
 

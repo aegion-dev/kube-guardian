@@ -362,6 +362,25 @@ FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.sourc
 WHERE ($3::text IS NULL OR c.source = $3) \
 ORDER BY c.source, c.join_rank, vs.scanned_at DESC";
 
+/// A report names the image as whoever it was scanned for does. For a limited
+/// read, as one of its own namespaces does.
+fn own_report_names(
+    conn: &mut PgConnection,
+    digest: &str,
+    only: &Only,
+    reports: &mut [Report],
+) -> QueryResult<()> {
+    let Some(ns) = only.list() else {
+        return Ok(());
+    };
+    let own = crate::image_inventory::own_refs(conn, &[digest], ns)?;
+    let name = own.get(digest).and_then(|r| r.first());
+    for r in reports {
+        r.image_ref = name.cloned();
+    }
+    Ok(())
+}
+
 pub fn resolve_reports(
     conn: &mut PgConnection,
     digest: &str,
@@ -788,7 +807,8 @@ pub fn image_vulnerabilities_filtered(
     limit: i64,
 ) -> Result<ImageVulnsPage, DbError> {
     let t = crate::in_use::TierSettings::from_env();
-    let reports = resolve_reports(conn, digest, KIND_VULNERABILITIES, source)?;
+    let mut reports = resolve_reports(conn, digest, KIND_VULNERABILITIES, source)?;
+    own_report_names(conn, digest, &f.only, &mut reports)?;
     let digests: Vec<&str> = reports.iter().map(|r| r.report_digest.as_str()).collect();
     let sources: Vec<&str> = reports.iter().map(|r| r.source.as_str()).collect();
     let mut rows: Vec<VulnDbRow> = if reports.is_empty() {
@@ -1083,8 +1103,10 @@ fn pick_sbom(
     conn: &mut PgConnection,
     digest: &str,
     source: Option<&str>,
+    only: &Only,
 ) -> QueryResult<(Vec<Report>, Option<Report>)> {
     let mut reports = resolve_reports(conn, digest, KIND_SBOM, None)?;
+    own_report_names(conn, digest, only, &mut reports)?;
     reports.sort_by(|a, b| {
         sbom_source_rank(&a.source)
             .cmp(&sbom_source_rank(&b.source))
@@ -1123,8 +1145,9 @@ pub fn image_sbom(
     source: Option<&str>,
     after: i64,
     limit: i64,
+    only: &Only,
 ) -> Result<SbomPage, DbError> {
-    let (reports, chosen) = pick_sbom(conn, digest, source)?;
+    let (reports, chosen) = pick_sbom(conn, digest, source, only)?;
     let Some(report) = chosen else {
         return Ok(SbomPage {
             digest: digest.to_string(),
@@ -1155,6 +1178,7 @@ pub async fn get_image_sbom(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<SbomQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1173,7 +1197,7 @@ pub async fn get_image_sbom(
     };
     let page = web::block(move || {
         let mut conn = pool.get()?;
-        image_sbom(&mut conn, &digest, source.as_deref(), after, limit)
+        image_sbom(&mut conn, &digest, source.as_deref(), after, limit, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -1420,7 +1444,7 @@ pub(crate) enum CycloneDx {
 /// Components in the SBOM [`cyclonedx_for`] would choose for `digest`
 /// (0 without one): the size probe the export charges its budget from.
 pub(crate) fn chosen_sbom_components(conn: &mut PgConnection, digest: &str) -> QueryResult<i64> {
-    Ok(pick_sbom(conn, digest, None)?
+    Ok(pick_sbom(conn, digest, None, &Only::default())?
         .1
         .map_or(0, |r| i64::from(r.item_count.max(0))))
 }
@@ -1432,8 +1456,9 @@ pub(crate) fn cyclonedx_for(
     conn: &mut PgConnection,
     digest: &str,
     max_components: i64,
+    only: &Only,
 ) -> Result<CycloneDx, DbError> {
-    let Some(report) = pick_sbom(conn, digest, None)?.1 else {
+    let Some(report) = pick_sbom(conn, digest, None, only)?.1 else {
         return Ok(CycloneDx::NoSbom);
     };
     if i64::from(report.item_count) > max_components {
@@ -1460,6 +1485,7 @@ pub async fn get_image_sbom_cyclonedx(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<SbomQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1473,7 +1499,7 @@ pub async fn get_image_sbom_cyclonedx(
     let (d2, s2) = (digest.clone(), source.clone());
     let report = web::block(move || -> Result<Option<Report>, DbError> {
         let mut conn = p.get()?;
-        Ok(pick_sbom(&mut conn, &d2, s2.as_deref())?.1)
+        Ok(pick_sbom(&mut conn, &d2, s2.as_deref(), &only)?.1)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -2646,6 +2672,13 @@ pub fn vulnerability_exposure(
     }
     let mut truncated = images.len() as i64 > EXPOSURE_MAX_IMAGES;
     images.truncate(EXPOSURE_MAX_IMAGES as usize);
+    if let Some(ns) = only.list() {
+        let digests: Vec<&str> = images.iter().map(|i| i.image_digest.as_str()).collect();
+        let own = crate::image_inventory::own_refs(conn, &digests, ns)?;
+        for i in &mut images {
+            (i.repository, i.tags) = crate::image_inventory::own_names(own.get(&i.image_digest));
+        }
+    }
     let mut rows: Vec<ExposedWorkloadRow> = sql_query(exposure_workloads_sql())
         .bind::<Array<Text>, _>(&ids)
         .bind::<BigInt, _>(EXPOSURE_MAX_WORKLOADS + 1)

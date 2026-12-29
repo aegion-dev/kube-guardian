@@ -1149,11 +1149,26 @@ fn live_database_reads_filter_page_and_group() {
         sbom_json(&d(1), "2026-09-20T08:00:00Z", &["a", "b", "c"], None),
     )
     .unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 2).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(p.items.len(), 2);
     assert_eq!(p.report.as_ref().unwrap().join, "image_id");
-    let p2 = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, p.next_after.unwrap(), 2)
-        .unwrap();
+    let p2 = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        p.next_after.unwrap(),
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p2.items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["c"]
@@ -1772,7 +1787,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
         "media_type": "application/vnd.cyclonedx+json",
         "predicate_type": "https://cyclonedx.org/bom", "verified": false});
     store_s(&mut conn, reg).unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 10).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p.reports
             .iter()
@@ -1782,7 +1805,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     );
     assert_eq!(p.report.as_ref().unwrap().source, "trivy-operator");
     assert_eq!(p.items[0].name, "trivy-pkg");
-    let r = crate::supplychain_read::image_sbom(&mut conn, &d(1), Some("registry"), 0, 10).unwrap();
+    let r = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        Some("registry"),
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     let report = r.report.unwrap();
     assert_eq!(report.source, "registry");
     assert_eq!(
@@ -2185,7 +2216,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     // The size probe the export charges from: this workload's one SBOM.
     let probed = crate::profile_export::probe_sbom_components(&mut conn, &key).unwrap();
     assert_eq!(probed, 2);
-    let sb = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", probed).unwrap();
+    let sb = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        probed,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(sb.len(), 1, "{sb:?}");
     assert!(sb[0].available, "{:?}", sb[0].reason);
     let im = sb[0].image.as_ref().unwrap();
@@ -2203,7 +2241,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .unwrap()
         .contains("trivy-operator"));
     // It never loads more than it was charged for.
-    let short = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 1).unwrap();
+    let short = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        1,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert!(!short[0].available);
     assert!(short[0]
         .reason
@@ -2212,12 +2257,24 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .contains("/sbom/cyclonedx"));
     // Over the cap: listed, not loaded, with the per-image route.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &img, 1).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &img,
+            1,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::TooLarge(_)
     ));
     // An image with no SBOM is unknown, never an empty SBOM.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &d(78), 100).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &d(78),
+            100,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::NoSbom
     ));
 
@@ -2511,7 +2568,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
             .sum()
     };
     for charge in [0i64, 1, 2, 3, 4, 6] {
-        let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", charge).unwrap();
+        let docs = crate::profile_export::sbom_docs(
+            &mut conn,
+            &prof,
+            "audit",
+            charge,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert_eq!(docs.len(), 3);
         let n = loaded(&docs);
         assert!(n as i64 <= charge, "charge {charge}: loaded {n}");
@@ -2521,7 +2585,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
         }
     }
     // With room for everything, everything is exported.
-    let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 6).unwrap();
+    let docs = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        6,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(loaded(&docs), 6);
 }
 
@@ -3146,7 +3217,15 @@ fn live_database_sbom_matched_by_a_report_follows_it_to_the_running_digest() {
         v
     };
     let sbom = |conn: &mut PgConnection| {
-        crate::supplychain_read::image_sbom(conn, &d(30), None, 0, 10).unwrap()
+        crate::supplychain_read::image_sbom(
+            conn,
+            &d(30),
+            None,
+            0,
+            10,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap()
     };
 
     store_pages(&mut conn);

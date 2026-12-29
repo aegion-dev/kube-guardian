@@ -127,7 +127,8 @@ export async function resolveTrafficIdentity(ip: string, at?: string, services?:
     if (serviceInfo && serviceInfo.svc_name) {
       return serviceRowIdentity(serviceInfo, ip, at ?? '');
     }
-  } catch {
+  } catch (e) {
+    if (partial && isElsewhere(e)) return { isExternal: true, unattributed: { ip, at: at ?? '', reason: 'other-namespace' } };
     // Service lookup failed (not a 404): continue to pod lookup, but the
     // address may still be a ClusterIP, unless the listing says it is not.
     serviceUnchecked = !services;
@@ -143,7 +144,8 @@ export async function resolveTrafficIdentity(ip: string, at?: string, services?:
       }
       return podIdentityFromRecord(podInfo);
     }
-  } catch {
+  } catch (e) {
+    if (partial && isElsewhere(e)) return { isExternal: true, unattributed: { ip, at: at ?? '', reason: 'other-namespace' } };
     // Pod lookup failed (not a 404): the address may still be a pod.
     podUnchecked = true;
   }
@@ -191,6 +193,10 @@ export interface RowIdentityResolver {
   index: PeerIndex | null;
 }
 
+/** The Broker's word for an address that a namespace out of the person's role holds. */
+const isElsewhere = (e: unknown): boolean => (e as { response?: { status?: number } } | null)?.response?.status === 403;
+const ELSEWHERE = Symbol('held by another namespace');
+
 /** A `/svc/ip` lookup that failed (not a 404): the address may or may not be a ClusterIP. */
 const LOOKUP_FAILED = Symbol('service lookup failed');
 
@@ -211,12 +217,12 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
   // A supplied listing answers "not a Service" for an address it lacks when
   // `/svc/ip` fails; without one, a failed lookup leaves it unchecked.
   const servicesListed = Array.isArray(sources.services);
-  const serviceByIp = new Map<string, Promise<ServiceInfo | null | typeof LOOKUP_FAILED>>();
-  const lookupService = (ip: string): Promise<ServiceInfo | null | typeof LOOKUP_FAILED> => {
+  const serviceByIp = new Map<string, Promise<ServiceInfo | null | typeof LOOKUP_FAILED | typeof ELSEWHERE>>();
+  const lookupService = (ip: string): Promise<ServiceInfo | null | typeof LOOKUP_FAILED | typeof ELSEWHERE> => {
     let p = serviceByIp.get(ip);
     if (!p) {
       const listed = index?.servicesByIp.get(ip);
-      p = listed ? Promise.resolve(listed) : apiClient.getServiceByIP(ip).catch(() => (servicesListed ? null : LOOKUP_FAILED));
+      p = listed ? Promise.resolve(listed) : apiClient.getServiceByIP(ip).catch((e: unknown) => (sources.partial && isElsewhere(e) ? ELSEWHERE : servicesListed ? null : LOOKUP_FAILED));
       serviceByIp.set(ip, p);
     }
     return p;
@@ -264,7 +270,7 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
         // recycled; gone, or a spec the broker never stored ⇒ unattributed.
         // A Service known to have no selector is still that Service.
         const found = await lookupService(ip);
-        const svc = found === LOOKUP_FAILED ? null : found;
+        const svc = typeof found === 'symbol' ? null : found;
         const same = svc && svc.svc_name === peer.name && (svc.svc_namespace || undefined) === (peer.namespace || undefined);
         if (!same || !svc) {
           const named = sources.partial && !svc && peer.name && { service: `${peer.namespace || 'default'}/${peer.name}` };
@@ -279,6 +285,7 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
         // No pod ever held the IP: Service ClusterIP, else external. A
         // lookup that failed cannot say it is not a ClusterIP.
         const svc = await lookupService(ip);
+        if (svc === ELSEWHERE) return { isExternal: true, unattributed: { ip, at: row.time_stamp, ...elsewhere } };
         if (svc === LOOKUP_FAILED) return mayBeUncheckedClusterAddress(ip) ? { isExternal: true, unattributed: { ip, at: row.time_stamp, reason: 'service-lookup-failed' } } : { isExternal: true };
         return svc && svc.svc_name ? serviceRowIdentity(svc, ip, row.time_stamp) : { isExternal: true };
       }

@@ -14,6 +14,8 @@ export type Access =
   | { state: 'unknown' }
   | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; namespaces: Record<string, string[]> };
 
+const RECHECK_MS = 60_000;
+
 const AccessContext = createContext<Access>({ state: 'off' });
 
 function parse(body: unknown): Access {
@@ -35,7 +37,7 @@ export function AccessProvider({ children }: { children: ReactNode }) {
   const [access, setAccess] = useState<Access>({ state: 'loading' });
   useEffect(() => {
     let gone = false;
-    fetch('/access.json', { headers: { Accept: 'application/json' } })
+    const read = () => fetch('/access.json', { headers: { Accept: 'application/json' } })
       // A server without roles has no such page: 404, or the app's own page.
       // Any other failure says nothing about roles.
       .then(async (r): Promise<Access> => {
@@ -44,8 +46,19 @@ export function AccessProvider({ children }: { children: ReactNode }) {
         return parse(await r.json().catch(() => null));
       })
       .catch((): Access => ({ state: 'unknown' }))
-      .then((a) => { if (!gone) setAccess(a); });
-    return () => { gone = true; };
+      .then((a) => {
+        if (gone) return;
+        setAccess((was) => {
+          // A page that is open keeps what it knows through a failure.
+          if (a.state === 'unknown' && was.state !== 'loading') return was;
+          return JSON.stringify(a) === JSON.stringify(was) ? was : a;
+        });
+      });
+    void read();
+    // Someone's groups can change while the page is open. The server goes by the
+    // new ones at once; what the page says about them has to follow.
+    const timer = setInterval(() => void read(), RECHECK_MS);
+    return () => { gone = true; clearInterval(timer); };
   }, []);
   return <AccessContext.Provider value={access}>{children}</AccessContext.Provider>;
 }

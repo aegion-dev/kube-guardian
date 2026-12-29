@@ -39,6 +39,7 @@
 //! a provenance requirement becomes a second ClusterImagePolicy.
 
 use crate::attestation::RunningImage;
+use crate::namespace_limit::Only;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -462,6 +463,20 @@ fn kyverno(g: &Group, name: &str, enforce: bool) -> Value {
     })
 }
 
+/// The other way: how the inventory writes the repository of a reference.
+pub fn normalised(reference: &str) -> String {
+    let r = strip_ref(reference);
+    let r = r.strip_prefix("index.docker.io/").unwrap_or(r);
+    let (host, rest) = match r.split_once('/') {
+        Some((h, rest)) if h.contains(['.', ':']) || h == "localhost" => (h, rest),
+        _ => ("docker.io", r),
+    };
+    match rest.contains('/') || host != "docker.io" {
+        true => format!("{host}/{rest}"),
+        false => format!("docker.io/library/{rest}"),
+    }
+}
+
 /// Every way a pod spec can name `repository` (normalised, as the
 /// inventory stores it). Docker Hub has several: `nginx`, `library/nginx`,
 /// `docker.io/nginx`, `docker.io/library/nginx` and
@@ -708,12 +723,19 @@ pub fn load_rows(
     conn: &mut diesel::pg::PgConnection,
     namespace: Option<&str>,
     workload: Option<(&str, &str)>,
+    only: &Only,
 ) -> Result<Option<Vec<RunningImage>>, DbError> {
     let mut rows = Vec::new();
     let mut after: Option<[String; 6]> = None;
     loop {
-        let page =
-            crate::attestation::running_filtered(conn, namespace, workload, after.as_ref(), PAGE)?;
+        let page = crate::attestation::running_filtered(
+            conn,
+            namespace,
+            workload,
+            after.as_ref(),
+            PAGE,
+            only,
+        )?;
         rows.extend(page.items);
         if rows.len() as i64 > MAX_POLICY_ROWS {
             return Ok(None);
@@ -752,6 +774,7 @@ pub async fn get_attestation_policy(
     pool: actix_web::web::Data<DbPool>,
     budget: actix_web::web::Data<crate::read_budget::ReadBudget>,
     query: actix_web::web::Query<PolicyQuery>,
+    only: Only,
 ) -> actix_web::Result<actix_web::HttpResponse> {
     use actix_web::HttpResponse;
     let q = query.into_inner();
@@ -810,7 +833,7 @@ pub async fn get_attestation_policy(
     let ns = namespace.clone();
     let rows = actix_web::web::block(move || {
         let mut conn = pool.get()?;
-        load_rows(&mut conn, ns.as_deref(), None)
+        load_rows(&mut conn, ns.as_deref(), None, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;

@@ -63,7 +63,7 @@ function flag(v: unknown, what: string): boolean {
 }
 
 function namespacesOf(v: unknown, at: string): string[] | null {
-  if (v === undefined || v === null) return null
+  if (v === undefined) return null
   const list = [...new Set(strings(v, `${at}namespaces`))]
   // Rather a mistake (a template with nothing in it) than a role that sees nothing.
   if (!list.length) throw new Error(`${at}namespaces is empty; leave it out for all namespaces`)
@@ -262,8 +262,7 @@ export function keptToNamespaces(req: { headers: Headers }, res: { statusCode?: 
   const limit = req.headers[NAMESPACES_HEADER]
   const said = res.headers[NAMESPACES_APPLIED]
   delete res.headers[NAMESPACES_APPLIED]
-  // An error says nothing of what is there.
-  return limit === undefined || said === limit || (res.statusCode ?? 0) >= 400
+  return limit === undefined || said === limit
 }
 
 /** The first middleware of the server. It answers what is refused; the rest goes on. */

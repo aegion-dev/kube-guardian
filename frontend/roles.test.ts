@@ -25,7 +25,7 @@ describe('rolesFromEnv', () => {
     expect(() => parse([{ name: 'a', everyone: 'false' }])).toThrow(/true or false/)
     expect(() => parse([{ name: 'a', everyone: true, clusters: ['prod'] }])).toThrow(/no cluster "prod"/)
     expect(() => parse([{ name: 'a', everyone: true, teams: ['x'] }])).toThrow(/unknown setting "teams"/)
-    for (const namespaces of [[], [''], 'shop', ['shop-*'], ['*'], ['a,b'], ['Shop']]) {
+    for (const namespaces of [null, [], [''], 'shop', ['shop-*'], ['*'], ['a,b'], ['Shop']]) {
       expect(() => parse([{ name: 'a', everyone: true, namespaces }]), JSON.stringify(namespaces)).toThrow(/namespace/)
     }
     expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], assistant: true }])).toThrow(/whole cluster/)
@@ -247,7 +247,9 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
         expect(r.body).not.toContain('data')
         expect((await get(`${p}?${how}`, 'sess=ops')).status).toBe(200)
       }
-      expect((await get(`${p}?old,missing`, 'sess=team')).status).toBe(404)
+      const missing = await get(`${p}?old,missing`, 'sess=team')
+      expect([missing.status, missing.body]).toEqual([404, 'the Broker answered 404'])
+      expect((await get(`${p}?missing`, 'sess=team')).body).toBe('{"data":1}')
     }
   })
   it('is not passed by another way of writing the path', async () => {

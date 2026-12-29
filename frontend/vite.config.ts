@@ -154,14 +154,17 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
 
 /**
  * Holds back an answer that a Broker did not limit to the namespaces it was
- * given: one from before it could, which would send everything.
+ * given: one from before it could, which would send everything. Of an error only
+ * the status goes on, as its text can say what is in the cluster.
  */
 function refuseUnlimited(proxyRes: IncomingMessage, req: IncomingMessage, res: ServerResponse): void {
   if (keptToNamespaces(req, proxyRes)) return
   // Ended here, so vite sends nothing of the answer.
-  res.statusCode = 502
+  const status = proxyRes.statusCode ?? 0
+  const failed = status >= 400 && status <= 599
+  res.statusCode = failed ? status : 502
   res.setHeader('Content-Type', 'text/plain')
-  res.end('the Broker of this cluster is too old to show single namespaces')
+  res.end(failed ? `the Broker answered ${status}` : 'the Broker of this cluster is too old to show single namespaces')
   proxyRes.resume()
 }
 

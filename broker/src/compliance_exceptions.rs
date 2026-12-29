@@ -186,6 +186,16 @@ impl Exceptions {
         })
     }
 
+    /// What is wrong with an entry can quote it, and it can be about any
+    /// namespace.
+    pub fn hide_problems(&mut self) {
+        for e in &mut self.entries {
+            if let Err(p) = e {
+                *p = "it is not valid".into();
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

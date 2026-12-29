@@ -126,7 +126,7 @@ fn rule_of(method: &Method, pattern: &str) -> Option<Rule> {
 }
 
 /// The namespaces a request may see; without the header, all of them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Only(Option<Arc<[String]>>);
 
 impl Only {

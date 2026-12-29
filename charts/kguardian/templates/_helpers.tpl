@@ -1274,7 +1274,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (hasKey $rule "namespaces") (not (kindIs "invalid" $rule.namespaces)) -}}
+{{- if hasKey $rule "namespaces" -}}
 {{- if not $rule.namespaces -}}
 {{- fail (printf "frontend.roles.rules[%d].namespaces (%s) is empty: leave it out for all namespaces" $n $name) -}}
 {{- end -}}

@@ -34,6 +34,7 @@ use crate::compute_types::{
     Accepted, ComputeBatch, ComputeHistoryBatch, Finding, NewPodComputeHistory, NewPodContention,
     NodeComputeLatest, PodComputeHistoryRow, PodComputeLatest, PodContentionRow,
 };
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget, COMPUTE_ROW_COST_BYTES};
 use crate::retention::compute_history_retention_days;
 use crate::schema;
@@ -398,6 +399,7 @@ pub async fn get_compute_latest(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<NamespaceQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let Some(ns) = non_empty(query.into_inner().namespace) else {
         return Ok(HttpResponse::BadRequest().body("namespace query parameter is required"));
@@ -411,7 +413,11 @@ pub async fn get_compute_latest(
     };
     let resp = web::block(move || -> Result<LatestResponse, DbError> {
         let mut conn = pool.get()?;
-        latest_for_namespace(&mut conn, &ns)
+        let mut r = latest_for_namespace(&mut conn, &ns)?;
+        for c in &mut r.containers {
+            crate::neighbours::hide_in_blame(&mut c.blame, &only);
+        }
+        Ok(r)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -575,6 +581,7 @@ pub async fn get_compute_contention(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<ScopeQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let ns = non_empty(q.namespace);
@@ -593,7 +600,9 @@ pub async fn get_compute_contention(
     let cutoff = chrono::Utc::now().naive_utc() - chrono::Duration::minutes(minutes);
     let pairs = web::block(move || -> Result<Vec<PodContentionRow>, DbError> {
         let mut conn = pool.get()?;
-        contention_pairs(&mut conn, ns, node, cutoff)
+        let mut pairs = contention_pairs(&mut conn, ns, node, cutoff)?;
+        crate::neighbours::hide_in_pairs(&mut pairs, &only);
+        Ok(pairs)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -667,6 +676,7 @@ pub async fn get_compute_findings(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<ScopeQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let ns = non_empty(q.namespace);
@@ -715,13 +725,17 @@ pub async fn get_compute_findings(
         Ok(p) => p,
         Err(shed) => return Ok(shed.into_response()),
     };
+    let only2 = only.clone();
     let scope = web::block(move || -> Result<FindingsScope, DbError> {
         let mut conn = pool.get()?;
-        without_jit(&mut conn, |c| load_findings_rows(c, victims, cutoff))
+        let mut s = without_jit(&mut conn, |c| load_findings_rows(c, victims, cutoff))?;
+        crate::neighbours::hide_in_scope(&mut s, &only2);
+        Ok(s)
     })
     .await?
     .map_err(crate::db_error_response)?;
-    let (findings, victims_evaluated) = findings_for_scope(&scope, &thresholds);
+    let (mut findings, victims_evaluated) = findings_for_scope(&scope, &thresholds);
+    crate::neighbours::hide_uids(&mut findings, &only);
     Ok(HttpResponse::Ok().json(FindingsResponse {
         findings,
         truncated: scope.truncated,

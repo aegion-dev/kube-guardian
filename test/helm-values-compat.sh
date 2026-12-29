@@ -1514,6 +1514,7 @@ render roles-namespaces "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.ru
   grep -qF '\"namespaces\":[\"shop\",\"shop-jobs\"]' <<<"$OUT" || { echo "FAIL [roles-namespaces]: the UI is not told the namespaces"; fail=1; }
 }
 assert_render_fails roles-namespaces-empty "is empty: leave it out" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set-json 'frontend.roles.rules[0].namespaces=[]'
+assert_render_fails roles-namespaces-null "is empty: leave it out" "${ROLES_ON[@]}" --set-json 'frontend.roles.rules=[{"name":"a","everyone":true,"namespaces":null}]'
 assert_render_fails roles-namespaces-pattern "patterns are not supported" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop-*}'
 assert_render_fails roles-namespaces-text "must be a list" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces=shop'
 assert_render_fails roles-namespaces-assistant "reads the whole cluster" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop},frontend.roles.rules[0].assistant=true'

@@ -824,7 +824,14 @@ fn live_running_feed() {
     let mut all = Vec::new();
     let mut after: Option<[String; 6]> = None;
     loop {
-        let p = running(&mut conn, None, after.as_ref(), 2).unwrap();
+        let p = running(
+            &mut conn,
+            None,
+            after.as_ref(),
+            2,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         all.extend(p.items);
         match p.next_after {
             Some(c) => after = Some(decode_cursor(&c).unwrap()),
@@ -844,7 +851,14 @@ fn live_running_feed() {
     assert!(side.verdict.is_none());
     assert_eq!(side.signers, json!([]));
 
-    let shop = running(&mut conn, Some("shop"), None, 10).unwrap();
+    let shop = running(
+        &mut conn,
+        Some("shop"),
+        None,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(shop.items.len(), 2);
 }
 
@@ -886,7 +900,14 @@ fn live_running_feed_cost_covers_the_largest_row() {
         &long('c', 63),
         &dg,
     );
-    let page = running(&mut conn, None, None, 10).unwrap();
+    let page = running(
+        &mut conn,
+        None,
+        None,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     let row = serde_json::to_vec(&page.items[0]).unwrap().len() as u64;
     assert!(
         row <= RUNNING_ROW_COST_BYTES,

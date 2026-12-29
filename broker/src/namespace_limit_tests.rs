@@ -191,7 +191,13 @@ fn clean(conn: &mut PgConnection) {
         ))
         .execute(conn)
         .unwrap();
-        for t in ["supplychain_image_links", "vuln_sources", "images"] {
+        for t in [
+            "supplychain_image_links",
+            "vuln_sources",
+            "image_sbom_components",
+            "image_attestations",
+            "images",
+        ] {
             diesel::sql_query(format!("DELETE FROM {t} WHERE digest = '{}'", d(i)))
                 .execute(conn)
                 .unwrap();
@@ -206,24 +212,45 @@ fn seed(conn: &mut PgConnection) {
     for i in [201, 202] {
         let dig = format!("'{}'", d(i));
         let name = if i == 202 { "'hidden'" } else { "'shared'" };
+        // Only the other namespace names either image so.
+        let theirs = "'reg.example/hidden:hidden'";
         fill(
             conn,
             "images",
             &[
                 ("digest", &dig),
-                ("repository", name),
+                ("repository", "'reg.example/hidden'"),
                 ("digest_kind", "'repo'"),
-                ("tags", "ARRAY['1']"),
+                ("tags", "ARRAY['1', 'hidden']"),
             ],
+        );
+        for kind in ["'vulnerabilities'", "'sbom'"] {
+            fill(
+                conn,
+                "vuln_sources",
+                &[
+                    ("digest", &dig),
+                    ("source", "'grype'"),
+                    ("kind", kind),
+                    ("digest_kind", "'index'"),
+                    ("image_ref", theirs),
+                ],
+            );
+        }
+        fill(
+            conn,
+            "image_sbom_components",
+            &[("digest", &dig), ("source", "'grype'"), ("name", name)],
         );
         fill(
             conn,
-            "vuln_sources",
+            "image_attestations",
             &[
                 ("digest", &dig),
-                ("source", "'grype'"),
-                ("kind", "'vulnerabilities'"),
-                ("digest_kind", "'index'"),
+                ("repository", "'reg.example/hidden'"),
+                ("verdict", "'verified'"),
+                ("signatures", "'[]'"),
+                ("attestations", "'[]'"),
             ],
         );
         fill(
@@ -256,6 +283,7 @@ fn seed(conn: &mut PgConnection) {
             );
         }
     }
+    let blame = r#"'[{"kind": "pod", "ref": "kgn-hidden/hidden-1/app", "container_uid": "hidden/app", "wait_ns": 5}]'"#;
     for (n, (ns, name)) in [(MINE, "own"), (OTHER, MARK)].into_iter().enumerate() {
         let (q, app, pod) = (
             format!("'{ns}'"),
@@ -283,7 +311,7 @@ fn seed(conn: &mut PgConnection) {
                 ("is_dead", "false"),
                 (
                     "pod_obj",
-                    &format!("'{{\"metadata\": {{\"name\": \"{name}-1\"}}}}'"),
+                    &format!("'{{\"metadata\": {{\"name\": \"{name}-1\", \"labels\": {{\"app\": \"{name}\"}}}}}}'"),
                 ),
             ]),
         );
@@ -293,6 +321,10 @@ fn seed(conn: &mut PgConnection) {
                 ("svc_ip", svc),
                 ("svc_name", app.clone()),
                 ("svc_namespace", q.clone()),
+                (
+                    "service_spec",
+                    format!("'{{\"spec\": {{\"selector\": {{\"app\": \"{name}\"}}}}}}'"),
+                ),
             ],
         );
         put(
@@ -342,13 +374,16 @@ fn seed(conn: &mut PgConnection) {
         for t in ["pod_compute_latest", "pod_compute_history"] {
             put(
                 t,
-                vec![
+                [
                     ("namespace", q.clone()),
                     ("pod_name", pod.clone()),
                     ("pod_uid", format!("'uid-{n}'")),
                     ("container_uid", format!("'uid-{n}/app'")),
                     ("container", "'app'".into()),
-                ],
+                ]
+                .into_iter()
+                .chain((t == "pod_compute_latest").then(|| ("blame", blame.into())))
+                .collect(),
             );
         }
         put(
@@ -357,6 +392,9 @@ fn seed(conn: &mut PgConnection) {
                 ("victim_namespace", q.clone()),
                 ("victim_pod_uid", format!("'{name}'")),
                 ("victim_container_uid", format!("'{name}/app'")),
+                ("culprit_kind", "'pod'".into()),
+                ("culprit_ref", "'kgn-hidden/hidden-1/app'".into()),
+                ("culprit_container_uid", "'hidden/app'".into()),
             ],
         );
         for i in [201, 202] {
@@ -369,6 +407,7 @@ fn seed(conn: &mut PgConnection) {
                     ("container_name", &format!("'c{i}'")),
                     ("container_kind", "'regular'"),
                     ("image_digest", &format!("'{}'", d(i))),
+                    ("image_ref", &format!("'reg.example/{name}:{name}'")),
                     ("state", "'running'"),
                     ("last_seen", now),
                 ]),
@@ -388,6 +427,32 @@ fn seed(conn: &mut PgConnection) {
             of(&[("revision", "1"), ("content_hash", "'h'")]),
         );
     }
+    for to in ["10.250.0.1", "10.251.0.1"] {
+        fill(
+            conn,
+            "pod_traffic",
+            &[
+                ("uuid", &format!("'kgn-to-{to}'")),
+                ("pod_name", "'own-1'"),
+                ("pod_namespace", "'kgn-mine'"),
+                ("pod_ip", "'10.250.0.0'"),
+                ("traffic_type", "'EGRESS'"),
+                ("traffic_in_out_ip", &format!("'{to}'")),
+                ("traffic_in_out_port", "'443'"),
+                ("ip_protocol", "'TCP'"),
+                ("time_stamp", now),
+            ],
+        );
+    }
+    fill(
+        conn,
+        "pod_details",
+        &[
+            ("pod_name", "'hidden-9'"),
+            ("pod_namespace", "'kgn-hidden'"),
+            ("pod_ip", "'10.250.0.9'"),
+        ],
+    );
     crate::supplychain_read::refresh_cve_summary(conn).unwrap();
 }
 
@@ -480,9 +545,7 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
         }
         let own = url(pattern, *rule, "own", MINE, 201);
         let (status, marked, body) = call(own.clone(), Some(MINE)).await;
-        // Nothing is seeded for these two.
-        let empty = pattern.contains("/sbom") || pattern.contains("/attestation");
-        if !(status == 200 && marked || status == 404 && empty) || body.contains(MARK) {
+        if status != 200 || !marked || body.contains(MARK) {
             problems.push(format!("own {own}: {status} {marked} {body:.300}"));
         }
         let theirs = url(pattern, *rule, MARK, OTHER, 202);
@@ -499,8 +562,7 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
         }
         // Without a limit it is there, so the two above mean something.
         let (status, marked, body) = call(theirs.clone(), None).await;
-        let silent = empty
-            || pattern.ends_with("/capabilities")
+        let silent = pattern.ends_with("/capabilities")
             || matches!(
                 *pattern,
                 "/image-trust" | "/compute/findings" | "/compliance/history"
@@ -552,6 +614,43 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
     };
     if count(Some(MINE)).await != 1 {
         problems.push("a shared image counts the other namespace".into());
+    }
+    // Its own words for the shared image, and none for a filter with theirs.
+    let (_, _, body) = call(format!("/images/{}", d(201)), Some(MINE)).await;
+    if !body.contains(r#""repository":"reg.example/own","tags":["own"]"#) {
+        problems.push(format!("a shared image is named {body:.200}"));
+    }
+    let named = format!("/images?namespace={MINE}&repository=reg.example/hidden");
+    if !call(named.clone(), Some(MINE)).await.2.contains("[]") {
+        problems.push("a guess at their repository is answered".into());
+    }
+    let named = format!("/images?namespace={MINE}&repository=reg.example/own");
+    if !call(named, Some(MINE)).await.2.contains("reg.example/own") {
+        problems.push("a filter with its own name finds nothing".into());
+    }
+    // An address of theirs is told only to who talks to it.
+    for (ip, status) in [
+        ("/pod/ip/10.250.0.1", 403),
+        ("/svc/ip/10.251.0.1", 403),
+        ("/pod/ip/10.250.0.9", 404),
+        ("/pod/ip/10.250.0.77", 404),
+    ] {
+        let (got, _, body) = call(ip.into(), Some(MINE)).await;
+        if got != status {
+            problems.push(format!("{ip}: {got} {body}"));
+        }
+    }
+    // Peers of theirs are addresses in an exported policy, and it says so.
+    let export = format!("/workloads/{MINE}/Deployment/own-app/export");
+    let (_, _, body) = call(export.clone(), Some(MINE)).await;
+    let note = "10.250.0.1 at";
+    if !body.contains("may be in a namespace your role does not have") || !body.contains(note) {
+        problems.push(format!(
+            "the export says nothing of peers elsewhere: {body:.2000}"
+        ));
+    }
+    if !call(export, None).await.2.contains("app: hidden") {
+        problems.push("the export has no peer to hide".into());
     }
     // Two of them are both.
     let (_, _, body) = call("/pod/namespaces".into(), Some("kgn-hidden,kgn-mine")).await;

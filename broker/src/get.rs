@@ -517,6 +517,7 @@ pub async fn get_svc_by_ip(
 ) -> actix_web::Result<impl Responder> {
     info!("select svc details by ip");
     let ip = ip.into_inner();
+    let (p2, ip2) = (pool.clone(), ip.clone());
     let svc_detail = web::block(move || {
         let mut conn = pool.get()?;
         svc_ip(&mut conn, &ip)
@@ -525,17 +526,50 @@ pub async fn get_svc_by_ip(
     .map_err(crate::db_error_response)?;
 
     Ok(match svc_detail {
-        Some(p) if !only.allows(p.svc_namespace.as_deref()) => held_elsewhere(),
+        Some(p) if !only.allows(p.svc_namespace.as_deref()) => {
+            held_elsewhere(p2, ip2, only).await?
+        }
         Some(p) => HttpResponse::Ok().json(p),
         None => HttpResponse::NotFound().body("No data found"),
     })
 }
 
-/// For an address of another namespace, when the request is limited. Not a 404,
-/// which reads as "outside the cluster": a policy written from that would allow
-/// the address and not the workload.
-fn held_elsewhere() -> HttpResponse {
-    HttpResponse::Forbidden().body("this address belongs to another namespace")
+/// For an address of another namespace, when the request is limited. Not a 404
+/// when the asker's own pods talk to it: that reads as "outside the cluster",
+/// and a policy written from it would allow the address and not the workload.
+/// For any other address it is one, or trying them all would give a map of the
+/// cluster.
+async fn held_elsewhere(
+    pool: web::Data<DbPool>,
+    ip: String,
+    only: Only,
+) -> actix_web::Result<HttpResponse> {
+    let known = web::block(move || talks_to(&mut *pool.get()?, &ip, &only))
+        .await?
+        .map_err(crate::db_error_response)?;
+    Ok(if known {
+        HttpResponse::Forbidden().body("this address belongs to another namespace")
+    } else {
+        HttpResponse::NotFound().body("No data found")
+    })
+}
+
+fn talks_to(conn: &mut PgConnection, ip: &str, only: &Only) -> Result<bool, DbError> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        known: bool,
+    }
+    // By pod name, which has an index; the address has none of its own.
+    Ok(diesel::sql_query(
+        "SELECT EXISTS (SELECT 1 FROM pod_details d JOIN pod_traffic t \
+             ON t.pod_name = d.pod_name AND t.pod_namespace = d.pod_namespace \
+         WHERE d.pod_namespace = ANY($1) AND t.traffic_in_out_ip = $2) AS known",
+    )
+    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(only.list().unwrap_or_default())
+    .bind::<diesel::sql_types::Text, _>(canonical_ip(ip))
+    .get_result::<Row>(conn)?
+    .known)
 }
 
 /// The service-by-IP query for a raw inbound `ip`, canonicalisation
@@ -644,6 +678,7 @@ pub async fn get_pod_by_ip(
             Err(msg) => return Ok(HttpResponse::BadRequest().body(msg)),
         },
     };
+    let (p2, ip2) = (pool.clone(), ip.clone());
     let pod_detail = web::block(move || {
         let mut conn = pool.get()?;
         match at {
@@ -655,7 +690,9 @@ pub async fn get_pod_by_ip(
     .map_err(crate::db_error_response)?;
 
     Ok(match pod_detail {
-        Some(p) if !only.allows(p.pod_namespace.as_deref()) => held_elsewhere(),
+        Some(p) if !only.allows(p.pod_namespace.as_deref()) => {
+            held_elsewhere(p2, ip2, only).await?
+        }
         Some(p) => HttpResponse::Ok().json(p),
         None => HttpResponse::NotFound().body("No data found"),
     })
