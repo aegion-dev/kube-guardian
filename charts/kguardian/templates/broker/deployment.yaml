@@ -330,6 +330,7 @@ spec:
             {{- range $i, $r := $routes }}
             {{- if has $r.name $names }}{{ fail (printf "broker.alerts.routes: the name %q is used twice" $r.name) }}{{ end }}
             {{- $names = append $names $r.name }}
+            {{- if ne $r.format "email" }}
             {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
             {{- $at := printf "%s/%s" $r.existingSecret $key }}
             {{- if hasKey $used $at }}
@@ -339,8 +340,9 @@ spec:
             {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
             {{- $_ := set $used (printf "%s/%s" $r.existingSecret $key) (quote $r.name) }}
             {{- end }}
-            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier") }}
             {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
+            {{- end }}
+            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier" "to") }}
             {{- end }}
             - name: ALERT_ROUTES
               value: {{ $list | toJson | quote }}
@@ -354,6 +356,7 @@ spec:
             - name: ALERT_UI_URL
               value: {{ $alerts.uiUrl | default "" | quote }}
             {{- end }}
+            {{- include "kguardian.mailEnv" . | nindent 12 }}
             {{- $inventory := .Values.broker.imageInventory | default dict }}
             {{- $inventoryRetention := $inventory.retention | default dict }}
             {{- if hasKey $inventory "runningWindowSeconds" }}

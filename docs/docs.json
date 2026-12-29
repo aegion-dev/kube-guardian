@@ -44,6 +44,7 @@
               "guides/generating-network-policies",
               "guides/mcp-endpoint",
               "guides/alerts",
+              "guides/reports",
               "guides/several-clusters",
               "guides/managed-clusters",
               "guides/outside-access",

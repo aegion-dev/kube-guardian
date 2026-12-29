@@ -559,6 +559,38 @@ pub(crate) fn prune(conn: &mut PgConnection) -> QueryResult<usize> {
     .execute(conn)
 }
 
+/// Those that are late, and how many are due in the next week, as the UI
+/// counts them (`isClosed` in utils/followUps.ts).
+pub(crate) fn due(
+    conn: &mut PgConnection,
+    only: Option<&[String]>,
+    today: NaiveDate,
+) -> QueryResult<(Vec<crate::report::Late>, usize)> {
+    let all: Vec<FollowUp> = sql_query(format!(
+        "SELECT * FROM (SELECT {COLUMNS} FROM follow_ups f WHERE f.cluster_id = $1 \
+             AND ($2 IS NULL OR f.pod_namespace = ANY($2)) AND f.due <= $3 \
+             AND f.done_at IS NULL AND NOT (f.gone_since IS NOT NULL AND f.gone_checked)) x \
+         WHERE NOT workload_gone ORDER BY due, id"
+    ))
+    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+    .bind::<Nullable<Array<Text>>, _>(only)
+    .bind::<Date, _>(today + chrono::Duration::days(7))
+    .load(conn)?;
+    let (late, soon): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| f.due < Some(today));
+    let late = late
+        .into_iter()
+        .filter_map(|f| {
+            Some(crate::report::Late {
+                who: format!("{}/{}", f.namespace, f.name),
+                title: f.title,
+                owner: f.owner,
+                due: f.due?,
+            })
+        })
+        .collect();
+    Ok((late, soon.len()))
+}
+
 /// First what is open, by due date; those without one last.
 fn list(conn: &mut PgConnection, ns: Option<&str>, only: &Only) -> QueryResult<Vec<FollowUp>> {
     sql_query(format!(

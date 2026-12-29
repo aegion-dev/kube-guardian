@@ -1,4 +1,4 @@
-//! Outbound alerts: a message to Slack, Teams, PagerDuty or a webhook when a
+//! Outbound alerts: a message to Slack, Teams, PagerDuty, a webhook or by mail when a
 //! workload gets a new P0/P1 finding or drifts from its baseline.
 //!
 //! The snapshotter calls [`record`] with each profile it stores. It compares
@@ -45,6 +45,7 @@
 //! - `ALERT_ROUTES`: more destinations, a JSON list of [`Route`]. The address
 //!   and the token of the first are in `ALERT_ROUTE_0_URL` and
 //!   `ALERT_ROUTE_0_TOKEN`, and so on.
+//!   One with `to` gets mail instead ([`crate::mail`]) and needs neither.
 //! - `ALERT_UNROUTED_ONLY`: `true` sends the destination above only what no
 //!   route takes.
 
@@ -112,6 +113,7 @@ pub enum Format {
     Teams,
     PagerDuty,
     Webhook,
+    Email,
 }
 
 impl Format {
@@ -121,13 +123,14 @@ impl Format {
             Some("teams") => Some(Format::Teams),
             Some("pagerduty") => Some(Format::PagerDuty),
             Some("webhook") => Some(Format::Webhook),
+            Some("email") => Some(Format::Email),
             Some(_) => None,
         }
     }
 
     /// One message names the first few and counts the rest.
     fn is_chat(self) -> bool {
-        matches!(self, Format::Slack | Format::Teams)
+        matches!(self, Format::Slack | Format::Teams | Format::Email)
     }
 }
 
@@ -140,6 +143,9 @@ struct Route {
     namespaces: Option<Vec<String>>,
     format: Option<String>,
     min_tier: Option<String>,
+    /// For `email`: who gets it.
+    #[serde(default)]
+    to: Vec<String>,
 }
 
 /// Somewhere to send alerts.
@@ -149,6 +155,8 @@ struct Config {
     /// `None` when its settings have a mistake: what is for it waits, as for
     /// one that is down.
     url: Option<reqwest::Url>,
+    /// For mail, which has no `url`.
+    to: Vec<lettre::message::Mailbox>,
     format: Format,
     token: Option<String>,
     p0_only: bool,
@@ -168,8 +176,13 @@ impl Config {
         min_tier: Option<&str>,
     ) -> Result<Self, String> {
         let format = Format::parse(format).ok_or_else(|| {
-            format!("{name}: the format must be slack, teams, pagerduty or webhook")
+            format!("{name}: the format must be slack, teams, pagerduty, webhook or email")
         })?;
+        if format == Format::Email {
+            return Err(format!(
+                "{name}: email needs the list `to`, which only a route has"
+            ));
+        }
         let url = url
             .or_else(|| (format == Format::PagerDuty).then(|| PAGERDUTY_URL.to_string()))
             .and_then(|u| reqwest::Url::parse(&u).ok())
@@ -194,6 +207,7 @@ impl Config {
         Ok(Config {
             name: name.to_string(),
             url: Some(url),
+            to: Vec::new(),
             format,
             token,
             p0_only,
@@ -207,6 +221,7 @@ impl Config {
         Config {
             name: name.to_string(),
             url: None,
+            to: Vec::new(),
             format: Format::Webhook,
             token: None,
             p0_only: min_tier == Some("P0"),
@@ -214,6 +229,37 @@ impl Config {
             unrouted_only: false,
             ui_url: None,
         }
+    }
+
+    fn mail(
+        name: &str,
+        to: &[String],
+        min_tier: Option<&str>,
+        set_up: &Result<Option<crate::mail::Settings>, String>,
+    ) -> Result<Self, String> {
+        match set_up {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(format!("{name}: no mail server is set (broker.email)")),
+            Err(e) => return Err(format!("{name}: {e}")),
+        }
+        let to: Vec<_> = to
+            .iter()
+            .map(|t| crate::mail::address(t))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("{name}: {e}"))?;
+        if to.is_empty() {
+            return Err(format!("{name}: `to` names nobody"));
+        }
+        Ok(Config {
+            to,
+            format: Format::Email,
+            ..Config::off(name, min_tier)
+        })
+    }
+
+    /// Whether it can be sent to.
+    fn on(&self) -> bool {
+        self.url.is_some() || !self.to.is_empty()
     }
 
     /// Whether a finding in `ns` is for it, other destinations aside.
@@ -278,6 +324,7 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
         None => Vec::new(),
         Some(r) => serde_json::from_str(&r).map_err(|e| format!("ALERT_ROUTES: {e}"))?,
     };
+    let mail = crate::mail::Settings::parse(get);
     let mut names = vec![DEFAULT.to_string()];
     for (i, r) in routes.into_iter().enumerate() {
         if r.name.is_empty() || names.contains(&r.name) {
@@ -295,13 +342,17 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
                 ));
             }
         }
-        let c = Config::new(
-            &r.name,
-            get(&format!("ALERT_ROUTE_{i}_URL")),
-            get(&format!("ALERT_ROUTE_{i}_TOKEN")),
-            r.format.as_deref(),
-            r.min_tier.as_deref(),
-        );
+        let c = if r.format.as_deref() == Some("email") {
+            Config::mail(&r.name, &r.to, r.min_tier.as_deref(), &mail)
+        } else {
+            Config::new(
+                &r.name,
+                get(&format!("ALERT_ROUTE_{i}_URL")),
+                get(&format!("ALERT_ROUTE_{i}_TOKEN")),
+                r.format.as_deref(),
+                r.min_tier.as_deref(),
+            )
+        };
         let off = Config::off(&r.name, r.min_tier.as_deref());
         add(c, off, r.namespaces, false);
     }
@@ -332,7 +383,7 @@ fn config() -> &'static [Config] {
 fn destinations(all: &[Config], ns: &str, id: &str, tier: Option<&str>) -> Vec<String> {
     let routed = all
         .iter()
-        .any(|c| c.name != DEFAULT && c.url.is_some() && c.wants(ns, id, tier));
+        .any(|c| c.name != DEFAULT && c.on() && c.wants(ns, id, tier));
     all.iter()
         .filter(|c| c.wants(ns, id, tier) && !(c.unrouted_only && routed))
         .map(|c| c.name.clone())
@@ -910,6 +961,48 @@ fn teams_card(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
     }]})
 }
 
+fn email(alerts: &[Alert], total: usize, ui: Option<&str>) -> crate::mail::Mail {
+    use crate::mail::{html_escape, page, tame};
+    let head = format!(
+        "{total} new security finding{}",
+        if total == 1 { "" } else { "s" }
+    );
+    let (mut text, mut html) = (format!("{head}\n"), format!("<h3>{head}</h3><ul>"));
+    for a in alerts {
+        let tier = a.tier.as_deref().unwrap_or("Drift");
+        let who = tame(&format!("{}/{}", a.ns, a.name));
+        let what = tame(&a.title);
+        text.push_str(&format!("\n{tier}  {who} ({}): {what}\n", a.kind));
+        let mut name = html_escape(&who);
+        if let Some(ui) = ui {
+            let url = link(ui, a);
+            text.push_str(&format!("    {url}\n"));
+            name = format!("<a href=\"{}\">{name}</a>", html_escape(&url));
+        }
+        html.push_str(&format!(
+            "<li><b>{tier}</b> {name} ({}): {}</li>",
+            html_escape(&a.kind),
+            html_escape(&what)
+        ));
+    }
+    html.push_str("</ul>");
+    if total > alerts.len() {
+        let more = format!("And {} more.", total - alerts.len());
+        text.push_str(&format!("\n{more}\n"));
+        html.push_str(&format!("<p>{more}</p>"));
+    }
+    let id = alerts.iter().map(|a| {
+        let who = [&a.ns, &a.kind, &a.name, &a.finding_id];
+        format!("{who:?}{}", a.queued_at)
+    });
+    crate::mail::Mail {
+        id: format!("{total}{}", id.collect::<String>()),
+        subject: format!("kguardian: {head}"),
+        text,
+        html: page(&html),
+    }
+}
+
 /// PagerDuty's Events API v2. The same finding is the same incident as long
 /// as that is open.
 fn pagerduty_body(a: &Alert, key: &str, ui: Option<&str>) -> Value {
@@ -1148,6 +1241,13 @@ async fn send(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<(), Str
     let ui = cfg.ui_url.as_deref();
     let token = cfg.token.as_deref();
     let body = match (cfg.format, b.alerts.first()) {
+        (Format::Email, _) => {
+            let missed = crate::mail::send(&cfg.to, email(&b.alerts, b.total, ui)).await?;
+            if !missed.is_empty() {
+                warn!(to = %cfg.name, ?missed, "alerts were mailed, but not to everyone");
+            }
+            return Ok(());
+        }
         (Format::Slack, _) => slack_body(&b.alerts, b.total, ui),
         (Format::Teams, _) => teams_body(&b.alerts, b.total, ui),
         (Format::PagerDuty, Some(a)) => pagerduty_body(a, token.unwrap_or(""), ui),
@@ -1189,7 +1289,7 @@ async fn deliver(
 ) -> Result<usize, DbError> {
     let format = cfg.format;
     let (limit, messages) = match format {
-        Format::Slack | Format::Teams => (SLACK_LINES, 1),
+        Format::Slack | Format::Teams | Format::Email => (SLACK_LINES, 1),
         Format::PagerDuty => (1, MAX_EVENTS),
         Format::Webhook => (WEBHOOK_ALERTS, MAX_MESSAGES),
     };
@@ -1231,10 +1331,10 @@ pub fn spawn(pool: DbPool) {
         }
     };
     for cfg in all {
-        let Some(url) = &cfg.url else {
+        if !cfg.on() {
             continue;
-        };
-        if url.scheme() == "http" {
+        }
+        if cfg.url.as_ref().is_some_and(|u| u.scheme() == "http") {
             warn!(destination = %cfg.name, "this alert destination is plain http: findings are sent unencrypted");
         }
         info!(destination = %cfg.name, format = ?cfg.format, p0_only = cfg.p0_only, namespaces = ?cfg.namespaces, "alerts are on");
@@ -1268,10 +1368,10 @@ async fn run(pool: DbPool, http: reqwest::Client, all: &'static [Config], cfg: &
 
 /// How many destinations can be used and how many cannot.
 pub(crate) fn destinations_on_and_off() -> (usize, usize) {
-    let off = config().iter().filter(|c| c.url.is_none()).count();
+    let off = config().iter().filter(|c| !c.on()).count();
     // One without even a name in the settings is not in the list.
     let off = off.max(OFF.load(Ordering::Relaxed) as usize);
-    let on = config().iter().filter(|c| c.url.is_some()).count();
+    let on = config().iter().filter(|c| c.on()).count();
     (on, off)
 }
 

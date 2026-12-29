@@ -1,0 +1,58 @@
+---
+title: "Get Reports by Mail"
+description: "A daily, weekly or monthly summary of urgent findings, compliance and overdue follow-ups"
+icon: "envelope"
+---
+
+The Broker can mail a summary on a schedule. It says:
+
+- how many P0 findings there are in workloads that run, and names the ones that are new since the last mail
+- which [follow-ups](/guides/follow-ups) are overdue, and how many are due in the next seven days
+- for each compliance framework, how many controls fail, how many did last time, and how many are not known
+- which parts of kguardian need a look, because then the mail may be missing something
+
+It is a plain mail with links, not a PDF. For evidence to hand to an auditor, export the [compliance report](/cli/compliance).
+
+## Set the mail server
+
+If the server wants a login, store it in a Secret:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-email \
+  --from-literal=username='kguardian@example.com' \
+  --from-literal=password='...'
+```
+
+```yaml
+broker:
+  email:
+    host: smtp.example.com
+    from: kguardian <kguardian@example.com>
+    existingSecret: kguardian-email
+```
+
+The connection is always encrypted, and the server needs a certificate from a public authority. `tls: starttls` on port 587 is the default. Use `tls: tls` with `port: 465` for a server that is encrypted from the start. `tls: none` is for a relay inside the cluster, and cannot be combined with a login.
+
+## Add a report
+
+```yaml
+broker:
+  reports:
+    - name: weekly
+      every: week        # day, week or month (the first)
+      weekday: monday    # only for week
+      hour: 7            # UTC
+      to: [security@example.com]
+    - name: payments
+      every: day
+      to: [payments-lead@example.com]
+      namespaces: [payments, checkout]
+  alerts:
+    uiUrl: https://kguardian.example.com # optional, adds links
+```
+
+`namespaces` limits all of the mail to those namespaces. Everyone in `to` gets their own copy. If the server refuses one address, the others still get theirs, and **Health** names it.
+
+A new report starts by noting what is there now, so the first mail comes at the first scheduled time after that. **Health** in the UI shows when the next one is due, and what the server answered if one could not be sent. The Broker tries again every five minutes. After you change `namespaces`, the next mail compares nothing, because the last one was about others.
+
+A finding that is no longer listed was not necessarily fixed. Its workload may have stopped, or what found it may be off.

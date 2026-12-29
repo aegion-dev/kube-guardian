@@ -1,5 +1,5 @@
 ---
-title: "Send Alerts to Slack, Teams, PagerDuty or a Webhook"
+title: "Send Alerts to Slack, Teams, PagerDuty, a Webhook or by Mail"
 description: "Get a message when a workload gets a new serious finding or drifts from its baseline"
 icon: "bell"
 ---
@@ -78,6 +78,23 @@ kubectl -n kguardian create secret generic kguardian-alerts-pagerduty \
 Set `format: pagerduty`. The address is PagerDuty's own unless you store another; for an account in the EU region, also store `url=https://events.eu.pagerduty.com/v2/enqueue`.
 
 Each finding is one alert in PagerDuty. When a finding grows, that is added to the alert that is still open, and nobody is notified again if it was acknowledged. A finding that becomes more severe is a new alert. kguardian does not resolve alerts: when a finding goes away, close it in PagerDuty, or you will not be notified if it comes back. `minTier: P0` keeps this to what is worth waking someone for.
+
+## Mail
+
+A route with `format: email` names people instead of a Secret. It needs the mail server from [Reports by mail](/guides/reports#set-the-mail-server):
+
+```yaml
+broker:
+  alerts:
+    enabled: true
+    routes:
+      - name: payments team
+        namespaces: [payments]
+        format: email
+        to: [payments-oncall@example.com]
+```
+
+New findings are collected for a minute and arrive as one mail, which lists the first 20.
 
 <Note>
 The Teams and PagerDuty formats follow what each vendor documents and are tested against stand-ins, not against the products themselves. Tell us if yours refuses a message.

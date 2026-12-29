@@ -160,7 +160,7 @@ fn live_database_every_part_can_be_read() {
     let mut c = PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
     c.run_pending_migrations(M).unwrap();
     let r = read(&mut c, &Parts::read(None), Utc::now().naive_utc()).unwrap();
-    assert_eq!(r.parts.len(), FEEDS.len() + 3);
+    assert_eq!(r.parts.len(), FEEDS.len() + 4);
     assert!(r
         .parts
         .iter()

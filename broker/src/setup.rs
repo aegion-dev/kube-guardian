@@ -472,6 +472,44 @@ fn switch(
     }
 }
 
+/// Title and detail of the parts that need a look, for the reports by mail.
+pub(crate) fn problems(conn: &mut PgConnection, now: NaiveDateTime) -> Vec<(String, String)> {
+    let parts = Parts::read(std::env::var("SETUP_PARTS").ok().as_deref());
+    feeds(conn, &parts, now)
+        .into_iter()
+        .filter(|p| match p.state {
+            State::Problem | State::Waiting => true,
+            // Without these the findings are not worth much.
+            State::Unknown => matches!(p.id, "nodes" | "profiles" | "vulnerabilities"),
+            State::Ok | State::Off => false,
+        })
+        .map(|p| (p.title.to_string(), p.detail))
+        .collect()
+}
+
+fn of_reports(h: crate::report::Health) -> Part {
+    use crate::report::Health;
+    let (state, detail, last) = match h {
+        Health::Off => (
+            State::Off,
+            "Sends a summary by mail every day, week or month.".to_string(),
+            None,
+        ),
+        Health::Ok(d, last) => (State::Ok, d, last),
+        Health::Problem(d, last) => (State::Problem, d, last),
+    };
+    Part {
+        last_at: last,
+        ..switch(
+            "reports",
+            "Reports by mail",
+            state,
+            detail,
+            "broker.reports",
+        )
+    }
+}
+
 /// What the Broker itself is set to do.
 fn own(req: &HttpRequest, waits: &Waits) -> Vec<Part> {
     let mut out = Vec::new();
@@ -499,7 +537,8 @@ fn own(req: &HttpRequest, waits: &Waits) -> Vec<Part> {
     let (state, detail) = match (on, off) {
         (0, 0) => (
             State::Off,
-            "It tells Slack, Teams, PagerDuty or a webhook about new findings.".to_string(),
+            "Tells Slack, Teams, PagerDuty, a webhook or people by mail about new findings."
+                .to_string(),
         ),
         (_, 0) if !waits.alerts.is_empty() => (
             State::Problem,
@@ -553,7 +592,7 @@ fn own(req: &HttpRequest, waits: &Waits) -> Vec<Part> {
             "accessLog",
             "Access log",
             State::Off,
-            "It keeps who read, exported or changed something.",
+            "Keeps who read, exported or changed something.",
             "broker.accessLog.enabled",
         )
     });
@@ -648,7 +687,14 @@ fn feeds(conn: &mut PgConnection, parts: &Parts, now: NaiveDateTime) -> Vec<Part
 }
 
 fn read(conn: &mut PgConnection, parts: &Parts, now: NaiveDateTime) -> Result<Read, DbError> {
-    let out = feeds(conn, parts, now);
+    let mut out = feeds(conn, parts, now);
+    let reports = crate::report::health(conn).map(of_reports);
+    out.push(or_unknown(
+        "reports",
+        "Reports by mail",
+        "broker",
+        reports.map_err(Into::into),
+    ));
     let total =
         sql_query("SELECT pg_database_size(current_database()) AS n").get_result::<N>(conn)?;
     let tables = sql_query(

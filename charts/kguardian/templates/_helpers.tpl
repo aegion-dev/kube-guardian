@@ -346,6 +346,59 @@ true
 {{- end -}}
 
 {{/*
+The mail server and the reports, for the Broker. Empty without a mail server.
+*/}}
+{{- define "kguardian.mailEnv" -}}
+{{- $e := .Values.broker.email | default dict -}}
+{{- $a := .Values.broker.alerts | default dict -}}
+{{- $uses := list -}}
+{{- if .Values.broker.reports -}}{{- $uses = append $uses "broker.reports" -}}{{- end -}}
+{{- if $a.enabled -}}{{- range ($a.routes | default list) -}}{{- if eq (toString .format) "email" -}}{{- $uses = append $uses (printf "the alert route %q" .name) -}}{{- end -}}{{- end -}}{{- end -}}
+{{- if and $uses (not $e.host) -}}
+{{- fail (printf "%s sends mail: set broker.email.host and broker.email.from" (join " and " $uses)) -}}
+{{- end -}}
+{{- if and $e.host (not $e.from) -}}{{- fail "broker.email.from is required with broker.email.host" -}}{{- end -}}
+{{- if and (eq (toString $e.tls) "none") $e.existingSecret -}}
+{{- fail "broker.email.tls=none would send the password in broker.email.existingSecret unencrypted" -}}
+{{- end -}}
+{{- if and $uses $e.host -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.email" "effect" "send no mail") -}}
+- name: SMTP_HOST
+  value: {{ $e.host | quote }}
+- name: SMTP_PORT
+  value: {{ $e.port | default 587 | quote }}
+- name: SMTP_TLS
+  value: {{ $e.tls | default "starttls" | quote }}
+- name: SMTP_FROM
+  value: {{ $e.from | quote }}
+{{- if $e.existingSecret }}
+- name: SMTP_LOGIN
+  value: "true"
+- name: SMTP_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ $e.existingSecret }}
+      key: {{ $e.usernameKey | default "username" }}
+      optional: true
+- name: SMTP_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $e.existingSecret }}
+      key: {{ $e.passwordKey | default "password" }}
+      optional: true
+{{- end }}
+{{- if .Values.broker.reports }}
+- name: REPORTS
+  value: {{ .Values.broker.reports | toJson | quote }}
+{{- if not $a.enabled }}
+- name: ALERT_UI_URL
+  value: {{ $a.uiUrl | default "" | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Parts that send the Broker data, for its GET /setup (broker/src/setup.rs).
 */}}
 {{- define "kguardian.setupParts" -}}
