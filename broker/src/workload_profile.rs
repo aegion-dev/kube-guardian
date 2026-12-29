@@ -1134,6 +1134,23 @@ pub(crate) fn mk_finding(
     }
 }
 
+/// The list for a title, the newest last in `said`. An alert sends the title
+/// only, cut to a length, and it is sent for the newest: that one goes first.
+/// The rest are the first two, as a list of the latest would change all the
+/// time.
+pub(crate) fn newest_first(said: &[String], before: &str) -> String {
+    match said {
+        [] => String::new(),
+        [only] => only.clone(),
+        [a, last] => format!("{last}, and before that {before}{a}"),
+        [a, b, last] => format!("{last}, and before that {before}{a} and {b}"),
+        [a, b, more @ .., last] => {
+            let n = more.len();
+            format!("{last}, and before that {before}{a}, {b} and {n} more")
+        }
+    }
+}
+
 /// Status / coverage / reasons shared by every dimension.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
