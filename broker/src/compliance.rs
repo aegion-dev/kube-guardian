@@ -16,6 +16,7 @@ use crate::compliance_exceptions::{Exception, Exceptions};
 use crate::compliance_frameworks::{framework, Framework, FRAMEWORKS};
 use crate::compliance_nodes::{self, Nodes};
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::workload_profile::{alive_sql, error, utc, Profile, SupplyChainView};
 use actix_web::http::StatusCode;
@@ -1223,6 +1224,7 @@ pub async fn get_compliance(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<ReportQuery>,
+    limit: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let only = match find_framework(q.framework) {
@@ -1236,13 +1238,11 @@ pub async fn get_compliance(
     };
     let v = web::block(move || {
         let mut conn = pool.get()?;
-        report(
-            &mut conn,
-            ns.as_deref(),
-            only,
-            &Exceptions::load(),
-            Utc::now(),
-        )
+        let mut ex = Exceptions::load();
+        if limit.list().is_some() {
+            ex.hide_problems();
+        }
+        report(&mut conn, ns.as_deref(), only, &ex, Utc::now())
     })
     .await?
     .map_err(crate::db_error_response)?;

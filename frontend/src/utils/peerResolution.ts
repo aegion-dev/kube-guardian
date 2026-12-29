@@ -50,13 +50,20 @@ export const UNATTRIBUTED_PEER_TOOLTIP = 'former holder of this IP; no live pod 
 /** Tooltip for an unattributed peer whose Service lookup failed (`reason: 'service-lookup-failed'`): no pod ever held it. */
 export const SERVICE_LOOKUP_FAILED_TOOLTIP = 'Service lookup failed, so this may be a Service ClusterIP; Refresh to retry';
 
+/** Tooltip for an address that only a namespace the person may not see could account for (`reason: 'other-namespace'`). */
+export const OTHER_NAMESPACE_TOOLTIP = 'not in a namespace your role has: a pod or Service of another namespace, or outside the cluster';
+
+export const unattributedReasonTooltip = (reason: UnattributedReason | undefined): string =>
+  (reason === 'other-namespace' ? OTHER_NAMESPACE_TOOLTIP : reason === 'service-lookup-failed' ? SERVICE_LOOKUP_FAILED_TOOLTIP : UNATTRIBUTED_PEER_TOOLTIP);
+
 /**
  * Why a peer no pod ever held is unattributed rather than external: the
  * Service lookup (listing or `/svc/ip`) failed, so it may be a ClusterIP;
- * or, in the generators' by-IP path, `/pod/ip` failed, so it may be a pod.
+ * or, in the generators' by-IP path, `/pod/ip` failed, so it may be a pod;
+ * or the listings are those of some namespaces only, so it may be in another.
  * Absent for a guarded-out former holder or a gone stored peer.
  */
-export type UnattributedReason = 'service-lookup-failed' | 'pod-lookup-failed';
+export type UnattributedReason = 'service-lookup-failed' | 'pod-lookup-failed' | 'other-namespace';
 
 /** `externalNamespace` of the map's Unattributed node (like 'internet'). */
 export const UNATTRIBUTED_NAMESPACE = 'unattributed';
@@ -135,9 +142,11 @@ export interface PeerIndex {
   servicesByIp: Map<string, ServiceInfo>;
   servicesByNsName: Map<string, ServiceInfo>;
   pods: readonly PodInfo[];
+  /** The listings hold some namespaces only, so what is not in them may still be in the cluster. */
+  partial: boolean;
 }
 
-export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, services: readonly ServiceInfo[] = []): PeerIndex {
+export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, services: readonly ServiceInfo[] = [], partial = false): PeerIndex {
   const index: PeerIndex = {
     podsByIp: new Map(),
     podsByName: new Map(),
@@ -146,6 +155,7 @@ export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, serv
     servicesByIp: new Map(),
     servicesByNsName: new Map(),
     pods: pods ?? [],
+    partial,
   };
   for (const pod of index.pods) {
     if (!pod?.pod_name) continue;
@@ -308,7 +318,8 @@ export function resolvePeer(row: NetworkTraffic, index: PeerIndex): PeerResoluti
         kind: 'service',
         namespace: row.peer_namespace ?? null,
         name: row.peer_name ?? null,
-        svc: svc ?? null,
+        // Of another namespace: its name is all there is to show.
+        svc: svc ?? (index.partial && ip && row.peer_name ? { svc_ip: ip, svc_name: row.peer_name, svc_namespace: row.peer_namespace ?? null } : null),
         stored: true,
       };
     }
@@ -325,6 +336,7 @@ export function resolvePeer(row: NetworkTraffic, index: PeerIndex): PeerResoluti
   // the ClusterIP.)
   const svc = index.servicesByIp.get(ip);
   if (svc) return { kind: 'service', namespace: svc.svc_namespace ?? null, name: svc.svc_name ?? null, svc, stored: false };
+  if (index.partial && mayBeUncheckedClusterAddress(ip)) return { kind: 'unattributed', ip, at: row.time_stamp, reason: 'other-namespace' };
   return { kind: 'unknown' };
 }
 

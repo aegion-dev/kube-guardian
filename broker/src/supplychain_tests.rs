@@ -1149,11 +1149,26 @@ fn live_database_reads_filter_page_and_group() {
         sbom_json(&d(1), "2026-09-20T08:00:00Z", &["a", "b", "c"], None),
     )
     .unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 2).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(p.items.len(), 2);
     assert_eq!(p.report.as_ref().unwrap().join, "image_id");
-    let p2 = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, p.next_after.unwrap(), 2)
-        .unwrap();
+    let p2 = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        p.next_after.unwrap(),
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p2.items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["c"]
@@ -1218,9 +1233,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
                ('sc-t9', 'sc-idle-1', '{NS}', '10.9.0.4', 'EGRESS', '1.1.1.1', timezone('UTC', NOW()), NULL, NULL, NULL);"
         ),
     );
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-X", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-X",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.severity, "HIGH");
     assert!(e.fixable);
     assert_eq!(e.images.len(), 1);
@@ -1280,11 +1300,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
         ),
         (5, 5, 1, 2)
     );
-    assert!(
-        crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-NOPE", 168)
-            .unwrap()
-            .is_none()
-    );
+    assert!(crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-NOPE",
+        168,
+        &Default::default()
+    )
+    .unwrap()
+    .is_none());
 }
 
 #[test]
@@ -1732,9 +1755,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     // Two sources, one image, one workload: counted once.
     assert_eq!(c1.summary.sources, ["grype", "trivy-operator"]);
     assert_eq!((c1.summary.images, c1.summary.workloads), (1, 1));
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.images.len(), 1, "one entry per image, not per source");
     assert_eq!(e.images[0].sources, ["grype", "trivy-operator"]);
     let pkgs = e.images[0].packages.as_array().unwrap();
@@ -1759,7 +1787,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
         "media_type": "application/vnd.cyclonedx+json",
         "predicate_type": "https://cyclonedx.org/bom", "verified": false});
     store_s(&mut conn, reg).unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 10).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p.reports
             .iter()
@@ -1769,7 +1805,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     );
     assert_eq!(p.report.as_ref().unwrap().source, "trivy-operator");
     assert_eq!(p.items[0].name, "trivy-pkg");
-    let r = crate::supplychain_read::image_sbom(&mut conn, &d(1), Some("registry"), 0, 10).unwrap();
+    let r = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        Some("registry"),
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     let report = r.report.unwrap();
     assert_eq!(report.source, "registry");
     assert_eq!(
@@ -1821,9 +1865,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     .unwrap();
     let c1 = page.items.iter().find(|f| f.id == "CVE-1").unwrap();
     assert_eq!(c1.fixed_versions, ["2", "10.1"]);
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         e.images[0].packages[0]["fixedVersions"],
         json!(["2", "10.1"])
@@ -2121,9 +2170,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     crate::supplychain_read::refresh_cve_summary(&mut conn).unwrap();
 
     // The exposure view carries the same per-workload state.
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-2026-0001", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-2026-0001",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.in_use_state, "loaded");
     assert_eq!(e.workloads[0].in_use_state, "loaded");
 
@@ -2147,11 +2201,22 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     );
 
     // The export bundle's `vex` artifact is that draft, as JSON.
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(vd.available, "{:?}", vd.reason);
     assert_eq!(vd.file_name, "vex.openvex.json");
     let parsed: serde_json::Value = serde_json::from_str(vd.content.as_deref().unwrap()).unwrap();
     assert_eq!(parsed, vex.doc);
+    // A limited reader gets the image's name in its own namespace.
+    conn.test_transaction::<_, diesel::result::Error, _>(|c| {
+        sql_query("UPDATE images SET repository = 'reg.example/theirs'").execute(c)?;
+        let named = |c: &mut PgConnection, only: &crate::namespace_limit::Only| {
+            let d = crate::profile_export::vex_doc(c, &key, "audit", only).unwrap();
+            d.content.unwrap().contains("reg.example/theirs")
+        };
+        assert!(named(c, &Default::default()));
+        assert!(!named(c, &crate::namespace_limit::Only::these(&[NS])));
+        Ok(())
+    });
 
     // Back to the real function: nothing is covered.
     drop(stub);
@@ -2162,7 +2227,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     // The size probe the export charges from: this workload's one SBOM.
     let probed = crate::profile_export::probe_sbom_components(&mut conn, &key).unwrap();
     assert_eq!(probed, 2);
-    let sb = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", probed).unwrap();
+    let sb = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        probed,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(sb.len(), 1, "{sb:?}");
     assert!(sb[0].available, "{:?}", sb[0].reason);
     let im = sb[0].image.as_ref().unwrap();
@@ -2180,7 +2252,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .unwrap()
         .contains("trivy-operator"));
     // It never loads more than it was charged for.
-    let short = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 1).unwrap();
+    let short = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        1,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert!(!short[0].available);
     assert!(short[0]
         .reason
@@ -2189,18 +2268,30 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .contains("/sbom/cyclonedx"));
     // Over the cap: listed, not loaded, with the per-image route.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &img, 1).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &img,
+            1,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::TooLarge(_)
     ));
     // An image with no SBOM is unknown, never an empty SBOM.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &d(78), 100).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &d(78),
+            100,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::NoSbom
     ));
 
     // Without coverage the artifact is unavailable, with the reason.
     iu::refresh_coverage(&mut conn, &t, &whole).unwrap();
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(!vd.available);
     assert!(vd.reason.unwrap().contains("installed-but-not-observed"));
 }
@@ -2429,7 +2520,13 @@ fn live_database_vex_cap_never_splits_a_version_group() {
     // Cut at 3: the v2 group loses 'side'. It must be dropped whole, not
     // judged on 'app' alone (which would state not_affected).
     for cap in 1..=4 {
-        let out = iu::openvex_draft_capped(&mut conn, &key, cap).unwrap();
+        let out = iu::openvex_draft_capped(
+            &mut conn,
+            &key,
+            cap,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert!(
             matches!(out, VexOutcome::Unavailable(_)),
             "cap {cap}: a statement from part of a group: {out:?}"
@@ -2488,7 +2585,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
             .sum()
     };
     for charge in [0i64, 1, 2, 3, 4, 6] {
-        let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", charge).unwrap();
+        let docs = crate::profile_export::sbom_docs(
+            &mut conn,
+            &prof,
+            "audit",
+            charge,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert_eq!(docs.len(), 3);
         let n = loaded(&docs);
         assert!(n as i64 <= charge, "charge {charge}: loaded {n}");
@@ -2498,7 +2602,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
         }
     }
     // With room for everything, everything is exported.
-    let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 6).unwrap();
+    let docs = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        6,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(loaded(&docs), 6);
 }
 
@@ -3123,7 +3234,15 @@ fn live_database_sbom_matched_by_a_report_follows_it_to_the_running_digest() {
         v
     };
     let sbom = |conn: &mut PgConnection| {
-        crate::supplychain_read::image_sbom(conn, &d(30), None, 0, 10).unwrap()
+        crate::supplychain_read::image_sbom(
+            conn,
+            &d(30),
+            None,
+            0,
+            10,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap()
     };
 
     store_pages(&mut conn);
@@ -3579,7 +3698,7 @@ fn live_database_exposure_matches_the_id_case_insensitively() {
     v["observed_in"] = json!([]);
     store_v(&mut conn, v);
     let found = |conn: &mut PgConnection, id: &str| {
-        vulnerability_exposure(conn, id, 168)
+        vulnerability_exposure(conn, id, 168, &Default::default())
             .unwrap()
             .map(|e| e.images.len())
     };

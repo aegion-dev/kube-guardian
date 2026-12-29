@@ -15,6 +15,8 @@ export interface UsePodDataOptions {
   /** The compute poll's own gate, for views that read pods but draw no
    *  gauges. Defaults to `enabled`. */
   compute?: boolean;
+  /** False: the cluster's nodes are not read (see useComputeData). */
+  computeNodes?: boolean;
 }
 
 /** Per-pod reads the broker did not answer in this namespace's last load. */
@@ -218,7 +220,7 @@ export const usePodData = (namespace: string, selectedPodId: string | null = nul
   // Live compute gauges (design D8): the only polled data on the map. Merged
   // here — not fetched with traffic — so the 5 s poll never re-fetches
   // traffic or syscalls, and a pod without compute rows is left untouched.
-  const compute = useComputeData(namespace, { enabled: computeEnabled });
+  const compute = useComputeData(namespace, { enabled: computeEnabled, nodes: opts.computeNodes });
   // Seed the open card's sparkline from stored history (design D8).
   //
   // Selecting a card is the only signal that its history is worth a read: the

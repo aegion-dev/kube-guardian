@@ -1510,6 +1510,14 @@ assert_render_fails roles-empty "rules is empty" "${ROLES_ON[@]}"
 assert_render_fails roles-nobody "is for nobody" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a'
 assert_render_fails roles-unknown-key "unknown setting" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].teams[0]=x'
 assert_render_fails roles-bad-cluster "there is no cluster" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].clusters[0]=prod'
+render roles-namespaces "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop,shop-jobs}' && {
+  grep -qF '\"namespaces\":[\"shop\",\"shop-jobs\"]' <<<"$OUT" || { echo "FAIL [roles-namespaces]: the UI is not told the namespaces"; fail=1; }
+}
+assert_render_fails roles-namespaces-empty "is empty: leave it out" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set-json 'frontend.roles.rules[0].namespaces=[]'
+assert_render_fails roles-namespaces-null "is empty: leave it out" "${ROLES_ON[@]}" --set-json 'frontend.roles.rules=[{"name":"a","everyone":true,"namespaces":null}]'
+assert_render_fails roles-namespaces-pattern "patterns are not supported" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop-*}'
+assert_render_fails roles-namespaces-text "must be a list" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces=shop'
+assert_render_fails roles-namespaces-assistant "reads the whole cluster" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop},frontend.roles.rules[0].assistant=true'
 assert_render_fails roles-string-bool "must be true or false" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a' --set-string 'frontend.roles.rules[0].everyone=false'
 # The exec guard can refuse programs: off unless asked for, and a typo must not
 # pass as either.

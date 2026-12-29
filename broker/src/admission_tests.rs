@@ -518,14 +518,26 @@ fn live_load_rows_scopes_to_the_workload() {
             '[{{\"verified\": true, \"signerKind\": \"keyless\", \"issuer\": \"{GH}\", \"san\": \"https://github.com/example/api/.github/workflows/release.yaml@refs/tags/v1\"}}]', '[]', timezone('UTC', NOW()));"
     ))
     .unwrap();
-    let rows = load_rows(&mut conn, Some("shop"), Some(("Deployment", "api")))
-        .unwrap()
-        .unwrap();
+    let rows = load_rows(
+        &mut conn,
+        Some("shop"),
+        Some(("Deployment", "api")),
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(rows.len(), 1);
     let p = plan(&rows);
     assert_eq!(p.groups.len(), 1);
     assert!(p.uncovered.is_empty());
-    let all = load_rows(&mut conn, Some("shop"), None).unwrap().unwrap();
+    let all = load_rows(
+        &mut conn,
+        Some("shop"),
+        None,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(
         plan(&all).uncovered["ghcr.io/example/other"],
@@ -728,16 +740,32 @@ fn live_running_count_agrees_with_load_rows_and_stops_at_the_cap() {
         crate::attestation::running_count(&mut conn, None, MAX_POLICY_ROWS).unwrap(),
         3
     );
-    assert_eq!(load_rows(&mut conn, None, None).unwrap().unwrap().len(), 3);
+    assert_eq!(
+        load_rows(
+            &mut conn,
+            None,
+            None,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap()
+        .unwrap()
+        .len(),
+        3
+    );
     assert_eq!(
         crate::attestation::running_count(&mut conn, Some("shop"), MAX_POLICY_ROWS).unwrap(),
         2
     );
     assert_eq!(
-        load_rows(&mut conn, Some("shop"), None)
-            .unwrap()
-            .unwrap()
-            .len(),
+        load_rows(
+            &mut conn,
+            Some("shop"),
+            None,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap()
+        .unwrap()
+        .len(),
         2
     );
     assert_eq!(

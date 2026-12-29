@@ -1305,7 +1305,15 @@ fn live_database_component_reads_return_at_most_16_paths() {
         MAX_CATALOG_PATHS as i64,
         "stored whole for the in-use match"
     );
-    let page = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 500).unwrap();
+    let page = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        500,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     let big = &page.items[0];
     assert_eq!(big.name, "big");
     assert_eq!(big.file_paths.len(), supplychain::MAX_FILE_PATHS);
@@ -1317,7 +1325,14 @@ fn live_database_component_reads_return_at_most_16_paths() {
         "absent when nothing was cut, as before"
     );
     // The export never reads paths at all.
-    match crate::supplychain_read::cyclonedx_for(&mut conn, &d(1), 100).unwrap() {
+    match crate::supplychain_read::cyclonedx_for(
+        &mut conn,
+        &d(1),
+        100,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap()
+    {
         crate::supplychain_read::CycloneDx::Doc(doc, _, n) => {
             assert_eq!(n, 2);
             assert!(!serde_json::to_string(&doc)

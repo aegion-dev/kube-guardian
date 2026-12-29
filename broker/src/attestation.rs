@@ -40,6 +40,7 @@
 //! should not be shown.
 
 use crate::image_inventory::is_valid_digest;
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use actix_web::{get, http::header, web, HttpRequest, HttpResponse, Responder};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -1472,6 +1473,7 @@ async fn get_attestation(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1488,7 +1490,18 @@ async fn get_attestation(
     };
     let row = web::block(move || {
         let mut conn = pool.get()?;
-        load_one(&mut conn, &digest)
+        let mut row = load_one(&mut conn, &digest)?;
+        if let (Some(r), Some(ns)) = (&mut row, only.list()) {
+            let own = crate::image_inventory::own_refs(&mut conn, &[&digest], ns)?;
+            r.repository = own
+                .get(&digest)
+                .and_then(|refs| {
+                    refs.iter()
+                        .find_map(|r| crate::image_inventory::repository_of(r))
+                })
+                .unwrap_or_default();
+        }
+        Ok::<_, DbError>(row)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -1804,8 +1817,9 @@ pub fn running(
     namespace: Option<&str>,
     after: Option<&[String; 6]>,
     limit: i64,
+    only: &Only,
 ) -> Result<RunningPage, DbError> {
-    running_filtered(conn, namespace, None, after, limit)
+    running_filtered(conn, namespace, None, after, limit, only)
 }
 
 /// [`running`], optionally for one workload (`kind`, `name`) of
@@ -1816,6 +1830,7 @@ pub fn running_filtered(
     workload: Option<(&str, &str)>,
     after: Option<&[String; 6]>,
     limit: i64,
+    only: &Only,
 ) -> Result<RunningPage, DbError> {
     let a = |i: usize| after.map(|c| c[i].as_str());
     let mut items: Vec<RunningImage> = sql_query(RUNNING_SQL)
@@ -1837,6 +1852,12 @@ pub fn running_filtered(
     } else {
         None
     };
+    if only.list().is_some() {
+        // `images` has one repository for a digest: that of whoever ran it first.
+        for i in &mut items {
+            i.repository = crate::image_inventory::repository_of(&i.image_ref);
+        }
+    }
     Ok(RunningPage { items, next_after })
 }
 
@@ -1874,6 +1895,7 @@ pub async fn get_running_attestations(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<RunningQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let limit = q
@@ -1899,7 +1921,13 @@ pub async fn get_running_attestations(
     };
     let page = web::block(move || {
         let mut conn = pool.get()?;
-        running(&mut conn, namespace.as_deref(), after.as_ref(), limit)
+        running(
+            &mut conn,
+            namespace.as_deref(),
+            after.as_ref(),
+            limit,
+            &only,
+        )
     })
     .await?
     .map_err(crate::db_error_response)?;

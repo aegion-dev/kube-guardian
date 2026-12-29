@@ -30,6 +30,8 @@ mod ip;
 pub mod leader;
 mod maintenance;
 pub mod malware;
+pub mod namespace_limit;
+mod neighbours;
 mod netpol;
 pub mod netpolicy_inventory;
 pub mod node_catalog;

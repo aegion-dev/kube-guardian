@@ -21,13 +21,15 @@ export interface Role {
   users: string[]
   everyone: boolean
   clusters: string[]
+  /** null: all of them. */
+  namespaces: string[] | null
   assistant: boolean
 }
 
 export interface Access {
   roles: string[]
-  /** Ids, or `*` among them for all. */
-  clusters: string[]
+  /** One per role: these namespaces (null: all) of these clusters (ids, or `*` among them for all). */
+  grants: { clusters: string[]; namespaces: string[] | null }[]
   assistant: boolean
 }
 
@@ -38,7 +40,14 @@ export interface Identity {
   groups: string[]
 }
 
-const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'assistant'])
+const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant'])
+
+/** Tells a Broker which namespaces the person asking may see. Set here only (broker/src/namespace_limit.rs). */
+export const NAMESPACES_HEADER = 'x-kguardian-namespaces'
+/** The Broker's word that it kept to them. One from before roles had namespaces does not say it. */
+export const NAMESPACES_APPLIED = 'x-kguardian-namespaces-applied'
+/** As many as a Broker takes in one header. */
+const NAMESPACES_MAX = 200
 
 function strings(v: unknown, what: string): string[] {
   if (v === undefined || v === null) return []
@@ -51,6 +60,16 @@ function flag(v: unknown, what: string): boolean {
   if (v === undefined || v === null) return false
   if (typeof v !== 'boolean') throw new Error(`${what} must be true or false`)
   return v
+}
+
+function namespacesOf(v: unknown, at: string): string[] | null {
+  if (v === undefined) return null
+  const list = [...new Set(strings(v, `${at}namespaces`))]
+  // Rather a mistake (a template with nothing in it) than a role that sees nothing.
+  if (!list.length) throw new Error(`${at}namespaces is empty; leave it out for all namespaces`)
+  const bad = list.find((n) => !/^[a-z0-9-]{1,63}$/.test(n))
+  if (bad) throw new Error(`${at}"${bad}" is not the name of a namespace; patterns are not supported`)
+  return list
 }
 
 /**
@@ -69,7 +88,7 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
   if (!Array.isArray(list) || !list.length) throw new Error('ROLES must be a list with at least one role')
   const known = new Set([LOCAL_CLUSTER, '*', ...clusterIds])
   const seen = new Set<string>()
-  return list.map((r: Record<string, unknown>, n) => {
+  const roles = list.map((r: Record<string, unknown>, n) => {
     const name = typeof r?.name === 'string' ? r.name.trim() : ''
     if (!name) throw new Error(`ROLES entry ${n + 1}: it needs a name`)
     const at = `ROLES "${name}": `
@@ -84,8 +103,10 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
       users: strings(r.users, `${at}users`).map((u) => u.toLowerCase()),
       everyone: flag(r.everyone, `${at}everyone`),
       clusters: strings(r.clusters, `${at}clusters`),
+      namespaces: namespacesOf(r.namespaces, at),
       assistant: flag(r.assistant, `${at}assistant`),
     }
+    if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
     if (!role.clusters.length) role.clusters = [LOCAL_CLUSTER]
     const stranger = role.clusters.find((c) => !known.has(c))
     if (stranger) throw new Error(`${at}there is no cluster "${stranger}"`)
@@ -94,6 +115,11 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
     }
     return role
   })
+  // Whoever has all of the roles still fits in one header.
+  if (new Set(roles.flatMap((r) => r.namespaces ?? [])).size > NAMESPACES_MAX) {
+    throw new Error(`ROLES names more than ${NAMESPACES_MAX} namespaces`)
+  }
+  return roles
 }
 
 /** All the roles a person has, added up. */
@@ -102,12 +128,20 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
     r.everyone || r.groups.some((g) => id.groups.includes(g)) || r.users.some((u) => id.names.includes(u)))
   return {
     roles: mine.map((r) => r.name),
-    clusters: [...new Set(mine.flatMap((r) => r.clusters))],
+    grants: mine.map(({ clusters, namespaces }) => ({ clusters, namespaces })),
     assistant: mine.some((r) => r.assistant),
   }
 }
 
-export const mayCluster = (a: Access, id: string): boolean => a.clusters.includes('*') || a.clusters.includes(id)
+const grantsFor = (a: Access, id: string) => a.grants.filter((g) => g.clusters.includes('*') || g.clusters.includes(id))
+export const mayCluster = (a: Access, id: string): boolean => grantsFor(a, id).length > 0
+
+/** The namespaces of a cluster: null for all, and none in a cluster the person has no role for. */
+export function namespacesIn(a: Access, id: string): string[] | null {
+  const grants = grantsFor(a, id)
+  if (grants.some((g) => !g.namespaces)) return null
+  return [...new Set(grants.flatMap((g) => g.namespaces ?? []))].sort()
+}
 
 /** oauth2-proxy's answer, or null for one that names nobody (a request it lets through unauthenticated). */
 export function identityFrom(body: unknown): Identity | null {
@@ -211,6 +245,26 @@ const accesses = new WeakMap<object, Access>()
 /** What {@link roleGate} found for this request; undefined without roles. */
 export const accessOf = (req: object): Access | undefined => accesses.get(req)
 
+/**
+ * Puts the person's limit on a request to a cluster's Broker, and takes off
+ * whatever the browser sent as one.
+ */
+export function applyNamespaces(req: { headers: Headers }, clusterId: string): void {
+  delete req.headers[NAMESPACES_HEADER]
+  const access = accessOf(req)
+  const list = access && namespacesIn(access, clusterId)
+  // An empty one is refused by the Broker.
+  if (list) req.headers[NAMESPACES_HEADER] = list.join(',')
+}
+
+/** Whether an answer may go to the browser: without a limit, or when the Broker says it kept to it. */
+export function keptToNamespaces(req: { headers: Headers }, res: { statusCode?: number; headers: Headers }): boolean {
+  const limit = req.headers[NAMESPACES_HEADER]
+  const said = res.headers[NAMESPACES_APPLIED]
+  delete res.headers[NAMESPACES_APPLIED]
+  return limit === undefined || said === limit
+}
+
 /** The first middleware of the server. It answers what is refused; the rest goes on. */
 export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Headers) => Promise<Identity | null>) {
   const roles = rolesFromEnv(env, clusterIds)
@@ -249,12 +303,16 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
     if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false }) : say(401, 'not signed in')
 
     const access = accessFor(id, roles)
-    if (own) return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant: access.assistant && mayCluster(access, LOCAL_CLUSTER) })
+    // It reads the cluster it runs in, all of it.
+    const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
+    if (own) {
+      const limited = [LOCAL_CLUSTER, ...clusterIds].filter((c) => mayCluster(access, c)).map((c) => [c, namespacesIn(access, c)]).filter(([, n]) => n)
+      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, namespaces: Object.fromEntries(limited) })
+    }
     const ok =
       need.kind === 'role' ? access.roles.length > 0
       : need.kind === 'cluster' ? mayCluster(access, need.id)
-      // It reads the cluster it runs in, all of it.
-      : access.assistant && mayCluster(access, LOCAL_CLUSTER)
+      : assistant
     if (!ok) return say(403, access.roles.length ? 'your role does not include this' : 'you have no role here')
     // The name in the Broker's access log is the one that was checked.
     if (userHeader) req.headers[userHeader] = headerValue(id.user)

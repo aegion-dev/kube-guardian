@@ -6,7 +6,7 @@ import { createServer, preview } from 'vite'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { accessFor, identities, identityFrom, needOf, rolesFromEnv } from './roles.ts'
+import { accessFor, identities, identityFrom, namespacesIn, needOf, rolesFromEnv } from './roles.ts'
 
 const env = (roles: unknown) => ({ ROLES: JSON.stringify(roles) })
 const parse = (roles: unknown) => rolesFromEnv(env(roles), ['staging', 'lab'])
@@ -25,6 +25,12 @@ describe('rolesFromEnv', () => {
     expect(() => parse([{ name: 'a', everyone: 'false' }])).toThrow(/true or false/)
     expect(() => parse([{ name: 'a', everyone: true, clusters: ['prod'] }])).toThrow(/no cluster "prod"/)
     expect(() => parse([{ name: 'a', everyone: true, teams: ['x'] }])).toThrow(/unknown setting "teams"/)
+    for (const namespaces of [null, [], [''], 'shop', ['shop-*'], ['*'], ['a,b'], ['Shop']]) {
+      expect(() => parse([{ name: 'a', everyone: true, namespaces }]), JSON.stringify(namespaces)).toThrow(/namespace/)
+    }
+    expect(() => parse([{ name: 'a', everyone: true, namespaces: ['shop'], assistant: true }])).toThrow(/whole cluster/)
+    const many = (from: number) => Array.from({ length: 150 }, (_, i) => `n${from + i}`)
+    expect(() => parse([{ name: 'a', everyone: true, namespaces: many(0) }, { name: 'b', everyone: true, namespaces: many(100) }])).toThrow(/more than 200/)
     expect(() => parse([{ name: 'a', everyone: true }, { name: 'a', everyone: true }])).toThrow(/taken/)
   })
   it('gives the local cluster and no assistant unless told otherwise', () => {
@@ -40,8 +46,22 @@ describe('accessFor', () => {
   ])!
   const who = (over: object) => ({ user: 'x', names: [], groups: [], ...over })
   it('adds up the roles someone has', () => {
-    expect(accessFor(who({ groups: ['qa', 'dev'] }), roles)).toEqual({ roles: ['qa', 'dev'], clusters: ['staging', 'primary'], assistant: false })
+    expect(accessFor(who({ groups: ['qa', 'dev'] }), roles)).toMatchObject({
+      roles: ['qa', 'dev'], grants: [{ clusters: ['staging'] }, { clusters: ['primary'] }], assistant: false,
+    })
     expect(accessFor(who({ names: ['kim@example.com'] }), roles).roles).toEqual(['qa'])
+  })
+  it('adds up namespaces for each cluster by itself', () => {
+    const access = accessFor(who({}), parse([
+      { name: 'a', everyone: true, clusters: ['primary', 'staging'], namespaces: ['shop'] },
+      { name: 'b', everyone: true, namespaces: ['pay', 'shop'] },
+      { name: 'c', everyone: true, clusters: ['staging'] },
+    ])!)
+    expect(namespacesIn(access, 'primary')).toEqual(['pay', 'shop'])
+    // One role with all of them is all of them.
+    expect(namespacesIn(access, 'staging')).toBeNull()
+    // Not null, which would be everything.
+    expect(namespacesIn(access, 'lab')).toEqual([])
   })
   it('compares groups exactly', () => {
     expect(accessFor(who({ groups: ['Ops', 'ops-team', '*'] }), roles).roles).toEqual([])
@@ -102,10 +122,11 @@ describe('identities', () => {
 
 /** The real server, with its real proxies, in both forms it runs in. */
 describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kind) => {
-  const seen: { path: string; user?: string; cookie?: string }[] = []
+  const seen: { path: string; user?: string; cookie?: string; namespaces?: string }[] = []
   const people: Record<string, unknown> = {
     'sess=ops': { user: '1', email: 'ops@example.com', groups: ['ops'] },
     'sess=qa': { user: '2', email: 'qä@example.com', groups: ['qa'] },
+    'sess=team': { user: '4', email: 'team@example.com', groups: ['shop'] },
     'sess=none': { user: '3', email: 'none@example.com' },
   }
   let proxyDown = false
@@ -120,7 +141,10 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
   }
   const broker: http.RequestListener = (req, res) => {
-    seen.push({ path: req.url!, user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie })
+    seen.push({ path: req.url!, user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
+    const limit = req.headers['x-kguardian-namespaces']
+    if (limit && !req.url!.includes('old')) res.setHeader('x-kguardian-namespaces-applied', req.url!.includes('other') ? 'other' : limit)
+    if (req.url!.includes('missing')) res.statusCode = 404
     req.resume()
     res.setHeader('content-type', 'application/json')
     res.end('{"data":1}')
@@ -139,6 +163,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
       ROLES: JSON.stringify([
         { name: 'Operators', groups: ['ops'], clusters: ['*'], assistant: true },
         { name: 'Testers', groups: ['qa'], clusters: ['staging'], assistant: true },
+        { name: 'Shop', groups: ['shop'], clusters: ['primary', 'staging'], namespaces: ['shop', 'pay'] },
       ]),
     })
     vi.resetModules()
@@ -177,7 +202,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
   })
   it('keeps the rest from it, and does not name it', async () => {
@@ -201,6 +226,31 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     expect(JSON.parse((await get('/access.json', 'sess=none')).body)).toMatchObject({ signedIn: true, roles: [] })
     expect(JSON.parse((await get('/access.json')).body)).toMatchObject({ signedIn: false, roles: [] })
     expect(seen).toEqual([])
+  })
+  it('tells each Broker which namespaces, whatever the browser says', async () => {
+    const forged = { 'x-kguardian-namespaces': 'kube-system', 'X-KGUARDIAN-Namespaces': 'kube-system', connection: 'x-kguardian-namespaces' }
+    for (const p of paths.slice(0, 2)) {
+      expect(await get(p, 'sess=team', forged), p).toMatchObject({ status: 200, body: '{"data":1}' })
+      expect((await get(p, 'sess=team', { ...forged, expect: '100-continue' })).status, p).toBe(200)
+      expect((await get(p, 'sess=ops', forged)).status, p).toBe(200)
+    }
+    const limits = ['pay,shop', 'pay,shop', undefined]
+    expect(seen.map((s) => s.namespaces)).toEqual([...limits, ...limits])
+    expect((await get('/llm-api/health', 'sess=team')).status).toBe(403)
+    expect(JSON.parse((await get('/access.json', 'sess=team')).body)).toMatchObject({ assistant: false, namespaces: { primary: ['pay', 'shop'], staging: ['pay', 'shop'] } })
+  })
+  it('holds back what a Broker did not limit', async () => {
+    for (const p of paths.slice(0, 2)) {
+      for (const how of ['old', 'other']) {
+        const r = await get(`${p}?${how}`, 'sess=team')
+        expect(r, p).toMatchObject({ status: 502 })
+        expect(r.body).not.toContain('data')
+        expect((await get(`${p}?${how}`, 'sess=ops')).status).toBe(200)
+      }
+      const missing = await get(`${p}?old,missing`, 'sess=team')
+      expect([missing.status, missing.body]).toEqual([404, 'the Broker answered 404'])
+      expect((await get(`${p}?missing`, 'sess=team')).body).toBe('{"data":1}')
+    }
   })
   it('is not passed by another way of writing the path', async () => {
     for (const p of ['//api/workloads', '/./api/workloads', '/x/../api/workloads', '/%61pi/workloads', '/API/workloads', '/clusters/./staging/api/x', '/clusters/primary/../staging/api/x', 'http://127.0.0.1/api/workloads', '/clusters/', '/clusters/staging/api/../../../api/x']) {

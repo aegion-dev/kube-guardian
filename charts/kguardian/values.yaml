@@ -1909,8 +1909,9 @@ frontend:
     # compared exactly, as your identity provider sends them; `users` are email
     # addresses; `everyone` is everyone who is signed in. `clusters` are ids
     # from `frontend.clusters`, `primary` for this one, or "*" for all; empty is
-    # `primary`. `assistant` allows the AI assistant, which reads this whole
-    # cluster.
+    # `primary`. `namespaces` limits the role to those of its clusters, by exact
+    # name; without it, all. `assistant` allows the AI assistant, which reads
+    # this whole cluster, so not together with `namespaces`.
     rules: []
     #  - name: Operators
     #    groups: [platform-team]
@@ -1920,6 +1921,9 @@ frontend:
     #    groups: [qa]
     #    users: [contractor@example.com]
     #    clusters: [staging]
+    #  - name: Shop team
+    #    groups: [shop]
+    #    namespaces: [shop, shop-jobs]
 # AI assistant switch. The assistant is a single workload (llm-bridge) that
 # runs the tools and the NetworkPolicy / seccomp generation in-process — the
 # former mcp-server and advisor-serve components are retired. `ai.enabled`

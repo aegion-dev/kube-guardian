@@ -38,6 +38,25 @@ describe('AccessGate', () => {
     open(json({ enabled: true, signedIn: false, roles: [], assistant: false }));
     expect(await screen.findByText('You are not signed in')).toBeTruthy();
   });
+  it('follows a role that changes while the page is open, and keeps it through a failure', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const role = (assistant: boolean) => json({ enabled: true, signedIn: true, roles: ['Ops'], assistant });
+      let now = role(true);
+      open(() => now());
+      expect(await screen.findByText('the app true')).toBeTruthy();
+      for (const answer of [json('', 503), async () => new Response('<html>sign in</html>')]) {
+        now = answer;
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(screen.getByText('the app true')).toBeTruthy();
+      }
+      now = role(false);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await screen.findByText('the app false')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('does not take a failed check for no roles', async () => {
     for (const answer of [json('', 503), json('', 401), json('', 502), async () => { throw new Error('offline'); }]) {
       open(answer);
