@@ -773,7 +773,7 @@ fn mark_sent(conn: &mut PgConnection, format: Format, b: &Batch) -> QueryResult<
     })
 }
 
-fn client() -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         // The address is the operator's choice; a redirect would be the

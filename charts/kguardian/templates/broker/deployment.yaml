@@ -274,11 +274,33 @@ spec:
             {{- $accessLog := .Values.broker.accessLog | default dict }}
             - name: ACCESS_LOG_ENABLED
               value: {{ if $accessLog.enabled }}"true"{{ else }}"false"{{ end }}
-            {{- /* Also when off: it deletes what was logged before. */}}
             - name: API_KEYS_ENABLED
               value: {{ if include "kguardian.apiKeysEnabled" . }}"true"{{ else }}"false"{{ end }}
+            {{- /* Also when off: it deletes what was logged before. */}}
             - name: ACCESS_LOG_DAYS
               value: {{ $accessLog.retentionDays | default 365 | int | quote }}
+            {{- $forward := $accessLog.forward | default dict }}
+            {{- if eq ($forward.enabled | toString) "true" }}
+            - name: ACCESS_LOG_FORWARD_ENABLED
+              value: "true"
+            - name: ACCESS_LOG_FORWARD_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.urlKey | default "url" }}
+            - name: ACCESS_LOG_FORWARD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.tokenKey | default "token" }}
+                  optional: true
+            - name: ACCESS_LOG_FORWARD_FORMAT
+              value: {{ $forward.format | default "json" | quote }}
+            - name: ACCESS_LOG_FORWARD_HEADER
+              value: {{ $forward.tokenHeader | default "" | quote }}
+            - name: ACCESS_LOG_FORWARD_CLUSTER
+              value: {{ $forward.clusterName | default "" | quote }}
+            {{- end }}
             {{- $ciScans := .Values.broker.ciScans | default dict }}
             {{- if $ciScans.enabled }}
             - name: CI_SCANS_RETENTION_DAYS

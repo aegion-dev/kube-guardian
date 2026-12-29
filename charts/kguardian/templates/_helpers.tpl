@@ -479,6 +479,19 @@ Guard: the access log tells callers apart by their token.
 {{- fail "broker.accessLog.retentionDays must be at least 1. To stop logging set broker.accessLog.enabled=false." -}}
 {{- end -}}
 {{- end -}}
+{{- $forward := $log.forward | default dict -}}
+{{- if eq ($forward.enabled | toString) "true" -}}
+{{- if not $log.enabled -}}
+{{- fail "broker.accessLog.forward.enabled=true requires broker.accessLog.enabled=true: there is nothing to send otherwise" -}}
+{{- end -}}
+{{- if not $forward.existingSecret -}}
+{{- fail "broker.accessLog.forward.existingSecret is required when broker.accessLog.forward.enabled=true: a Secret with the receiver's address under `url` and its token under `token`" -}}
+{{- end -}}
+{{- if not (has ($forward.format | default "json") (list "json" "ndjson" "splunk")) -}}
+{{- fail "broker.accessLog.forward.format must be json, ndjson or splunk" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.accessLog.forward.enabled" "effect" "send nothing on") -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

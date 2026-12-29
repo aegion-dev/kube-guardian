@@ -1070,6 +1070,28 @@ broker:
     # -- Delete entries older than this many days, also after turning the log
     # off. From 300,000 entries on, fewer kinds are listed.
     retentionDays: 365
+    # Send every entry on to a SIEM over HTTP, within half a minute. Read
+    # docs/guides/siem.mdx.
+    forward:
+      # -- Send the entries on, the first time all that are kept.
+      enabled: false
+      # -- Name of an existing Secret in the release namespace with the
+      # receiver's address. REQUIRED when enabled=true.
+      existingSecret: ""
+      # -- Secret key holding the address.
+      urlKey: url
+      # -- Secret key holding a token to send. Optional: ignored when the
+      # Secret has no such key.
+      tokenKey: token
+      # -- "json" (a JSON array), "ndjson" (one object a line) or "splunk"
+      # (HTTP Event Collector).
+      format: json
+      # -- Header to send exactly what is under tokenKey in, such as DD-API-KEY.
+      # Empty: "Authorization: Bearer <token>", or "Splunk <token>" for that format.
+      tokenHeader: ""
+      # -- A name for this cluster, in every entry. Set it when more than one
+      # cluster sends to the same place.
+      clusterName: ""
 
   # Keys that let programs outside the cluster read the API, at /v1 on the UI's
   # address. Read docs/guides/api-keys.mdx.
