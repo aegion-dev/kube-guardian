@@ -142,6 +142,8 @@ fn main() {
         .clang_args([
             OsStr::new("-I"),
             vmlinux::include_path_root().join(&arch).as_os_str(),
+            // Compare-and-swap (report_once.h).
+            OsStr::new("-mcpu=v3"),
         ])
         .build_and_generate(out_dir.join("exec_guard.skel.rs"))
         .unwrap();
@@ -151,6 +153,8 @@ fn main() {
         .clang_args([
             OsStr::new("-I"),
             vmlinux::include_path_root().join(&arch).as_os_str(),
+            // Compare-and-swap (report_once.h).
+            OsStr::new("-mcpu=v3"),
         ])
         .build_and_generate(out_dir.join("file_changes.skel.rs"))
         .unwrap();

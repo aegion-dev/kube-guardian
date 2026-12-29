@@ -24,7 +24,7 @@ const MAX_POLL_ERRORS: u32 = 100;
 pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
 /// The Broker forgets a workload's mode after three of these.
 pub const STATE_EVERY: Duration = Duration::from_secs(300);
-/// Different events waiting to be sent, and per container. A container can
+/// Different events waiting to be sent, and per container and group. A container can
 /// make up any number of names; its first ones say enough.
 pub(crate) const MAX_WAITING: usize = 1_000;
 pub(crate) const MAX_WAITING_PER_CONTAINER: usize = 50;
@@ -199,12 +199,18 @@ impl Registry {
             return;
         }
         if let Some(p) = self.pods.remove(&generation) {
-            self.gone.retain(|_, (_, at)| at.elapsed() < GONE_KEPT);
+            self.forget_gone(Instant::now());
             self.gone.insert(generation, (p, Instant::now()));
             if let Some(map) = &self.kernel {
                 let _ = map.delete(&generation.to_ne_bytes());
             }
         }
+    }
+
+    /// Pods that left a while ago: nothing more is to come from them.
+    pub(crate) fn forget_gone(&mut self, now: Instant) {
+        self.gone
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < GONE_KEPT);
     }
 
     /// Whether the kernel has it now, or will when it is attached.
@@ -307,6 +313,11 @@ pub(crate) trait Sighting: Clone + Serialize {
     /// What makes it the same as another of the same container.
     type Key: Clone + Eq + Hash;
     fn key(&self) -> Self::Key;
+    /// Room is kept for each group, so that many events of one do not push
+    /// out those of another.
+    fn group(&self) -> &'static str {
+        ""
+    }
     fn container(&self) -> &str;
     fn count(&mut self) -> &mut u64;
 }
@@ -345,8 +356,23 @@ type WaitingKey<S> = (u32, String, <S as Sighting>::Key);
 pub(crate) struct Waiting<S: Sighting> {
     pub events: HashMap<WaitingKey<S>, (S, NaiveDateTime, NaiveDateTime)>,
     pub dropped: u64,
-    /// Pods with events that were dropped.
+    /// Pods with events that were dropped, until their workload is known.
     pub more: HashSet<u32>,
+    /// Workloads with events that were dropped, until the Broker knows.
+    pub short: Short,
+}
+
+/// (namespace, kind, name)
+type Workload = (String, String, String);
+/// With the mode of a pod that events were dropped of. It may be gone.
+pub(crate) type Short = BTreeMap<Workload, Mode>;
+
+fn workload(p: &PodRuntime) -> Workload {
+    (
+        p.namespace.clone(),
+        p.workload_kind.clone(),
+        p.workload_name.clone(),
+    )
 }
 
 impl<S: Sighting> Default for Waiting<S> {
@@ -355,28 +381,31 @@ impl<S: Sighting> Default for Waiting<S> {
             events: HashMap::new(),
             dropped: 0,
             more: HashSet::new(),
+            short: Short::new(),
         }
     }
 }
 
 impl<S: Sighting> Waiting<S> {
-    /// False when there was no room for it.
-    pub fn add(&mut self, reg: &Registry, generation: u32, mut s: S, now: NaiveDateTime) -> bool {
+    pub fn add(&mut self, reg: &Registry, generation: u32, mut s: S, now: NaiveDateTime) {
         let key = (generation, s.container().to_string(), s.key());
         if let Some((seen, _, last)) = self.events.get_mut(&key) {
-            *seen.count() += *s.count();
+            *seen.count() = seen.count().saturating_add(*s.count());
             *last = now;
-            return true;
+            return;
         }
-        let here = self.events.keys().filter(|k| k.0 == key.0 && k.1 == key.1);
+        let group = s.group();
+        let same = |(k, (e, ..)): &(&WaitingKey<S>, &(S, _, _))| {
+            k.0 == key.0 && k.1 == key.1 && e.group() == group
+        };
+        let here = self.events.iter().filter(same);
         if here.count() >= MAX_WAITING_PER_CONTAINER
             || (self.events.len() >= MAX_WAITING && !self.make_room(reg, generation))
         {
             self.drop_one(generation);
-            return false;
+            return;
         }
         self.events.insert(key, (s, now, now));
-        true
     }
 
     fn drop_one(&mut self, generation: u32) {
@@ -406,9 +435,35 @@ impl<S: Sighting> Waiting<S> {
         true
     }
 
+    /// Names the workloads of the pods that events were dropped of.
+    pub fn settle(&mut self, reg: &Registry) {
+        self.more.retain(|g| {
+            let live = reg.pods.get(g);
+            if live.is_some_and(|p| !p.resolved) {
+                return true;
+            }
+            if let Some(p) = live.or_else(|| reg.gone.get(g).map(|(p, _)| p)) {
+                self.short.insert(workload(&p.pod), p.mode);
+            }
+            false
+        });
+    }
+
+    /// While nothing can be sent: the events of pods that are gone may be
+    /// dropped before it can, and nothing would know whose they were.
+    pub fn wait_longer(&mut self, reg: &Registry) {
+        self.settle(reg);
+        for (g, ..) in self.events.keys() {
+            if let Some((p, _)) = reg.gone.get(g) {
+                self.short.insert(workload(&p.pod), p.mode);
+            }
+        }
+    }
+
     /// What can be sent: events of pods whose workload is known. The others
     /// stay until it is, and go when the pod does.
     pub fn take(&mut self, reg: &Registry, now: NaiveDateTime) -> Vec<EventPost<S>> {
+        self.settle(reg);
         let mut out = Vec::new();
         self.events.retain(|(g, id, ..), (s, first, last)| {
             // Of a pod that is gone, what was known of it last.
@@ -446,30 +501,32 @@ impl<S: Sighting> Waiting<S> {
 }
 
 /// The weakest mode of each workload's pods here, in the words of `call`.
-/// (`mode` None: a pod is not watched.)
+/// (`mode` None: a pod is not watched.) Those in `short` are named although
+/// their last pod here is gone.
 pub(crate) fn watched(
     reg: &Registry,
     available: bool,
-    more: &HashSet<u32>,
+    short: &Short,
     call: fn(Mode) -> &'static str,
 ) -> Vec<WatchedPost> {
-    let mut by: BTreeMap<(&str, &str, &str), (Option<Mode>, bool)> = BTreeMap::new();
+    let mut by: BTreeMap<Workload, Option<Mode>> = BTreeMap::new();
     let on = |p: &Watched| p.resolved && p.mode != Mode::Off;
-    for (g, p) in reg.pods.iter().filter(|(_, p)| on(p)) {
-        let (ns, kind, name) = (&p.pod.namespace, &p.pod.workload_kind, &p.pod.workload_name);
+    for p in reg.pods.values().filter(|p| on(p)) {
         let mode = (available && p.listed).then_some(p.mode);
-        let w = by.entry((ns, kind, name)).or_insert((mode, false));
-        if mode != Some(Mode::Block) && w.0.is_some() {
-            w.0 = mode;
+        let w = by.entry(workload(&p.pod)).or_insert(mode);
+        if mode != Some(Mode::Block) && w.is_some() {
+            *w = mode;
         }
-        w.1 |= more.contains(g);
+    }
+    for (w, mode) in short.iter().filter(|(_, m)| **m != Mode::Off) {
+        by.entry(w.clone()).or_insert(available.then_some(*mode));
     }
     by.into_iter()
-        .map(|((ns, kind, name), (mode, more))| WatchedPost {
-            more,
-            pod_namespace: ns.to_string(),
-            workload_kind: kind.to_string(),
-            workload_name: name.to_string(),
+        .map(|(w, mode)| WatchedPost {
+            more: short.contains_key(&w),
+            pod_namespace: w.0,
+            workload_kind: w.1,
+            workload_name: w.2,
             mode: mode.map_or("unavailable", call),
         })
         .collect()
@@ -556,6 +613,15 @@ impl<S: Sighting + Send> Feature<S> {
         }
     }
 
+    /// Something was not reported, and it is not known of which pod.
+    fn missed(&self) {
+        let mut waiting = self.waiting();
+        let mut reg = self.registry();
+        reg.forget_gone(Instant::now());
+        waiting.more.extend(reg.pods.keys());
+        waiting.more.extend(reg.gone.keys());
+    }
+
     async fn post(&self, workloads: &[WatchedPost], events: &[EventPost<S>]) -> bool {
         let body = serde_json::json!({
             "node": std::env::var("CURRENT_NODE").unwrap_or_default(),
@@ -586,6 +652,7 @@ impl<S: Sighting + Send> Feature<S> {
                 let new = if unsent.len() < MAX_UNSENT {
                     w.take(&self.registry(), Utc::now().naive_utc())
                 } else {
+                    w.wait_longer(&self.registry());
                     Vec::new()
                 };
                 (new, std::mem::take(&mut w.dropped))
@@ -607,21 +674,37 @@ impl<S: Sighting + Send> Feature<S> {
                             events = events.len(),
                             "{}: reports given up on; they are in the log above", self.name
                         );
+                        let of = events.iter().map(|e| {
+                            let kind = e.workload_kind.clone();
+                            (e.pod_namespace.clone(), kind, e.workload_name.clone())
+                        });
+                        // Its pods may each have asked for less.
+                        let weakest = match self.config.mode {
+                            Mode::Block => Mode::Audit,
+                            mode => mode,
+                        };
+                        let mut w = self.waiting();
+                        for workload in of {
+                            w.short.entry(workload).or_insert(weakest);
+                        }
                     }
                 }
             }
             unsent = failed;
             if Instant::now() >= state_at {
                 state_at = Instant::now() + STATE_EVERY;
-                let more = self.waiting().more.clone();
+                let short = std::mem::take(&mut self.waiting().short);
                 let available = self.available.load(Ordering::Relaxed);
-                let all = watched(&self.registry(), available, &more, self.mode_name);
+                let all = watched(&self.registry(), available, &short, self.mode_name);
                 let mut taken = true;
                 for chunk in all.chunks(MAX_WORKLOADS) {
                     taken = taken && self.post(chunk, &[]).await;
                 }
-                if taken {
-                    self.waiting().more.retain(|g| !more.contains(g));
+                if !taken {
+                    let mut w = self.waiting();
+                    for (workload, mode) in short {
+                        w.short.entry(workload).or_insert(mode);
+                    }
                 }
             }
         }
@@ -659,6 +742,7 @@ impl<S: Sighting + Send> Feature<S> {
                         self.name
                     );
                     seen = now;
+                    self.missed();
                 }
             }
         }

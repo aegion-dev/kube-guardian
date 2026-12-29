@@ -469,3 +469,30 @@ as `execGuard`.
   ]
 }
 ```
+
+### POST /runtime/files
+
+Controller ingest for [file changes](/concepts/file-changes); requires the
+`ingest` scope. Limits and `count` are as for `POST /runtime/guard`. `change`
+is `write`, `create`, `replace`, `delete`, `rename`, `permissions` or `link`,
+and `kind` is `programs`, `logins`, `trust`, `startup` or `other`. `mode` is
+`on`, `writesOnly` or `unavailable`. The workload profile returns all this as
+`fileChanges`.
+
+```json
+{
+  "node": "node-1",
+  "watched": [
+    { "pod_namespace": "shop", "workload_kind": "Deployment", "workload_name": "web", "mode": "on", "more": false }
+  ],
+  "events": [
+    {
+      "pod_namespace": "shop", "pod_name": "web-7d9f-abcde",
+      "workload_kind": "Deployment", "workload_name": "web",
+      "container_name": "web", "image_digest": "sha256:0123…cdef",
+      "path": "/etc/passwd", "kind": "logins", "change": "write", "process": "sh", "count": 5,
+      "first_seen": "2026-12-28T10:00:00", "last_seen": "2026-12-28T10:00:05"
+    }
+  ]
+}
+```

@@ -146,7 +146,7 @@ fn every_agent_write_is_checked_or_left_out_on_purpose() {
         "/node/packages",
     ];
     // Listed in the docs as not checked.
-    const NOT: [&str; 11] = [
+    const NOT: [&str; 12] = [
         "/svc/spec",
         "/pod/compute/batch",
         "/pod/compute/history/batch",
@@ -156,6 +156,7 @@ fn every_agent_write_is_checked_or_left_out_on_purpose() {
         "/runtime/coverage",
         "/runtime/capabilities",
         "/runtime/guard",
+        "/runtime/files",
         "/seccomp/crs/{namespace}/{name}",
         "/seccomp/crs/{namespace}/{name}",
     ];

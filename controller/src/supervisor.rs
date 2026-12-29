@@ -985,7 +985,8 @@ mod tests {
                 "seccomp-denials",
                 "compute-sampler",
                 "runtime-inventory",
-                "exec-guard"
+                "exec-guard",
+                "file-changes"
             ],
             "only subsystems that are features an operator can switch off may retire; \
              everything else is capture and must be Required"

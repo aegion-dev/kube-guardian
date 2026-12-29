@@ -19,6 +19,7 @@ mod compute_types;
 pub mod config_secrets;
 mod error;
 pub mod exec_guard;
+pub mod file_changes;
 mod get;
 mod image_inventory;
 mod image_secrets;
@@ -57,6 +58,7 @@ mod supplychain_read;
 mod telemetry;
 mod types;
 mod version_check;
+mod watch_modes;
 mod workload_profile;
 pub use add::{
     add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_rbac_spec,

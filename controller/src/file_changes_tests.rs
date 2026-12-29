@@ -1,12 +1,12 @@
 use super::*;
 use crate::exec_guard::tests::{mount, pod, running, unmount, Cgroup, CID};
 use crate::models::pod_flags;
-use crate::watched_pods::{name, note, watched, EventPost, Registry, Waiting};
+use crate::watched_pods::{name, note, retain, watched, EventPost, Registry, Waiting};
 use chrono::NaiveDateTime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn only_on_when_asked() {
@@ -29,20 +29,23 @@ fn only_on_when_asked() {
     assert_eq!(c.mode_of(&pod("a", "u", Some("off")), true), Mode::On);
 }
 
-/// What the probe does with the tree.
-fn is_watched(tree: &[(u32, String, u32)], path: &str) -> bool {
+/// What the probe does with the tree: the kind of a watched file.
+fn kind_in(tree: &[(u32, String, u32)], path: &str) -> Option<&'static str> {
     let mut at = ROOT;
-    for name in path.split('/').skip(1) {
-        let find = |n: &str| tree.iter().find(|(d, x, _)| *d == at && x == n);
+    let mut kind = None;
+    for name in path.split('/').filter(|n| !n.is_empty()) {
+        let find = |name: &str| tree.iter().find(|(n, k, _)| *n == at && k == name);
         let Some((_, _, v)) = find(name).or_else(|| find("*")) else {
-            return false;
+            break;
         };
+        at = v & ((1 << KIND_SHIFT) - 1);
         if v & WATCHED != 0 {
-            return true;
+            // The closest one that says what it is for.
+            let k = (v & !WATCHED) >> KIND_SHIFT;
+            kind = kind.filter(|_| k == 0).or(Some(k));
         }
-        at = *v;
     }
-    false
+    kind.map(kind_name)
 }
 
 #[test]
@@ -63,7 +66,7 @@ fn the_tree_of_watched_paths() {
         "/home/app/.ssh/id",
         "/home/app/bin/x",
     ] {
-        assert!(is_watched(&t, p), "{p}");
+        assert!(kind_in(&t, p).is_some(), "{p}");
     }
     for p in [
         "/",
@@ -76,7 +79,7 @@ fn the_tree_of_watched_paths() {
         "/home/anyone/data",
         "/app",
     ] {
-        assert!(!is_watched(&t, p), "{p}");
+        assert_eq!(kind_in(&t, p), None, "{p}");
     }
     let mut seen = HashSet::new();
     assert!(t.iter().all(|(_, _, v)| seen.insert(v & !WATCHED)));
@@ -90,12 +93,105 @@ fn the_tree_of_watched_paths() {
     assert_eq!((good, bad.len()), (vec!["/ok".to_string()], 6), "{bad:?}");
     let many = vec!["/x"; MAX_EXTRA_PATHS + 1].join(",");
     assert_eq!(extra_paths(&many).1.len(), 1);
+
+    // Names and * at every depth stand for all their combinations.
+    let mix = |i: usize| -> String {
+        (0..12)
+            .map(|d| {
+                if i >> d & 1 == 1 {
+                    "/*".into()
+                } else {
+                    format!("/{i}")
+                }
+            })
+            .collect()
+    };
+    let paths: Vec<String> = (1..60).map(mix).collect();
+    assert!(tree(&paths).len() > MAX_TREE);
+}
+
+#[test]
+fn what_a_file_is_for() {
+    // A path of the setting does not change what the files below it are for.
+    let t = tree(&["/app".into(), "/etc/ssh/x".into(), "/etc".into()]);
+    for (path, kind) in [
+        ("/usr/bin/ls", "programs"),
+        ("/etc/ld.so.preload", "programs"),
+        ("/etc/passwd", "logins"),
+        ("/home/app/.ssh/authorized_keys", "logins"),
+        ("/etc/ssl/certs/ca.pem", "trust"),
+        ("/var/spool/cron/root", "startup"),
+        ("/home/app/.bashrc", "startup"),
+        ("/app/config/x", OTHER),
+        ("/etc/ssh/x/y", "logins"),
+    ] {
+        assert_eq!(kind_in(&t, path), Some(kind), "{path}");
+    }
+}
+
+/// A container cannot hide a change among many others.
+#[test]
+fn many_changes_leave_room_for_other_kinds() {
+    let (mut reg, c) = (Registry::default(), config(Some("on"), None));
+    let mut w = Waiting::default();
+    note(&mut reg, &c, &running("u1", CID), true);
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    let now = Utc::now().naive_utc();
+    for i in 0..500 {
+        w.add(&reg, g, change(&format!("/usr/bin/{i}"), "create", 1), now);
+    }
+    assert_eq!(
+        w.events.len(),
+        crate::watched_pods::MAX_WAITING_PER_CONTAINER
+    );
+    assert!(w.more.contains(&g));
+    let before = w.dropped;
+    w.add(&reg, g, change("/etc/shadow", "write", 1), now);
+    assert_eq!(w.dropped, before);
+}
+
+/// A pod that is gone by the time of the report took its losses with it once.
+#[test]
+fn what_was_lost_is_said_of_a_pod_that_is_gone() {
+    let (mut reg, c) = (Registry::default(), config(Some("on"), None));
+    let mut w = Waiting::<Change>::default();
+    let g = pod_flags::generation_for_uid(Some("u1"));
+    let now = Utc::now().naive_utc();
+    note(&mut reg, &c, &running("u1", CID), true);
+    w.more.insert(g);
+    w.take(&reg, now);
+    assert!(w.short.is_empty(), "its workload is not known yet");
+    name(&mut reg, &running("u1", CID), Some(("Deployment", "web")));
+    retain(&mut reg, &HashSet::new(), Instant::now());
+    assert!(reg.pods.is_empty());
+    w.take(&reg, now);
+    assert!(w.more.is_empty());
+    let told = watched(&reg, true, &w.short, CHANGES.mode_name);
+    let told: Vec<_> = told
+        .iter()
+        .map(|t| (t.workload_name.as_str(), t.mode, t.more))
+        .collect();
+    assert_eq!(told, [("web", "on", true)]);
+
+    // While the Broker does not answer, its events wait. They may be dropped
+    // before it does.
+    let mut w = Waiting::<Change>::default();
+    w.add(&reg, g, change("/etc/passwd", "write", 1), now);
+    w.wait_longer(&reg);
+    assert_eq!((w.events.len(), w.short.len()), (1, 1));
+    // One that left long ago had no part in what is lost now.
+    reg.forget_gone(Instant::now() + Duration::from_secs(3600));
+    w.short.clear();
+    w.wait_longer(&reg);
+    assert!(w.short.is_empty());
+    assert!(w.take(&reg, now).is_empty());
 }
 
 fn change(path: &str, change: &'static str, count: u64) -> Change {
     Change {
         container: Some(CID.into()),
         path: path.into(),
+        kind: kind_in(&tree(&[]), path).unwrap_or(OTHER),
         change,
         process: "sh".into(),
         count,
@@ -112,11 +208,11 @@ fn what_the_broker_is_told() {
     let g = pod_flags::generation_for_uid(Some("u1"));
     note(&mut reg, &c, &running("u1", CID), true);
     name(&mut reg, &running("u1", CID), Some(("Deployment", "web")));
-    assert!(w.add(&reg, g, change("/etc/passwd", "write", 1), t0));
-    assert!(w.add(&reg, g, change("/etc/passwd", "write", 4), t1));
+    w.add(&reg, g, change("/etc/passwd", "write", 1), t0);
+    w.add(&reg, g, change("/etc/passwd", "write", 4), t1);
     let post = serde_json::json!({
         "node": "node-1",
-        CHANGES.workloads: watched(&reg, true, &w.more, CHANGES.mode_name),
+        CHANGES.workloads: watched(&reg, true, &w.short, CHANGES.mode_name),
         "events": w.take(&reg, t1),
     });
     let want: serde_json::Value = serde_json::from_str(include_str!(
@@ -142,12 +238,15 @@ fn a_path_not_read_to_its_root_says_so() {
         ncomp: 2,
         complete: 1,
         path_len: 0,
+        kind: 2,
+        more: 0,
         comm: [0; 16],
         container: [0; 128],
         path: [0; 1280],
     };
     e.path[..11].copy_from_slice(b"passwd\0etc\0");
-    assert_eq!(e.change().unwrap().path, "/etc/passwd");
+    let c = e.change().unwrap();
+    assert_eq!((c.path.as_str(), c.kind), ("/etc/passwd", "logins"));
     e.complete = 0;
     assert_eq!(e.change().unwrap().path, ".../etc/passwd");
     e.op = 9;
@@ -261,14 +360,32 @@ fn inside(cg: &Cgroup, root: &Path, uid: u32, argv: &[&str], env: &[(&str, &str)
     c.status().unwrap().success()
 }
 
-/// Not a test: truncate(2), which no shell command calls, for the one below.
+/// Not a test: what no shell command does, for the one below.
 #[test]
 #[ignore = "run by a_containers_changes_to_its_files_are_reported"]
-fn truncate_for_the_test_below() {
-    if let Ok(path) = std::env::var("KG_TRUNCATE") {
-        let path = std::ffi::CString::new(path).unwrap();
-        assert_eq!(unsafe { libc::truncate(path.as_ptr(), 0) }, 0);
-    }
+fn act_for_the_test_below() {
+    let Ok(act) = std::env::var("KG_ACT") else {
+        return;
+    };
+    let mut words = act.split(' ').map(|w| std::ffi::CString::new(w).unwrap());
+    let act = words.next().unwrap();
+    let (a, b) = (words.next().unwrap(), words.next().unwrap_or_default());
+    let done = unsafe {
+        match act.to_str().unwrap() {
+            "truncate" => libc::truncate(a.as_ptr(), 0),
+            "empty" => libc::open(a.as_ptr(), libc::O_RDONLY | libc::O_TRUNC),
+            "make" => libc::open(a.as_ptr(), libc::O_RDONLY | libc::O_CREAT, 0o644),
+            "swap" => libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            ),
+            other => panic!("{other}"),
+        }
+    };
+    assert!(done >= 0, "{}", std::io::Error::last_os_error());
 }
 
 fn root_with_volumes(base: &Path) -> PathBuf {
@@ -302,6 +419,7 @@ fn root_with_volumes(base: &Path) -> PathBuf {
     )
     .unwrap();
     for f in [
+        "dev/null",
         "etc/passwd",
         "etc/shadow",
         "etc/group",
@@ -310,6 +428,7 @@ fn root_with_volumes(base: &Path) -> PathBuf {
         "usr/bin/tool",
         "usr/bin/old",
         "etc/sudoers",
+        "etc/sudoers.d/a",
         "etc/ssl/none",
         "data/none",
         "mnt/none",
@@ -402,6 +521,17 @@ fn a_containers_changes_to_its_files_are_reported() {
             "unshare -Urm sh -c 'mount -t tmpfs none /mnt && mkdir /mnt/old && cd /mnt && pivot_root . old && echo x > /old/usr/bin/pivoted'",
             &["create /usr/bin/pivoted"],
         ),
+        (
+            "unshare -m sh -c 'mount -t tmpfs none /mnt && mkdir /mnt/old && cd /mnt && pivot_root . old && echo x > /old/usr/bin/pivoted2'",
+            &["create /usr/bin/pivoted2"],
+        ),
+        // Its own /etc as the root.
+        (
+            "unshare -m sh -c 'mount --bind /etc /mnt && mkdir -p /etc/none/old && cd /mnt && pivot_root . none/old && echo x > /group-; echo x >> /group'",
+            &["write /etc/group"],
+        ),
+        // A directory that something is looked for in.
+        ("ln -s /tmp/x /usr/local", &["create /usr/local"]),
         // Volumes, by where they are mounted.
         ("echo x > /etc/ssl/ca.crt", &["create /etc/ssl/ca.crt"]),
         ("echo x >> /etc/hosts", &["write /etc/hosts"]),
@@ -419,8 +549,16 @@ fn a_containers_changes_to_its_files_are_reported() {
         ),
         ("read x < /etc/passwd", &[]),
         (
-            "mkdir /usr/lib/python3/__pycache__; echo x > /usr/lib/python3/__pycache__/a.pyc",
+            "cd /usr/lib/python3; mkdir __pycache__; echo x > __pycache__/a.1; mv __pycache__/a.1 __pycache__/a.pyc",
             &[],
+        ),
+        // But not to change what is there, or to put programs below it.
+        (
+            "cd /usr/lib/python3/__pycache__; echo x >> a.pyc; mkdir b; echo x > b/c",
+            &[
+                "write /usr/lib/python3/__pycache__/a.pyc",
+                "create /usr/lib/python3/__pycache__/b/c",
+            ],
         ),
     ];
     for (script, want) in steps {
@@ -435,16 +573,21 @@ fn a_containers_changes_to_its_files_are_reported() {
         "/kt",
         "--ignored",
         "--exact",
-        "file_changes::tests::truncate_for_the_test_below",
+        "file_changes::tests::act_for_the_test_below",
     ];
-    assert!(inside(
-        &cg,
-        &root,
-        0,
-        &exact,
-        &[("KG_TRUNCATE", "/etc/sudoers")]
-    ));
-    assert_eq!(watch.said(), ["write /etc/sudoers"]);
+    let acts: &[(&str, &[&str])] = &[
+        ("truncate /etc/sudoers", &["write /etc/sudoers"]),
+        ("empty /etc/sudoers.d/a", &["write /etc/sudoers.d/a"]),
+        ("make /etc/sudoers.d/b", &["create /etc/sudoers.d/b"]),
+        (
+            "swap /etc/sudoers.d/b /tmp/a",
+            &["replace /etc/sudoers.d/b"],
+        ),
+    ];
+    for (act, want) in acts {
+        assert!(inside(&cg, &root, 0, &exact, &[("KG_ACT", act)]), "{act}");
+        assert_eq!(&watch.said(), want, "{act}");
+    }
 
     // Refused by the kernel: nothing changed.
     for script in [
@@ -471,6 +614,26 @@ fn a_containers_changes_to_its_files_are_reported() {
     let once = ["/bin/sh", "-c", "echo x >> /usr/bin/tool"];
     assert!(inside(&cg, &root, 0, &once, &[]));
     assert_eq!(watch.take(), [change("/usr/bin/tool", "write", 5)]);
+
+    // By many at the same time.
+    let all = "for i in 1 2 3 4; do (for j in 1 2 3 4 5 6 7 8 9 10; do echo x >> /etc/gshadow; done) & done; wait";
+    assert!(inside(&cg, &root, 0, &["/bin/sh", "-c", all], &[]));
+    let counts: Vec<u64> = watch.take().iter().map(|c| c.count).collect();
+    assert!((1..=2).contains(&counts.len()), "{counts:?}");
+    assert!(counts.iter().sum::<u64>() <= 40, "{counts:?}");
+
+    // One kind of change does not use up the room of another.
+    let flood = "i=0; while [ $i -lt 200 ]; do echo x > /usr/bin/f$i; i=$((i+1)); done; echo x > /etc/shadow-; echo x >> /etc/shadow";
+    assert!(inside(&cg, &root, 0, &["/bin/sh", "-c", flood], &[]));
+    for _ in 0..2 {
+        watch.rb.poll(Duration::from_millis(30)).unwrap();
+    }
+    let got = std::mem::take(&mut *watch.got.lock().unwrap());
+    let programs = got.iter().filter(|e| kind_name(e.kind) == "programs");
+    assert!((40..=50).contains(&programs.filter(|e| e.more == 0).count()));
+    let more = got.iter().filter(|e| e.more != 0).count();
+    assert_eq!(more, 1, "says once that there was more");
+    assert_eq!(got.last().unwrap().change().unwrap().path, "/etc/shadow");
 
     // Other pods, and the node.
     assert!(inside(
@@ -501,6 +664,49 @@ fn a_containers_changes_to_its_files_are_reported() {
         "merged/etc/ssl",
         "merged/data",
         "merged",
+        "",
+    ] {
+        unmount(&base.join(d));
+    }
+}
+
+/// Without overlayfs the root is a directory of the node's filesystem, and a
+/// volume can be another one.
+#[test]
+#[ignore = "needs root, cgroup v2 and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
+fn a_root_that_is_a_directory_of_the_node() {
+    let base = Path::new("/mnt/kg-files-dir");
+    std::fs::create_dir_all(base).unwrap();
+    mount("none", base, "tmpfs", "");
+    let root = base.join("snapshots/1/fs");
+    install(&root, &["sh"]);
+    let bind = |from: &Path, to: &Path| {
+        std::fs::create_dir_all(from).unwrap();
+        std::fs::create_dir_all(to).unwrap();
+        let mut c = std::process::Command::new("mount");
+        assert!(c.arg("--bind").args([from, to]).status().unwrap().success());
+    };
+    for d in ["etc", "usr/bin"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    bind(&root, &root);
+    bind(&base.join("volumes/a"), &root.join("data"));
+    bind(&base.join("volumes/b"), &root.join("etc/ssl"));
+    let cg = Cgroup::new(UID);
+    let mut storage = MaybeUninit::uninit();
+    let loaded = load(&mut storage).expect("load");
+    let watch = Watch::new(&loaded);
+    list(&loaded, &[]);
+    let script = "echo x > /etc/passwd; echo x > /data/passwd; echo x > /etc/ssl/a; echo x > /x";
+    assert!(inside(&cg, &root, 0, &["/bin/sh", "-c", script], &[]));
+    assert_eq!(watch.said(), ["create /etc/passwd", "create /etc/ssl/a"]);
+    assert_eq!(stats(&loaded.skel), [0, 0]);
+    drop(watch);
+    drop(loaded);
+    for d in [
+        "snapshots/1/fs/etc/ssl",
+        "snapshots/1/fs/data",
+        "snapshots/1/fs",
         "",
     ] {
         unmount(&base.join(d));

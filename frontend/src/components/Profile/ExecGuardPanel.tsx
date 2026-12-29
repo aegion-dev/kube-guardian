@@ -30,7 +30,7 @@ export function ExecGuardPanel({ guard }: { guard: ProfileExecGuard | null | und
           {guard.mode ? (MODE_TEXT[guard.mode] ?? guard.mode) : 'No node has reported in the last 15 minutes, so it is not known whether the workload is guarded now.'}
         </p>
         {guard.programs.length === 0 ? (
-          guard.mode && guard.mode !== 'unavailable' && <p className="text-tertiary">None so far.</p>
+          guard.mode && guard.mode !== 'unavailable' && guard.programsComplete && <p className="text-tertiary">None so far.</p>
         ) : (
           <ul className="space-y-2" aria-label="Programs the image did not ship">
             {guard.programs.map((p) => (
@@ -51,7 +51,7 @@ export function ExecGuardPanel({ guard }: { guard: ProfileExecGuard | null | und
         {(more > 0 || !guard.programsComplete) && (
           <p className="text-[11px] text-tertiary" data-testid="exec-guard-more">
             {more > 0 && `${more} more not listed. `}
-            {!guard.programsComplete && 'There were more than kguardian keeps; the Controller log has them all.'}
+            {!guard.programsComplete && 'There were more than kguardian keeps, or reports were lost. The Controller log can have more.'}
           </p>
         )}
       </div>

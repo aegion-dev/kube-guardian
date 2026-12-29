@@ -12,6 +12,7 @@
       "container_name": "web",
       "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "path": "/etc/passwd",
+      "kind": "logins",
       "change": "write",
       "process": "sh",
       "count": 5,

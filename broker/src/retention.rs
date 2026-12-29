@@ -2279,11 +2279,8 @@ pub(crate) const RUNTIME_COVERAGE_PRUNE_SQL: &str = "WITH expired AS (\
 pub(crate) fn runtime_inventory_prunes(
     days: u32,
     window_hours: i32,
-) -> [(&'static str, &'static str, u32); 5] {
-    use crate::exec_guard::{EVENTS_PRUNE_SQL, MODES_PRUNE_SQL};
-    [
-        ("exec_guard_events", EVENTS_PRUNE_SQL, days),
-        ("exec_guard_modes", MODES_PRUNE_SQL, days),
+) -> Vec<(&'static str, &'static str, u32)> {
+    let mut all = vec![
         ("runtime_executables", RUNTIME_EXECUTABLES_PRUNE_SQL, days),
         ("runtime_coverage", RUNTIME_COVERAGE_PRUNE_SQL, days),
         (
@@ -2291,7 +2288,9 @@ pub(crate) fn runtime_inventory_prunes(
             RUNTIME_CAPABILITIES_PRUNE_SQL,
             capability_retention_days(days, window_hours),
         ),
-    ]
+    ];
+    all.extend(crate::watch_modes::PRUNES.map(|(table, sql)| (table, sql, days)));
+    all
 }
 
 fn spawn_runtime_inventory(pool: DbPool) {

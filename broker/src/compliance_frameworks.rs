@@ -634,7 +634,7 @@ const PCI: Framework = Framework {
         g(
             "11.5.2",
             "Change detection on critical files",
-            "File integrity is not monitored.",
+            "File changes in containers can be reported per workload (off by default), but are not judged here. Files on the nodes are not watched.",
         ),
         g("12", "Security policies and programme", PROCESS),
     ],
@@ -772,7 +772,7 @@ const NIST_800_53: Framework = Framework {
         cn("SI-2", "Known flaws are corrected", &["urgentVulnerabilities"], IMAGES_ONLY),
         cn("SI-2 (nodes)", "Known flaws in the nodes are corrected", NODE_VULNS, NODE_SOFTWARE),
         cn("SI-4", "Running workloads are watched for attacks", RUNTIME, NAMES_ONLY),
-        cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes are not monitored."),
+        cn("SI-7", "Changes to the software in a container are detected", &["unshippedPrograms"], "Sees programs that ran and were not in the image. Other file changes can be reported per workload (off by default), but are not judged here."),
         c("AC-3", "The API server and kubelets check what a caller may do", &["apiServerAuthorization", "kubeletAuthorization"]),
         c("AC-14", "Little can be done without signing in", &["apiServerAnonymousAuth", "kubeletAnonymousAuth", "kubeletReadOnlyPort"]),
         cn("AU-12", "Requests to the API server are recorded", &["apiServerAuditLog"], AUDIT_NOTE),

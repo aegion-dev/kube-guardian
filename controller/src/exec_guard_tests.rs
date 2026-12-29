@@ -135,8 +135,8 @@ fn a_pod_newer_than_the_list_stays_guarded() {
     assert_eq!(left, ["live", "new"]);
 }
 
-fn guarded(reg: &Registry, available: bool, more: &HashSet<u32>) -> Vec<WatchedPost> {
-    watched_pods::watched(reg, available, more, Mode::as_str)
+fn guarded(reg: &Registry, available: bool, short: &watched_pods::Short) -> Vec<WatchedPost> {
+    watched_pods::watched(reg, available, short, Mode::as_str)
 }
 
 fn seen(id: &str, path: &str, blocked: bool, count: u64) -> Sighting {
@@ -178,7 +178,7 @@ fn what_the_broker_is_told() {
         Vec::<EventPost<Sighting>>::new(),
         "its workload is not known yet"
     );
-    assert_eq!(guarded(&reg, true, &w.more), []);
+    assert_eq!(guarded(&reg, true, &w.short), []);
     name(
         &mut reg,
         &pod("shop", "u1", None),
@@ -193,7 +193,7 @@ fn what_the_broker_is_told() {
     note(&mut reg, &c, &running("u1", CID), true);
     let events = w.take(&reg, t1);
     let post = serde_json::json!({
-        "node": "node-1", "guarded": guarded(&reg, true, &w.more), "events": events,
+        "node": "node-1", "guarded": guarded(&reg, true, &w.short), "events": events,
     });
     let want: serde_json::Value = serde_json::from_str(include_str!(
         "../../test/fixtures/contracts/runtime-guard-post.json"
@@ -214,7 +214,7 @@ fn what_the_broker_is_told() {
         Some(("Deployment", "web")),
     );
     let modes = |a| {
-        guarded(&reg, a, &HashSet::new())
+        guarded(&reg, a, &Default::default())
             .iter()
             .map(|g| g.mode)
             .collect::<Vec<_>>()
@@ -229,7 +229,11 @@ fn what_the_broker_is_told() {
         w.add(&reg, g, seen(CID, &format!("/tmp/{i}"), true, 1), t0);
     }
     assert_eq!((w.events.len(), w.dropped), (MAX_WAITING_PER_CONTAINER, 50));
-    assert!(guarded(&reg, true, &w.more)[0].more);
+    w.take(&reg, t0);
+    assert!(guarded(&reg, true, &w.short)[0].more);
+    for i in 0..MAX_WAITING_PER_CONTAINER {
+        w.add(&reg, g, seen(CID, &format!("/tmp/{i}"), true, 1), t0);
+    }
     // Nor one namespace the room of the others.
     for pod_no in 0..30 {
         let uid = format!("flood{pod_no}");
@@ -285,7 +289,7 @@ fn a_pod_the_kernel_does_not_have_is_not_guarded() {
         );
     }
     let modes = |reg: &Registry| {
-        guarded(reg, true, &HashSet::new())
+        guarded(reg, true, &Default::default())
             .iter()
             .map(|g| g.mode)
             .collect::<Vec<_>>()

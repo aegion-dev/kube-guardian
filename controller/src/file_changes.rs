@@ -33,77 +33,111 @@ pub const PATHS_ENV: &str = "FILE_CHANGES_PATHS";
 /// [`NAMESPACES_ENV`] leaves out. Does nothing with the feature off.
 pub const ANNOTATION: &str = "kguardian.dev/file-changes";
 
-/// Watched, each with everything below it. `*` is any one name.
-pub const PATHS: &[&str] = &[
+/// Watched, each with everything below it. `*` is any one name. By kind, which
+/// is what the Broker is told too.
+pub const PATHS: &[(&str, &[&str])] = &[
     // Programs and libraries.
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/usr/bin",
-    "/usr/sbin",
-    "/usr/lib",
-    "/usr/lib32",
-    "/usr/lib64",
-    "/usr/libexec",
-    "/usr/local/bin",
-    "/usr/local/sbin",
-    "/usr/local/lib",
-    "/usr/local/lib64",
-    "/etc/ld.so.preload",
-    "/etc/ld.so.conf",
-    "/etc/ld.so.conf.d",
-    "/etc/ld.so.cache",
+    (
+        "programs",
+        &[
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/libx32",
+            "/usr/bin",
+            "/usr/sbin",
+            "/usr/lib",
+            "/usr/lib32",
+            "/usr/lib64",
+            "/usr/libx32",
+            "/usr/libexec",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/usr/local/lib",
+            "/usr/local/lib32",
+            "/usr/local/lib64",
+            "/etc/alternatives",
+            "/etc/ld.so.preload",
+            "/etc/ld.so.conf",
+            "/etc/ld.so.conf.d",
+            "/etc/ld.so.cache",
+        ],
+    ),
     // Who may log in, and as whom.
-    "/etc/passwd",
-    "/etc/group",
-    "/etc/shadow",
-    "/etc/gshadow",
-    "/etc/sudoers",
-    "/etc/sudoers.d",
-    "/etc/pam.conf",
-    "/etc/pam.d",
-    "/etc/security",
-    "/etc/ssh",
-    "/root/.ssh",
-    "/home/*/.ssh",
+    (
+        "logins",
+        &[
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/shadow",
+            "/etc/gshadow",
+            "/etc/sudoers",
+            "/etc/sudoers.d",
+            "/etc/pam.conf",
+            "/etc/pam.d",
+            "/etc/security",
+            "/etc/ssh",
+            "/root/.ssh",
+            "/home/*/.ssh",
+        ],
+    ),
     // Whom to trust, and where names lead.
-    "/etc/ssl",
-    "/etc/pki",
-    "/etc/ca-certificates",
-    "/etc/ca-certificates.conf",
-    "/usr/share/ca-certificates",
-    "/usr/local/share/ca-certificates",
-    "/etc/hosts",
-    "/etc/resolv.conf",
-    "/etc/nsswitch.conf",
+    (
+        "trust",
+        &[
+            "/etc/ssl",
+            "/etc/pki",
+            "/etc/ca-certificates",
+            "/etc/ca-certificates.conf",
+            "/usr/share/ca-certificates",
+            "/usr/local/share/ca-certificates",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            "/etc/nsswitch.conf",
+        ],
+    ),
     // What runs by itself.
-    "/etc/crontab",
-    "/etc/anacrontab",
-    "/etc/cron.d",
-    "/etc/cron.hourly",
-    "/etc/cron.daily",
-    "/etc/cron.weekly",
-    "/etc/cron.monthly",
-    "/etc/crontabs",
-    "/var/spool/cron",
-    "/etc/init.d",
-    "/etc/rc.local",
-    "/etc/inittab",
-    "/etc/systemd",
-    "/etc/profile",
-    "/etc/profile.d",
-    "/etc/environment",
-    "/etc/bash.bashrc",
-    "/etc/bashrc",
-    "/root/.bashrc",
-    "/root/.bash_profile",
-    "/root/.profile",
-    "/home/*/.bashrc",
-    "/home/*/.bash_profile",
-    "/home/*/.profile",
+    (
+        "startup",
+        &[
+            "/etc/crontab",
+            "/etc/anacrontab",
+            "/etc/cron.d",
+            "/etc/cron.hourly",
+            "/etc/cron.daily",
+            "/etc/cron.weekly",
+            "/etc/cron.monthly",
+            "/etc/crontabs",
+            "/var/spool/cron",
+            "/etc/init.d",
+            "/etc/rc.local",
+            "/etc/inittab",
+            "/etc/systemd",
+            "/etc/profile",
+            "/etc/profile.d",
+            "/etc/environment",
+            "/etc/bash.bashrc",
+            "/etc/bashrc",
+            "/root/.bashrc",
+            "/root/.bash_profile",
+            "/root/.profile",
+            "/home/*/.bashrc",
+            "/home/*/.bash_profile",
+            "/home/*/.profile",
+        ],
+    ),
 ];
+/// A path of the setting, or a directory above watched ones. In the probe a
+/// kind is its place in [`PATHS`] and one, and this is 0.
+const OTHER: &str = "other";
+
+fn kind_name(kind: u32) -> &'static str {
+    let at = (kind as usize).checked_sub(1);
+    at.and_then(|i| PATHS.get(i))
+        .map_or(OTHER, |(name, _)| name)
+}
 
 /// Names in a watched path are compared up to here (`KG_NAME` in the probe,
 /// with its NUL).
@@ -141,21 +175,22 @@ fn mode_name(_: Mode) -> &'static str {
 
 #[derive(Debug, Clone, Default)]
 struct Node {
-    watched: bool,
+    /// The kind of file it and everything below it is.
+    watched: Option<u32>,
     below: BTreeMap<String, Node>,
 }
 
 impl Node {
-    fn add(&mut self, path: &str) {
+    fn add(&mut self, path: &str, kind: u32) {
         let mut at = self;
         for name in path.split('/').filter(|n| !n.is_empty()) {
             at = at.below.entry(name.to_string()).or_default();
         }
-        at.watched = true;
+        at.watched = at.watched.or(Some(kind));
     }
 
     fn merge(&mut self, other: &Node) {
-        self.watched |= other.watched;
+        self.watched = self.watched.or(other.watched);
         for (name, node) in &other.below {
             self.below.entry(name.clone()).or_default().merge(node);
         }
@@ -176,11 +211,9 @@ impl Node {
         for (name, node) in &self.below {
             *next += 1;
             let n = *next;
-            let watched = if node.watched { WATCHED } else { 0 };
+            let watched = node.watched.map_or(0, |k| WATCHED | k << KIND_SHIFT);
             out.push((own, name.clone(), n | watched));
-            if !node.watched {
-                node.number(n, next, out);
-            }
+            node.number(n, next, out);
         }
     }
 }
@@ -188,6 +221,9 @@ impl Node {
 /// Keep in sync with `KG_ROOT` and `KG_WATCHED` in the probe.
 const ROOT: u32 = 1;
 const WATCHED: u32 = 1 << 31;
+const KIND_SHIFT: u32 = 24;
+/// `change_tree` in the probe has room for more.
+const MAX_TREE: usize = 4_000;
 
 /// The setting's paths; those the probe cannot compare are left out, with why.
 fn extra_paths(value: &str) -> (Vec<String>, Vec<String>) {
@@ -218,13 +254,10 @@ fn extra_paths(value: &str) -> (Vec<String>, Vec<String>) {
 /// (directory, name, what is there) for the probe's `change_tree`.
 fn tree(extra: &[String]) -> Vec<(u32, String, u32)> {
     let mut root = Node::default();
-    for p in PATHS
-        .iter()
-        .copied()
-        .chain(extra.iter().map(String::as_str))
-    {
-        root.add(p);
+    for ((_, paths), kind) in PATHS.iter().zip(1..) {
+        paths.iter().for_each(|p| root.add(p, kind));
     }
+    extra.iter().for_each(|p| root.add(p, 0));
     root.spread();
     let mut out = Vec::new();
     root.number(ROOT, &mut ROOT.clone(), &mut out);
@@ -232,7 +265,12 @@ fn tree(extra: &[String]) -> Vec<(u32, String, u32)> {
 }
 
 fn write_tree(skel: &FileChangesSkel, extra: &[String]) -> Result<(), libbpf_rs::Error> {
-    for (node, name, value) in tree(extra) {
+    let mut all = tree(extra);
+    if all.len() > MAX_TREE {
+        error!("file changes: the paths of the setting are not watched: with every name in place of their * they are too many");
+        all = tree(&[]);
+    }
+    for (node, name, value) in all {
         let mut key = [0u8; 36];
         key[..4].copy_from_slice(&node.to_ne_bytes());
         key[4..4 + name.len()].copy_from_slice(name.as_bytes());
@@ -256,6 +294,8 @@ pub struct ChangeEventData {
     pub ncomp: u32,
     pub complete: u32,
     pub path_len: u32,
+    pub kind: u32,
+    pub more: u32,
     pub comm: [u8; 16],
     pub container: [u8; 128],
     pub path: [u8; 1280],
@@ -267,6 +307,8 @@ pub struct Change {
     #[serde(skip)]
     pub container: Option<String>,
     pub path: String,
+    /// What the file is for: a kind of [`PATHS`], or `other`.
+    pub kind: &'static str,
     /// `write` (opened for writing), `create` (or moved to this name),
     /// `delete`, `rename` (moved away), `replace` (by moving another there),
     /// `permissions` (mode or owner) or `link` (given a second name).
@@ -281,6 +323,9 @@ impl watched_pods::Sighting for Change {
     type Key = (String, &'static str);
     fn key(&self) -> Self::Key {
         (self.path.clone(), self.change)
+    }
+    fn group(&self) -> &'static str {
+        self.kind
     }
     fn container(&self) -> &str {
         self.container.as_deref().unwrap_or_default()
@@ -308,12 +353,14 @@ impl ChangeEventData {
             _ => return None,
         };
         let (mut path, whole) = decode_path(&self.path, self.ncomp, self.complete != 0);
+        let kind = kind_name(self.kind);
         if !whole {
             // Its end is what is known.
             path.insert_str(0, "...");
         }
         Some(Change {
             container: container_id_from_segment(&c_str(&self.container)),
+            kind,
             path,
             change,
             process: c_str(&self.comm),
@@ -341,7 +388,7 @@ const OTHERS: &[&str] = &[
     "security_path_link",
     "security_path_symlink",
     "security_path_chmod",
-    "security_path_chown",
+    "chown_common",
     "vfs_unlink",
     "vfs_rename",
     "vfs_link",
@@ -354,7 +401,18 @@ pub(crate) fn load(storage: &mut MaybeUninit<OpenObject>) -> Result<Loaded<'_>, 
     if let Some(symbol) = lacks(OPEN) {
         return Err(format!("this kernel has no {symbol} to attach to"));
     }
-    load_as(storage, lacks(OTHERS).is_some())
+    if let Some(symbol) = lacks(OTHERS) {
+        warn!("file changes: this kernel has no {symbol} to attach to");
+        return load_as(storage, true);
+    }
+    let mut first = MaybeUninit::uninit();
+    match load_as(&mut first, false).map(drop) {
+        Ok(()) => load_as(storage, false),
+        Err(e) => {
+            warn!(error = %e, "file changes: not all of the probe can be loaded");
+            load_as(storage, true)
+        }
+    }
 }
 
 pub(crate) fn load_as(
@@ -410,16 +468,18 @@ pub(crate) fn stats(skel: &FileChangesSkel) -> [u64; 2] {
 }
 
 fn log(ev: &ChangeEventData) {
+    if ev.more != 0 {
+        CHANGES.waiting().more.insert(ev.generation);
+        return;
+    }
     let Some(c) = ev.change() else {
         return;
     };
     let now = Utc::now().naive_utc();
     let mut waiting = CHANGES.waiting();
     let reg = CHANGES.registry();
-    // What a container may fill the log with is what is kept of it.
-    if !waiting.add(&reg, ev.generation, c.clone(), now) {
-        return;
-    }
+    waiting.add(&reg, ev.generation, c.clone(), now);
+    drop(waiting);
     let pod = reg.pods.get(&ev.generation).map(|g| &g.pod);
     let id = c.container.as_deref().unwrap_or_default();
     let container = pod
@@ -468,10 +528,13 @@ fn watch() -> Result<(), crate::Error> {
         }
     };
     if loaded.writes_only {
-        warn!("file changes: this kernel was built without CONFIG_SECURITY_PATH; only opens for writing are seen, not deletes, renames, links or permissions");
+        warn!("file changes: only opens for writing are seen on this node, not deletes, renames, links or permissions");
         WRITES_ONLY.store(true, Ordering::Relaxed);
     }
-    write_tree(&loaded.skel, &extra).map_err(failed)?;
+    if let Err(e) = write_tree(&loaded.skel, &extra) {
+        error!(error = %e, "file changes not available on this node: nothing is reported");
+        return Ok(());
+    }
     let mut rb = RingBufferBuilder::new();
     rb.add(&loaded.skel.maps.change_events, |data: &[u8]| {
         if let Some(ev) = ChangeEventData::read(data) {

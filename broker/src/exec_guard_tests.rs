@@ -1,4 +1,5 @@
 use super::*;
+use crate::watch_modes::MAX_PATH_LEN;
 use diesel::connection::SimpleConnection;
 
 fn row(path: &str, blocked: bool, seen: &str) -> Row {
@@ -29,13 +30,17 @@ fn ids(r: &Read, drift: &[DriftItem]) -> Vec<(String, &'static str)> {
 fn what_it_says_and_what_it_does_not_know() {
     assert_eq!(view(&Read::default(), &[], now()), None, "never covered");
     let mode = |modes: &[&str]| {
-        let modes = modes.iter().map(|m| m.to_string()).collect();
         let r = Read {
-            modes,
+            modes: Modes {
+                lately: modes.iter().map(|m| m.to_string()).collect(),
+                ever: true,
+                more: false,
+            },
             ..Default::default()
         };
-        view(&r, &[], now()).and_then(|v| v.mode)
+        view(&r, &[], now()).unwrap().mode
     };
+    assert_eq!(mode(&[]), None, "its nodes went quiet");
     assert_eq!(mode(&["block"]), Some("block"));
     assert_eq!(mode(&["block", "audit"]), Some("audit"));
     assert_eq!(
@@ -52,9 +57,9 @@ fn what_it_says_and_what_it_does_not_know() {
         (v.mode, v.programs_total, v.programs_complete),
         (None, 1, true)
     );
-    r.more = true;
+    r.modes.more = true;
     assert!(!view(&r, &[], now()).unwrap().programs_complete);
-    r.more = false;
+    r.modes.more = false;
     r.programs = (0..KEPT_FIRST + KEPT_LATEST)
         .map(|i| row(&format!("/tmp/{i}"), true, "2026-12-28 10:00"))
         .collect();
@@ -239,12 +244,12 @@ async fn live_a_post_reaches_the_profile() {
     let has = |p: &str| r.programs.iter().any(|x| x.path == p);
     assert_eq!(r.programs.len(), 101);
     assert!(has("/tmp/x") && has("/tmp/flood7") && has("/tmp/flood299") && !has("/tmp/flood100"));
-    assert!(r.more && !view(&r, &[], Utc::now()).unwrap().programs_complete);
+    assert!(r.modes.more && !view(&r, &[], Utc::now()).unwrap().programs_complete);
     // The next report says there is no more, but the list is as short.
     let _ = actix_web::test::call_service(&app, send(&post, "ingest-token-0123456789")).await;
-    assert!(read(&mut conn, &key).unwrap().more);
+    assert!(read(&mut conn, &key).unwrap().modes.more);
 
-    for sql in [EVENTS_PRUNE_SQL, MODES_PRUNE_SQL] {
+    for (_, sql) in crate::watch_modes::PRUNES {
         let n = sql_query(sql)
             .bind::<Text, _>("3650 days")
             .bind::<BigInt, _>(10)
