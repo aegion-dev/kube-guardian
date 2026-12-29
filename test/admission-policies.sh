@@ -169,8 +169,11 @@ kubectl get validatingadmissionpolicy -o json |
 # but not a change that leaves them as they are.
 object Deployment "$BAD" | kubectl apply -f - >/dev/null 2>&1 || bad "Warn blocked a Deployment"
 render Deny --set 'admissionPolicies.checks={hostPID}' | kubectl apply -f - >/dev/null
-for _ in $(seq 60); do
-  object Pod "$BAD" | kubectl create --dry-run=server -f - >/dev/null 2>&1 || break; sleep .5
+# Each kind has a binding of its own, and they do not change at the same moment.
+for kind in Pod Deployment; do
+  for _ in $(seq 60); do
+    object $kind "$BAD" | jq '.metadata.name = "u"' | kubectl create --dry-run=server -f - >/dev/null 2>&1 || break; sleep .5
+  done
 done
 object Pod "$BAD" | kubectl create --dry-run=server -f - >"$WORK/last" 2>&1 && bad "Deny let a bad Pod in"
 grep -q 'kguardian hostPID' "$WORK/last" || bad "Deny does not say why: $(cat "$WORK/last")"
