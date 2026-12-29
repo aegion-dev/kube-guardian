@@ -7,10 +7,12 @@ CREATE TABLE IF NOT EXISTS resource_usage (
     workload_kind      VARCHAR          NOT NULL,
     workload_name      VARCHAR          NOT NULL,
     container_name     VARCHAR          NOT NULL,
-    -- False: it runs, but no samples of it arrive, so the next five are not known.
+    -- False: it runs, and there are no samples of it, or not surely all.
     measured           BOOLEAN          NOT NULL,
     -- Running now, and with what: the largest where they differ.
     pods               INTEGER          NOT NULL,
+    -- More of the workload's pods, on nodes that do not report.
+    silent_pods        INTEGER          NOT NULL,
     cpu_request_millis BIGINT,
     cpu_limit_millis   BIGINT,
     mem_request        BIGINT,

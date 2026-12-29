@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 const MI = 1024 * 1024;
 const item = (o: Partial<ResourceItem> = {}): ResourceItem => ({
-  namespace: 'shop', kind: 'Deployment', name: 'web', container: 'app', measured: true, pods: 2, hours: 168,
+  namespace: 'shop', kind: 'Deployment', name: 'web', container: 'app', measured: true, pods: 2, silentPods: 0, hours: 168,
   cpu: { request: 1000, limit: null, state: 'high', suggestedRequest: 95 }, cpuP95: 80, cpuPeak: 400, throttledRatio: 0, throttled: false,
   memory: { request: 256 * MI, limit: 512 * MI, state: 'ok', suggestedRequest: 232 * MI }, memoryPeak: 200 * MI, suggestedMemoryLimit: 512 * MI, oomKills: 0,
   ...o,
@@ -19,7 +19,7 @@ const fresh = item({
   name: 'new', hours: 3.5, cpu: { request: 1000, limit: null, state: 'unknown', suggestedRequest: null },
   memory: { request: null, limit: null, state: 'unknown', suggestedRequest: null }, suggestedMemoryLimit: null,
 });
-const silent = { ...fresh, name: 'silent', measured: false, pods: 0, hours: 160 };
+const silent = { ...fresh, name: 'silent', measured: false, pods: 0, silentPods: 1, hours: 160 };
 const answer = (o: Partial<ResourceRecommendations> = {}): ResourceRecommendations => ({
   enabled: true, days: 7, computedAt: new Date().toISOString(), stale: false, failed: false, truncated: false, items: [fresh, item(), killed, silent],
   totals: { containers: 3, unknown: 1, cpuOverMillis: 3620, memoryOverBytes: 0, cpuUnderMillis: 0, memoryUnderBytes: 768 * MI }, ...o,
@@ -37,13 +37,14 @@ test('lists what can hurt first, and says what is not known', async () => {
   expect(api.getResourceRecommendations).toHaveBeenCalledWith({ namespace: 'shop' });
   const rows = within(table).getAllByRole('row').slice(1);
   expect(rows.map((r) => within(r).getAllByRole('button')[0].textContent)).toEqual(['db', 'web', 'new', 'silent']);
-  expect(rows[0].textContent).toContain('Killed for want of memory 2 times.');
+  expect(rows[0].textContent).toContain('Killed for want of memory in this time.');
   expect(rows[0].textContent).toContain('256 MiB → 640 MiB');
   expect(rows[1].textContent).toContain('1.00 cores → 95m');
   // What fits needs no other number.
   expect(rows[1].textContent).toContain('256 MiBfits');
   expect(rows[2].textContent).toContain('3 h of history; a suggestion needs 24 h.');
   expect(rows[0].textContent).toContain('limit 512 MiB → 640 MiB');
+  expect(rows[3].textContent).toContain('One more pod is on a node that does not report now.');
   expect(rows[3].textContent).toContain('no samples that kguardian can tie to it');
   expect(within(rows[2]).queryByRole('button', { name: /Copy/ })).toBeNull();
   expect(screen.getByText(/1 of them has too little history/)).toBeTruthy();

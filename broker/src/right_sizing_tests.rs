@@ -11,6 +11,7 @@ fn row() -> Row {
         container_name: "app".into(),
         measured: true,
         pods: 2,
+        silent_pods: 0,
         cpu_request_millis: Some(100),
         cpu_limit_millis: None,
         mem_request: Some(256 * MI),
@@ -194,7 +195,7 @@ fn live_database_usage_is_worked_out_per_workload() {
         resolution_secs, cpu_usage_millis_avg, cpu_usage_millis_max, cpu_usage_millis_last, cpu_period_usec, \
         cpu_nr_periods, cpu_nr_throttled, cpu_throttled_usec, cpu_psi_some10_avg, cpu_psi_some10_max, \
         cpu_psi_full10_avg, cpu_psi_full10_max, mem_current_avg, mem_current_max, mem_current_last, \
-        mem_working_set_avg, mem_working_set_max, mem_working_set_last, mem_limit, mem_psi_some10_avg, \
+        mem_working_set_avg, mem_working_set_max, mem_working_set_last, mem_limit, cpu_limit_millis, mem_psi_some10_avg, \
         mem_psi_some10_max, mem_psi_full10_avg, mem_psi_full10_max, mem_events_high, mem_events_max, \
         mem_oom_kill, mem_refault, mem_pgmajfault)";
     let rows = |pod: &str, res: i64, from: i64, to: i64, cpu: i64, mem: i64, more: &str| {
@@ -202,18 +203,19 @@ fn live_database_usage_is_worked_out_per_workload() {
             "{row} SELECT '{pod}/app', '{pod}', 'kg-size', '{pod}', 'app', 'n', \
              date_trunc('hour', timezone('UTC', NOW())) - make_interval(secs => {res} * i), {res}, \
              {cpu}, {cpu}, {cpu}, 100000, {more}, 0, 0, 0, 0, 0, {mem}, {mem}, {mem}, {mem}, {mem}, {mem}, \
-             134217728, 0, 0, 0, 0, 0, 0, (i = {from} AND '{pod}' = 'web-old')::int, 0, 0 \
+             134217728, 1000, 0, 0, 0, 0, 0, 0, (i = {from} AND '{pod}' = 'web-old')::int, 0, 0 \
              FROM generate_series({from}, {to}) i;"
         )
     };
     let latest = |pod: &str, cpu: &str| {
+        let app = if pod == "stray" { "db" } else { "app" };
         format!(
             "INSERT INTO pod_compute_latest (container_uid, pod_uid, namespace, pod_name, container, node, cgroup_id, \
-             ts, interval_ms, cpu_usage_millis, cpu_period_usec, cpu_request_millis, cpu_nr_periods, cpu_nr_throttled, \
+             ts, interval_ms, cpu_usage_millis, cpu_period_usec, cpu_request_millis, cpu_limit_millis, cpu_nr_periods, cpu_nr_throttled, \
              cpu_throttled_usec, cpu_psi_some10, cpu_psi_full10, mem_current, mem_working_set, mem_psi_some10, \
              mem_psi_full10, mem_events_high, mem_events_max, mem_oom_kill, mem_refault, mem_pgmajfault) \
-             VALUES ('{pod}/app', '{pod}', 'kg-size', '{pod}', 'app', 'n', 1, timezone('UTC', NOW()), 15000, 1, 100000, \
-             {cpu}, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0);"
+             VALUES ('{pod}/app', '{pod}', 'kg-size', '{pod}', '{app}', 'n', 1, timezone('UTC', NOW()), 15000, 1, 100000, \
+             {cpu}, 1000, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0);"
         )
     };
     let pod = |pod: &str, dead: bool, of: &str| {
@@ -272,6 +274,31 @@ fn live_database_usage_is_worked_out_per_workload() {
     // It runs and nothing was sampled yet.
     assert_eq!((alone.kind.as_str(), alone.name.as_str()), ("Pod", "alone"));
     assert_eq!((alone.cpu.advice.state, alone.hours), ("unknown", 0.0));
+
+    // The node of these pods reports nothing.
+    assert_eq!((web.silent_pods, alone.silent_pods), (2, 1));
+
+    // Its limit was changed since: what the old one held back says nothing.
+    c.batch_execute(
+        "UPDATE pod_compute_latest SET cpu_limit_millis = 2000 WHERE namespace = 'kg-size'",
+    )
+    .unwrap();
+    refresh(&mut c, 7).unwrap();
+    let web = |c: &mut PgConnection| {
+        let got = load(c, Some("kg-size"), 7, Utc::now()).unwrap();
+        got.items.into_iter().find(|i| i.name == "web").unwrap()
+    };
+    assert_eq!(web(&mut c).throttled_ratio, 0.0);
+
+    // A pod whose name one in another namespace took may be any workload's here
+    // that has such a container.
+    c.batch_execute(&latest("stray", "NULL")).unwrap();
+    refresh(&mut c, 7).unwrap();
+    assert!(web(&mut c).measured, "its container is another");
+    c.batch_execute("UPDATE pod_compute_latest SET container = 'app' WHERE pod_name = 'stray'")
+        .unwrap();
+    refresh(&mut c, 7).unwrap();
+    assert_eq!(web(&mut c).cpu.advice.state, "unknown");
 
     // A pass that fails is said, next to the numbers of the one before.
     assert!(!got.failed);

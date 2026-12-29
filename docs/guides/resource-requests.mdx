@@ -41,7 +41,7 @@ was mostly starting.
 | **not set** | There is no request, so the scheduler places the pod as if it needed nothing. |
 | **too high** | It requests more than one and a half times the suggestion, by at least 50m of CPU or 64 MiB of memory. |
 | **fits** | None of these. |
-| **not known yet** | There are fewer than 24 hours of samples, or it runs and none arrive now. There is no suggestion, and it is left out of the sums. |
+| **not known yet** | There are fewer than 24 hours of samples, or it runs and none arrive that surely belong to it. There is no suggestion, and it is left out of the sums. |
 
 ## Before you apply one
 
@@ -58,7 +58,8 @@ was mostly starting.
   in a Job that does not restart, or one from before the Controller started.
 - Memory use here is the working set, which counts recently used file cache.
   For a database that keeps files in the cache it can be more than the process
-  needs.
+  needs, and it can fill a raised limit again and still be **too low**. Look at
+  what the program itself says it needs.
 - Some programs size themselves by the limit: a JVM's heap, for example. Change
   their own setting together with the limit.
 - With a HorizontalPodAutoscaler on CPU, a lower request means a higher

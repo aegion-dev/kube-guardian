@@ -48,8 +48,9 @@ function Advice({ a, format, used, limit }: { a: ResourceAdvice; format: (n: num
 
 function notes(i: ResourceItem): string[] {
   const out: string[] = [];
-  if (i.oomKills > 0) out.push(`Killed for want of memory ${i.oomKills === 1 ? 'once' : `${i.oomKills} times`}.`);
+  if (i.oomKills > 0) out.push('Killed for want of memory in this time.');
   if (i.throttled) out.push(`Held back by its CPU limit in ${Math.round(i.throttledRatio * 100)}% of periods, so it may want more CPU than it used. Raise or remove the limit first.`);
+  if (i.silentPods > 0) out.push(`${i.silentPods === 1 ? 'One more pod is on a node that does' : `${i.silentPods} more pods are on nodes that do`} not report now.`);
   if (!i.measured) out.push('It runs, and there are no samples that kguardian can tie to it.');
   else if (i.cpu.state === 'unknown') out.push(`${i.hours < 1 ? 'Less than an hour' : `${Math.floor(i.hours)} h`} of history; a suggestion needs 24 h.`);
   return out;
