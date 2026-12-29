@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react';
 import { lazyRetry } from './utils/lazyRetry';
-import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, X } from 'lucide-react';
+import { Bot, RefreshCw, Share2, ShieldAlert, FileCode, Boxes, Search, Lock, Layers, TriangleAlert, Package, Bug, ClipboardCheck, Gauge, X } from 'lucide-react';
 import NetworkGraph from './components/NetworkGraph';
 import { RisksRoute } from './components/RisksView';
 import { ScopeChip } from './components/ScopeChip';
@@ -43,6 +43,7 @@ const WorkloadView = lazyRetry(() => import('./components/WorkloadView'));
 const ImagesView = lazyRetry(() => import('./components/ImagesView'));
 const ClustersView = lazyRetry(() => import('./components/ClustersView'));
 const ComplianceView = lazyRetry(() => import('./components/ComplianceView'));
+const ResourcesView = lazyRetry(() => import('./components/ResourcesView'));
 import { Button } from './components/ui/Button';
 import { EmptyState } from './components/ui/EmptyState';
 import { GraphSkeleton } from './components/ui/Skeleton';
@@ -206,7 +207,7 @@ function App() {
   // Without a URL namespace the first run also waits for the namespace list,
   // or it would fetch for the hardcoded default and race the real one.
   const namespaceKnown = loc.params.ns !== undefined || !namespacesLoading;
-  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'clusters') || isPolicyBuilderOpen || isAIAssistantOpen);
+  const podDataEnabled = namespaceKnown && ((view !== 'images' && view !== 'compliance' && view !== 'resources' && view !== 'clusters') || isPolicyBuilderOpen || isAIAssistantOpen);
   const computeEnabled = namespaceKnown && (view === 'map' || view === 'risks');
   const { pods: rawPods, compute, allPodsLookup, services, servicesListing, servicesError, failedReads, loading, error, refreshData } = usePodData(effectiveNamespace, selectedPodId, {
     enabled: podDataEnabled,
@@ -520,6 +521,7 @@ function App() {
       { id: 'view-workloads', group: 'Views', label: 'Workloads', icon: Layers, keywords: 'coverage controls network seccomp', run: () => setView('workloads') },
       { id: 'view-images', group: 'Views', label: 'Images', icon: Package, keywords: 'vulnerabilities cve sbom digest supply chain', run: () => setView('images') },
       { id: 'view-compliance', group: 'Views', label: 'Compliance', icon: ClipboardCheck, keywords: 'cis nsa cisa mitre attack pci dss soc2 iso 27001 nist 800-53 800-190 800-171 cmmc fedramp csf audit report framework', run: () => setView('compliance') },
+      { id: 'view-resources', group: 'Views', label: 'Resources', icon: Gauge, keywords: 'cpu memory requests limits right-sizing rightsizing cost recommendation oom', run: () => setView('resources') },
       { id: 'view-seccomp', group: 'Views', label: 'Seccomp Profiles', icon: Lock, keywords: 'syscall publish enforce capture workloads', run: () => setView('workloads', { control: 'seccomp' }) },
       { id: 'tool-policy', group: 'Tools', label: 'Policy Builder', icon: FileCode, keywords: 'networkpolicy seccomp cilium generate', run: openPolicyBuilder },
       { id: 'tool-audit', group: 'Tools', label: 'Audit Verdicts', icon: ShieldAlert, keywords: 'would deny', run: () => setIsAuditPanelOpen(true) },
@@ -599,6 +601,11 @@ function App() {
       active: view === 'compliance', onClick: () => setView('compliance'),
     },
     {
+      id: 'resources', label: 'Resources', icon: Gauge, group: 'Views',
+      hint: 'CPU and memory requests next to what was used',
+      active: view === 'resources', onClick: () => setView('resources'),
+    },
+    {
       id: 'policy', label: 'Policy Builder', icon: FileCode, group: 'Tools',
       hint: 'Generate a NetworkPolicy or Seccomp profile for a workload',
       active: isPolicyBuilderOpen, onClick: openPolicyBuilder,
@@ -620,7 +627,7 @@ function App() {
     [],
   );
 
-  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', clusters: 'Clusters' };
+  const SECTION_TITLE: Record<View, string> = { map: 'Network Map', risks: 'Risks', workloads: 'Workloads', workload: 'Workload', images: 'Images', compliance: 'Compliance', resources: 'Resources', clusters: 'Clusters' };
   const sectionTitle = view === 'workload' && loc.params.name ? loc.params.name : SECTION_TITLE[view];
   // `pods` is one entry per workload identity; the pod count is its members.
   const podTotal = useMemo(() => pods.reduce((n, p) => n + (p.pods?.length || 1), 0), [pods]);
@@ -819,6 +826,15 @@ function App() {
               allNamespaces={allNamespaces}
               framework={loc.params.tab}
               onFrameworkChange={(tab) => navigate('compliance', { ...loc.params, tab }, { replace: true })}
+              onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
+            />
+          </Suspense>
+        ) : view === 'resources' ? (
+          <Suspense fallback={null}>
+            <ResourcesView
+              refreshTick={refreshTick}
+              namespace={effectiveNamespace}
+              allNamespaces={allNamespaces}
               onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
             />
           </Suspense>

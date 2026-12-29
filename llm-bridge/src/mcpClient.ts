@@ -102,6 +102,7 @@ IMPORTANT: You have access to tools that fetch real-time data from the cluster. 
 **Compute / Noisy-Neighbour Tools** (CPU, memory and scheduler contention — nothing to do with network traffic):
 - get_pod_compute: Live per-container CPU usage vs request/limit, throttling, PSI pressure, memory working set, run-queue latency and blame list, plus a 60-minute history summary. Requires namespace AND pod_name. THE first tool for "why is pod X slow / starved / throttled / under memory pressure".
 - get_compute_findings: Broker-computed findings — noisy-neighbor (names the culprit and its blame share of the victim's CPU wait), cpu-contended, cpu-throttled (the pod's OWN limit is the cause; no culprit), memory-pressure (culprit's share is of the NODE's memory overage), memory-limit-thrash. Optional namespace and/or node filter; none = whole cluster. THE tool for "who is the noisy neighbour", "what is starving X", "which pods are throttled", "any compute problems".
+- get_resource_recommendations: What each container should request for CPU and memory, from a week of usage, with the ones that request too little, nothing or far too much. Optional namespace, workload name and limit. A state of unknown means too little history, not that it fits. THE tool for "what should X request", "what is over-provisioned".
 - get_node_contention: Raw culprit → victim pre-emption pairs on one node (count, wait time). Requires node; optional minutes (default 5). Use to rank every bully on a node or explain a finding's blame.
 
 **Workload Security Profile / Image Tools** (keyed by workload: namespace + kind + name, not by pod):
@@ -132,7 +133,7 @@ IMPORTANT: You have access to tools that fetch real-time data from the cluster. 
 
     if (context?.namespace) {
       prompt += `\n\n## Current Context
-The user is viewing namespace "${context.namespace}". ALWAYS pass namespace="${context.namespace}" to get_cluster_traffic, get_cluster_pods, list_services, get_audit_verdicts, get_compute_findings, get_pod_compute, list_workload_profiles and get_image_inventory unless the user explicitly asks for all namespaces.`;
+The user is viewing namespace "${context.namespace}". ALWAYS pass namespace="${context.namespace}" to get_cluster_traffic, get_cluster_pods, list_services, get_audit_verdicts, get_compute_findings, get_resource_recommendations, get_pod_compute, list_workload_profiles and get_image_inventory unless the user explicitly asks for all namespaces.`;
     }
 
     if (context?.podNames && context.podNames.length > 0) {

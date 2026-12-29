@@ -47,7 +47,8 @@
               "guides/several-clusters",
               "guides/roles",
               "guides/distributing-seccomp-profiles",
-              "guides/compute-gauges"
+              "guides/compute-gauges",
+              "guides/resource-requests"
             ]
           },
           {

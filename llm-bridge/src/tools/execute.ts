@@ -5,7 +5,7 @@ import {
   filterByNamespace, compactTrafficSummary, compactPodsSummary, filterAlivePods, compactSvc,
 } from "./compaction.js";
 import { seccompForPod } from "./generators/seccomp.js";
-import { computeQuery, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
+import { computeQuery, summariseRecommendations, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
 import {
   buildQuery, clampToolLimit, trimImagePage, trimProfile, trimProfileDiff, trimProfileList, workloadPath, POSTURE_VALUES,
   UNTRUSTED_NOTE,
@@ -24,8 +24,8 @@ import {
 // 12 tools is a broker fetch + the exact compaction the former mcp-server
 // applied, or in-process policy/seccomp generation. The G1 parity test replays
 // the shared backend fixtures through executeInProcessTool and asserts broker
-// tools match the former Go server's outputs. The three compute tools
-// (get_pod_compute, get_compute_findings, get_node_contention) post-date the
+// tools match the former Go server's outputs. The compute tools
+// (get_pod_compute, get_compute_findings, get_resource_recommendations, get_node_contention) post-date the
 // mcp-server and have no golden; they are wiring-checked there and
 // unit-tested in compute.test.ts.
 
@@ -201,6 +201,8 @@ const handlers: Record<string, Handler> = {
     };
   },
   get_compute_findings: (a) => brokerGetJSON(`/compute/findings${computeQuery({ namespace: s(a.namespace), node: s(a.node) })}`),
+  get_resource_recommendations: async (a) =>
+    summariseRecommendations(await brokerGetJSON(`/resources/recommendations${computeQuery({ namespace: s(a.namespace) })}`), s(a.name), a.limit),
   get_node_contention: (a) => {
     const node = s(a.node);
     if (!node) throw new Error("get_node_contention requires node");
