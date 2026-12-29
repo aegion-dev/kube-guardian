@@ -344,6 +344,7 @@ async fn main() -> Result<(), Error> {
         kguardian::connection_guard::run(),
     );
     supervisor.spawn(Subsystem::FileChanges, kguardian::file_changes::run());
+    supervisor.spawn(Subsystem::DnsNames, kguardian::dns_names::run());
     supervisor.spawn(
         Subsystem::NetpolicyDropEvents,
         handle_policy_drop_events(netpolicy_drop_receiver, Arc::clone(&container_map)),

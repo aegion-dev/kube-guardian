@@ -1,5 +1,5 @@
-import { ArrowDownLeft, ArrowUpRight, DoorOpen, Network, ShieldAlert } from 'lucide-react';
-import type { AppliedPolicies, AppliedSide, NetworkDimension, OutsideAccess, WayIn } from '../../types/profile';
+import { ArrowDownLeft, ArrowUpRight, DoorOpen, Globe, Network, ShieldAlert } from 'lucide-react';
+import type { AppliedPolicies, AppliedSide, DnsNames, NetworkDimension, OutsideAccess, WayIn } from '../../types/profile';
 import { peerLabel } from '../../utils/profileView';
 import { asStatus, formatAgo, formatTimestamp } from '../../utils/posture';
 import { EmptyState } from '../ui/EmptyState';
@@ -82,6 +82,37 @@ function Outside({ v }: { v: OutsideAccess }) {
   );
 }
 
+/** What its containers looked up, and where it led. */
+function Names({ v }: { v: DnsNames }) {
+  const more = v.namesTotal - v.names.length;
+  return (
+    <div className="px-4 py-3 space-y-2 text-xs text-secondary">
+      {v.mode === 'unavailable' && <p>At least one of its nodes cannot read DNS answers, so names can be missing.</p>}
+      {v.mode === null && <p>None of its nodes reported in the last 15 minutes. This is what they saw before.</p>}
+      {v.names.length === 0 ? (
+        <p>No names seen. Lookups over TCP, TLS or HTTPS, or to an unusual port, do not show here.</p>
+      ) : (
+        <ul className="divide-y divide-hubble-border" aria-label="Names and where they led">
+          {v.names.map((n) => (
+            <li key={n.name} className="py-2 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="font-mono text-primary [overflow-wrap:anywhere]">{n.name}</span>
+                <span className="text-tertiary" title={formatTimestamp(n.lastSeen)}>{formatAgo(n.lastSeen)}</span>
+              </div>
+              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">
+                {n.addresses.join(' ')}
+                {n.addressesTotal > n.addresses.length && ` and ${n.addressesTotal - n.addresses.length} more`}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {more > 0 && <p>Showing the latest {v.names.length} of {v.namesTotal} names.</p>}
+      {!v.namesComplete && <p>There were more than kguardian could keep, so names can be missing.</p>}
+    </div>
+  );
+}
+
 export function NetworkTab({ dim }: { dim: NetworkDimension }) {
   // The Broker gave up reading flows within its bounded window: not the same as no flows.
   const unread = dim.reasons.find((r) => r.code === 'network_unread');
@@ -114,6 +145,12 @@ export function NetworkTab({ dim }: { dim: NetworkDimension }) {
       {dim.outsideAccess && (
         <Panel icon={DoorOpen} title="Access from outside" hint="From Services, Ingresses, Gateway routes and host ports.">
           <Outside v={dim.outsideAccess} />
+        </Panel>
+      )}
+
+      {dim.dnsNames && (
+        <Panel icon={Globe} title="Names looked up" hint="From DNS answers its containers received. Names in the cluster are left out.">
+          <Names v={dim.dnsNames} />
         </Panel>
       )}
 
@@ -163,8 +200,14 @@ export function NetworkTab({ dim }: { dim: NetworkDimension }) {
                             {p.direction}
                           </span>
                         </td>
-                        <td className="px-3 py-2 min-w-0">
+                        <td className="px-3 py-2 min-w-52">
                           <div className={`font-mono text-xs [overflow-wrap:anywhere] ${p.peer.kind === 'external' ? 'text-severity-high' : 'text-primary'}`}>{l.primary}</div>
+                          {!!p.names?.length && (
+                            <div className="font-mono text-xs text-primary [overflow-wrap:anywhere]" title="Names it looked up that led to this address">
+                              {p.names.join(', ')}
+                              {(p.namesTotal ?? 0) > p.names.length && ` and ${(p.namesTotal ?? 0) - p.names.length} more`}
+                            </div>
+                          )}
                           <div className="text-[11px] text-tertiary">{l.secondary}</div>
                         </td>
                         <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">{p.protocol}/{p.port ?? '?'}</td>

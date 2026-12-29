@@ -149,6 +149,7 @@ export const PROFILE_CAPS = {
   containers: 20,
   failingPerContainer: 20,
   networkPeers: 25,
+  dnsNames: 25,
   digestsPerContainer: 3,
   crSyscallDiff: 50,
   denialSyscalls: 50,
@@ -191,8 +192,16 @@ function trimPodSecurity(d: unknown): unknown {
 
 function trimNetwork(d: unknown): unknown {
   if (!isRecord(d)) return d;
-  const out = pick(d, [...ENVELOPE, "summary", "truncated", "policy"]);
+  const out = pick(d, [...ENVELOPE, "summary", "truncated", "policy", "outsideAccess"]);
   capInto(out, d, "peers", PROFILE_CAPS.networkPeers);
+  // null = never watched.
+  if (d.dnsNames === null) out.dnsNames = null;
+  if (isRecord(d.dnsNames)) {
+    const n = pick(d.dnsNames, ["mode", "namesTotal", "namesComplete"]);
+    capInto(n, d.dnsNames, "names", PROFILE_CAPS.dnsNames);
+    n.note = DNS_NAMES_NOTE;
+    out.dnsNames = n;
+  }
   return out;
 }
 
@@ -313,6 +322,10 @@ const CONNECTION_GUARD_NOTE =
 
 const FILE_CHANGES_NOTE =
   "Changes containers made to programs, logins, certificates and start-up files; nothing was refused. change write = opened for writing, whether or not the content differs. mode is the weakest node's; null or unavailable = not known to be watched, writesOnly = deletes, moves, links and permissions are not seen, so an empty list says nothing, or less, then. changesComplete false = some are missing, so an empty list says nothing either.";
+
+/** Attached to `dimensions.network.dnsNames`; `names` of a peer are the same. */
+const DNS_NAMES_NOTE =
+  "Names its containers asked DNS for, and where they led. A name is what was asked for, not proof of who owns the address, and one address can have several. mode null or unavailable = not known to be watched, namesComplete false = some are missing; lookups over TCP, TLS or HTTPS are never seen. So a missing name says nothing.";
 
 /** Attached to `malware`. */
 const MALWARE_NOTE =
@@ -441,7 +454,11 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
         }
       }
     }],
-    ["dimensions.network.peers", dropFrom("network", "peers")],
+    ["dimensions.network.peers", () => {
+      dropFrom("network", "peers")();
+      const n = isRecord(dims.network) ? dims.network.dnsNames : undefined;
+      if (isRecord(n)) { delete n.names; delete n.namesOmitted; }
+    }],
     ["dimensions.compute.containers", dropFrom("compute", "containers")],
     ["dimensions.rbac.analysis.findings", () => {
       const a = isRecord(dims.rbac) ? dims.rbac.analysis : undefined;

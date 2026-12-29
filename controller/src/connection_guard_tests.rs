@@ -307,7 +307,7 @@ fn udp(to: &str) -> i32 {
 }
 
 /// Gives a device an address and switches it on.
-fn device_up(name: &str, addr: [u8; 4]) {
+pub(crate) fn device_up(name: &str, addr: [u8; 4]) {
     #[repr(C)]
     struct Req {
         name: [u8; 16],
@@ -335,14 +335,14 @@ fn device_up(name: &str, addr: [u8; 4]) {
 }
 
 /// A network of this thread's own, whose loopback also has `ip`.
-fn own_network(ip: [u8; 4]) {
+pub(crate) fn own_network(ip: [u8; 4]) {
     assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
     device_up("lo", [127, 0, 0, 1]);
     device_up("lo:1", ip);
 }
 
 /// A pair of linked devices: `near` here, `far` in the network `there`.
-fn link_networks(near: &str, far: &str, there: RawFd) {
+pub(crate) fn link_networks(near: &str, far: &str, there: RawFd) {
     fn attr(kind: u16, data: &[u8]) -> Vec<u8> {
         let mut a = ((4 + data.len()) as u16).to_ne_bytes().to_vec();
         a.extend(kind.to_ne_bytes());

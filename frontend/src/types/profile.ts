@@ -205,6 +205,9 @@ export interface NetworkPeer {
     name: string | null;
     ip: string | null;
   };
+  /** Names it looked up that led to this address: the latest few. Missing from an older Broker. */
+  names?: string[];
+  namesTotal?: number;
   flows: number;
   firstSeen: string;
   lastSeen: string;
@@ -255,6 +258,17 @@ export interface OutsideAccess {
   reportedAt: string;
 }
 
+/** Names its containers looked up (`controller.dnsNames`). */
+export interface DnsNames {
+  /** Null when none of its nodes reported lately. */
+  mode: 'on' | 'unavailable' | null;
+  /** The last looked up first. */
+  names: Array<{ name: string; addresses: string[]; addressesTotal: number; firstSeen: string; lastSeen: string }>;
+  namesTotal: number;
+  /** False when there were more than are kept, or some were lost. */
+  namesComplete: boolean;
+}
+
 export interface NetworkDimension extends DimensionEnvelope {
   summary: {
     ingress: { peers: number; external: number; ports: string[] };
@@ -275,6 +289,8 @@ export interface NetworkDimension extends DimensionEnvelope {
   };
   /** Null until it is reported; missing from an older Broker. */
   outsideAccess?: OutsideAccess | null;
+  /** Null when it was never watched for them; missing from an older Broker. */
+  dnsNames?: DnsNames | null;
 }
 
 export interface SyscallsDimension extends DimensionEnvelope {

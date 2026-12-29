@@ -334,6 +334,20 @@ test("get_workload_security_profile: missing args and broker failures are tool e
   assert.match(failed.text, /500/);
 });
 
+test("get_workload_security_profile: names looked up are passed on, capped, with what they do not say", async () => {
+  const body = fixture("profile_warn.json") as Record<string, any>;
+  const one = { name: "api.example.com", addresses: ["203.0.113.9"], addressesTotal: 1 };
+  body.dimensions.network.dnsNames = { mode: "on", names: Array.from({ length: 40 }, () => one), namesTotal: 40, namesComplete: true };
+  routes[PROFILE_PATH] = { status: 200, body };
+  const ask = () => executeInProcessTool("get_workload_security_profile", { namespace: "payments", kind: "Deployment", name: "checkout" });
+  const got = JSON.parse((await ask()).text).dimensions.network.dnsNames;
+  assert.equal(got.names.length, 25);
+  assert.equal(got.namesOmitted, 15);
+  assert.match(got.note, /not proof/);
+  body.dimensions.network.dnsNames = null;
+  assert.equal(JSON.parse((await ask()).text).dimensions.network.dnsNames, null);
+});
+
 test("get_workload_security_profile: long lists are capped with counts, and the result fits the budget", async () => {
   const body = fixture("profile_warn.json") as Record<string, any>;
   const peer = body.dimensions.network.peers[0];

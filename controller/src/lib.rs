@@ -33,6 +33,7 @@ pub mod compute_sampler;
 /// Programs the image did not ship: reported or refused.
 pub mod connection_guard;
 pub mod contention;
+pub mod dns_names;
 /// Startup syscall capture: containers that run before the pod watcher
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;

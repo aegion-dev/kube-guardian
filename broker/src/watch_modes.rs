@@ -157,7 +157,7 @@ macro_rules! prune_sql {
 }
 
 /// (table, statement), pruned with the runtime inventory.
-pub(crate) const PRUNES: [(&str, &str); 6] = [
+pub(crate) const PRUNES: [(&str, &str); 8] = [
     (
         "exec_guard_events",
         prune_sql!("exec_guard_events", "last_seen"),
@@ -179,4 +179,6 @@ pub(crate) const PRUNES: [(&str, &str); 6] = [
         "file_change_modes",
         prune_sql!("file_change_modes", "updated_at"),
     ),
+    ("dns_names", prune_sql!("dns_names", "last_seen")),
+    ("dns_name_modes", prune_sql!("dns_name_modes", "updated_at")),
 ];

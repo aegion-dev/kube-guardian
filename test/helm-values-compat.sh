@@ -1585,6 +1585,12 @@ render file-changes-on --set controller.fileChanges.enabled=true --set 'controll
 }
 assert_render_fails file-changes-bad-path "must start with / and have no comma" \
   --set controller.fileChanges.enabled=true --set 'controller.fileChanges.paths={app/config}'
+render dns-names-off && assert_absent dns-names-off DNS_NAMES
+render dns-names-on --set controller.dnsNames.enabled=true --set 'controller.dnsNames.namespaces={a,b}' \
+  --set global.clusterDomain=k8s.corp && {
+  [ "$(env_value DNS_NAMES) $(env_value DNS_NAMES_NAMESPACES) $(env_value DNS_NAMES_CLUSTER_DOMAIN)" = '"on" "a,b" "k8s.corp"' ] || \
+    { echo "FAIL [dns-names-on]: DNS_NAMES, DNS_NAMES_NAMESPACES or DNS_NAMES_CLUSTER_DOMAIN"; fail=1; }
+}
 assert_render_fails "runtime-inventory-bad-mode" "controller.runtimeInventory.mode must be one of off, exec, full" \
   --set controller.runtimeInventory.mode=on
 

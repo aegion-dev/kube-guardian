@@ -116,7 +116,7 @@ export function peerLabel(p: NetworkPeer['peer']): { primary: string; secondary:
     case 'external':
       return { primary: p.ip ?? 'external', secondary: 'external (outside the cluster)' };
     default:
-      return { primary: p.ip ?? 'unresolved', secondary: 'in-cluster, identity not resolved' };
+      return { primary: p.ip ?? 'unresolved', secondary: 'private address, not identified' };
   }
 }
 

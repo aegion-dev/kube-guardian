@@ -1564,6 +1564,11 @@ pub(crate) mod tests {
         }
 
         let mut storage = MaybeUninit::uninit();
+        crate::dns_names::load(&mut storage)
+            .map(drop)
+            .expect("DNS names");
+
+        let mut storage = MaybeUninit::uninit();
         crate::contention::sched_contention_skel::SchedContentionSkelBuilder::default()
             .open(&mut storage)
             .expect("open sched contention probe")

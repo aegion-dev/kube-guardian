@@ -188,6 +188,16 @@ spec:
           - name: FILE_CHANGES_PATHS
             value: {{ join "," ($files.paths | default list) | quote }}
           {{- end }}
+          {{- $dns := .Values.controller.dnsNames | default dict }}
+          {{- if $dns.enabled }}
+          # Names containers look up (values.yaml `controller.dnsNames`).
+          - name: DNS_NAMES
+            value: "on"
+          - name: DNS_NAMES_NAMESPACES
+            value: {{ join "," ($dns.namespaces | default list) | quote }}
+          - name: DNS_NAMES_CLUSTER_DOMAIN
+            value: {{ .Values.global.clusterDomain | default "cluster.local" | quote }}
+          {{- end }}
           {{- if (.Values.controller.nodeChecks | default dict).enabled }}
           # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
           - name: NODE_CHECKS_ENABLED

@@ -12,7 +12,8 @@ global:
 
   # -- The cluster's DNS domain. Used for the frontend Service's full
   # in-cluster name (`<svc>.<ns>.svc.<clusterDomain>`) in the UI's allowed
-  # host names. Other in-cluster URLs the chart renders still use
+  # host names, and to tell names in the cluster from others in
+  # `controller.dnsNames`. Other in-cluster URLs the chart renders still use
   # `cluster.local`.
   clusterDomain: cluster.local
 
@@ -255,6 +256,17 @@ controller:
     # loads nothing. A pod can choose for itself with the annotation
     # `kguardian.dev/connection-guard: off|audit|block`. Use `audit` first.
     mode: "off"
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
+  # The names containers look up, so that a connection out of the cluster shows
+  # as `api.example.com` and not only as an address. See
+  # https://docs.kguardian.dev/concepts/dns-names for what it misses.
+  dnsNames:
+    # -- Read the DNS answers containers get, and keep the names with their
+    # addresses. A pod can choose for itself with the annotation
+    # `kguardian.dev/dns-names: "off"|"on"`.
+    enabled: false
     # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
     namespaces: []
 

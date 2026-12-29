@@ -1,5 +1,5 @@
 //! The pods a probe of its own watches ([`crate::exec_guard`],
-//! [`crate::file_changes`], [`crate::connection_guard`]): which ones and how, what was seen in them until
+//! [`crate::file_changes`], [`crate::connection_guard`], [`crate::dns_names`]): which ones and how, what was seen in them until
 //! the Broker has it, and the reports to the Broker.
 //!
 //! A probe looks at a pod only while the pod is in its list in the kernel. The
@@ -355,6 +355,11 @@ pub(crate) trait Sighting: Clone + Serialize {
         ""
     }
     fn container(&self) -> &str;
+    /// Takes in what `more`, the same again, says besides. False when not all
+    /// of it could be.
+    fn merge(&mut self, _more: &Self) -> bool {
+        true
+    }
     fn count(&mut self) -> &mut u64;
 }
 
@@ -423,12 +428,17 @@ impl<S: Sighting> Default for Waiting<S> {
 }
 
 impl<S: Sighting> Waiting<S> {
-    pub fn add(&mut self, reg: &Registry, generation: u32, mut s: S, now: NaiveDateTime) {
+    /// False when there was no room for it, or for all of it.
+    pub fn add(&mut self, reg: &Registry, generation: u32, mut s: S, now: NaiveDateTime) -> bool {
         let key = (generation, s.container().to_string(), s.key());
         if let Some((seen, _, last)) = self.events.get_mut(&key) {
             *seen.count() = seen.count().saturating_add(*s.count());
             *last = now;
-            return;
+            let whole = seen.merge(&s);
+            if !whole {
+                self.more.insert(generation);
+            }
+            return whole;
         }
         let group = s.group();
         let same = |(k, (e, ..)): &(&WaitingKey<S>, &(S, _, _))| {
@@ -439,9 +449,10 @@ impl<S: Sighting> Waiting<S> {
             || (self.events.len() >= MAX_WAITING && !self.make_room(reg, generation))
         {
             self.drop_one(generation);
-            return;
+            return false;
         }
         self.events.insert(key, (s, now, now));
+        true
     }
 
     fn drop_one(&mut self, generation: u32) {
@@ -815,24 +826,28 @@ pub fn note_pod(pod: &Pod, tracked: bool) {
     crate::exec_guard::GUARD.note_pod(pod, tracked);
     crate::file_changes::CHANGES.note_pod(pod, tracked);
     crate::connection_guard::GUARD.note_pod(pod, tracked);
+    crate::dns_names::NAMES.note_pod(pod, tracked);
 }
 
 pub fn note_workload(pod: &Pod, workload: Option<(&str, &str)>) {
     crate::exec_guard::GUARD.note_workload(pod, workload);
     crate::file_changes::CHANGES.note_workload(pod, workload);
     crate::connection_guard::GUARD.note_workload(pod, workload);
+    crate::dns_names::NAMES.note_workload(pod, workload);
 }
 
 pub fn note_ended(pod: &Pod) {
     crate::exec_guard::GUARD.note_ended(pod);
     crate::file_changes::CHANGES.note_ended(pod);
     crate::connection_guard::GUARD.note_ended(pod);
+    crate::dns_names::NAMES.note_ended(pod);
 }
 
 pub fn retain_pods(live: &HashSet<String>, listed_at: Instant) {
     crate::exec_guard::GUARD.retain_pods(live, listed_at);
     crate::file_changes::CHANGES.retain_pods(live, listed_at);
     crate::connection_guard::GUARD.retain_pods(live, listed_at);
+    crate::dns_names::NAMES.retain_pods(live, listed_at);
 }
 
 /// A per-CPU counter array with `N` counters, summed.
