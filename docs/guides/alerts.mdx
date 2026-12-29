@@ -1,10 +1,10 @@
 ---
-title: "Send Alerts to Slack or a Webhook"
+title: "Send Alerts to Slack, Teams, PagerDuty or a Webhook"
 description: "Get a message when a workload gets a new serious finding or drifts from its baseline"
 icon: "bell"
 ---
 
-The Broker can post to Slack, or to any webhook that accepts JSON, when a workload's security profile gets worse. Alerts are off by default.
+The Broker can post to Slack, Microsoft Teams and PagerDuty, or to any webhook that accepts JSON, when a workload's security profile gets worse. Alerts are off by default.
 
 ## Turn it on
 
@@ -34,6 +34,55 @@ For the first hour the Broker records what your workloads already have and sends
 The Broker needs outbound access to the receiver. If you restrict egress from its namespace, allow it.
 </Note>
 
+## Send each team its own
+
+`routes` adds destinations. Each has its own Secret, and can be limited to some namespaces, to P0 findings, or both:
+
+```yaml
+broker:
+  alerts:
+    enabled: true
+    existingSecret: kguardian-alerts # everything goes here
+    routes:
+      - name: payments team
+        namespaces: [payments, checkout]
+        existingSecret: kguardian-alerts-payments
+        format: teams
+      - name: on call
+        existingSecret: kguardian-alerts-pagerduty
+        format: pagerduty
+        minTier: P0
+```
+
+A finding goes to every destination it fits. Set `unroutedOnly: true` to send the main one only what no route takes, or leave its `existingSecret` out if you don't want one.
+
+`namespaces` takes full names, not patterns. Destinations can share one Secret if each has its own `urlKey` and `tokenKey`.
+
+One destination that is down does not hold up the others. A new destination gets what is new from then on. If you rename or remove a route, alerts still waiting for it are dropped.
+
+When something is wrong with one destination, such as a missing Secret or an address without `https://`, only that one is off. What is for it waits for up to a day. The Broker logs `an alert destination is off: bad configuration` with its name, and `kguardian_alert_destinations_off` on `/metrics` is above 0. The Broker reads Secrets when it starts, so restart it after you change one.
+
+## Microsoft Teams
+
+In Teams, add the workflow "Send webhook alerts to a channel" (or build one with the trigger "When a Teams webhook request is received"), let **Anyone** trigger it, and store its URL under `url`. The choices limited to people need a sign-in that kguardian does not have. Microsoft does not support posting to private channels this way. Set `format: teams`. Messages arrive as an Adaptive Card. The older Office 365 connectors are not supported.
+
+## PagerDuty
+
+Add an "Events API v2" integration to the service and store its integration key under `token`:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-alerts-pagerduty \
+  --from-literal=token='<integration key>'
+```
+
+Set `format: pagerduty`. The address is PagerDuty's own unless you store another; for an account in the EU region, also store `url=https://events.eu.pagerduty.com/v2/enqueue`.
+
+Each finding is one alert in PagerDuty. When a finding grows, that is added to the alert that is still open, and nobody is notified again if it was acknowledged. A finding that becomes more severe is a new alert. kguardian does not resolve alerts: when a finding goes away, close it in PagerDuty, or you will not be notified if it comes back. `minTier: P0` keeps this to what is worth waking someone for.
+
+<Note>
+The Teams and PagerDuty formats follow what each vendor documents and are tested against stand-ins, not against the products themselves. Tell us if yours refuses a message.
+</Note>
+
 ## What sends an alert
 
 | Change | Alerts |
@@ -46,7 +95,7 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 | A container runs a file that was not in its image | Yes, unless `minTier: P0` |
 | An image tag now points at a different image | Yes, unless `minTier: P0` |
 | A security context got weaker | Yes, unless `minTier: P0` |
-| A finding goes away and comes back within a day | No |
+| A finding goes away and comes back within a day | Only to a destination that was not told the first time |
 | Another P1 vulnerability in a container that already had some | No |
 | Anything on a bare pod, or a Job no CronJob owns | No |
 
@@ -85,10 +134,10 @@ Set `format: webhook` to receive JSON. If the Secret has a `token` key, it is se
 }
 ```
 
-A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. A Slack message names the first 20 and counts the rest.
+A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. A Slack or Teams message names up to 20 and counts the rest.
 
 ## When delivery fails
 
 Any answer other than 2xx, redirects included, counts as a failure. The Broker retries with growing pauses of up to 15 minutes and drops an alert it could not deliver for a day. After a crash the last message can arrive twice.
 
-The Broker logs `alert delivery failed` with the reason, never the URL, and exposes two counters on `/metrics`: `kguardian_alert_findings_sent_total` and `kguardian_alert_delivery_failures_total`.
+The Broker logs `alert delivery failed` with the destination and the reason, never the URL, and has two counters on `/metrics`: `kguardian_alert_findings_sent_total` and `kguardian_alert_delivery_failures_total`.

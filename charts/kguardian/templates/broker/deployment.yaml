@@ -308,18 +308,45 @@ spec:
             {{- end }}
             {{- $alerts := .Values.broker.alerts | default dict }}
             {{- if $alerts.enabled }}
-            {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}
-            - name: ALERT_WEBHOOK_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $alertSecret }}
-                  key: {{ $alerts.urlKey | default "url" }}
-            - name: ALERT_WEBHOOK_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $alertSecret }}
-                  key: {{ $alerts.tokenKey | default "token" }}
-                  optional: true
+            {{- $routes := $alerts.routes | default list }}
+            {{- if or $alerts.existingSecret (not $routes) }}
+            {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true and there are no broker.alerts.routes. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" "ALERT_WEBHOOK" "secret" $alertSecret "to" $alerts) | nindent 12 }}
+            - name: ALERT_MAIN
+              value: "true"
+            {{- end }}
+            {{- if or $routes (has $alerts.format (list "teams" "pagerduty")) }}
+            {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.alerts.routes, or the format teams or pagerduty," "effect" "do not know it") }}
+            {{- end }}
+            {{- if $routes }}
+            {{- $list := list }}
+            {{- $names := list }}
+            {{- /* secret/key of every address and token: used by two, one would get what is the other's. */}}
+            {{- $used := dict }}
+            {{- if $alerts.existingSecret }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.urlKey | default "url")) "the main destination" }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.tokenKey | default "token")) "the main destination" }}
+            {{- end }}
+            {{- range $i, $r := $routes }}
+            {{- if has $r.name $names }}{{ fail (printf "broker.alerts.routes: the name %q is used twice" $r.name) }}{{ end }}
+            {{- $names = append $names $r.name }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $at := printf "%s/%s" $r.existingSecret $key }}
+            {{- if hasKey $used $at }}
+            {{- fail (printf "broker.alerts.routes: %q shares the key %q of the Secret %q with %s: give each its own urlKey and tokenKey (a tokenKey may name a key that is not there), or its own Secret" $r.name $key $r.existingSecret (get $used $at)) }}
+            {{- end }}
+            {{- end }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $_ := set $used (printf "%s/%s" $r.existingSecret $key) (quote $r.name) }}
+            {{- end }}
+            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier") }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
+            {{- end }}
+            - name: ALERT_ROUTES
+              value: {{ $list | toJson | quote }}
+            - name: ALERT_UNROUTED_ONLY
+              value: {{ $alerts.unroutedOnly | default false | quote }}
+            {{- end }}
             - name: ALERT_FORMAT
               value: {{ $alerts.format | default "slack" | quote }}
             - name: ALERT_MIN_TIER
