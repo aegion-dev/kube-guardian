@@ -202,7 +202,7 @@ impl Known {
                 .filter(|c| {
                     let add = c.security_context.capabilities_add.iter().flatten();
                     add.into_iter()
-                        .any(|x| TO_THE_NODE.contains(&x.trim_start_matches("CAP_")))
+                        .any(|x| TO_THE_NODE.contains(&crate::pod_security::capability(x).as_str()))
                 })
                 .map(|c| c.name.clone())
                 .collect(),

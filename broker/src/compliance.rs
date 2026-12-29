@@ -311,7 +311,7 @@ fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
     let has = |l: &Option<Vec<String>>, caps: &[&str]| {
         l.iter()
             .flatten()
-            .any(|x| caps.contains(&x.trim_start_matches("CAP_").to_ascii_uppercase().as_str()))
+            .any(|x| caps.contains(&crate::pod_security::capability(x).as_str()))
     };
     let named = |f: &dyn Fn(&crate::pod_security::SecurityContextView) -> bool| -> Vec<String> {
         a.containers

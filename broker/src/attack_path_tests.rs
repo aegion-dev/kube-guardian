@@ -305,6 +305,35 @@ fn a_directory_of_the_node_is_not_judged() {
 }
 
 #[test]
+fn a_capability_counts_however_it_is_written() {
+    let leads = |name: &str| {
+        let container = crate::pod_security::ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: serde_json::from_value(json!({ "capabilitiesAdd": [name] })).unwrap(),
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let a = crate::pod_security::analyse("Deployment", None, &[container]);
+        Known::of(&a, true, true).node_capabilities
+    };
+    // Container runtimes put them in upper case.
+    for name in [
+        "SYS_ADMIN",
+        "sys_admin",
+        "CAP_SYS_ADMIN",
+        "cap_sys_admin",
+        "all",
+    ] {
+        assert_eq!(leads(name), ["app"], "{name}");
+    }
+    assert!(leads("ipc_lock").is_empty());
+}
+
+#[test]
 fn trivy_does_not_say_what_is_exploited() {
     let o = open(Scope::Public);
     let risky = [f("rbac.superuser", "high")];

@@ -177,6 +177,12 @@ pub struct FailingCheck {
     pub message: String,
 }
 
+/// A capability as container runtimes read it: upper case, here without `CAP_`.
+pub(crate) fn capability(name: &str) -> String {
+    let name = name.trim().to_ascii_uppercase();
+    name.strip_prefix("CAP_").unwrap_or(&name).to_string()
+}
+
 /// Container securityContext as reported, every field present (null =
 /// not set in the spec), per the contract's no-omitted-fields rule.
 #[derive(Debug, Clone, PartialEq, Serialize)]
