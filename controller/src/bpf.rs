@@ -473,10 +473,20 @@ fn populate_runtime_prefilter(map: &libbpf_rs::Map) {
 /// so reading it needs no capability beyond what the controller
 /// already runs with.
 fn symbol_location(kallsyms: &str, sym: &str) -> Option<Option<String>> {
+    find_symbol(kallsyms, |name| name == sym)
+}
+
+/// [`symbol_location`], also under the name link-time optimisation gives a
+/// static function: `ovl_open.llvm.8387790574885059706` (Talos 1.14).
+fn renamed_symbol_location(kallsyms: &str, sym: &str) -> Option<Option<String>> {
+    find_symbol(kallsyms, |name| name.split('.').next() == Some(sym))
+}
+
+fn find_symbol(kallsyms: &str, is: impl Fn(&str) -> bool) -> Option<Option<String>> {
     kallsyms.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let name = fields.nth(2)?;
-        if name != sym {
+        if !is(name) {
             return None;
         }
         Some(
@@ -523,7 +533,18 @@ fn kernel_symbol(sym: &str) -> Option<Option<String>> {
 /// crash-loop the controller. So a module symbol is only trusted when
 /// /sys/kernel/btf/<module> exists.
 pub(crate) fn kernel_can_fentry(sym: &str) -> bool {
-    match kernel_symbol(sym) {
+    has_btf(sym, kernel_symbol(sym))
+}
+
+/// True when the kernel has type information for the code `sym` is in, whether
+/// or not `sym` itself can be traced. For probes that only read its types.
+pub(crate) fn kernel_has_types_of(sym: &str) -> bool {
+    let kallsyms = std::fs::read_to_string("/proc/kallsyms").unwrap_or_default();
+    has_btf(sym, renamed_symbol_location(&kallsyms, sym))
+}
+
+fn has_btf(sym: &str, location: Option<Option<String>>) -> bool {
+    match location {
         None => false,
         Some(None) => true,
         Some(Some(module)) => {
@@ -1363,6 +1384,21 @@ pub(crate) mod tests {
         let dump = "ffffffff81000000 T __pfx_udpv6_sendmsg\n\
                     ffffffff81000010 T udpv6_sendmsg_prelude\n";
         assert_eq!(symbol_location(dump, "udpv6_sendmsg"), None);
+    }
+
+    #[test]
+    fn a_function_renamed_by_the_linker_still_says_where_its_types_are() {
+        let dump = "0000000000000000 t ovl_open_realfile\n\
+                    0000000000000000 t ovl_open.llvm.8387790574885059706\n";
+        assert_eq!(renamed_symbol_location(dump, "ovl_open"), Some(None));
+        // It cannot be traced by the name in the source.
+        assert_eq!(symbol_location(dump, "ovl_open"), None);
+        assert_eq!(renamed_symbol_location(dump, "ovl"), None);
+        let dump = "0000000000000000 t ovl_open\t[overlay]\n";
+        assert_eq!(
+            renamed_symbol_location(dump, "ovl_open"),
+            Some(Some("overlay".to_string()))
+        );
     }
 
     // ---- syscall object load variants (round 3 crashloop) ------------------

@@ -7,7 +7,7 @@
 //! runs before is a pod's containers already running when the Controller
 //! started. Whenever the Controller does not run, nothing is refused.
 
-use crate::bpf::kernel_can_fentry;
+use crate::bpf::{kernel_can_fentry, kernel_has_types_of};
 use crate::runtime_inventory::{classify, Origin, RuntimeEventData};
 use crate::watched_pods::{self, counters, Config, Feature, Mode};
 use chrono::Utc;
@@ -214,8 +214,8 @@ fn guard() -> Result<(), crate::Error> {
         }
     };
     // The type the layer of a file is read from. Only missing when overlayfs
-    // is a module without BTF; its functions then cannot be traced either.
-    let whole = kernel_can_fentry("ovl_open");
+    // is a module without BTF, or not there.
+    let whole = kernel_has_types_of("ovl_open");
     if !whole {
         warn!("exec guard: no type information for overlayfs; programs in a container's writable layer are not recognised on this node");
     }
