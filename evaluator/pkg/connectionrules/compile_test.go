@@ -227,8 +227,12 @@ func TestOthersCannotLiftTheRules(t *testing.T) {
 	other := headless.DeepCopy()
 	other.Spec.ClusterIP = "10.96.0.10"
 	c.Services = []*corev1.Service{many, headless, other}
-	if got := entries(t, c); got != db+" 10.96.0.10/32[[6,443,443]]" {
+	nodes, problems := c.Compile()
+	if got := nodes["n1"].Sets[0].Entries; len(got) != 3 || len(got[1].Ports) != maxPorts || len(got[2].Ports) != 1 || got[2].CIDR.String() != "10.96.0.10/32" {
 		t.Error(got)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "for 1 addresses, the first is 10.96.0.9:") {
+		t.Error(problems)
 	}
 	// Nor can more Services than there is room for.
 	c.Services = nil
@@ -236,8 +240,9 @@ func TestOthersCannotLiftTheRules(t *testing.T) {
 		ip := netip.AddrFrom4([4]byte{10, 100, byte(i >> 8), byte(i)}).String()
 		c.Services = append(c.Services, &corev1.Service{Spec: corev1.ServiceSpec{ClusterIP: ip, Ports: []corev1.ServicePort{{Port: 1}}}})
 	}
-	nodes, problems := c.Compile()
-	if len(problems) != 0 || len(nodes["n1"].Sets[0].Entries) != maxEntries || nodes["n1"].Sets[0].Entries[0].CIDR.String() != "10.0.0.2/32" {
+	nodes, problems = c.Compile()
+	// One address is the db's own.
+	if len(problems) != 1 || !strings.Contains(problems[0], "for 6 addresses, the first is 10.100.78.31:") || len(nodes["n1"].Sets[0].Entries) != maxEntries || nodes["n1"].Sets[0].Entries[0].CIDR.String() != "10.0.0.2/32" {
 		t.Error(problems)
 	}
 	// A pod with one name on many ports.
@@ -246,8 +251,9 @@ func TestOthersCannotLiftTheRules(t *testing.T) {
 	for i := range int32(17) {
 		c.Pods[1].Spec.Containers = append(c.Pods[1].Spec.Containers, corev1.Container{Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 2*i + 1}}})
 	}
-	if got := entries(t, c); got != "" {
-		t.Error(got)
+	nodes, problems = c.Compile()
+	if got := nodes["n1"].Sets[0].Entries; len(problems) != 1 || len(got) == 0 || len(got[0].Ports) != maxPorts {
+		t.Error(got, problems)
 	}
 }
 

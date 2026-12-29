@@ -113,14 +113,17 @@ addresses and keeps them up to date as pods come and go:
 - A pod may always reach itself and its own node, and answer what reached it. That includes
   every NodePort on its node, and so whatever is behind one.
 - A raw socket that writes its own packet headers can name any destination, so it may only
-  send where a policy allows everything to everywhere. `ping` is always allowed.
+  send where a policy allows everything to everywhere. Turning that on for a socket is refused
+  as well, which some versions of `traceroute` do. `ping` is always allowed.
 
 NodeLocal DNSCache listens on an address of its own, usually `169.254.20.10`. Where you use
 it, allow that address with an `ipBlock`.
 
 A set of policies that cannot be turned into rules is logged as an error by the evaluator,
 and its pods are left alone. That happens above 16 separate port ranges for one address, or
-above 20,000 addresses. A policy with a selector that is not valid is logged the same way
+above 20,000 addresses. Ports by name and Services are left out instead where there is no
+room for them: a Service with more than 16 ports that do not follow each other gets the first
+ones, and connections to the rest are refused. The evaluator logs that too. A policy with a selector that is not valid is logged the same way
 and restricts nothing.
 
 ## What it does not catch
@@ -131,14 +134,21 @@ and restricts nothing.
 - A new pod that others may connect to is refused for the same moment, until its address is
   known. Programs that retry do not notice.
 - A privileged container, or one that may load eBPF programs. It can remove the guard.
-- A container with `CAP_NET_RAW` that turns header writing on in the instant between the
-  check and the send. Container runtimes give this capability by default. Where you rely on
-  `block`, drop it.
+- A UDP server answers whoever a datagram came from, and a sender can be forged. Someone
+  outside the pod who works with a program in it can so open the way to one address and port
+  at a time.
 - Pods on their node's network, and pods in `controller.excludedNamespaces`.
 - SCTP connections opened with `sctp_connectx()`.
 
 The guard only exists while the Controller runs. When the Controller cannot get rules for a
 minute, because the Broker or the evaluator is away, everything is allowed until it can.
+After a restart it does not know who sent something to a UDP server before. If the server goes
+on sending to a client that is silent, and no policy allows that client, it is refused until
+the client is heard again.
+
+A policy that allows all pods of a large cluster is a long list, and is sent to every node with
+such a pod again whenever a pod comes or goes. With 5,000 pods and 20 such policies that is
+4.7 MB for each node. An `ipBlock` with the cluster's pod network says the same in one line.
 
 If your network plugin enforces policies, as Cilium and Calico do, use a `NetworkPolicy`
 there: it also covers incoming traffic and works while kguardian is down.

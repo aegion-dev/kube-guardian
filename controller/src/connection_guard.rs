@@ -46,6 +46,7 @@ const PODS_EVERY: Duration = Duration::from_millis(250);
 const CONNECT_SYMBOL: &str = "security_socket_connect";
 const SEND_SYMBOL: &str = "security_socket_sendmsg";
 const BIND_SYMBOL: &str = "security_socket_bind";
+const OPTION_SYMBOL: &str = "security_socket_setsockopt";
 const HEARD_SYMBOL: &str = "__skb_recv_udp";
 
 /// Keep in sync with the probe.
@@ -401,7 +402,13 @@ pub(crate) struct Loaded<'a> {
 /// All hooks or none: without the second a send gets around the first, and
 /// without the last a UDP server could not answer.
 pub(crate) fn load(storage: &mut MaybeUninit<OpenObject>) -> Result<Loaded<'_>, String> {
-    for symbol in [CONNECT_SYMBOL, SEND_SYMBOL, BIND_SYMBOL, HEARD_SYMBOL] {
+    for symbol in [
+        CONNECT_SYMBOL,
+        SEND_SYMBOL,
+        BIND_SYMBOL,
+        OPTION_SYMBOL,
+        HEARD_SYMBOL,
+    ] {
         if !kernel_can_fentry(symbol) {
             return Err(format!("this kernel has no {symbol} to attach to"));
         }
@@ -415,6 +422,8 @@ pub(crate) fn load(storage: &mut MaybeUninit<OpenObject>) -> Result<Loaded<'_>, 
     let mut links = vec![heard.map_err(failed(HEARD_SYMBOL))?];
     let bind = skel.progs.guard_bind.attach();
     links.push(bind.map_err(failed(BIND_SYMBOL))?);
+    let option = skel.progs.guard_setsockopt.attach();
+    links.push(option.map_err(failed(OPTION_SYMBOL))?);
     let connect = skel.progs.guard_connect.attach();
     links.push(connect.map_err(failed(CONNECT_SYMBOL))?);
     let send = skel.progs.guard_send.attach();

@@ -162,7 +162,7 @@ func (s *Server) update() {
 	defer s.mu.Unlock()
 	if !slices.Equal(problems, s.problems) {
 		for _, p := range problems {
-			s.Log.WithField("policies", p).Error("connection guard: this cannot be enforced, and restricts no pod")
+			s.Log.WithField("policies", p).Error("connection guard: not all of these policies can be enforced")
 		}
 		s.problems = problems
 	}

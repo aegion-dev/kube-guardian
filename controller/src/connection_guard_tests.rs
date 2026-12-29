@@ -274,8 +274,9 @@ fn raw_with_headers(domain: i32, proto: i32) -> RawFd {
     };
     let on = 1i32;
     let rc = unsafe { libc::setsockopt(fd, level, name, &on as *const _ as *const _, 4) };
+    // Refused before anything can be sent with it.
     if rc != 0 {
-        unsafe { libc::_exit(251) };
+        unsafe { libc::_exit(errno(-1)) };
     }
     fd
 }
@@ -517,7 +518,7 @@ fn a_connection_no_rule_allows_is_refused() {
     go.send(()).unwrap();
     let [client, _other] = sockets.recv().unwrap().1.unwrap();
     let bound = |to: &str| {
-        let fd = socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        let fd = socket(domain(to), libc::SOCK_DGRAM, 0);
         let (at, len) = sockaddr(to, None);
         unsafe { libc::bind(fd, &at as *const _ as *const _, len) };
         fd
@@ -573,6 +574,45 @@ fn a_connection_no_rule_allows_is_refused() {
             unsafe { libc::usleep(10_000) };
         }
         send_on(fd, "10.99.0.1:5400", 0, None)
+    });
+    assert_eq!(forged, EPERM);
+    // Nor what a multicast group hands back, which comes in on the pod's own
+    // interface. IPv6 lets anyone send as an address that is not theirs.
+    let port = &[(17, 5500, 5500)];
+    k.rules(&[], vec![set("shop/mc", &[("ff02::4242/128", port)])]);
+    let forged = run(&|| {
+        const FREEBIND: i32 = 78;
+        let option = |fd, name, value: &[u8]| unsafe {
+            let (v, n) = (value.as_ptr().cast(), value.len() as u32);
+            libc::setsockopt(fd, libc::IPPROTO_IPV6, name, v, n) == 0
+        };
+        let device = unsafe { libc::if_nametoindex(c"near".as_ptr()) };
+        let mut group = "ff02::4242".parse::<Ipv6Addr>().unwrap().octets().to_vec();
+        group.extend(device.to_ne_bytes());
+        let fd = bound("[::]:5500");
+        let from = socket(libc::AF_INET6, libc::SOCK_DGRAM, 0);
+        let ready = option(fd, libc::IPV6_ADD_MEMBERSHIP, &group)
+            && option(from, FREEBIND, &1i32.to_ne_bytes())
+            && option(from, libc::IPV6_MULTICAST_IF, &device.to_ne_bytes());
+        if !ready {
+            return 101;
+        }
+        let (ss, len) = sockaddr("[2001:db8:e::1]:53", None);
+        if unsafe { libc::bind(from, &ss as *const _ as *const _, len) } != 0 {
+            return 102;
+        }
+        if send_on(from, "[ff02::4242]:5500", 0, None) != 0 {
+            return 103;
+        }
+        let mut tries = 0;
+        while receive(fd, 0) != 0 {
+            tries += 1;
+            if tries > 500 {
+                return 104;
+            }
+            unsafe { libc::usleep(10_000) };
+        }
+        send_on(fd, "[2001:db8:e::1]:53", 0, None)
     });
     assert_eq!(forged, EPERM);
     k.seen();

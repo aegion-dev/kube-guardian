@@ -52,6 +52,11 @@
 #define KG_PROTO_PACKET 256
 #define KG_INET_FLAGS_HDRINCL 12
 #define KG_LOOPBACK_IFINDEX 1
+// Of a multicast packet that the sender gets back, on the interface it left by.
+#define KG_PACKET_LOOPBACK 5
+#define KG_IP_HDRINCL 3
+#define KG_IPV6_HDRINCL 36
+#define KG_SOL_IP 0
 #define KG_ETH_P_IP 0x0800
 #define KG_ETH_P_IPV6 0x86dd
 #define KG_MSG_FASTOPEN 0x20000000
@@ -474,8 +479,28 @@ int BPF_PROG(guard_bind, struct socket *sock, struct sockaddr *address, int addr
     return judge(sk, 0, 0, 0, KG_PROTO_PACKET);
 }
 
+// The check at a send comes before the kernel looks at the option for itself: a
+// program could turn it on in between. The value is not known here, so turning
+// it off is refused too.
+SEC("fmod_ret/security_socket_setsockopt")
+int BPF_PROG(guard_setsockopt, struct socket *sock, int level, int optname, int ret)
+{
+    if (ret)
+        return ret;
+    struct sock *sk = BPF_CORE_READ(sock, sk);
+    if (!sk || BPF_CORE_READ(sk, sk_type) != KG_SOCK_RAW)
+        return 0;
+    __u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
+    // IPv6 takes its own under the level of raw sockets as well.
+    if (!(family == KG_AF_INET && level == KG_SOL_IP && optname == KG_IP_HDRINCL) &&
+        !(family == KG_AF_INET6 && optname == KG_IPV6_HDRINCL))
+        return 0;
+    return judge(sk, 0, 0, 0, KG_PROTO_PACKET);
+}
+
 // A datagram is handed to the program that receives. Not one that came over
-// loopback: the pod sent it itself, and can have written any sender on it.
+// loopback, or back from a multicast group: the pod sent it itself, and can
+// have written any sender on it.
 // Kernels disagree on the arguments after `sk`, so the result is asked for.
 SEC("fexit/__skb_recv_udp")
 int BPF_PROG(guard_heard_udp, struct sock *sk)
@@ -487,7 +512,8 @@ int BPF_PROG(guard_heard_udp, struct sock *sk)
     if (!mode_of_task(&gen) || !bpf_map_lookup_elem(&guard_pods, &gen))
         return 0;
     struct sk_buff *skb = (struct sk_buff *)ret;
-    if (BPF_CORE_READ(skb, skb_iif) == KG_LOOPBACK_IFINDEX)
+    if (BPF_CORE_READ(skb, skb_iif) == KG_LOOPBACK_IFINDEX ||
+        BPF_CORE_READ_BITFIELD_PROBED(skb, pkt_type) == KG_PACKET_LOOPBACK)
         return 0;
     struct heard_key key = {
         .netns = netns_of(sk),

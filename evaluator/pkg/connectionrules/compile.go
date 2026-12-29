@@ -98,7 +98,9 @@ func hasEgress(types []networkingv1.PolicyType, rules []networkingv1.NetworkPoli
 }
 
 func (c *Cluster) guarded() (out []policy, problems []string) {
-	failed := func(key string, err error) { problems = append(problems, key+": "+err.Error()) }
+	failed := func(key string, err error) {
+		problems = append(problems, key+": "+err.Error()+"; it restricts nothing")
+	}
 	on := func(m metav1.ObjectMeta) bool {
 		return strings.EqualFold(strings.TrimSpace(m.Annotations[Annotation]), "on") && m.DeletionTimestamp == nil
 	}
@@ -146,7 +148,7 @@ func (c *Cluster) selects(p *policy, pod *corev1.Pod) bool {
 
 // Compile returns the rules by node. problems has a line for each policy, or
 // set of them, that cannot be enforced; pods with such a set are left out, and
-// so not restricted.
+// so not restricted. It also says where Services had to be left out.
 func (c *Cluster) Compile() (byNode map[string]*Node, problems []string) {
 	byNode = map[string]*Node{}
 	policies, problems := c.guarded()
@@ -182,11 +184,14 @@ func (c *Cluster) Compile() (byNode map[string]*Node, problems []string) {
 		key := pod.Namespace + ": " + strings.Join(keys, ", ")
 		set, done := sets[key]
 		if !done {
-			entries, err := c.entries(mine, pod.Namespace, peers, services)
+			entries, left, err := c.entries(mine, pod.Namespace, peers, services)
 			if err != nil {
-				problems = append(problems, key+": "+err.Error())
+				problems = append(problems, key+": "+err.Error()+"; its pods are not restricted")
 			} else {
 				set = &RuleSet{Key: key, Entries: entries}
+				if left != "" {
+					problems = append(problems, key+": "+left)
+				}
 			}
 			sets[key] = set
 		}
@@ -271,6 +276,17 @@ type builder struct {
 	single map[netip.Addr][]Ports
 	// The same for ports by name, which a pod says, and for Services.
 	named, services map[netip.Addr][]Ports
+	// Addresses that lack some of those, as there is no room for them.
+	short map[netip.Addr]bool
+}
+
+// left says what of pods and Services was left out, or nothing.
+func (b *builder) left() string {
+	if len(b.short) == 0 {
+		return ""
+	}
+	first := slices.MinFunc(slices.Collect(maps.Keys(b.short)), netip.Addr.Compare)
+	return fmt.Sprintf("ports by name or of Services are left out for %d addresses, the first is %s: there is room for %d separate port ranges for an address and for %d addresses. Connections to them are not allowed", len(b.short), first, maxPorts, maxEntries)
 }
 
 func one(a netip.Addr) netip.Prefix { return netip.PrefixFrom(a, a.BitLen()) }
@@ -300,13 +316,13 @@ var everywhere = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustPa
 
 // entries is everything the policies allow together to a pod of namespace. An
 // error is anything in them that is not understood: a rule left out would
-// refuse what it allows.
-func (c *Cluster) entries(policies []*policy, namespace string, peers []peer, services []service) ([]Entry, error) {
-	b := builder{single: map[netip.Addr][]Ports{}, named: map[netip.Addr][]Ports{}, services: map[netip.Addr][]Ports{}}
+// refuse what it allows. left is what there was no room for.
+func (c *Cluster) entries(policies []*policy, namespace string, peers []peer, services []service) (out []Entry, left string, err error) {
+	b := builder{single: map[netip.Addr][]Ports{}, named: map[netip.Addr][]Ports{}, services: map[netip.Addr][]Ports{}, short: map[netip.Addr]bool{}}
 	for _, p := range policies {
 		for i := range p.egress {
 			if err := c.rule(&b, &p.egress[i], namespace, peers); err != nil {
-				return nil, fmt.Errorf("policy %s, egress rule %d: %w", p.key, i+1, err)
+				return nil, "", fmt.Errorf("policy %s, egress rule %d: %w", p.key, i+1, err)
 			}
 		}
 	}
@@ -320,7 +336,8 @@ func (c *Cluster) entries(policies []*policy, namespace string, peers []peer, se
 			b.services[a] = append(b.services[a], Ports{s.protocol, s.port, s.port})
 		}
 	}
-	return b.entries()
+	out, err = b.entries()
+	return out, b.left(), err
 }
 
 func (c *Cluster) rule(b *builder, r *networkingv1.NetworkPolicyEgressRule, namespace string, peers []peer) error {
@@ -513,8 +530,8 @@ func fits(ports []Ports, p netip.Prefix) error {
 }
 
 // at is what is allowed to an address. What pods and Services say of
-// themselves is left out where it is too much: only the policies' own ports
-// can be more than fits.
+// themselves is left out from where it is too much: only the policies' own
+// ports can be more than fits.
 func (b *builder) at(a netip.Addr) ([]Ports, error) {
 	ports := merge(append(b.of(one(a)), b.single[a]...))
 	if err := fits(ports, one(a)); err != nil {
@@ -524,8 +541,12 @@ func (b *builder) at(a netip.Addr) ([]Ports, error) {
 		if len(more) == 0 {
 			continue
 		}
-		if all := merge(append(slices.Clone(ports), more...)); len(all) <= maxPorts {
-			ports = all
+		for _, p := range merge(more) {
+			if all := merge(append(slices.Clone(ports), p)); len(all) <= maxPorts {
+				ports = all
+			} else {
+				b.short[a] = true
+			}
 		}
 	}
 	return ports, nil
@@ -587,7 +608,10 @@ func (b *builder) entries() ([]Entry, error) {
 	// they must not be able to end the rules.
 	for _, a := range slices.SortedFunc(maps.Keys(b.services), netip.Addr.Compare) {
 		if len(out) >= maxEntries {
-			break
+			if !seen[a] && !bounds[one(a)] {
+				b.short[a] = true
+			}
+			continue
 		}
 		if err := add(a); err != nil {
 			return nil, err
