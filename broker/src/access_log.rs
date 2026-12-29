@@ -137,6 +137,11 @@ const LOGGED: &[(&str, &str, &str)] = &[
         "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
         CHANGE,
     ),
+    (
+        "POST",
+        "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket",
+        CHANGE,
+    ),
     ("GET", "/attack-paths", VIEW),
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),

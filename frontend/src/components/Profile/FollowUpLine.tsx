@@ -37,12 +37,14 @@ interface Props {
   followUp?: FollowUp;
   /** The person's role lets them set an owner and comment here. */
   mayWrite: boolean;
+  /** A ticket can be created for it. */
+  tickets?: boolean;
   api: FollowUpsApi;
   onChange: (f: FollowUp) => void;
 }
 
 /** Below a finding: who sees to it, and on demand the form and what was said. */
-export function FollowUpLine({ workload, finding, followUp, mayWrite, api, onChange }: Props) {
+export function FollowUpLine({ workload, finding, followUp, mayWrite, tickets, api, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const id = useId();
   if (!followUp && !mayWrite) return null;
@@ -62,14 +64,14 @@ export function FollowUpLine({ workload, finding, followUp, mayWrite, api, onCha
         </button>
       </div>
       <div id={id}>
-        {open && <FollowUpDetails workload={workload} findingId={bareId(finding.id)} followUp={followUp} mayWrite={mayWrite} api={api} onChange={onChange} />}
+        {open && <FollowUpDetails workload={workload} findingId={bareId(finding.id)} followUp={followUp} mayWrite={mayWrite} tickets={tickets} api={api} onChange={onChange} />}
       </div>
     </div>
   );
 }
 
 /** The form, what was said and what was changed. */
-export function FollowUpDetails({ workload, findingId, followUp, mayWrite, api, onChange }: Omit<Props, 'finding'> & { findingId: string }) {
+export function FollowUpDetails({ workload, findingId, followUp, mayWrite, tickets, api, onChange }: Omit<Props, 'finding'> & { findingId: string }) {
   const [entries, setEntries] = useState<FollowUpEntry[] | null>(null);
   // Only what this person typed; the rest follows what others save.
   const [typed, setTyped] = useState<{ owner?: string; due?: string; ticketUrl?: string }>({});
@@ -159,6 +161,9 @@ export function FollowUpDetails({ workload, findingId, followUp, mayWrite, api, 
           </label>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" disabled={busy || !text.trim()}>Add comment</Button>
+            {tickets && !followUp?.ticketUrl && (
+              <Button size="sm" disabled={busy} onClick={() => void save(() => api.ticket({ ns, kind, name }, findingId), () => setTyped((t) => { const next = { ...t }; delete next.ticketUrl; return next; }))}>Create Jira ticket</Button>
+            )}
             {followUp && (
               <Button size="sm" disabled={busy} onClick={() => void save(() => api.set({ ns, kind, name }, { findingId, done: !followUp.doneAt }))}>
                 {followUp.doneAt ? 'Open again' : 'Mark as done'}

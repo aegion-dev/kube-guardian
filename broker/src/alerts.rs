@@ -850,7 +850,7 @@ fn cut(s: &str, max: usize) -> &str {
     s.char_indices().nth(max).map_or(s, |(i, _)| &s[..i])
 }
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -1229,6 +1229,8 @@ fn mark_sent(conn: &mut PgConnection, to: &str, format: Format, b: &Batch) -> Qu
 pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        // Less, so that "never reached it" is told from "did not answer".
+        .connect_timeout(Duration::from_secs(4))
         // The address is the operator's choice; a redirect would be the
         // receiver's, and could point the token at another host.
         .redirect(reqwest::redirect::Policy::none())

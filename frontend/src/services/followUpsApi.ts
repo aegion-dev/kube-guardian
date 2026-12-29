@@ -5,11 +5,13 @@ export interface WorkloadRef { ns: string; kind: string; name: string }
 
 /** Who sees to a finding, until when, and what was said about it. */
 export interface FollowUpsApi {
-  all(namespace?: string): Promise<{ items: FollowUp[]; truncated: boolean }>;
-  of(w: WorkloadRef): Promise<FollowUp[]>;
+  /** `tickets`: one can be created. An older Broker does not say. */
+  all(namespace?: string): Promise<{ items: FollowUp[]; truncated: boolean; tickets?: boolean }>;
+  of(w: WorkloadRef): Promise<{ items: FollowUp[]; tickets?: boolean }>;
   entries(w: WorkloadRef, findingId: string): Promise<FollowUpEntry[]>;
   set(w: WorkloadRef, want: FollowUpWanted): Promise<FollowUp>;
   comment(w: WorkloadRef, findingId: string, text: string): Promise<FollowUp>;
+  ticket(w: WorkloadRef, findingId: string): Promise<FollowUp>;
 }
 
 /** The Broker is from before follow-ups. */
@@ -46,8 +48,9 @@ const at = (w: WorkloadRef) => `/workloads/${encodeURIComponent(w.ns)}/${encodeU
 
 export const followUpsApi: FollowUpsApi = {
   all: (ns) => call('GET', `/follow-ups${ns ? `?namespace=${encodeURIComponent(ns)}` : ''}`),
-  of: async (w) => (await call<{ items: FollowUp[] }>('GET', at(w))).items,
+  of: (w) => call('GET', at(w)),
   entries: async (w, id) => (await call<{ items: FollowUpEntry[] }>('GET', `${at(w)}/comments?findingId=${encodeURIComponent(id)}`)).items,
   set: async (w, want) => (await call<{ item: FollowUp }>('PUT', at(w), want)).item,
   comment: async (w, findingId, text) => (await call<{ item: FollowUp }>('POST', `${at(w)}/comments`, { findingId, text })).item,
+  ticket: async (w, findingId) => (await call<{ item: FollowUp }>('POST', `${at(w)}/ticket`, { findingId })).item,
 };

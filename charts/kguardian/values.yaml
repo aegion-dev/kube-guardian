@@ -1068,6 +1068,23 @@ broker:
     #   format: email
     #   to: [security@example.com]
 
+  # Lets people create a Jira issue for a finding, next to its owner and due
+  # date. Only a role with followUps can.
+  jira:
+    # -- E.g. https://example.atlassian.net. Empty: no button.
+    url: ""
+    # -- Key of the project, e.g. SEC.
+    project: ""
+    issueType: Task
+    labels: []
+    # -- Existing Secret with the token. For Jira Cloud also the mail address
+    # of the account it belongs to; leave that out for Data Center:
+    #   kubectl -n <ns> create secret generic kguardian-jira \
+    #     --from-literal=user=... --from-literal=token=...
+    existingSecret: ""
+    userKey: user
+    tokenKey: token
+
   # The mail server for reports, and for alert routes with format: email.
   email:
     # -- Its name. Empty: no mail is sent.

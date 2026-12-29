@@ -25,7 +25,7 @@ interface Props {
 
 /** Every finding someone sees to or commented on, the most urgent first. */
 export function FollowUpsView({ refreshTick, namespace, onOpenWorkload, mayWrite = () => false, api = followUpsApi }: Props) {
-  const [data, setData] = useState<{ items: FollowUp[]; truncated: boolean; of?: string } | null>(null);
+  const [data, setData] = useState<{ items: FollowUp[]; truncated: boolean; tickets?: boolean; of?: string } | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [show, setShow] = useState<Show>('open');
   const [owner, setOwner] = useState('');
@@ -117,7 +117,7 @@ export function FollowUpsView({ refreshTick, namespace, onOpenWorkload, mayWrite
                   {open === f.id && (
                     <tr>
                       <td colSpan={3} className="px-4 pb-3">
-                        <FollowUpDetails workload={{ ns: f.namespace, kind: f.kind, name: f.name }} findingId={f.findingId} followUp={f} mayWrite={mayWrite(f.namespace)} api={api} onChange={(n) => setData((d) => d && { ...d, items: d.items.map((i) => (i.id === n.id ? n : i)) })} />
+                        <FollowUpDetails workload={{ ns: f.namespace, kind: f.kind, name: f.name }} findingId={f.findingId} followUp={f} mayWrite={mayWrite(f.namespace)} tickets={here?.tickets && !isClosed(f)} api={api} onChange={(n) => setData((d) => d && { ...d, items: d.items.map((i) => (i.id === n.id ? n : i)) })} />
                       </td>
                     </tr>
                   )}

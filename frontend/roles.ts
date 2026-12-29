@@ -157,9 +157,9 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
   }
 }
 
-const FOLLOW_UPS = /^\/workloads\/[^/]+\/[^/]+\/[^/]+\/follow-ups(\/comments)?$/
+const FOLLOW_UPS = /^\/workloads\/[^/]+\/[^/]+\/[^/]+\/follow-ups(\/(?:comments|ticket))?$/
 
-/** Whether a request (its URL as the Broker gets it) sets an owner or date, or comments (broker/src/follow_ups.rs). */
+/** Whether a request (its URL as the Broker gets it) sets an owner or date, comments or creates a ticket (broker/src/follow_ups.rs). */
 function writesFollowUp(method: string | undefined, url: string | undefined): boolean {
   const m = FOLLOW_UPS.exec((url ?? '').split('?')[0])
   return m !== null && method === (m[1] ? 'POST' : 'PUT')

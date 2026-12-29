@@ -164,6 +164,13 @@ The following table lists the configurable parameters of the kguardian chart and
 | broker.initContainer.image.tag | string | `"1.38.0"` | Broker init container image tag, pinned rather than `latest`. |
 | broker.initContainer.resources | object | `{"limits":{"cpu":"100m","memory":"64Mi"},"requests":{"cpu":"10m","memory":"16Mi"}}` | Broker init container resources. It only polls with busybox, so the requests are small; the limits keep a hung poll from growing. |
 | broker.initContainer.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"runAsNonRoot":true,"runAsUser":65534}` | Broker init container security context |
+| broker.jira.existingSecret | string | `""` | Existing Secret with the token. For Jira Cloud also the mail address of the account it belongs to; leave that out for Data Center:   kubectl -n <ns> create secret generic kguardian-jira \     --from-literal=user=... --from-literal=token=... |
+| broker.jira.issueType | string | `"Task"` |  |
+| broker.jira.labels | list | `[]` |  |
+| broker.jira.project | string | `""` | Key of the project, e.g. SEC. |
+| broker.jira.tokenKey | string | `"token"` |  |
+| broker.jira.url | string | `""` | E.g. https://example.atlassian.net. Empty: no button. |
+| broker.jira.userKey | string | `"user"` |  |
 | broker.leaderElection.enabled | bool | `true` | Enable leader election. Adds a Role/RoleBinding limited to the broker's own Lease in the release namespace and mounts a service account token into the broker pod. With it off, every replica runs every background job, so the chart refuses to render it off with replicaCount above 1. |
 | broker.leaderElection.leaseDurationSeconds | int | `15` | Seconds a follower waits after the leader's last renewal before it takes over (how long the jobs pause when a leader dies without a graceful shutdown). |
 | broker.leaderElection.renewDeadlineSeconds | int | `10` | Seconds the leader keeps running the jobs without a successful renewal. Must be below leaseDurationSeconds. |

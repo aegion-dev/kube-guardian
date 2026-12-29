@@ -136,6 +136,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(crate::follow_ups::list_resource())
         .service(crate::follow_ups::workload_resource())
         .service(crate::follow_ups::comments_resource())
+        .service(crate::follow_ups::ticket_resource())
         .service(crate::ci_scans::scans_resource())
         .service(crate::ci_scans::scan_resource())
         .service(crate::node_catalog::claims_resource())

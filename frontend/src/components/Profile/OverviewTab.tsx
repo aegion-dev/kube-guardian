@@ -59,6 +59,8 @@ export interface FollowUpProps {
   problem: string | null;
   put: (f: FollowUp) => void;
   mayWrite: boolean;
+  /** A ticket can be created. */
+  tickets?: boolean;
   api: FollowUpsApi;
   workload: WorkloadRef;
 }
@@ -135,6 +137,7 @@ function NeedsAttention({ profile, onOpenTab, followUps }: { profile: WorkloadPr
                     finding={f}
                     followUp={followUps.byFinding.get(bareId(f.id))}
                     mayWrite={followUps.mayWrite}
+                    tickets={followUps.tickets}
                     api={followUps.api}
                     onChange={followUps.put}
                   />

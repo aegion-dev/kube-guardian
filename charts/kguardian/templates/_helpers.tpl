@@ -346,6 +346,40 @@ true
 {{- end -}}
 
 {{/*
+Jira, for the Broker. Empty without an address.
+*/}}
+{{- define "kguardian.jiraEnv" -}}
+{{- $j := .Values.broker.jira | default dict -}}
+{{- if $j.url -}}
+{{- if not $j.project -}}{{- fail "broker.jira.project is required with broker.jira.url" -}}{{- end -}}
+{{- if not $j.existingSecret -}}{{- fail "broker.jira.existingSecret is required with broker.jira.url: a Secret with the token" -}}{{- end -}}
+{{- if not (include "kguardian.followUpsInUi" .) -}}
+{{- fail "broker.jira.url is set, but no role in frontend.roles.rules has followUps: true, so nobody could create a ticket" -}}
+{{- end -}}
+- name: JIRA_URL
+  value: {{ $j.url | quote }}
+- name: JIRA_PROJECT
+  value: {{ $j.project | quote }}
+- name: JIRA_ISSUE_TYPE
+  value: {{ $j.issueType | default "Task" | quote }}
+- name: JIRA_LABELS
+  value: {{ $j.labels | default list | join "," | quote }}
+- name: JIRA_USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ $j.existingSecret }}
+      key: {{ $j.userKey | default "user" }}
+      optional: true
+- name: JIRA_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $j.existingSecret }}
+      key: {{ $j.tokenKey | default "token" }}
+      optional: true
+{{- end -}}
+{{- end -}}
+
+{{/*
 The mail server and the reports, for the Broker. Empty without a mail server.
 */}}
 {{- define "kguardian.mailEnv" -}}
@@ -390,10 +424,6 @@ The mail server and the reports, for the Broker. Empty without a mail server.
 {{- if .Values.broker.reports }}
 - name: REPORTS
   value: {{ .Values.broker.reports | toJson | quote }}
-{{- if not $a.enabled }}
-- name: ALERT_UI_URL
-  value: {{ $a.uiUrl | default "" | quote }}
-{{- end }}
 {{- end }}
 {{- end -}}
 {{- end -}}

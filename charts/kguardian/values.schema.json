@@ -64,6 +64,19 @@
             }
           }
         },
+        "jira": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^(https?://.+)?$" },
+            "project": { "type": "string" },
+            "issueType": { "type": "string", "minLength": 1 },
+            "labels": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s,]+$" } },
+            "existingSecret": { "type": "string" },
+            "userKey": { "type": "string", "minLength": 1 },
+            "tokenKey": { "type": "string", "minLength": 1 }
+          }
+        },
         "email": {
           "type": "object",
           "additionalProperties": false,
