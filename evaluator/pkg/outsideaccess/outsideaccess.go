@@ -112,14 +112,14 @@ func newCluster(pods []*corev1.Pod, nodes []corev1.Node, services []corev1.Servi
 		}
 		svc = key(s.Namespace, svc)
 		for _, e := range s.Endpoints {
+			// Traffic goes to the address, whatever the reference says. The
+			// reference is for pods on the host network, which share theirs.
 			var found []string
+			for _, a := range e.Addresses {
+				found = append(found, byIP[a])
+			}
 			if e.TargetRef != nil && e.TargetRef.Kind == "Pod" {
 				found = append(found, key(s.Namespace, e.TargetRef.Name))
-			} else {
-				// Written by hand, for a Service without a selector.
-				for _, a := range e.Addresses {
-					found = append(found, byIP[a])
-				}
 			}
 			for _, k := range found {
 				if running[k] && !slices.Contains(c.behind[svc], k) {
@@ -128,13 +128,41 @@ func newCluster(pods []*corev1.Pod, nodes []corev1.Node, services []corev1.Servi
 			}
 		}
 	}
+	for k := range c.services {
+		if to := c.alias(k); to != k {
+			c.behind[k] = c.behind[to]
+		}
+	}
 	return c
+}
+
+// alias follows ExternalName Services to the Service they stand for. One that
+// names a host outside the cluster has no pods.
+func (c *cluster) alias(k string) string {
+	for range 5 {
+		s := c.services[k]
+		if s == nil || s.Spec.Type != corev1.ServiceTypeExternalName {
+			break
+		}
+		// name.namespace.svc, and the cluster's own domain after it
+		part := strings.Split(strings.ToLower(s.Spec.ExternalName), ".")
+		if len(part) < 3 || part[2] != "svc" {
+			break
+		}
+		k = key(part[1], part[0])
+	}
+	return k
 }
 
 // open records a way in to every pod behind a Service.
 func (c *cluster) open(service string, w Way) {
+	ns, _, _ := strings.Cut(service, "/")
 	for _, p := range c.behind[service] {
-		c.add(p, w)
+		x := w
+		if kind, name, _ := strings.Cut(w.Name, "/"); !strings.HasPrefix(p, ns+"/") && !strings.Contains(name, "/") {
+			x.Name = kind + "/" + key(ns, name)
+		}
+		c.add(p, x)
 	}
 }
 
@@ -257,24 +285,23 @@ func (c *cluster) readServices() {
 		if len(s.Spec.ExternalIPs) > 0 {
 			c.open(k, Way{Kind: "ExternalIP", Name: name, Ports: ports, Addresses: s.Spec.ExternalIPs, Scope: scopeOf(s.Spec.ExternalIPs)})
 		}
-		balanced := false
-		narrow := false
+		beside := true
 		if s.Spec.Type == corev1.ServiceTypeLoadBalancer {
 			var at []string
 			for _, i := range s.Status.LoadBalancer.Ingress {
 				at = append(at, i.IP, i.Hostname)
 			}
 			if at = c.outer(at); len(at) > 0 {
-				balanced = true
-				narrow = limited(s.Spec.LoadBalancerSourceRanges)
-				c.open(k, Way{Kind: "LoadBalancer", Name: name, Ports: ports, Addresses: at, Scope: scopeOf(at), Limited: narrow})
+				w := Way{Kind: "LoadBalancer", Name: name, Ports: ports, Addresses: at, Scope: scopeOf(at), Limited: limited(s.Spec.LoadBalancerSourceRanges)}
+				c.open(k, w)
+				beside = w.Limited || (w.Scope != Public && scopeOf(nodes) != Private)
 			} else if len(nodePorts) == 0 {
 				c.doubt(k, name+" has no load balancer address yet")
 			}
 		}
 		// A load balancer brings node ports along. They are worth their own line
 		// only where they let in more than the load balancer does.
-		if len(nodePorts) > 0 && (!balanced || narrow) {
+		if len(nodePorts) > 0 && beside {
 			c.open(k, Way{Kind: "NodePort", Name: name, Ports: nodePorts, Addresses: nodes, Scope: scopeOf(nodes)})
 		}
 	}

@@ -174,9 +174,36 @@ func TestServices(t *testing.T) {
 	if got := one(t, pod, strings.Replace(byHand, "10.0.0.5", "10.0.0.6", 1), open); got.State != None {
 		t.Error(brief(got))
 	}
+	// The address decides, not the pod it says it belongs to.
+	lying := strings.Replace(slice, "name: web-1}", "name: other}", 1)
+	if got := one(t, pod, lying, open); got.State != Open {
+		t.Error(brief(got))
+	}
 	publicNode := strings.Replace(node, "]}", ", {type: ExternalIP, address: 203.0.113.4}]}", 1)
 	if got := one(t, pod, publicNode, slice, service("type: NodePort, "+ports, "")); got.Ways[0].Scope != Public || got.Ways[0].Addresses[0] != "203.0.113.4" {
 		t.Error(brief(got))
+	}
+	// A private load balancer beside node ports on internet addresses.
+	if got := brief(one(t, pod, publicNode, slice, service("type: LoadBalancer, "+ports, "{ip: 192.168.1.9}"))); got != "open; NodePort TCP/30080 public; LoadBalancer TCP/80 private" {
+		t.Error(got)
+	}
+}
+
+func TestExternalNamesAreFollowed(t *testing.T) {
+	alias := func(to string) string {
+		return "apiVersion: v1\nkind: Service\nmetadata: {name: front, namespace: blog}\nspec: {type: ExternalName, externalName: " + to + "}"
+	}
+	in := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: blog, namespace: blog}\nspec: {defaultBackend: {service: {name: front, port: {number: 80}}}}\nstatus: {loadBalancer: {ingress: [{ip: 203.0.113.9}]}}"
+	for to, want := range map[string]string{
+		"web.shop.svc.cluster.local": Open, "web.shop.svc": Open, "front.blog.svc": None, "web.example.com": None, "gone.shop.svc": None,
+	} {
+		got := one(t, pod, slice, plain, alias(to), in)
+		if got.State != want {
+			t.Errorf("%s: %s", to, brief(got))
+		}
+		if want == Open && got.Ways[0].Name != "Ingress/blog/blog" {
+			t.Errorf("a pod elsewhere needs the namespace: %q", got.Ways[0].Name)
+		}
 	}
 }
 

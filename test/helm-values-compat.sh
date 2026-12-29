@@ -1363,6 +1363,29 @@ assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" 
 assert_render_fails "node-identity-shared" "broker.auth.mode=scoped" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.mode=shared
 assert_render_fails "node-identity-no-evaluator" "requires evaluator.enabled=true" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=false
 
+# 12j2. Outside access: off by default; on by itself it brings the token, the
+# URL, list-only rights and the Broker's NetworkPolicy opening.
+OA_ON=(--set evaluator.outsideAccess.enabled=true)
+render "outside-access-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "outside-access-default-off" "OUTSIDE_ACCESS"
+  assert_absent "outside-access-default-off" "httproutes"
+}
+render "outside-access-on" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.networkPolicy.enabled=true && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  grep -A1 'name: OUTSIDE_ACCESS_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+    { echo "FAIL [outside-access-on]: evaluator not told"; fail=1; }
+  [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+    { echo "FAIL [outside-access-on]: want one token and one URL"; fail=1; }
+  workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+    { echo "FAIL [outside-access-on]: broker must hold the rbac token"; fail=1; }
+  grep -A1 'httproutes' <<<"$OUT" | grep -q 'verbs: \[list\]' || \
+    { echo "FAIL [outside-access-on]: want list only"; fail=1; }
+  workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+    { echo "FAIL [outside-access-on]: broker must admit the evaluator"; fail=1; }
+}
+assert_render_fails "outside-access-no-auth" "requires broker.auth.enabled=true" "${OA_ON[@]}"
+assert_render_fails "outside-access-shared" "broker.auth.mode=scoped" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
 assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
