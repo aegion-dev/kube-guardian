@@ -3909,6 +3909,10 @@ fn list_summary(p: &Profile) -> Value {
             },
         },
         "findingCounts": counts,
+        // For the reports by mail.
+        "urgent": p.findings.iter().filter(|f| f.tier == Some("P0")).take(100)
+            .map(|f| json!({ "id": f.id, "title": f.title })).collect::<Vec<_>>(),
+        "urgentCut": p.findings.iter().filter(|f| f.tier == Some("P0")).count() > 100,
         "attackPath": p.attack_path,
         "drift": {
             "count": p.drift.items.len(),
@@ -4406,7 +4410,7 @@ const LIST_SQL: &str = concat!(
         SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_failures WHERE cluster_id = $1 \
     ) \
     SELECT $1::text AS cluster_id, k.pod_namespace, k.workload_kind, k.workload_name, \
-           l.revision, l.content_hash, l.summary #- '{attackPath,through}' AS summary, l.computed_at, l.last_changed_at, \
+           l.revision, l.content_hash, (l.summary #- '{attackPath,through}') - ARRAY['urgent', 'urgentCut'] AS summary, l.computed_at, l.last_changed_at, \
            f.last_error, f.failed_at \
     FROM k \
     LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.pod_namespace \

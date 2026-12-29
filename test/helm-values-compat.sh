@@ -1616,6 +1616,25 @@ render follow-ups-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=tr
   [ "$(grep -c 'key: followups$' <<<"$OUT")" = 2 ] || { echo "FAIL [follow-ups-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
 }
 assert_render_fails follow-ups-old-broker "have no follow-ups" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.image.tag=1.20.1'
+# Mail: the password from its Secret, and no use of mail without a server.
+MAIL=(--set broker.image.tag=99.0.0,broker.email.host=mail.example.com,broker.email.from=kg@example.com)
+REPORT=(--set 'broker.reports[0].name=weekly,broker.reports[0].every=week,broker.reports[0].to[0]=a@example.com')
+MAIL_ROUTE=(--set 'broker.image.tag=99.0.0,broker.alerts.enabled=true,broker.alerts.routes[0].name=team,broker.alerts.routes[0].format=email')
+render reports "${MAIL[@]}" "${REPORT[@]}" --set broker.email.existingSecret=kguardian-email && {
+  assert_has reports 'name: SMTP_PASSWORD'
+  assert_has reports 'name: kguardian-email'
+  assert_has reports 'name: REPORTS'
+}
+render mail-unused "${MAIL[@]}" && assert_absent mail-unused 'name: SMTP_'
+render mail-route "${MAIL[@]}" "${MAIL_ROUTE[@]}" --set 'broker.alerts.routes[0].to[0]=a@example.com' && {
+  grep -A1 'name: ALERT_ROUTES' <<<"$OUT" | grep -q 'to.*a@example.com' || { echo "FAIL [mail-route]: the Broker is not told who gets it"; fail=1; }
+  assert_absent mail-route 'name: ALERT_ROUTE_0_URL'
+}
+assert_render_fails reports-no-server "broker.email.host" "${REPORT[@]}"
+assert_render_fails mail-route-no-server "broker.email.host" "${MAIL_ROUTE[@]}" --set 'broker.alerts.routes[0].to[0]=a@example.com'
+assert_render_fails mail-route-nobody "to" "${MAIL[@]}" "${MAIL_ROUTE[@]}"
+assert_render_fails mail-plain-password "unencrypted" "${MAIL[@]}" "${REPORT[@]}" --set broker.email.existingSecret=kguardian-email,broker.email.tls=none
+assert_render_fails mail-old-broker "send no mail" "${MAIL[@]}" "${REPORT[@]}" --set broker.image.tag=1.20.1
 assert_render_fails follow-ups-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.auth.mode=shared'
 assert_render_fails follow-ups-text "must be true or false" "${FU_ON[@]}" --set-string 'frontend.roles.rules[0].followUps=true'
 assert_render_fails follow-ups-cluster "followUps are set in" "${FU_ON[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].clusters={lab}'

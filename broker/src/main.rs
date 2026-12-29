@@ -387,6 +387,7 @@ async fn main() -> Result<(), std::io::Error> {
     // workload's content hash changes (workload_profile.rs).
     spawn_workload_profile_snapshotter(pool.clone());
     api::compliance_history::spawn(pool.clone());
+    api::report::spawn(pool.clone());
     api::right_sizing::spawn(pool.clone());
     // Slack/webhook messages for new findings; off unless configured (alerts.rs).
     api::spawn_alerts(pool.clone());

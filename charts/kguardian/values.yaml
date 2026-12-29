@@ -1051,7 +1051,8 @@ broker:
     unroutedOnly: false
     # -- More destinations, such as one per team. Each has a `name`, an
     # `existingSecret` (keys as above), and optionally `namespaces` (all of
-    # them when left out), `format`, `minTier`, `urlKey` and `tokenKey`. A
+    # them when left out), `format`, `minTier`, `urlKey` and `tokenKey`. With
+    # `format: email` it has `to` instead of a Secret, and needs email below. A
     # finding goes to every one it fits. With routes, existingSecret above can
     # stay empty. One that shares a Secret needs its own urlKey and tokenKey.
     routes: []
@@ -1063,6 +1064,37 @@ broker:
     #   existingSecret: kguardian-alerts-pagerduty
     #   format: pagerduty
     #   minTier: P0
+    # - name: security
+    #   format: email
+    #   to: [security@example.com]
+
+  # The mail server for reports, and for alert routes with format: email.
+  email:
+    # -- Its name. Empty: no mail is sent.
+    host: ""
+    port: 587
+    # -- "starttls", "tls" (encrypted from the start, usually port 465) or
+    # "none", which is only for a relay inside the cluster without a login.
+    tls: starttls
+    # -- The sender, e.g. "kguardian <kguardian@example.com>".
+    from: ""
+    # -- Existing Secret with the login, if the server wants one:
+    #   kubectl -n <ns> create secret generic kguardian-email \
+    #     --from-literal=username=... --from-literal=password=...
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
+
+  # -- Summaries by mail: urgent findings and which are new, compliance and
+  # overdue follow-ups. Each has a `name`, `every` (day, week or month: the
+  # first), `to`, and optionally `weekday` (monday), `hour` (UTC, 7) and
+  # `namespaces` (all of them when left out).
+  reports: []
+  # - name: weekly
+  #   every: week
+  #   weekday: monday
+  #   hour: 7
+  #   to: [security@example.com]
 
   # Image scans posted by CI with `kubectl kguardian images scan --record`,
   # listed in the UI under Images, CI scans. A record only: they never change
