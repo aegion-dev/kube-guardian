@@ -4,6 +4,7 @@ import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageV
 import type { CiScanDetail, CiScanPage } from '../types/ciScans';
 import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
 import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
+import type { ResourceRecommendations } from '../types/resources';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
 
@@ -239,6 +240,11 @@ export class VulnApi {
   /** `GET /node/packages/{node}`: one node with its findings, most urgent first. */
   getNodePackages(node: string, signal?: AbortSignal): Promise<NodePackageDetail> {
     return this.json<NodePackageDetail>(`/node/packages/${seg(node)}`, {}, false, signal);
+  }
+
+  /** `GET /resources/recommendations`: what each running container requests and what it used. */
+  getResourceRecommendations(q: { namespace?: string } = {}): Promise<ResourceRecommendations> {
+    return this.json<ResourceRecommendations>('/resources/recommendations', q, 'This Broker does not work out resource requests. Upgrade the Broker.');
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */

@@ -196,3 +196,37 @@ export function selectPodFromLatest(latest: unknown, podName: string): {
   const node = (Array.isArray(l.nodes) ? l.nodes : []).find((n) => n && n.node === nodeName) ?? null;
   return { pod_uid: podUid, containers, node };
 }
+
+interface Advice {
+  state?: string;
+  request?: number | null;
+  suggestedRequest?: number | null;
+}
+
+interface Recommendation {
+  name?: string;
+  pods?: number;
+  oomKills?: number;
+  cpu?: Advice;
+  memory?: Advice;
+}
+
+/** The containers of a `/resources/recommendations` answer that matter most,
+ *  so that a large cluster does not fill the conversation. */
+export function summariseRecommendations(body: unknown, name: string, limit: unknown): unknown {
+  if (typeof body !== "object" || body === null || !Array.isArray((body as { items?: unknown }).items)) return body;
+  const all = (body as { items: Recommendation[] }).items.filter((i) => !name || i.name === name);
+  const max = typeof limit === "number" && Number.isFinite(limit) ? Math.min(100, Math.max(1, Math.floor(limit))) : 20;
+  const has = (i: Recommendation, state: string) => i.cpu?.state === state || i.memory?.state === state;
+  const rank = (i: Recommendation) =>
+    has(i, "low") || has(i, "throttled") ? (i.oomKills ? 0 : 1) : has(i, "unset") ? 2 : has(i, "high") ? 3 : has(i, "ok") ? 4 : 5;
+  const by = (a: Advice | undefined, unit: number) =>
+    a?.state === "high" ? ((a.request ?? 0) - (a.suggestedRequest ?? 0)) / unit : 0;
+  // One core weighs as much as 4 GiB, as in the UI.
+  const over = (i: Recommendation) => (i.pods ?? 1) * (by(i.cpu, 1000) + by(i.memory, 4 * 1024 ** 3));
+  const items = [...all].sort((a, b) => rank(a) - rank(b) || over(b) - over(a)).slice(0, max);
+  const answer = { ...body, items, omitted: all.length - items.length };
+  // They are of the whole namespace or cluster, not of the one that was asked for.
+  if (name) delete (answer as { totals?: unknown }).totals;
+  return answer;
+}

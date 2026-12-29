@@ -422,6 +422,7 @@ fn seed(conn: &mut PgConnection) {
                 ("compliance", "'{\"fail\": {\"hostPID\": \"x\"}}'"),
             ]),
         );
+        put("resource_usage", of(&[("container_name", "'app'")]));
         put(
             "workload_profile_versions",
             of(&[("revision", "1"), ("content_hash", "'h'")]),

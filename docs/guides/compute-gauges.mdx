@@ -131,6 +131,10 @@ sample yet`: the pod's first sample has not arrived, it is opted out, or
 its controller predates the feature), or **unsupported** (the node is
 cgroup v1 or has no PSI).
 
+A container that requests too little is the usual reason that it starves. What
+to request instead is under **Resources**; see
+[CPU and Memory Requests](/guides/resource-requests).
+
 ## From the CLI
 
 ```bash
@@ -146,8 +150,9 @@ See [`compute findings`](/cli/compute-findings). The command reads
 
 ## From the assistant
 
-The [assistant](/guides/mcp-endpoint) has three tools over the same data:
+The [assistant](/guides/mcp-endpoint) has four tools over the same data:
 `get_pod_compute` (a pod's latest rows plus a summary of the last hour),
+`get_resource_recommendations` ([what to request](/guides/resource-requests)),
 `get_compute_findings` (findings for a namespace or node) and
 `get_node_contention` (victim→culprit pairs on a node). "Why is
 `payments/api` slow?" is answerable from those alone.

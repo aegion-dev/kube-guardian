@@ -51,6 +51,7 @@ pub mod rbac_analysis;
 mod rbac_inventory;
 mod read_budget;
 mod retention;
+pub mod right_sizing;
 pub mod routes;
 pub mod runtime_capabilities;
 pub mod runtime_inventory;

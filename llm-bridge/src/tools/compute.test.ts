@@ -270,3 +270,19 @@ test("compute tools surface broker errors as is-error results", async () => {
   assert.equal(got.isError, true);
   assert.match(got.text, /broker returned 404/);
 });
+
+test("get_resource_recommendations: the urgent ones first, the rest counted", async () => {
+  const c = (name: string, state: string, more = {}) => ({ name, pods: 1, cpu: { state, request: 1000, suggestedRequest: 100 }, memory: { state: "ok" }, ...more });
+  const items = [c("new", "unknown", { memory: { state: "unknown" } }), c("small", "high"), c("big", "high", { pods: 9 }), c("bare", "unset"), c("tight", "low"), c("killed", "low", { oomKills: 1 })];
+  routes = { "/resources/recommendations": { enabled: true, stale: false, items } };
+  const ask = async (args: Record<string, unknown>) => {
+    const got = await executeInProcessTool("get_resource_recommendations", args);
+    assert.equal(got.isError, false);
+    const r = JSON.parse(got.text) as { items: { name: string }[]; omitted: number; stale: boolean };
+    return { names: r.items.map((i) => i.name), omitted: r.omitted, stale: r.stale };
+  };
+  assert.deepEqual(await ask({}), { names: ["killed", "tight", "bare", "big", "small", "new"], omitted: 0, stale: false });
+  assert.deepEqual(await ask({ namespace: "shop", limit: 2 }), { names: ["killed", "tight"], omitted: 4, stale: false });
+  assert.equal(requests.at(-1), "/resources/recommendations?namespace=shop");
+  assert.deepEqual(await ask({ name: "big" }), { names: ["big"], omitted: 0, stale: false });
+});

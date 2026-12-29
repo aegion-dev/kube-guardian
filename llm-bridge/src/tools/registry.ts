@@ -137,6 +137,20 @@ export const TOOL_DEFS: ToolDef[] = [
     },
   },
   {
+    name: "get_resource_recommendations",
+    description:
+      "What the containers of running workloads should request, worked out every hour by the broker from the stored compute history (days, usually 7). Per container: cpu and memory with the current request and limit, a state and a suggestedRequest (CPU in millicores: what was enough 95% of the time for the busiest pod, plus 15%; memory in bytes: the peak plus 15%, or 25% over the limit it was killed at), suggestedMemoryLimit (null where it has none), cpuP95, cpuPeak, memoryPeak, oomKills, pods and hours of history. state: low = requests less than it used, or memory use reached its limit or it was killed there; throttled = its CPU limit holds it back, so it may want more than it used: raise or remove the limit first; unset; high = requests far more than it used; ok; unknown = under 24 h of history, or measured false (it runs and no samples arrive), so there is no suggestion: never call that fine. totals are over all pods. items holds the most urgent first, and omitted counts the rest: narrow by namespace or name. computedAt null = not worked out yet; stale = the numbers are old; failed = the last calculation failed; enabled false = no history is kept. kguardian changes nothing: these are suggestions to review, and a week may miss a monthly peak. THE tool for 'what should X request', 'what is over-provisioned', 'which workloads have no requests', 'where can we save CPU or memory'.",
+    parameters: {
+      type: "object",
+      properties: {
+        namespace: str("Optional namespace filter"),
+        name: str("Optional workload name (exact)"),
+        limit: { type: "integer", description: "Max containers to return (default 20, max 100)." },
+      },
+      required: [],
+    },
+  },
+  {
     name: "get_node_contention",
     description:
       "Get raw scheduler contention pairs on a node: which cgroup (culprit pod container, system unit or kernel) pre-empted which victim container, with pre-emption count and total wait time over the window (default 5 minutes). Lower-level than get_compute_findings — use it to rank every bully on a node, check a suspected culprit that has not crossed the finding threshold, or explain the blame behind a noisy-neighbor finding. Requires node; minutes optional.",

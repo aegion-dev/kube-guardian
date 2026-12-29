@@ -177,6 +177,7 @@ const NOT_LOGGED: &[&str] = &[
     "/compute/history/{pod_uid}",
     "/compute/contention",
     "/compute/findings",
+    "/resources/recommendations",
     "/compute/nodes",
     "/node/status",
     "/node/package-lists",

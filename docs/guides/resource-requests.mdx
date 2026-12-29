@@ -1,0 +1,77 @@
+---
+title: "CPU and Memory Requests"
+description: "See what each container requests next to what it used, and what kguardian suggests instead"
+icon: "scale-balanced"
+---
+
+**Resources** in the UI lists the containers of every running workload with
+their CPU and memory requests, what they used over the stored compute history
+(7 days by default), and a suggestion. It covers all namespaces, or the one you
+pick. kguardian does not change any workload: **Copy YAML** gives you a
+`resources` block to put into your own manifests.
+
+It works with the compute layer that is on by default
+([Compute Gauges](/guides/compute-gauges)). The Broker works the numbers out
+every hour, the first time about five minutes after it starts.
+
+## How a suggestion is made
+
+| | Suggested |
+|---|---|
+| CPU request | What was enough 95% of the time for the busiest pod, plus 15%. At least 10m. |
+| CPU limit | None. A limit that is set stays, raised if it is under the request. |
+| Memory request | The highest use seen, plus 15%. At least 32 MiB. |
+| Memory limit | A limit that is set stays, raised if it is under the suggested request. None is added. |
+| After a kill for want of memory | At least 25% over the limit it was killed at. |
+
+CPU is counted in averages over five minutes, because a container that wants
+more for a moment only waits. Memory cannot be taken back, so there the highest
+value counts. All pods of a workload count, including those that are gone, and
+one suggestion is for every pod. Where one pod does most of the work, such as a
+leader among replicas, the others get more than they need. A pod that ran for
+less than six hours does not count for CPU when others ran for longer, because it
+was mostly starting.
+
+## What the words mean
+
+| | |
+|---|---|
+| **too low** | It requests less than it used, its memory use reached 95% of the limit, or it was killed for want of memory and the limit is not 25% higher now. |
+| **held back** | Its CPU limit stopped it in 10% of the periods or more, so what it used is not what it wants. It is not counted as too high. |
+| **not set** | There is no request, so the scheduler places the pod as if it needed nothing. |
+| **too high** | It requests more than one and a half times the suggestion, by at least 50m of CPU or 64 MiB of memory. |
+| **fits** | None of these. |
+| **not known yet** | There are fewer than 24 hours of samples, or it runs and none arrive that surely belong to it. That also happens when two namespaces have a pod with the same name. There is no suggestion, and it is left out of the sums. |
+
+## Before you apply one
+
+- A week does not show what happens once a month. Raise the numbers for a job
+  that runs at the end of the month or a service with a season.
+- Where the CPU limit holds a container back, raise or remove the limit first, and
+  look again a day later.
+- **Copy YAML** has CPU and memory only. Keep the other entries your container has,
+  such as GPUs or ephemeral storage. A pod whose requests equal its limits loses
+  its [Guaranteed class](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/)
+  when only the requests go down.
+- kguardian counts a kill for want of memory when the container restarts in its pod
+  and then runs for about half a minute. It does not see one that ends the pod, as
+  in a Job that does not restart, or one from before the Controller started.
+- Memory use here is the working set, which counts recently used file cache.
+  For a database that keeps files in the cache it can be more than the process
+  needs, and it can fill a raised limit again and still be **too low**. Look at
+  what the program itself says it needs.
+- Some programs size themselves by the limit: a JVM's heap, for example. Change
+  their own setting together with the limit.
+- With a HorizontalPodAutoscaler on CPU, a lower request means a higher
+  utilisation for the same work, and so more pods. Adjust its target too.
+- A pod annotated `kguardian.dev/compute: "off"` is not measured, so it is not known.
+
+## Elsewhere
+
+`GET /resources/recommendations?namespace=<ns>` on the Broker returns the same
+list ([reference](/reference/compute#broker-endpoints)), and the
+[assistant](/guides/mcp-endpoint) has it as `get_resource_recommendations`:
+"What should `payments/api` request?"
+
+With `compute.history.retentionDays: 0` there is no history and therefore no
+suggestion. With fewer than 7 days, they are made from what there is.

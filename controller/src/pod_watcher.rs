@@ -1785,6 +1785,9 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
             continue;
         };
         let existing = ctx.map.container_for(&uid, &status.name);
+        // Another one than before. After a start of the Controller there is no
+        // "before", and it may have been counted.
+        let killed = existing.is_some() && was_oom_killed(status);
         let entry = match existing {
             Some((e, t)) if e.container_id == raw_id => {
                 if t == tier {
@@ -1792,7 +1795,8 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
                 }
                 // Same container, the annotation changed: move tiers
                 // without another containerd round trip.
-                (*e).clone()
+                ctx.map.insert((*e).clone(), tier);
+                continue;
             }
             _ => {
                 // One containerd channel per container: Tasks.Get (the
@@ -1862,11 +1866,23 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
                 }
             }
         };
+        if killed && tier == Tier::Sampled {
+            ctx.map.note_killed(&uid, &status.name);
+        }
         match tier {
             Tier::Sampled => ctx.map.insert_container(entry),
             Tier::IdentityOnly => ctx.map.insert_identity_only(entry),
         }
     }
+}
+
+/// Whether the container before the one that runs was killed for want of memory.
+fn was_oom_killed(status: &k8s_openapi::api::core::v1::ContainerStatus) -> bool {
+    status
+        .last_state
+        .as_ref()
+        .and_then(|s| s.terminated.as_ref())
+        .is_some_and(|t| t.reason.as_deref() == Some("OOMKilled"))
 }
 
 fn create_pod_info(pod: &Pod, pod_ip: &str) -> PodInfo {

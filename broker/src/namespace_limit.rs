@@ -65,6 +65,7 @@ const RULES: &[(&str, Rule)] = &[
     ("/compute/latest", Rule::Query),
     ("/compute/contention", Rule::Query),
     ("/compute/findings", Rule::Query),
+    ("/resources/recommendations", Rule::Query),
     ("/compute/history/{pod_uid}", Rule::Handler),
     ("/seccomp/profiles", Rule::Handler),
     ("/seccomp/profiles/{namespace}/{kind}/{name}", Rule::Path),
