@@ -394,6 +394,10 @@ pub struct ImageVulnView {
     pub scanned_at: Option<DateTime<Utc>>,
     /// `null` when not scanned: unknown, not zero.
     pub counts: Option<TierCounts>,
+    /// A current report says which of them are exploited. Trivy's never does,
+    /// so without one a zero in `likely_exploited` says nothing.
+    #[serde(skip)]
+    pub rated: bool,
     /// The worst P0/P1 vulnerabilities, at most [`TOP_PER_IMAGE`].
     pub top: Value,
 }
@@ -408,6 +412,9 @@ pub struct VulnView {
     pub counts: Option<TierCounts>,
     pub images: Vec<ImageVulnView>,
 }
+
+/// The one that knows KEV and EPSS.
+const RATING_SCANNER: &str = "grype";
 
 /// What the images dimension takes from the vulnerability read.
 pub struct Outcome {
@@ -511,6 +518,7 @@ pub fn assess(
                     sources: Vec::new(),
                     scanned_at: None,
                     counts: None,
+                    rated: false,
                     top: Value::Array(Vec::new()),
                 };
             };
@@ -529,6 +537,9 @@ pub fn assess(
                 sources: rs.iter().map(|r| r.source.clone()).collect(),
                 scanned_at: rs.iter().map(|r| r.scanned_at).max().map(utc),
                 counts: Some(row.map(TierCounts::from).unwrap_or_default()),
+                rated: rs
+                    .iter()
+                    .any(|r| r.source == RATING_SCANNER && r.state(oldest) == "scanned"),
                 top: row.map_or_else(|| Value::Array(Vec::new()), |r| r.top.clone()),
             }
         })

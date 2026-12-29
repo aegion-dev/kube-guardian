@@ -1542,9 +1542,11 @@ how the workload can be reached (`evaluator.outsideAccess`).
   "state": "path",
   "scope": "private",
   "exploitable": 2,
+  "scan": "complete",
   "gains": [{ "kind": "permissions", "findingId": "rbac.secretsAccess", "title": "ServiceAccount web can read Secrets" }],
   "notJudged": ["secrets"],
-  "reason": ""
+  "reason": "",
+  "doubts": []
 }
 ```
 
@@ -1553,14 +1555,19 @@ how the workload can be reached (`evaluator.outsideAccess`).
 - `scope`: how far the widest way in reaches: `public`, `private` or `unknown`. `null` without a known way in.
 - `exploitable`: distinct vulnerabilities in KEV or at the EPSS threshold, in packages not shown to be unused
   (`likelyExploited` of the workload's counts). `null` when no running image was scanned.
-- `gains`: high findings about the ServiceAccount, the node or secrets. `kind` is `permissions`, `node` or `secrets`.
+- `scan`: `complete`, `partial`, `unrated` (no current Grype report, and nothing else says what is exploited),
+  `missing` or `unread` (the query timed out). A zero in `exploitable` means none only with `complete`.
+- `doubts`: what could make a step that was found different: a way in that could not be judged, or a report that is old
+  or matched by tag.
+- `gains`: high findings about the ServiceAccount, and `rbac.workloadWrite`; ways to the node; secrets. `kind` is `permissions`, `node` or `secrets`.
   Without a mounted token, permissions do not count.
 - `notJudged`: kinds that were not looked for, or not everywhere. An empty `gains` says nothing about them.
 - Finding: `attackPath.open` under `dimension: "network"`, critical when `scope` is `public`, else high.
 
 `GET /attack-paths` (read scope) lists the running workloads with a path as `items` (at most 500: internet first, then
 by `exploitable`), each with `namespace`, `kind`, `name`, `attackPath` and `computedAt`. `counts` covers every running
-workload by state, and `notReported` for those with `null`. It is read from the stored profiles, so it follows a change
+workload by state. `exposedNotJudged` are the exposed ones with something in `notJudged`, and `notReported` those with
+`null` or no profile yet. `none` and `exposed` count as unknown when the profile is over a day old or failed since. It is read from the stored profiles, so it follows a change
 after the next snapshot.
 
 ## 3. Versions

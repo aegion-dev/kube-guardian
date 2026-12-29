@@ -12,8 +12,10 @@ export const GAIN_LABEL: Record<GainKind, string> = {
   secrets: 'secrets',
 };
 
-export function exploitableText({ exploitable: n }: AttackPath): string {
-  if (n === null) return 'Not scanned for vulnerabilities';
-  if (n === 0) return 'No vulnerability that is known or likely to be exploited';
+export function exploitableText({ exploitable: n, scan }: AttackPath): string {
+  if (scan === 'unread') return 'Not known: reading its vulnerabilities took too long';
+  if (n === null) return 'Not known: its images were not scanned';
+  if (n === 0 && scan === 'unrated') return 'Not known: only Grype says which vulnerabilities are exploited, and it did not scan its images';
+  if (n === 0) return `No vulnerability that is known or likely to be exploited${scan === 'partial' ? ' in what was scanned, which is not everything' : ''}`;
   return `${n} ${n === 1 ? 'vulnerability' : 'vulnerabilities'} known or likely to be exploited`;
 }

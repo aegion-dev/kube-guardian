@@ -54,7 +54,7 @@ Findings come from the workload profiles, which are recomputed every few minutes
 
 Some programs unpack files with random names and run them, which reads as a new file each time. To stop recording what such a pod runs, annotate it with `kguardian.dev/runtime-inventory: "off"`.
 
-If images are scanned for the first time after the first hour, for example because you turned on the node catalog, their P0 and P1 vulnerabilities are new findings and alert.
+If images are scanned for the first time after the first hour, for example because you turned on the node catalog, their P0 and P1 vulnerabilities are new findings and alert. So is every [attack path](/concepts/attack-paths) when you turn on access from outside later than that, or upgrade to the first version that has them.
 
 ## Webhook format
 

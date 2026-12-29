@@ -3445,12 +3445,18 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         dims.network.outside_access.as_ref(),
         dims.images.vulnerabilities.as_ref(),
         &findings,
-        crate::attack_path::Known::of(
-            &dims.pod_security.analysis,
-            dims.rbac.analysis.is_some() && !dims.rbac.truncated,
-            config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
-                && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
-        ),
+        crate::attack_path::Known {
+            vulnerabilities_unread: matches!(
+                s.vulnerabilities,
+                crate::profile_vulns::VulnRead::Unread(_)
+            ),
+            ..crate::attack_path::Known::of(
+                &dims.pod_security.analysis,
+                dims.rbac.analysis.is_some() && dims.rbac.env.coverage.level == "full",
+                config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
+                    && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
+            )
+        },
     );
     findings.extend(attack_path.as_ref().and_then(crate::attack_path::finding));
     findings.sort_by(|a, b| {
@@ -7863,13 +7869,27 @@ mod live_tests {
             .collect();
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0]["attackPath"]["scope"], "public");
-        stored.attack_path = None;
+        // Good news from a profile that is not renewed any more is none.
+        let quiet = stored.attack_path.as_mut().unwrap();
+        quiet.state = State::Exposed;
+        quiet.not_judged = vec![crate::attack_path::GainKind::Secrets];
         store_snapshot(&mut conn, &k, &stored, 5).unwrap();
         let seen = list(&mut conn, &Default::default()).unwrap();
         assert_eq!(
-            count(&seen, "notReported"),
-            count(&empty, "notReported") + 1
+            count(&seen, "exposedNotJudged"),
+            count(&empty, "exposedNotJudged") + 1
         );
+        conn.batch_execute(&format!(
+            "UPDATE workload_profile_latest SET computed_at = computed_at - interval '2 days' \
+             WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "unknown"), count(&empty, "unknown") + 1);
+        stored.attack_path = None;
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "notReported"), count(&empty, "notReported"));
         reset(&mut conn, ns);
         conn.batch_execute(&format!(
             "DELETE FROM outside_access WHERE namespace = '{ns}';"

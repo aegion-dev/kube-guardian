@@ -9,8 +9,9 @@
 //!    node, or secrets (the findings of the RBAC and pod security dimensions).
 //!
 //! It says that the steps are there, not that the vulnerability can be reached
-//! through the way in: that takes knowing which code answers. A step that could
-//! not be judged makes the answer `unknown`, never `none`.
+//! through the way in: that takes knowing which code answers. When one of the
+//! first two steps could not be judged the answer is `unknown`, never `none`;
+//! what was not looked for in the third is in `not_judged`.
 
 use actix_web::{get, web, HttpResponse, Responder};
 use diesel::pg::PgConnection;
@@ -40,7 +41,8 @@ const NAMED: usize = 3;
 pub enum State {
     /// All three steps.
     Path,
-    /// A way in and a vulnerability, and nothing found to gain beyond it.
+    /// A way in and a vulnerability, and nothing found to gain beyond it:
+    /// see `not_judged` before calling that good.
     Exposed,
     /// No way in, or no such vulnerability, was found.
     None,
@@ -53,6 +55,46 @@ pub enum GainKind {
     Permissions,
     Node,
     Secrets,
+}
+
+/// What is known of the vulnerabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scan {
+    /// A current report on every running image says which are exploited.
+    Complete,
+    Partial,
+    /// Scanned, but by nothing that says which are exploited.
+    Unrated,
+    Missing,
+    /// The query ran out of time.
+    Unread,
+}
+
+impl Scan {
+    fn of(v: Option<&VulnView>, unread: bool) -> Self {
+        let Some(v) = v.filter(|v| v.counts.is_some()) else {
+            return if unread { Scan::Unread } else { Scan::Missing };
+        };
+        let rated = v.images.iter().filter(|i| i.rated).count();
+        if v.status == "complete" && rated == v.images.len() {
+            Scan::Complete
+        } else if rated == 0 && v.status == "complete" {
+            Scan::Unrated
+        } else {
+            Scan::Partial
+        }
+    }
+
+    fn why(self) -> &'static str {
+        match self {
+            Scan::Complete => "",
+            Scan::Partial => "not every running image has a current Grype scan",
+            Scan::Unrated => "only Grype says which vulnerabilities are exploited, and it did not scan its images",
+            Scan::Missing => "its images were not scanned for vulnerabilities",
+            Scan::Unread => "reading its vulnerabilities took too long",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -73,22 +115,39 @@ pub struct View {
     /// Vulnerabilities known or likely to be exploited; null when no running
     /// image was scanned.
     pub exploitable: Option<i64>,
+    pub scan: Scan,
     pub gains: Vec<Gain>,
     /// Gains that nobody looked for, or not everywhere: their absence from
     /// `gains` says nothing.
     pub not_judged: Vec<GainKind>,
     /// Why it is unknown.
     pub reason: String,
+    /// What could make a step that was found different from what it says.
+    pub doubts: Vec<String>,
 }
 
 /// What the rest of the profile knows of the gains.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Known {
+    pub vulnerabilities_unread: bool,
     pub permissions: bool,
     pub node: bool,
     pub secrets: bool,
     pub token: Token,
+    /// Containers with a capability that leads to the node.
+    pub node_capabilities: Vec<String>,
 }
+
+/// Added capabilities that give a container a hold on its node. Others are
+/// outside the baseline set too, such as IPC_LOCK, but lead nowhere.
+const TO_THE_NODE: [&str; 6] = [
+    "ALL",
+    "SYS_ADMIN",
+    "SYS_MODULE",
+    "SYS_RAWIO",
+    "DAC_READ_SEARCH",
+    "BPF",
+];
 
 /// Whether whoever gets into a container finds a token to use the
 /// ServiceAccount's permissions with.
@@ -112,7 +171,7 @@ const NODE_CHECKS: [&str; 5] = [
 ];
 
 impl Known {
-    /// `secrets` is not part of the pod security analysis.
+    /// `permissions` and `secrets`: all of the other sources of them were read.
     pub fn of(a: &Analysis, permissions: bool, secrets: bool) -> Self {
         // These fail without a finding of their own: which directory of the
         // node is mounted, and whether it can be written to, is not reported.
@@ -126,9 +185,27 @@ impl Known {
             permissions,
             node: a.pod.known
                 && a.unreported_containers == Some(0)
+                // What listens on the node alone, and memory it shares.
+                && a.pod.host_network != Some(true)
+                && a.pod.host_ipc != Some(true)
                 && !a.unevaluated_checks.iter().any(|c| NODE_CHECKS.contains(c))
                 && !failing.into_iter().any(unclear),
-            secrets,
+            secrets: secrets
+                && a.unreported_containers == Some(0)
+                && a.containers
+                    .iter()
+                    .all(|c| c.security_context.plain_secrets.is_some()),
+            vulnerabilities_unread: false,
+            node_capabilities: a
+                .containers
+                .iter()
+                .filter(|c| {
+                    let add = c.security_context.capabilities_add.iter().flatten();
+                    add.into_iter()
+                        .any(|x| TO_THE_NODE.contains(&x.trim_start_matches("CAP_")))
+                })
+                .map(|c| c.name.clone())
+                .collect(),
             token: match (a.pod.service_account_token_mounted, &a.pod.volume_types) {
                 (Some(false), Some(types))
                     if !types.iter().any(|t| t == "projected" || t == "secret") =>
@@ -142,17 +219,21 @@ impl Known {
     }
 }
 
-fn gain(f: &Finding) -> Option<GainKind> {
-    if !matches!(f.severity, "critical" | "high") {
-        return None;
-    }
+fn gain(f: &Finding, known: &Known) -> Option<GainKind> {
     let id = f.id.split('/').next().unwrap_or_default();
+    let high = matches!(f.severity, "critical" | "high");
     Some(match id {
-        _ if id.starts_with("rbac.") => GainKind::Permissions,
-        "podSecurity.privileged"
-        | "podSecurity.hostPID"
-        | "podSecurity.hostIPC"
-        | "podSecurity.capabilitiesAdded" => GainKind::Node,
+        // Medium on its own, but it is how to start a privileged pod.
+        "rbac.workloadWrite" => GainKind::Permissions,
+        _ if id.starts_with("rbac.") && high => GainKind::Permissions,
+        "podSecurity.privileged" | "podSecurity.hostPID" => GainKind::Node,
+        "podSecurity.capabilitiesAdded"
+            if f.container
+                .as_ref()
+                .is_some_and(|c| known.node_capabilities.contains(c)) =>
+        {
+            GainKind::Node
+        }
         "podSecurity.plainTextSecrets"
         | "podSecurity.configMapSecrets"
         | "podSecurity.imageSecrets" => GainKind::Secrets,
@@ -197,7 +278,7 @@ pub fn view(
             .iter()
             .filter_map(|f| {
                 Some(Gain {
-                    kind: gain(f)?,
+                    kind: gain(f, &known)?,
                     finding_id: f.id.clone(),
                     title: f.title.clone(),
                 })
@@ -224,10 +305,26 @@ pub fn view(
         .into_iter()
         .filter_map(|(ok, k)| (!ok).then_some(k))
         .collect(),
+        scan: Scan::of(vulns, known.vulnerabilities_unread),
         reason: String::new(),
+        doubts: Vec::new(),
     };
-    let scanned = vulns.is_some_and(|v| v.status == "complete");
-    if scanned && v.exploitable == Some(0) {
+    if outside.state == Access::Open && !outside.reason.is_empty() {
+        v.doubts
+            .push(format!("there may be a wider way in: {}", outside.reason));
+    }
+    let mut found = vulns
+        .iter()
+        .flat_map(|v| &v.images)
+        .filter(|i| i.counts.as_ref().is_some_and(|c| c.likely_exploited > 0))
+        .peekable();
+    if found.peek().is_some() && found.all(|i| i.state != "scanned") {
+        v.doubts.push(
+            "the scan that found the vulnerabilities may be out of date or about another build"
+                .into(),
+        );
+    }
+    if v.scan == Scan::Complete && v.exploitable == Some(0) {
         v.state = State::None;
         v.scope = way_in(outside).ok().flatten();
         return Some(v);
@@ -241,7 +338,7 @@ pub fn view(
                 (true, false) => State::Path,
                 (true, true) => State::Exposed,
                 (false, _) => {
-                    v.reason = "not every running image has a current vulnerability scan".into();
+                    v.reason = v.scan.why().into();
                     State::Unknown
                 }
             };
@@ -283,6 +380,7 @@ pub fn finding(v: &View) -> Option<Finding> {
         0 => String::new(),
         n => format!("; and {n} more"),
     };
+    let doubts: String = v.doubts.iter().map(|d| format!(" Note: {d}.")).collect();
     Some(mk_finding(
         "network",
         FINDING_ID.into(),
@@ -296,7 +394,7 @@ pub fn finding(v: &View) -> Option<Finding> {
         format!(
             "It can be reached from {}, and has {n} {} known or likely to be exploited, in software not shown to be unused. \
              Whoever gets in finds: {}{rest}. kguardian does not know whether the vulnerable code answers on that way in. \
-             Fixing any of the three steps breaks the path.",
+             Fixing any of the three steps breaks the path.{doubts}",
             match scope {
                 Scope::Public => "an internet address",
                 Scope::Private => "a private address outside the cluster",
@@ -346,18 +444,30 @@ const LIST_SQL: &str = concat!(
      LIMIT $2"
 );
 
-/// `state` is null where nobody reported how the workload can be reached. One
-/// without a profile yet is unknown.
+/// Every workload with a live pod. `state` is null where nobody reported how it
+/// can be reached, or its profile was not worked out yet. An answer that is
+/// not renewed any more is unknown, except a path: that stays until it is
+/// known to be gone.
 const COUNT_SQL: &str = concat!(
-    "SELECT CASE WHEN l.summary IS NULL THEN 'unknown' \
+    "SELECT CASE WHEN l.summary->'attackPath'->>'state' IN ('none', 'exposed') \
+                AND (f.failed_at > l.computed_at \
+                     OR l.computed_at < timezone('UTC', now()) - interval '1 day') THEN 'unknown' \
+            WHEN l.summary->'attackPath'->>'state' = 'exposed' \
+                AND l.summary->'attackPath'->'notJudged' <> '[]'::jsonb THEN 'exposedNotJudged' \
             ELSE l.summary->'attackPath'->>'state' END AS state, count(*) AS n \
      FROM (SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_latest \
                WHERE cluster_id = $1 \
            UNION SELECT pod_namespace, workload_kind, workload_name \
-               FROM workload_profile_failures WHERE cluster_id = $1) k \
+               FROM workload_profile_failures WHERE cluster_id = $1 \
+           UNION SELECT pod_namespace, workload_kind, workload_name FROM pod_details \
+               WHERE NOT is_dead AND pod_namespace IS NOT NULL AND workload_kind IS NOT NULL \
+                 AND workload_name IS NOT NULL) k \
      LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 \
          AND l.pod_namespace = k.pod_namespace AND l.workload_kind = k.workload_kind \
          AND l.workload_name = k.workload_name \
+     LEFT JOIN workload_profile_failures f ON f.cluster_id = $1 \
+         AND f.pod_namespace = k.pod_namespace AND f.workload_kind = k.workload_kind \
+         AND f.workload_name = k.workload_name \
      WHERE ($2::text[] IS NULL OR k.pod_namespace = ANY($2)) AND ",
     alive_sql!("k.pod_namespace", "k.workload_kind", "k.workload_name"),
     " GROUP BY 1"
@@ -390,6 +500,7 @@ pub fn list(conn: &mut PgConnection, only: &Only) -> QueryResult<Value> {
     Ok(json!({
         "items": items,
         "counts": { "path": of(Some("path")), "exposed": of(Some("exposed")),
+            "exposedNotJudged": of(Some("exposedNotJudged")),
             "none": of(Some("none")), "unknown": of(Some("unknown")), "notReported": of(None) },
     }))
 }

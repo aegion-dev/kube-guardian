@@ -9,10 +9,10 @@ import type { AttackPath, AttackPaths as Paths } from '../types/attackPath';
 afterEach(cleanup);
 
 const path: AttackPath = {
-  state: 'path', scope: 'public', exploitable: 1, notJudged: [], reason: '',
+  state: 'path', scope: 'public', exploitable: 1, notJudged: [], reason: '', doubts: [], scan: 'complete',
   gains: [{ kind: 'permissions', findingId: 'rbac.secretsAccess', title: 'ServiceAccount web can read Secrets' }],
 };
-const NONE = { path: 0, exposed: 0, none: 0, unknown: 0, notReported: 0 };
+const NONE = { path: 0, exposed: 0, exposedNotJudged: 0, none: 0, unknown: 0, notReported: 0 };
 const page = (n: number, counts: Partial<Paths['counts']> = {}): Paths => ({
   items: Array.from({ length: n }, (_, i) => ({ namespace: 'shop', kind: 'Deployment', name: `web-${i}`, attackPath: path, computedAt: '2026-12-29T10:00:00Z' })),
   counts: { ...NONE, path: n, ...counts },
@@ -24,13 +24,14 @@ const show = (answer: () => Promise<Paths>) => {
 };
 
 it('lists the paths and links to the workload', async () => {
-  show(async () => page(1, { exposed: 2, unknown: 1, notReported: 2 }));
+  show(async () => page(1, { exposed: 2, exposedNotJudged: 1, unknown: 1, notReported: 2 }));
   const link = await screen.findByRole('link', { name: /shop\/web-0/ });
   expect(link.getAttribute('href')).toContain('#/workload?');
   expect(link.textContent).toContain('From the internet');
   expect(link.textContent).toContain('1 vulnerability known or likely to be exploited');
   expect(link.textContent).toContain('can read Secrets');
   expect(screen.getByText(/^2 more workloads can be reached and have a vulnerability/)).toBeTruthy();
+  expect(screen.getByText(/^1 more workload can be reached and has such .* not everything/)).toBeTruthy();
   expect(screen.getByText('For 3 more workloads kguardian cannot tell.')).toBeTruthy();
 });
 
@@ -72,6 +73,11 @@ it('walks through the steps on the workload', () => {
   expect(screen.getByText('Not fully checked: access to its node, secrets.')).toBeTruthy();
   rerender(<AttackPathPanel path={{ ...path, state: 'unknown', scope: null, reason: 'a pod is starting' }} onOpenTab={open} />);
   expect(screen.getByTestId('attack-path-state').textContent).toBe('kguardian cannot tell. Why: a pod is starting.');
+  rerender(<AttackPathPanel path={{ ...path, exploitable: 0, scan: 'unrated', doubts: ['there may be a wider way in: why'] }} onOpenTab={open} />);
+  expect(screen.getByText(/only Grype says/)).toBeTruthy();
+  expect(screen.getByText('there may be a wider way in: why.')).toBeTruthy();
+  rerender(<AttackPathPanel path={{ ...path, exploitable: 0, scan: 'partial' }} onOpenTab={open} />);
+  expect(screen.getByText(/which is not everything/)).toBeTruthy();
   rerender(<AttackPathPanel path={undefined} onOpenTab={open} />);
   expect(container.innerHTML).toBe('');
 });
