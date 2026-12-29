@@ -226,7 +226,7 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
-{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) (include "kguardian.managedClusterProvider" .) }}
 {{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
 {{- end }}
 {{- if include "kguardian.accessLogInUi" . }}
@@ -325,6 +325,36 @@ Search for secrets in ConfigMaps by the evaluator: "true" or "". Same uses.
 */}}
 {{- define "kguardian.configMapSecretsEnabled" -}}
 {{- if and .Values.evaluator.enabled (.Values.evaluator.configMapSecrets | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The provider the evaluator asks about this cluster: eks, gke, aks or "".
+*/}}
+{{- define "kguardian.managedClusterProvider" -}}
+{{- if .Values.evaluator.enabled -}}{{- (.Values.evaluator.managedCluster | default dict).provider -}}{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: each provider needs its own settings, and on an open broker any pod
+could report the cluster as safe.
+*/}}
+{{- define "kguardian.managedClusterGuard" -}}
+{{- with include "kguardian.managedClusterProvider" . -}}
+{{- $m := $.Values.evaluator.managedCluster -}}
+{{- $needs := dict "eks" (list "region" "name") "gke" (list "project" "region" "name") "aks" (list "resourceID") -}}
+{{- if not (hasKey $needs .) -}}
+{{- fail (printf "evaluator.managedCluster.provider=%q must be eks, gke or aks" .) -}}
+{{- end -}}
+{{- $provider := . -}}
+{{- range get $needs $provider -}}
+{{- if not (get $m .) -}}
+{{- fail (printf "evaluator.managedCluster.provider=%s requires evaluator.managedCluster.%s" $provider .) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not $.Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" $) "shared") -}}
+{{- fail "evaluator.managedCluster requires broker.auth.enabled=true with broker.auth.mode=scoped: the results say where the cluster is weak, and any pod could report it as safe. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

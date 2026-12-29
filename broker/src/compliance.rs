@@ -884,8 +884,7 @@ fn node_results<'e>(
     for c in checks.iter().filter_map(|c| compliance_nodes::find(c)) {
         let found = nodes.per_node(c, now);
         if found.is_empty() {
-            let why = format!("no node runs {} as a process of its own", c.component);
-            unseen.push((c.id, "unknown", why, None));
+            unseen.push((c.id, "unknown", nodes.why_unseen(c), None));
         }
         for n in found {
             let failed = n.status.as_str() == "fail";

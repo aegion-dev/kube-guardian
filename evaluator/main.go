@@ -20,6 +20,7 @@ import (
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/configsecrets"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/connectionrules"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/imagetrust"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/managedcluster"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/podlocations"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
@@ -113,6 +114,10 @@ func run() error {
 	}
 
 	if err := startPodLocations(ctx, st, log); err != nil {
+		return err
+	}
+
+	if err := startManagedCluster(ctx, log); err != nil {
 		return err
 	}
 
@@ -359,6 +364,42 @@ func startPodLocations(ctx context.Context, st *store.Store, log *logrus.Logger)
 	}
 	go r.Run(ctx)
 	log.WithField("broker", brokerURL).Info("pod locations enabled")
+	return nil
+}
+
+// startManagedCluster asks the cloud provider how it runs the control plane, when
+// MANAGED_CLUSTER_PROVIDER is set (by the chart's evaluator.managedCluster).
+func startManagedCluster(ctx context.Context, log *logrus.Logger) error {
+	if strings.TrimSpace(os.Getenv("MANAGED_CLUSTER_PROVIDER")) == "" {
+		return nil
+	}
+	brokerURL := strings.TrimSpace(os.Getenv("BROKER_URL"))
+	if brokerURL == "" {
+		return fmt.Errorf("MANAGED_CLUSTER_PROVIDER requires BROKER_URL")
+	}
+	source, err := managedcluster.NewSource(os.Getenv)
+	if err != nil {
+		return err
+	}
+	interval, err := envDuration("MANAGED_CLUSTER_INTERVAL", 30*time.Minute, time.Minute)
+	if err != nil {
+		return err
+	}
+	if interval > managedcluster.MaxInterval {
+		return fmt.Errorf("MANAGED_CLUSTER_INTERVAL=%s is over the %s maximum: the broker treats older data as stale",
+			interval, managedcluster.MaxInterval)
+	}
+	r := &managedcluster.Runner{
+		Source:    source,
+		BrokerURL: brokerURL,
+		Token:     strings.TrimSpace(os.Getenv("BROKER_RBAC_TOKEN")),
+		Interval:  interval,
+		Log:       log,
+		HTTP:      &http.Client{Timeout: 30 * time.Second},
+	}
+	go r.Run(ctx)
+	log.WithField("interval", interval.String()).WithField("provider", source.Provider()).WithField("cluster", source.Cluster()).
+		Info("managed cluster check enabled")
 	return nil
 }
 

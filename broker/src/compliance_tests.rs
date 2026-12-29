@@ -653,6 +653,15 @@ fn kubelets_alone_do_not_pass_for_the_control_plane() {
     let bad = json!({ "kubeletAuthorization": ok, "apiServerAuthorization": { "status": "fail" } });
     let plane = node("p", &["kubelet", "kube-apiserver"], bad);
     assert_eq!(node_tally("AC-3", &[worker("a"), plane]), (1, 1, 0));
+    // The provider of a managed one can answer for it.
+    let eks = node(
+        "EKS cluster prod",
+        &["cloud provider"],
+        json!({ "apiServerAuditLog": ok, "cloudApiEndpoint": { "status": "fail" } }),
+    );
+    assert_eq!(node_tally("AU-12", &[worker("a"), eks.clone()]), (1, 0, 0));
+    assert_eq!(node_tally("AC-17", &[worker("a"), eks.clone()]), (0, 1, 0));
+    assert_eq!(node_tally("IA-2", &[worker("a"), eks]), (0, 0, 0));
     // Only the control plane's own check: nobody saw it, so it is not assessed.
     assert_eq!(node_tally("AU-12", &[worker("a")]), (0, 0, 0));
 }

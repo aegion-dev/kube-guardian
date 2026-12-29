@@ -59,6 +59,126 @@ fn a_control_plane_nobody_reported_is_not_seen() {
     assert_eq!(status(&[worker, older], ID), ("unknown", 0, 0, 1));
 }
 
+/// The evaluator's test sends this same file.
+fn managed() -> ManagedIngest {
+    serde_json::from_str(include_str!(
+        "../../test/fixtures/contracts/managed-cluster-post.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_provider_answers_for_the_control_plane_and_not_for_the_nodes() {
+    let (row, results) = sanitise_managed(managed()).unwrap();
+    assert_eq!((row.as_str(), results.len()), ("EKS cluster prod", 3));
+    let m = NodeReport {
+        node: row,
+        components: vec![PROVIDER.into()],
+        results: results.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+        updated_at: Utc::now().naive_utc(),
+    };
+    let all = [report("w", 1, &[KUBELET], &[("kubeletFiles", "pass")]), m];
+    assert_eq!(status(&all, "apiServerAuditLog"), ("passing", 1, 0, 0));
+    assert_eq!(status(&all, "apiServerEncryption"), ("unknown", 0, 0, 1));
+    assert_eq!(status(&all, "cloudApiEndpoint"), ("failing", 0, 1, 0));
+    // It does not say, and it is not a kubelet.
+    assert_eq!(status(&all, "cloudPrivateNodes"), ("notSeen", 0, 0, 0));
+    assert_eq!(status(&all, "kubeletFiles"), ("passing", 1, 0, 0));
+    let v = view(&all, Utc::now());
+    assert_eq!((v.nodes.len(), v.nodes[0].name.as_str()), (1, "w"));
+    assert_eq!(v.managed_cluster.unwrap().name, "EKS cluster prod");
+    let mut old = all;
+    old[1].updated_at -= Duration::hours(3);
+    assert_eq!(status(&old, "apiServerAuditLog"), ("unknown", 0, 0, 1));
+}
+
+#[test]
+fn neither_can_speak_for_the_other() {
+    let with = |f: &dyn Fn(&mut ManagedIngest)| {
+        let mut i = managed();
+        f(&mut i);
+        sanitise_managed(i)
+    };
+    let o = Outcome {
+        status: Status::Pass,
+        detail: String::new(),
+    };
+    let kubelet = with(&|i| {
+        i.checks.insert("kubeletFiles".into(), o.clone());
+    });
+    assert_eq!(kubelet.unwrap().1.len(), 3);
+    assert!(with(&|i| i.provider = "eks".into()).is_none());
+    assert!(with(&|i| i.name = " ".into()).is_none());
+    assert!(with(&|i| i.name = "a\nb".into()).is_none());
+    let node = |name: &str| {
+        sanitise(Ingest {
+            node_name: name.into(),
+            components: vec![PROVIDER.into(), KUBELET.into()],
+            checks: BTreeMap::from([("cloudApiEndpoint".into(), o.clone())]),
+        })
+    };
+    assert_eq!(
+        node("w"),
+        Some(("w".into(), vec![KUBELET], BTreeMap::new()))
+    );
+    assert_eq!(node("EKS cluster prod"), None);
+}
+
+#[actix_web::test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+async fn live_a_managed_cluster_has_one_row_and_needs_its_token() {
+    use actix_web::{test as atest, App};
+    use diesel::connection::SimpleConnection;
+    use diesel_migrations::MigrationHarness;
+    const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("db/migrations");
+    let url = std::env::var("KG_TEST_DATABASE_URL").unwrap();
+    let mut conn = PgConnection::establish(&url).unwrap();
+    conn.run_pending_migrations(MIGRATIONS).unwrap();
+    let clean = "DELETE FROM node_checks WHERE node_name LIKE '%kgtest-managed%'";
+    conn.batch_execute(clean).unwrap();
+    let pool: DbPool = Pool::builder()
+        .max_size(2)
+        .build(ConnectionManager::<PgConnection>::new(url))
+        .unwrap();
+    let auth = crate::auth::AuthConfig::from_lookup(|k| match k {
+        "BROKER_TOKEN_INGEST" => Some("ingest-token-0123456789".to_string()),
+        "BROKER_TOKEN_RBAC" => Some("rbac-token-0123456789".to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let app = atest::init_service(
+        App::new()
+            .app_data(web::Data::new(pool))
+            .app_data(web::Data::new(auth))
+            .service(add_managed_cluster),
+    )
+    .await;
+    for (token, name, code) in [
+        ("ingest-token-0123456789", "kgtest-managed-a", 403),
+        ("rbac-token-0123456789", "kgtest-managed-a", 200),
+        ("rbac-token-0123456789", "kgtest-managed-b", 200),
+        ("rbac-token-0123456789", "kgtest-managed-b", 200),
+    ] {
+        let body = json!({ "provider": "GKE", "name": name,
+            "checks": { "cloudApiEndpoint": { "status": "pass", "detail": "x" } } });
+        let req = atest::TestRequest::post()
+            .uri("/cloud/cluster")
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .set_json(body)
+            .to_request();
+        assert_eq!(atest::call_service(&app, req).await.status(), code);
+    }
+    let rows: Vec<_> = read(&mut conn).unwrap();
+    let rows: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.managed())
+        .map(|r| r.node.as_str())
+        .collect();
+    assert_eq!(rows, ["GKE cluster kgtest-managed-b"]);
+    conn.batch_execute(clean).unwrap();
+}
+
 #[test]
 fn failing_nodes_are_named_first_and_the_list_is_bounded() {
     const ID: &str = "kubeletFiles";

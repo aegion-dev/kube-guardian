@@ -305,6 +305,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/network/policies", RBAC),
     rule("POST", "/config/secrets", RBAC),
     rule("POST", "/pod/locations", RBAC),
+    rule("POST", "/cloud/cluster", RBAC),
     // Image scans from CI (#1896).
     rule("POST", "/ci/scans", CI),
     rule("GET", "/ci/scans", READ),

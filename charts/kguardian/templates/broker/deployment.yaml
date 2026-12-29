@@ -3,6 +3,7 @@
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
 {{- include "kguardian.netpolInventoryAuthGuard" . }}
 {{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
 {{- include "kguardian.nodeIdentityGuard" . }}
 {{- include "kguardian.ciScansAuthGuard" . }}
 {{- include "kguardian.accessLogGuard" . }}

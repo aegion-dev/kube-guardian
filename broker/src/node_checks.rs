@@ -5,8 +5,12 @@
 //! A check passes only when every node it applies to reported a pass within
 //! two hours. A component nobody reported, such as a managed control plane, is
 //! listed as not seen and never passes.
+//!
+//! Of a managed control plane the cloud provider can say some of this. The
+//! evaluator asks it (`evaluator/pkg/managedcluster`) and reports the cluster
+//! here like one more node.
 
-use actix_web::{get, post, web, Error, HttpResponse};
+use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -18,7 +22,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 use crate::image_inventory::DEFAULT_CLUSTER_ID;
-use crate::rbac_inventory::clamp;
+use crate::rbac_inventory::{clamp, ingest_allowed, not_configured};
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
@@ -51,8 +55,18 @@ const API: &str = "kube-apiserver";
 const MANAGER: &str = "kube-controller-manager";
 const SCHEDULER: &str = "kube-scheduler";
 const ETCD: &str = "etcd";
+/// What only the provider of a managed cluster can say. A report that has it as
+/// a component is from there.
+pub const PROVIDER: &str = "cloud provider";
 
-pub static CHECKS: [Check; 16] = [
+/// Checks of a control plane on nodes that a provider can answer too.
+const ANSWERED: [&str; 3] = [
+    "apiServerAuditLog",
+    "apiServerEncryption",
+    "apiServerAuthorization",
+];
+
+pub static CHECKS: [Check; 21] = [
     c(
         KUBELET,
         "kubeletAnonymousAuth",
@@ -129,6 +143,31 @@ pub static CHECKS: [Check; 16] = [
         "etcdPeerAuth",
         "etcd requires a certificate from other members",
     ),
+    c(
+        PROVIDER,
+        "cloudApiEndpoint",
+        "The API server does not answer the whole internet",
+    ),
+    c(
+        PROVIDER,
+        "cloudSharedCredentials",
+        "No shared password or certificate opens the API",
+    ),
+    c(
+        PROVIDER,
+        "cloudNetworkPolicies",
+        "The provider enforces network policies",
+    ),
+    c(
+        PROVIDER,
+        "cloudNodeIdentity",
+        "Pods cannot use the node's cloud identity",
+    ),
+    c(
+        PROVIDER,
+        "cloudPrivateNodes",
+        "The nodes have no public address",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +207,8 @@ pub struct Ingest {
 /// Keeps what is known here. A newer controller may send more.
 fn sanitise(i: Ingest) -> Option<(String, Vec<&'static str>, BTreeMap<&'static str, Outcome>)> {
     let node = i.node_name.trim();
-    if node.is_empty() || node.len() > 253 {
+    // A managed cluster's row has a space in its name, which no node has.
+    if node.is_empty() || node.len() > 253 || node.contains(' ') {
         return None;
     }
     let mut components: Vec<&'static str> = [KUBELET, API, MANAGER, SCHEDULER, ETCD]
@@ -176,20 +216,49 @@ fn sanitise(i: Ingest) -> Option<(String, Vec<&'static str>, BTreeMap<&'static s
         .filter(|k| i.components.iter().any(|c| c == k))
         .collect();
     components.dedup();
-    let checks = CHECKS
+    let checks = known(&i.checks, |c| c.component != PROVIDER);
+    Some((node.to_string(), components, checks))
+}
+
+fn known(
+    sent: &BTreeMap<String, Outcome>,
+    take: impl Fn(&Check) -> bool,
+) -> BTreeMap<&'static str, Outcome> {
+    CHECKS
         .iter()
+        .filter(|c| take(c))
         .filter_map(|c| {
-            let o = i.checks.get(c.id)?;
+            let o = sent.get(c.id)?;
+            let detail = clamp(&o.detail);
             Some((
                 c.id,
                 Outcome {
                     status: o.status,
-                    detail: clamp(&o.detail),
+                    detail,
                 },
             ))
         })
-        .collect();
-    Some((node.to_string(), components, checks))
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManagedIngest {
+    pub provider: String,
+    pub name: String,
+    pub checks: BTreeMap<String, Outcome>,
+}
+
+/// The row of a managed cluster: what it is called, and its results.
+fn sanitise_managed(i: ManagedIngest) -> Option<(String, BTreeMap<&'static str, Outcome>)> {
+    let name = i.name.trim();
+    let said = !name.is_empty() && name.len() <= 200 && !name.chars().any(char::is_control);
+    if !said || !["EKS", "GKE", "AKS"].contains(&i.provider.as_str()) {
+        return None;
+    }
+    let checks = known(&i.checks, |c| {
+        c.component == PROVIDER || ANSWERED.contains(&c.id)
+    });
+    Some((format!("{} cluster {name}", i.provider), checks))
 }
 
 fn upsert(
@@ -241,13 +310,59 @@ pub async fn add_node_checks(
     Ok(HttpResponse::Ok().json(()))
 }
 
-/// One node's last report.
+#[post(
+    "/cloud/cluster",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn add_managed_cluster(
+    req: HttpRequest,
+    pool: web::Data<DbPool>,
+    // A Result, so the 503 comes before a complaint about the body.
+    body: Result<web::Json<ManagedIngest>, Error>,
+) -> Result<HttpResponse, Error> {
+    let auth = req.app_data::<web::Data<crate::auth::AuthConfig>>();
+    // On an open broker any pod could report the cluster as safe.
+    if !ingest_allowed(auth.map(|a| a.get_ref())) {
+        return Ok(not_configured());
+    }
+    let Some((row, checks)) = sanitise_managed(body?.into_inner()) else {
+        return Ok(HttpResponse::BadRequest()
+            .body("provider must be EKS, GKE or AKS, and name 1 to 200 characters"));
+    };
+    web::block(move || {
+        let mut conn = pool.get()?;
+        conn.transaction(|conn| {
+            // One cluster has one control plane: another name is a new setting.
+            sql_query(
+                "DELETE FROM node_checks \
+                 WHERE cluster_id = $1 AND components ? $2 AND node_name <> $3",
+            )
+            .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+            .bind::<Text, _>(PROVIDER)
+            .bind::<Text, _>(&row)
+            .execute(conn)?;
+            upsert(conn, &row, &[PROVIDER], &checks)
+        })
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(HttpResponse::Ok().json(()))
+}
+
+/// One node's last report, or that of a managed cluster.
 #[derive(Debug, Clone)]
 pub struct NodeReport {
     pub node: String,
     pub components: Vec<String>,
     pub results: BTreeMap<String, Outcome>,
     pub updated_at: NaiveDateTime,
+}
+
+impl NodeReport {
+    /// From the cloud provider, not from a node.
+    pub fn managed(&self) -> bool {
+        self.components.iter().any(|c| c == PROVIDER)
+    }
 }
 
 pub fn read(conn: &mut PgConnection) -> Result<Vec<NodeReport>, DbError> {
@@ -319,6 +434,8 @@ pub struct NodeView {
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub nodes: Vec<NodeView>,
+    /// What the cloud provider was asked about, if it was.
+    pub managed_cluster: Option<NodeView>,
     pub checks: Vec<CheckView>,
 }
 
@@ -332,22 +449,26 @@ fn stale(r: &NodeReport, now: DateTime<Utc>) -> bool {
 
 /// One check on every node it applies to. A report says something about a
 /// check if it has a result for it, or runs its component without one, as from
-/// an older controller. Empty when no node runs the component.
+/// an older controller. A provider says what it can. Empty when no node runs the
+/// component.
 pub fn per_node(c: &Check, reports: &[NodeReport], now: DateTime<Utc>) -> Vec<NodeResult> {
     reports
         .iter()
         .filter_map(|r| {
             let found = r.results.get(c.id);
             if found.is_none()
-                && c.component != KUBELET
-                && !r.components.iter().any(|x| x == c.component)
+                && (r.managed()
+                    || c.component != KUBELET && !r.components.iter().any(|x| x == c.component))
             {
                 return None;
             }
             let (status, detail) = match found {
                 _ if stale(r, now) => (
                     Status::Unknown,
-                    "this node has not reported for over two hours".to_string(),
+                    match r.managed() {
+                        true => "the provider has not been read for over two hours".to_string(),
+                        false => "this node has not reported for over two hours".to_string(),
+                    },
                 ),
                 Some(o) => (o.status, o.detail.clone()),
                 None => (
@@ -398,16 +519,15 @@ pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
             }
         })
         .collect();
+    let node = |r: &NodeReport| NodeView {
+        name: r.node.clone(),
+        components: r.components.clone(),
+        updated_at: r.updated_at.and_utc(),
+        stale: stale(r, now),
+    };
     View {
-        nodes: reports
-            .iter()
-            .map(|r| NodeView {
-                name: r.node.clone(),
-                components: r.components.clone(),
-                updated_at: r.updated_at.and_utc(),
-                stale: stale(r, now),
-            })
-            .collect(),
+        nodes: reports.iter().filter(|r| !r.managed()).map(node).collect(),
+        managed_cluster: reports.iter().find(|r| r.managed()).map(node),
         checks,
     }
 }
