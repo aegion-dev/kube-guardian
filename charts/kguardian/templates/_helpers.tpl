@@ -384,7 +384,7 @@ Guard: the access log tells callers apart by their token.
 {{- $log := .Values.broker.accessLog | default dict -}}
 {{- if $log.enabled -}}
 {{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
-{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin token reads it." -}}
+{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin and audit tokens read it." -}}
 {{- end -}}
 {{- if and (hasKey $log "retentionDays") (lt ($log.retentionDays | int) 1) -}}
 {{- fail "broker.accessLog.retentionDays must be at least 1. To stop logging set broker.accessLog.enabled=false." -}}

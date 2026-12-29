@@ -26,6 +26,7 @@ export function brokerAuthHeader(env: NodeJS.ProcessEnv = process.env): string |
  */
 export function auditAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const token = env.BROKER_AUDIT_TOKEN?.trim()
+  if (token && !BEARER_TOKEN.test(token)) throw new Error('BROKER_AUDIT_TOKEN is not usable as a bearer token: it must be printable ASCII with no spaces, at most 1024 characters')
   return token ? `Bearer ${token}` : undefined
 }
 
@@ -68,7 +69,7 @@ interface HeaderSink {
  */
 export function applyBrokerAuth(req: HeaderSink, authHeader: string | undefined): void {
   req.removeHeader('authorization')
-  if (authHeader) req.setHeader('authorization', authHeader)
+  if (authHeader) setAuthorization(req, authHeader)
 }
 
 /** One path segment: unreserved characters plus `:` and `@` (IPv6

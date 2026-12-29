@@ -34,9 +34,10 @@ valid token without the required scope gets `403`.
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
+| `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
 | `admin` | operators (optional) | everything |
 
-`GET /access-log` needs `admin`: it says [what other people looked at](/cli/access-log).
+`GET /access-log` needs `audit` or `admin`: it says [what other people looked at](/cli/access-log).
 
 `supplychain` is kept separate from `ingest` so that a compromised pod
 holding the controller's token can't post a forged clean scan result.
@@ -133,6 +134,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_INGEST` | ingest, read |
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
 | `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /config/secrets` and `POST /pod/locations` only) |
+| `BROKER_TOKEN_AUDIT` | `audit` |
 | `BROKER_TOKEN_ADMIN` | all |
 | `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
 

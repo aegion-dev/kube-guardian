@@ -842,7 +842,9 @@ function App() {
             <Suspense fallback={null}>
               <AccessLogView refreshTick={refreshTick} />
             </Suspense>
-          ) : access.state === 'loading' ? null : (
+          ) : access.state === 'loading' ? null : access.state === 'unknown' ? (
+            <EmptyState icon={ScrollText} title="Your role could not be read" description="The UI server did not say what you may see. Reload the page." />
+          ) : (
             <EmptyState icon={ScrollText} title="The access log is not open to you here" description="It needs a role with accessLog, and is only that of the cluster the UI runs in." />
           )
         ) : view === 'resources' ? (

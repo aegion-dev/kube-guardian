@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actix_web::http::{Method, StatusCode};
+use actix_web::http::{header, Method, StatusCode};
 use actix_web::{get, web, HttpResponse, Responder};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -907,7 +907,10 @@ pub async fn get_access_log(
     .map_err(crate::db_error_response)?;
     let next = (items.len() as i64 == limit).then(|| items.last().map(|r| r.id));
     let (on, days) = log.map_or((false, 0), |l| (l.enabled(), l.keep_days));
-    Ok(HttpResponse::Ok().json(json!({
+    // Not for the disk of a browser.
+    let mut ok = HttpResponse::Ok();
+    ok.insert_header((header::CACHE_CONTROL, "no-store"));
+    Ok(ok.json(json!({
         "enabled": on, "keptDays": days, "lost": lost, "items": items, "nextBefore": next.flatten(),
     })))
 }

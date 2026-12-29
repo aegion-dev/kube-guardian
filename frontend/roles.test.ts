@@ -216,7 +216,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     expect((await get('/api/access-log?limit=5', 'sess=audit', { authorization: 'Bearer mine' })).status).toBe(200)
     expect(seen.pop()).toMatchObject({ path: '/access-log?limit=5', auth: 'Bearer audit-tok', user: 'audit@example.com' })
     // Everything else of theirs, and another way to write the path, has the ordinary one.
-    for (const p of ['/api/compliance', '/api/access-log/', '/api//access-log', '/api/access-log/x', '/api/x?/access-log']) {
+    for (const p of ['/api/compliance', '/api/access-log/', '/api//access-log', '/api/access-log/x', '/api/api/access-log', '/api/x?/access-log']) {
       const { status } = await get(p, 'sess=audit')
       if (status === 200) expect(seen.pop()?.auth, p).toBe('Bearer read-tok')
       else expect(seen, p).toEqual([])

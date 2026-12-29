@@ -21,6 +21,8 @@ export const whatOf = (e: AccessEntry): string => WHAT.find(([re]) => re.test(e.
 /** Who it was, as far as the Broker knows. */
 export function whoOf(e: AccessEntry): string {
   if (e.reportedUser) return e.reportedUser.replace(/^component:/, 'kguardian ');
+  // The entry for all that did not get one of their own, whoever they were.
+  if (e.action === 'lost' && e.credential === 'none') return 'several callers';
   return e.credential === 'none' ? 'no valid token' : `${e.credential} token`;
 }
 

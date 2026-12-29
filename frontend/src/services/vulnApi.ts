@@ -249,8 +249,15 @@ export class VulnApi {
   }
 
   /** `GET /access-log`, newest first. Only with a role that includes it (roles.ts). */
-  getAccessLog(q: AccessLogQuery): Promise<AccessLogPage> {
-    return this.json<AccessLogPage>('/access-log', { ...q }, 'This Broker keeps no access log. Upgrade the Broker.');
+  async getAccessLog(q: AccessLogQuery): Promise<AccessLogPage> {
+    try {
+      return await this.json<AccessLogPage>('/access-log', { ...q }, 'This Broker keeps no access log. Upgrade the Broker.');
+    } catch (e) {
+      if (!(e instanceof VulnApiError) || e.kind !== 'auth') throw e;
+      throw new VulnApiError(e.status, 'auth', e.status === 401
+        ? 'You are signed out, or the Broker does not know the audit token. Sign in again; if that does not help, the Broker is too old for this page or has another token than the UI.'
+        : 'Your role does not include the access log any more.');
+    }
   }
 
   /** `GET /compliance`: framework controls over the running workloads. */

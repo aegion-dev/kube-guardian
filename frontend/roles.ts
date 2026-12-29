@@ -257,11 +257,11 @@ export const accessOf = (req: object): Access | undefined => accesses.get(req)
 /**
  * Whether a request reads the access log and the person may. Without roles
  * nobody may: the log says what other people looked at, and then everyone who
- * reaches the UI could read it. The path is compared as it is; another way to
- * write it gets the ordinary token, which the Broker refuses there.
+ * reaches the UI could read it. `url` is the one the Broker gets, compared as it
+ * is: another way to write it gets the ordinary token, which is refused there.
  */
 export function readsAccessLog(req: { method?: string; url?: string }): boolean {
-  return req.method === 'GET' && (req.url ?? '').split('?')[0].replace(/^\/api(?=\/)/, '') === '/access-log' && accessOf(req)?.accessLog === true
+  return req.method === 'GET' && (req.url ?? '').split('?')[0] === '/access-log' && accessOf(req)?.accessLog === true
 }
 
 /**

@@ -24,17 +24,21 @@ test('says who did what, and how it ended', async () => {
       entry({ id: 8, action: 'export', route: '/images/{digest}/sbom/cyclonedx', target: '/images/sha256:aa/sbom/cyclonedx' }),
       entry({ id: 7, action: 'refused', route: '/access-log', target: '/access-log', status: 403 }),
       entry({ id: 6, action: 'refused', route: '', target: '', status: 401, credential: 'none', reportedUser: '' }),
+      entry({ id: 4, action: 'lost', route: '', target: '', status: 0, credential: 'none', reportedUser: '' }),
       entry({ id: 5, credential: 'read', reportedUser: 'component:evaluator', route: '/workloads/{namespace}/{kind}/{name}/profile' }),
     ],
   }));
   const rows = within(await screen.findByRole('table', { name: 'Access log' })).getAllByRole('row').slice(1).map((r) => r.textContent);
-  expect(rows[0]).toContain('12 times');
+  expect(rows[0]).toContain('12 times until');
   expect(rows[0]).toContain('ann@example.com');
   expect(rows[0]).toContain('Viewed compliance report');
   expect(rows[1]).toContain('Exported bill of materials');
   expect(rows[2]).toContain('Was refused: this log, not allowed');
   expect(rows[3]).toContain('no valid token');
-  expect(rows[4]).toContain('kguardian evaluator');
+  // They can have had a valid token.
+  expect(rows[4]).toContain('several callers');
+  expect(rows[4]).not.toContain('no valid token');
+  expect(rows[5]).toContain('kguardian evaluator');
   expect(screen.getByText(/kept for 365 days/)).toBeTruthy();
 });
 

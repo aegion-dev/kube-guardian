@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { vulnApi, vulnErrorMessage, type VulnApi } from '../services/vulnApi';
-import type { AccessAction, AccessLogPage } from '../types/accessLog';
+import type { AccessAction, AccessEntry, AccessLogPage } from '../types/accessLog';
 import { outcomeOf, whatOf, whoOf } from '../utils/accessLog';
 import { SectionSkeleton } from './Profile/parts';
 import { EmptyState } from './ui/EmptyState';
@@ -25,6 +25,12 @@ const DAYS: { days: number; label: string }[] = [
   { days: 30, label: 'Last 30 days' },
   { days: 0, label: 'All of it' },
 ];
+
+/** The end of an entry: the time, with the day when it is another one. */
+function until(e: AccessEntry): string {
+  const [a, b] = [new Date(e.firstAt), new Date(e.lastAt)];
+  return a.toDateString() === b.toDateString() ? b.toLocaleTimeString() : b.toLocaleString();
+}
 
 interface Props {
   refreshTick?: number;
@@ -77,7 +83,7 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
         <div className="max-w-3xl">
           <h2 className="text-base font-semibold text-primary">Access log</h2>
           <p className="text-xs text-tertiary mt-0.5">
-            Who read a report, exported something, changed something or was refused in this cluster. Lists that every page loads, such as pods and traffic, are not in it.
+            Who read a report, exported something, changed something or was refused in this cluster. Lists that every page loads, such as pods and traffic, are not in it. Names are those the UI's sign-in sent; anyone who holds a Broker token could send another.
             {data?.enabled && ` Entries are kept for ${data.keptDays} days.`}
           </p>
         </div>
@@ -92,7 +98,7 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
             {DAYS.map((d) => <option key={d.days} value={d.days}>{d.label}</option>)}
           </select>
           <form className="sm:ml-auto w-full sm:w-64" onSubmit={(e) => { e.preventDefault(); setUser(typed.trim()); }}>
-            <input type="search" value={typed} onChange={(e) => { setTyped(e.target.value); if (!e.target.value) setUser(''); }} placeholder="Full name or address, then Enter" aria-label="Person" className={`${control} w-full`} />
+            <input type="search" value={typed} onChange={(e) => { setTyped(e.target.value); if (!e.target.value) setUser(''); }} placeholder="Exact name or email, then Enter" aria-label="Person" className={`${control} w-full`} />
           </form>
         </div>
         {Boolean(error) && data && <p role="alert" className="text-xs text-severity-critical">Could not read it: {vulnErrorMessage(error)}</p>}
@@ -113,8 +119,8 @@ export function AccessLogView({ refreshTick, api = vulnApi }: Props) {
                   return (
                     <tr key={e.id}>
                       <td className={`${TD} whitespace-nowrap`}>
-                        <time dateTime={e.lastAt}>{new Date(e.lastAt).toLocaleString()}</time>
-                        {e.count > 1 && <p className="text-[11px] text-tertiary">{e.count} times</p>}
+                        <time dateTime={e.firstAt}>{new Date(e.firstAt).toLocaleString()}</time>
+                        {e.count > 1 && <p className="text-[11px] text-tertiary">{e.count} times until <time dateTime={e.lastAt}>{until(e)}</time></p>}
                       </td>
                       <td className={`${TD} min-w-[11rem]`}>
                         <p className="text-primary [overflow-wrap:anywhere]">{whoOf(e)}</p>

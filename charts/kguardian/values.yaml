@@ -1048,10 +1048,11 @@ broker:
     retentionDays: 90
 
   # Who viewed or exported a report, changed something, or was refused. Read it
-  # with `kubectl kguardian access-log` and the admin token.
+  # with `kubectl kguardian access-log` and the admin
+  # token, or in the UI with a role that has `accessLog` (frontend.roles).
   accessLog:
     # -- Keep the log. Requires broker.auth.enabled=true in scoped mode, and
-    # an `admin` key in the auth Secret to read it. It holds personal data:
+    # an `admin` or `audit` key in the auth Secret to read it. It holds personal data:
     # client addresses, and names or email addresses with frontend.sso.enabled.
     enabled: false
     # -- Delete entries older than this many days, also after turning the log
