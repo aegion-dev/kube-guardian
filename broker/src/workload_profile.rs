@@ -677,6 +677,9 @@ pub struct Sources {
     pub policies: Option<crate::netpolicy_inventory::Read>,
     /// How its live pods can be reached from outside the cluster.
     pub outside_access: Option<crate::outside_access::Read>,
+    /// Workloads that connect to it, and whether an attacker could get into
+    /// them; `None` = the connections were not read.
+    pub neighbours: Option<crate::attack_path::Neighbours>,
     /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
     pub config_secrets: Option<crate::config_secrets::Read>,
     pub exec_guard: crate::exec_guard::Read,
@@ -959,6 +962,18 @@ pub fn load_sources_bounded(
     } else {
         crate::outside_access::read(conn, &key.namespace, &live_pods)?
     };
+    // Only worth asking for a workload that gets an answer at all.
+    let neighbours = if outside_access.is_some() && network_unread.is_none() {
+        let truncated = network_rules.len() as i64 >= NETWORK_RULES_MAX;
+        Some(crate::attack_path::neighbours(
+            conn,
+            key,
+            &network_rules,
+            truncated,
+        )?)
+    } else {
+        None
+    };
     let config_secrets = if live_pods.is_empty() {
         None
     } else {
@@ -993,6 +1008,7 @@ pub fn load_sources_bounded(
         audit,
         policies,
         outside_access,
+        neighbours,
         config_secrets,
         exec_guard,
         connection_guard,
@@ -3481,8 +3497,13 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
                     && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
             )
         },
+        s.neighbours.as_ref(),
     );
-    findings.extend(attack_path.as_ref().and_then(crate::attack_path::finding));
+    findings.extend(
+        attack_path
+            .as_ref()
+            .and_then(|a| crate::attack_path::finding(a, &key.namespace)),
+    );
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -4371,7 +4392,8 @@ struct ListRow {
 }
 
 /// Computed and failed workloads, one row each; `$10` (include_gone) false
-/// keeps only workloads with an alive pod.
+/// keeps only workloads with an alive pod. Who an attack path leads through is
+/// left out: not every reader may know, and a page of them is long.
 const LIST_SQL: &str = concat!(
     "WITH k AS ( \
         SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_latest WHERE cluster_id = $1 \
@@ -4379,7 +4401,7 @@ const LIST_SQL: &str = concat!(
         SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_failures WHERE cluster_id = $1 \
     ) \
     SELECT $1::text AS cluster_id, k.pod_namespace, k.workload_kind, k.workload_name, \
-           l.revision, l.content_hash, l.summary, l.computed_at, l.last_changed_at, \
+           l.revision, l.content_hash, l.summary #- '{attackPath,through}' AS summary, l.computed_at, l.last_changed_at, \
            f.last_error, f.failed_at \
     FROM k \
     LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.pod_namespace \
@@ -4541,6 +4563,7 @@ pub async fn get_workload_profile(
     budget: web::Data<ReadBudget>,
     audit: Option<web::Data<crate::audit::AuditClient>>,
     path: web::Path<(String, String, String)>,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<impl Responder> {
     let (ns, kind, name) = path.into_inner();
     let Some(key) = Key::parse(ns, kind, name) else {
@@ -4595,7 +4618,11 @@ pub async fn get_workload_profile(
             return Ok(None);
         }
         s.image_trust = image_trust;
-        Ok(Some(build(&key, &s, Utc::now())))
+        let mut p = build(&key, &s, Utc::now());
+        if let Some(a) = p.attack_path.as_mut() {
+            a.keep_to(&only);
+        }
+        Ok(Some(p))
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -7965,6 +7992,173 @@ mod live_tests {
             "DELETE FROM outside_access WHERE namespace = '{ns}';"
         ))
         .unwrap();
+    }
+
+    /// A workload nobody can reach, behind one that can be got into.
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_attack_path_through_a_neighbour() {
+        use crate::attack_path::{list, neighbours};
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-through";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '9', "{}");
+        let k = key(ns);
+        let rule = |dir: &str, kind: &str, name: &str, port: &str| NetRuleRow {
+            dir: dir.into(),
+            proto: "TCP".into(),
+            port: Some(port.into()),
+            peer_kind: Some(kind.into()),
+            peer_namespace: Some(ns.into()),
+            peer_workload_kind: Some("Deployment".into()),
+            peer_workload_name: Some(name.into()),
+            peer_name: None,
+            ip: None,
+        };
+        let rules = [
+            rule("INGRESS", "pod", "front", "5432"),
+            rule("INGRESS", "pod", "front", "8080"),
+            rule("INGRESS", "pod", "quiet", "5432"),
+            rule("INGRESS", "pod", "gone", "5432"),
+            rule("INGRESS", "pod", &k.name, "5432"),
+            rule("EGRESS", "pod", "upstream", "443"),
+            rule("INGRESS", "service", "svc", "5432"),
+        ];
+        // `gone` has no running pod.
+        for name in ["front", "quiet", "upstream"] {
+            conn.batch_execute(&format!(
+                "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, workload_kind, \
+                     workload_name, is_dead, time_stamp, node_name) \
+                 VALUES ('{ns}-{name}', '10.99.77.1', '{ns}', 'Deployment', '{name}', false, now(), 'n1');"
+            ))
+            .unwrap();
+        }
+        let look = |conn: &mut PgConnection| {
+            let n = neighbours(conn, &k, &rules, false).unwrap();
+            let via: Vec<String> = n
+                .via
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{} {:?} {}",
+                        v.name.as_deref().unwrap(),
+                        v.scope,
+                        v.ports.join(",")
+                    )
+                })
+                .collect();
+            (via, n.unknown)
+        };
+        // No profile of either yet.
+        assert_eq!(look(&mut conn), (vec![], 2));
+        let set = |conn: &mut PgConnection, name: &str, path: Value, age: &str| {
+            conn.batch_execute(&format!(
+                "INSERT INTO workload_profile_latest (cluster_id, pod_namespace, workload_kind, \
+                     workload_name, revision, content_hash, posture_status, summary, computed_at) \
+                 VALUES ('primary', '{ns}', 'Deployment', '{name}', 1, 'h', 'ok', \
+                     '{}'::jsonb, timezone('UTC', now()) - interval '{age}') \
+                 ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name) \
+                 DO UPDATE SET summary = EXCLUDED.summary, computed_at = EXCLUDED.computed_at;",
+                json!({ "attackPath": path })
+            ))
+            .unwrap();
+        };
+        let exposed = json!({ "state": "exposed", "scope": "public" });
+        set(&mut conn, "front", exposed.clone(), "1 minute");
+        set(&mut conn, "quiet", json!({ "state": "none" }), "1 minute");
+        set(&mut conn, "upstream", exposed.clone(), "1 minute");
+        let front = "front Public TCP/5432,TCP/8080".to_string();
+        assert_eq!(look(&mut conn), (vec![front.clone()], 0));
+        // Not renewed any more: a path stays, the rest is not known.
+        set(&mut conn, "front", exposed, "2 days");
+        set(&mut conn, "quiet", json!({ "state": "none" }), "2 days");
+        assert_eq!(look(&mut conn), (vec![], 2));
+        let path = json!({ "state": "path", "scope": "public" });
+        set(&mut conn, "front", path, "2 days");
+        assert_eq!(look(&mut conn), (vec![front.clone()], 1));
+        // Its node went silent: its pods are taken for dead, and may well run.
+        let front_is = |conn: &mut PgConnection, dead: bool, age: &str| {
+            conn.batch_execute(&format!(
+                "UPDATE pod_details SET is_dead = {dead}, node_name = '{ns}-silent', \
+                     time_stamp = timezone('UTC', now()) - interval '{age}' \
+                 WHERE pod_name = '{ns}-front';"
+            ))
+            .unwrap();
+        };
+        front_is(&mut conn, true, "1 hour");
+        assert_eq!(look(&mut conn), (vec![front.clone()], 1));
+        set(
+            &mut conn,
+            "front",
+            json!({ "state": "exposed", "scope": "public" }),
+            "1 minute",
+        );
+        assert_eq!(look(&mut conn), (vec![], 2));
+        front_is(&mut conn, true, "2 days");
+        assert_eq!(look(&mut conn), (vec![], 1));
+        front_is(&mut conn, false, "1 minute");
+        assert_eq!(look(&mut conn), (vec![front], 1));
+        // An address in a private range that nobody owns.
+        let stray = NetRuleRow {
+            peer_kind: None,
+            peer_namespace: None,
+            peer_workload_kind: None,
+            peer_workload_name: None,
+            ip: Some("10.99.77.200".into()),
+            ..rule("INGRESS", "pod", "x", "5432")
+        };
+        let outsider = NetRuleRow {
+            ip: Some("203.0.113.9".into()),
+            ..stray.clone()
+        };
+        let odd = [stray.clone(), stray, outsider];
+        assert_eq!(neighbours(&mut conn, &k, &odd, false).unwrap().unnamed, 1);
+        // Its own way in may be there, or is not.
+        for (state, none, unknown) in [
+            ("through", false, 2),
+            ("through", true, 1),
+            ("unknown", false, 2),
+            // What it does not know is about who connects to it.
+            ("unknown", true, 1),
+        ] {
+            let p = json!({ "state": state, "noWayIn": none });
+            set(&mut conn, "front", p, "1 minute");
+            assert_eq!(look(&mut conn), (vec![], unknown));
+        }
+
+        // Listed after the ones with a way in of their own, and counted.
+        let p = json!({ "state": "through", "exploitable": 2, "scope": null, "doubts": [],
+            "through": [{ "scope": "public" }], "gains": [{}] });
+        set(&mut conn, "front", p, "1 minute");
+        let quiet = json!({ "state": "unknown", "exploitable": 2, "gains": [{}] });
+        set(&mut conn, "quiet", quiet, "1 minute");
+        let own = json!({ "state": "path", "exploitable": 1, "scope": "private", "gains": [{}] });
+        set(&mut conn, "upstream", own, "1 minute");
+        let seen = list(&mut conn, &crate::namespace_limit::Only::these(&[ns])).unwrap();
+        let names: Vec<&str> = seen["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["upstream", "front"]);
+        assert_eq!(seen["counts"]["through"], 1);
+        let page = list_workloads(&mut conn, Some(ns), None, None, None, None, false, 10).unwrap();
+        let front = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "front")
+            .unwrap();
+        assert_eq!(front["attackPath"]["state"], "through");
+        assert!(front["attackPath"].get("through").is_none());
+        assert_eq!(seen["counts"]["unknown"], 1);
+        conn.batch_execute(&format!(
+            "DELETE FROM pod_details WHERE pod_namespace = '{ns}'; \
+             DELETE FROM workload_profile_latest WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        reset(&mut conn, ns);
     }
 
     /// `POST /network/policies` to the profile and the compliance checks.

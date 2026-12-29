@@ -51,7 +51,9 @@ a whole: nodes and their packages, CI scans, catalog coverage and the assistant.
 They still see the names of the pods and Services elsewhere that their own workloads exchange
 traffic with. That is all they learn about them: a policy written for them has the address of such a
 peer, not its labels, with a comment above the rule. When a pod of another namespace on the same
-node slows theirs down, they see that it does and not which one it is. Images have the repository
+node slows theirs down, or an attacker could get to theirs through a workload of another
+namespace, they see that it is so and not which one it is, though they may
+guess it when only one connects to theirs. Images have the repository
 and tags their own workloads use, without saying who else runs them.
 
 The Broker of each cluster does the limiting, so it has to be new enough. The UI shows nothing from

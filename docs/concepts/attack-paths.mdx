@@ -18,6 +18,20 @@ workload. kguardian calls that an attack path, and it takes three steps:
 | Access to its node | A privileged container, the node's process namespace, or an added capability that leads there: `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO`, `DAC_READ_SEARCH`, `BPF` or `ALL` |
 | Secrets | Secrets in plain text in the workload, in its ConfigMaps or in the files of its images |
 
+## Through a second workload
+
+A database that nobody can reach from outside is not out of reach when the web server in
+front of it is. So kguardian also looks one step further. A workload is on a path **through
+another workload** when:
+
+- that other workload has steps 1 and 2: an attacker could get into it from outside,
+- it was seen connecting to this one,
+- and this one has steps 2 and 3: a vulnerability of its own, and something to gain.
+
+The finding is `attackPath.through`: high when the path starts at an internet address, medium
+otherwise. A network policy that stops the connection breaks this path too, if the first workload does
+not need it. When several workloads are listed, it has to stop each of them.
+
 ## Turn it on
 
 It needs [access from outside](/guides/outside-access) and
@@ -29,8 +43,8 @@ RBAC, ConfigMap and image secrets are optional parts of the chart.
 
 ## Where to see it
 
-- The **Risks** page lists every path in the cluster. Those open to the internet come first,
-  then those with the most vulnerabilities to use.
+- The **Risks** page lists every path in the cluster. Workloads with a way in of their own come
+  first, and among those the ones open to the internet.
 - The **Overview** tab of a workload shows its three steps, each with a link to the details.
 - A path is a finding, `attackPath.open`: critical when it starts at an internet address,
   high otherwise. It can [send an alert](/guides/alerts) like any other finding.
@@ -42,12 +56,18 @@ permission the workload does not use.
 
 - **Whether the vulnerable code answers on the way in.** kguardian knows that the
   software is there and is not known to be unused, not which request reaches it.
-- **Paths through a second workload.** Someone who gets into a harmless pod may go on
-  to its neighbours over the network. That is not followed.
+- **Every way from one workload to the next.** Only connections that were seen are followed, and
+  only one workload in between. Someone who gets into a pod can also try what it never
+  connected to, use the passwords it holds, or go on from there. A workload on the node's
+  network cannot be told from the node, so nothing is followed from it.
 - **Whether a login or a firewall stands in between.**
 
 When the first or second step cannot be judged, for example because an image was not
 scanned, the workload is counted as unknown and never as having no path. Gains that
 were not looked for are named on the workload. So are a mounted directory of the node, the
 node's network or IPC namespace, and a token that may be mounted in an unusual place:
-whether those lead anywhere is not known.
+whether those lead anywhere is not known. The same goes for the workload in between: when it
+could not be judged, or its node stopped reporting or was removed within the last day, this
+workload counts as unknown unless another step is known to be missing. Connections from private
+addresses that kguardian cannot put a name to are only mentioned, as many are the node's own health
+checks.

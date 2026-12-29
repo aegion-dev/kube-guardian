@@ -12,6 +12,9 @@ export const GAIN_LABEL: Record<GainKind, string> = {
   secrets: 'secrets',
 };
 
+/** How far away an attacker can start: at its own way in, or at that of the workload before it. */
+export const startScope = (p: AttackPath) => (p.state === 'through' ? (p.through?.[0]?.scope ?? null) : p.scope);
+
 export function exploitableText({ exploitable: n, scan }: AttackPath): string {
   if (scan === 'unread') return 'Not known: reading its vulnerabilities took too long';
   if (n === null) return 'Not known: its images were not scanned';

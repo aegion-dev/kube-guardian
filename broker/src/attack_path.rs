@@ -12,6 +12,12 @@
 //! through the way in: that takes knowing which code answers. When one of the
 //! first two steps could not be judged the answer is `unknown`, never `none`;
 //! what was not looked for in the third is in `not_judged`.
+//!
+//! A workload without a way in of its own can still be reached through one that
+//! has: `through` are the workloads seen connecting to it that can be got into
+//! from outside. One workload in between is followed, not more.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use actix_web::{get, web, HttpResponse, Responder};
 use diesel::pg::PgConnection;
@@ -28,11 +34,15 @@ use crate::outside_access::{Scope, State as Access, View as Outside};
 use crate::pod_security::{Analysis, FailingCheck};
 use crate::profile_vulns::VulnView;
 use crate::read_budget::{cost_kib, ReadBudget};
-use crate::workload_profile::{alive_sql, mk_finding, utc, Finding};
+use crate::workload_profile::{
+    alive_sql, classify_unknown_ip, mk_finding, utc, Finding, Key, NetRuleRow,
+};
 
 type DbPool = Pool<ConnectionManager<PgConnection>>;
+type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 pub const FINDING_ID: &str = "attackPath.open";
+pub const THROUGH_ID: &str = "attackPath.through";
 /// Listed in the finding's text.
 const NAMED: usize = 3;
 
@@ -41,6 +51,9 @@ const NAMED: usize = 3;
 pub enum State {
     /// All three steps.
     Path,
+    /// No way in of its own is known, but one through a workload that connects
+    /// to it, with the other two steps.
+    Through,
     /// A way in and a vulnerability, and nothing found to gain beyond it:
     /// see `not_judged` before calling that good.
     Exposed,
@@ -106,10 +119,79 @@ pub struct Gain {
     pub title: String,
 }
 
+/// A workload that connects to this one, and that an attacker from outside
+/// could get into.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Via {
+    /// Null, like `kind` and `name`, for a reader who may not know which
+    /// workload it is ([`View::keep_to`]).
+    pub namespace: Option<String>,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    /// How far its way in reaches.
+    pub scope: Scope,
+    /// Where it connects to, such as `TCP/5432`.
+    pub ports: Vec<String>,
+}
+
+impl View {
+    /// For a reader limited to some namespaces: that a workload elsewhere can be
+    /// got into is not theirs to know of it. Its ports go too, because who
+    /// connects to which port is shown among the peers.
+    pub fn keep_to(&mut self, only: &Only) {
+        for v in &mut self.through {
+            if !only.allows(v.namespace.as_deref()) {
+                (v.namespace, v.kind, v.name) = (None, None, None);
+                v.ports.clear();
+            }
+        }
+    }
+}
+
+/// [`View::keep_to`] for one that was stored.
+pub fn keep_stored_to(path: &mut Value, only: &Only) {
+    let through = path.get_mut("through").and_then(Value::as_array_mut);
+    for v in through.into_iter().flatten() {
+        if !only.allows(v["namespace"].as_str()) {
+            *v = json!({ "namespace": null, "kind": null, "name": null,
+                "scope": v["scope"], "ports": [] });
+        }
+    }
+}
+
+/// The workloads that connect to this one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Neighbours {
+    /// Widest way in first, at most [`VIA_MAX`].
+    pub via: Vec<Via>,
+    pub total: usize,
+    /// All of them, for telling a new one from one that was there.
+    pub all: Vec<String>,
+    /// How many could not be judged.
+    pub unknown: usize,
+    /// Private addresses that nobody could tell the owner of. A pod that is
+    /// gone, or the node: on some networks its health checks come from an
+    /// address of the bridge. So it says little by itself.
+    pub unnamed: usize,
+    /// There are more connections than were read.
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub state: State,
+    /// Workloads that connect to it and can be got into from outside. The first
+    /// few of `through_total`.
+    pub through: Vec<Via>,
+    pub through_total: usize,
+    #[serde(skip)]
+    pub through_all: Vec<String>,
+    /// Why there may be more of them; empty when each one was judged.
+    pub through_gap: String,
+    /// It is known to have no way in of its own.
+    pub no_way_in: bool,
     /// How far the way in reaches; null without one.
     pub scope: Option<Scope>,
     /// Vulnerabilities known or likely to be exploited; null when no running
@@ -264,12 +346,18 @@ pub fn view(
     vulns: Option<&VulnView>,
     findings: &[Finding],
     known: Known,
+    neighbours: Option<&Neighbours>,
 ) -> Option<View> {
     let outside = outside?;
     // Permissions worth having, without a token where one is looked for.
     let mut risky_account = false;
     let mut v = View {
         state: State::Unknown,
+        through: neighbours.map(|n| n.via.clone()).unwrap_or_default(),
+        through_total: neighbours.map_or(0, |n| n.total),
+        through_all: neighbours.map(|n| n.all.clone()).unwrap_or_default(),
+        through_gap: through_gap(neighbours),
+        no_way_in: way_in(outside) == Ok(None),
         scope: None,
         exploitable: vulns
             .and_then(|v| v.counts.as_ref())
@@ -330,7 +418,17 @@ pub fn view(
         return Some(v);
     }
     match way_in(outside) {
-        Ok(None) => v.state = State::None,
+        Ok(None) => {
+            let missing = missing_step(&v);
+            v.state = match missing {
+                Some(Some(why)) => {
+                    v.reason = why;
+                    State::Unknown
+                }
+                Some(None) => State::None,
+                None => State::Through,
+            };
+        }
         Err(why) => v.reason = why,
         Ok(scope) => {
             v.scope = scope;
@@ -344,12 +442,228 @@ pub fn view(
             };
         }
     }
+    let next = v.exploitable.unwrap_or(0) > 0 && !v.gains.is_empty() && !v.through.is_empty();
+    if next && v.state == State::Unknown {
+        v.doubts.push(format!(
+            "it may be reachable from outside directly too: {}",
+            std::mem::take(&mut v.reason)
+        ));
+        v.state = State::Through;
+    }
+    let unnamed = neighbours.map_or(0, |n| n.unnamed);
+    if unnamed > 0 && v.state == State::None && !v.gains.is_empty() {
+        v.doubts.push(format!(
+            "it was connected to from {} that kguardian could not put a name to",
+            match unnamed {
+                1 => "a private address".into(),
+                n => format!("{n} private addresses"),
+            }
+        ));
+    }
     Some(v)
 }
 
-pub fn finding(v: &View) -> Option<Finding> {
-    let (State::Path, Some(scope), Some(n)) = (v.state, v.scope, v.exploitable) else {
-        return None;
+/// What stands between a workload without a way in of its own and a path
+/// through another one: nothing, a step that is known not to be there
+/// (`Some(None)`), or why a step is not known.
+fn missing_step(v: &View) -> Option<Option<String>> {
+    if v.through.is_empty() && v.through_gap.is_empty()
+        || v.gains.is_empty() && v.not_judged.is_empty()
+    {
+        return Some(None);
+    }
+    let mut why: Vec<String> = Vec::new();
+    if v.through.is_empty() {
+        why.push(format!(
+            "an attacker could come through another workload, but {}",
+            v.through_gap
+        ));
+    }
+    if v.exploitable.unwrap_or(0) == 0 {
+        why.push(v.scan.why().into());
+    }
+    if v.gains.is_empty() {
+        why.push("not everything there could be to gain was looked at".into());
+    }
+    (!why.is_empty()).then(|| Some(why.join("; ")))
+}
+
+fn through_gap(n: Option<&Neighbours>) -> String {
+    let Some(n) = n else {
+        return "the connections to it could not be read".into();
+    };
+    let mut why: Vec<String> = Vec::new();
+    if n.truncated {
+        why.push("it has more connections than kguardian reads".into());
+    }
+    match n.unknown {
+        0 => {}
+        1 => why.push("for one of the workloads that connect to it kguardian cannot tell".into()),
+        n => why.push(format!(
+            "for {n} of the workloads that connect to it kguardian cannot tell"
+        )),
+    }
+    why.join("; ")
+}
+
+/// Listed on a workload.
+const VIA_MAX: usize = 10;
+const VIA_PORTS_MAX: usize = 5;
+
+/// What the last profiles say of the workloads in the ingress `rules`. The pod
+/// at the other end of a connection is known by the workload it belonged to
+/// then; one on the node's network is known as the node only, and not followed.
+///
+/// A path stays until it is known to be gone. Anything else from a profile that
+/// is over a day old, or that failed since, is unknown. So is a workload whose
+/// pods were last seen on a node that went silent within the last day: they are
+/// taken for dead there, and may well run. A node that was removed looks the
+/// same.
+const NEIGHBOURS_SQL: &str = concat!(
+    "WITH up AS MATERIALIZED (SELECT DISTINCT node_name FROM pod_details WHERE NOT is_dead) \
+     SELECT k.ns, k.kind, k.name, \
+        CASE WHEN l.summary->'attackPath'->>'state' = 'path' THEN 'in' \
+             WHEN NOT k.alive OR l.summary->'attackPath'->>'state' IS NULL \
+                  OR f.failed_at > l.computed_at \
+                  OR l.computed_at < timezone('UTC', now()) - interval '1 day' THEN 'unknown' \
+             WHEN l.summary->'attackPath'->>'state' = 'exposed' THEN 'in' \
+             WHEN l.summary->'attackPath'->>'noWayIn' = 'true' \
+                  OR l.summary->'attackPath'->>'state' = 'none' THEN 'none' \
+             ELSE 'unknown' END AS state, \
+        l.summary->'attackPath'->>'scope' AS scope \
+     FROM (SELECT ns, kind, name, ",
+    alive_sql!("u.ns", "u.kind", "u.name"),
+    " AS alive FROM unnest($2::text[], $3::text[], $4::text[]) AS u(ns, kind, name)) k \
+     LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.ns \
+         AND l.workload_kind = k.kind AND l.workload_name = k.name \
+     LEFT JOIN workload_profile_failures f ON f.cluster_id = $1 AND f.pod_namespace = k.ns \
+         AND f.workload_kind = k.kind AND f.workload_name = k.name \
+     WHERE k.alive OR EXISTS (SELECT 1 FROM pod_details d \
+         WHERE d.is_dead AND d.pod_namespace = k.ns \
+           AND ((d.workload_kind = k.kind AND d.workload_name = k.name) \
+                OR (k.kind = 'Pod' AND d.pod_name = k.name AND d.workload_kind IS NULL)) \
+           AND d.time_stamp > timezone('UTC', now()) - interval '1 day' \
+           AND NOT EXISTS (SELECT 1 FROM up WHERE up.node_name = d.node_name))"
+);
+
+/// Loopback and link-local: never another workload.
+fn of_the_node(ip: &str) -> bool {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v)) => v.is_loopback() || v.is_link_local(),
+        Ok(std::net::IpAddr::V6(v)) => v.is_loopback() || (v.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => false,
+    }
+}
+
+pub fn neighbours(
+    conn: &mut PgConnection,
+    me: &Key,
+    rules: &[NetRuleRow],
+    truncated: bool,
+) -> Result<Neighbours, DbError> {
+    #[derive(QueryableByName)]
+    struct R {
+        #[diesel(sql_type = Text)]
+        ns: String,
+        #[diesel(sql_type = Text)]
+        kind: String,
+        #[diesel(sql_type = Text)]
+        name: String,
+        #[diesel(sql_type = Text)]
+        state: String,
+        #[diesel(sql_type = Nullable<Text>)]
+        scope: Option<String>,
+    }
+    let mut ports: BTreeMap<(&str, &str, &str), BTreeSet<String>> = BTreeMap::new();
+    let mut unnamed: BTreeSet<&str> = BTreeSet::new();
+    for r in rules.iter().filter(|r| r.dir == "INGRESS") {
+        if r.peer_kind.is_none() && classify_unknown_ip(r.ip.as_deref()) == "unresolved" {
+            unnamed.extend(r.ip.as_deref().filter(|ip| !of_the_node(ip)));
+        }
+        if r.peer_kind.as_deref() != Some("pod") {
+            continue;
+        }
+        let Some(ns) = r.peer_namespace.as_deref() else {
+            continue;
+        };
+        let (kind, name) = match (&r.peer_workload_kind, &r.peer_workload_name, &r.peer_name) {
+            (Some(k), Some(n), _) => (k.as_str(), n.as_str()),
+            (_, _, Some(pod)) => ("Pod", pod.as_str()),
+            _ => continue,
+        };
+        if (ns, kind, name) == (&me.namespace, &me.kind, &me.name) {
+            continue;
+        }
+        let port = r.port.as_deref().unwrap_or("?");
+        ports
+            .entry((ns, kind, name))
+            .or_default()
+            .insert(format!("{}/{port}", r.proto));
+    }
+    let mut out = Neighbours {
+        truncated,
+        unnamed: unnamed.len(),
+        ..Default::default()
+    };
+    if ports.is_empty() {
+        return Ok(out);
+    }
+    let column = |f: fn(&(&str, &str, &str)) -> String| ports.keys().map(f).collect::<Vec<_>>();
+    let rows: Vec<R> = sql_query(NEIGHBOURS_SQL)
+        .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+        .bind::<Array<Text>, _>(column(|k| k.0.into()))
+        .bind::<Array<Text>, _>(column(|k| k.1.into()))
+        .bind::<Array<Text>, _>(column(|k| k.2.into()))
+        .load(conn)?;
+    for r in rows {
+        match r.state.as_str() {
+            "in" => {}
+            "unknown" => {
+                out.unknown += 1;
+                continue;
+            }
+            _ => continue,
+        }
+        let seen = ports.get(&(r.ns.as_str(), r.kind.as_str(), r.name.as_str()));
+        out.via.push(Via {
+            scope: match r.scope.as_deref() {
+                Some("public") => Scope::Public,
+                Some("private") => Scope::Private,
+                _ => Scope::Unknown,
+            },
+            ports: seen
+                .into_iter()
+                .flatten()
+                .take(VIA_PORTS_MAX)
+                .cloned()
+                .collect(),
+            namespace: Some(r.ns),
+            kind: Some(r.kind),
+            name: Some(r.name),
+        });
+    }
+    out.via.sort_by(|a, b| {
+        (a.scope, &a.namespace, &a.kind, &a.name).cmp(&(b.scope, &b.namespace, &b.kind, &b.name))
+    });
+    out.total = out.via.len();
+    out.all = out
+        .via
+        .iter()
+        .map(|v| format!("{:?}", (&v.namespace, &v.kind, &v.name)))
+        .collect();
+    out.via.truncate(VIA_MAX);
+    Ok(out)
+}
+
+/// `namespace` is the workload's own. Neighbours elsewhere are counted and not
+/// named: a finding is read by people who may only know this namespace.
+pub fn finding(v: &View, namespace: &str) -> Option<Finding> {
+    let n = v.exploitable?;
+    let through = v.state == State::Through;
+    let scope = match v.state {
+        State::Path => v.scope?,
+        State::Through => v.through.first()?.scope,
+        _ => return None,
     };
     let mut kinds: Vec<GainKind> = Vec::new();
     for g in &v.gains {
@@ -381,6 +695,73 @@ pub fn finding(v: &View) -> Option<Finding> {
         n => format!("; and {n} more"),
     };
     let doubts: String = v.doubts.iter().map(|d| format!(" Note: {d}.")).collect();
+    let from = match scope {
+        Scope::Public => "an internet address",
+        Scope::Private => "a private address outside the cluster",
+        Scope::Unknown => "outside the cluster",
+    };
+    let known = format!(
+        "{n} {} known or likely to be exploited, in software not shown to be unused",
+        if n == 1 {
+            "vulnerability"
+        } else {
+            "vulnerabilities"
+        }
+    );
+    if through {
+        let near: Vec<String> = v
+            .through
+            .iter()
+            .filter(|w| w.namespace.as_deref() == Some(namespace))
+            .take(NAMED)
+            .filter_map(|w| Some(format!("{} ({})", w.name.as_ref()?, w.ports.join(", "))))
+            .collect();
+        let by = match (near.is_empty(), v.through_total.saturating_sub(near.len())) {
+            (false, 0) => near.join(", "),
+            (false, n) => format!("{} and {n} more", near.join(", ")),
+            (true, 1) => "a workload in another namespace".into(),
+            // Those that are not listed may be in this one.
+            (true, n) if v.through.len() < n => format!("{n} other workloads"),
+            (true, n) => format!("{n} workloads in other namespaces"),
+        };
+        let (are, fix) = if v.through_total == 1 {
+            (
+                format!("which can be reached from {from} and has a vulnerability"),
+                if v.no_way_in {
+                    "Fixing any step breaks the path, and so does a network policy that stops the connection."
+                } else {
+                    "Fixing this workload breaks the path."
+                },
+            )
+        } else {
+            let nearest = match scope {
+                Scope::Unknown => String::new(),
+                _ => format!(", at least one of them from {from}"),
+            };
+            (
+                format!("which can be reached from outside the cluster{nearest}, and each have a vulnerability"),
+                "Fixing this workload breaks the path. A fix in the others, or a network policy, has to cover each of them.",
+            )
+        };
+        return Some(mk_finding(
+            "network",
+            THROUGH_ID.into(),
+            if scope == Scope::Public {
+                "high"
+            } else {
+                "medium"
+            },
+            None,
+            format!("An attacker from outside could get here through another workload and gain {gains}"),
+            format!(
+                "Connections were seen from {by}, {are} \
+                 that is likely to be exploited. This workload has {known}. \
+                 Whoever gets in finds: {}{rest}. kguardian does not know whether the vulnerable code answers on those connections. \
+                 {fix}{doubts}",
+                named.join("; "),
+            ),
+        ));
+    }
     Some(mk_finding(
         "network",
         FINDING_ID.into(),
@@ -392,22 +773,16 @@ pub fn finding(v: &View) -> Option<Finding> {
         None,
         format!("An attacker from outside could get in and gain {gains}"),
         format!(
-            "It can be reached from {}, and has {n} {} known or likely to be exploited, in software not shown to be unused. \
+            "It can be reached from {from}, and has {known}. \
              Whoever gets in finds: {}{rest}. kguardian does not know whether the vulnerable code answers on that way in. \
              Fixing any of the three steps breaks the path.{doubts}",
-            match scope {
-                Scope::Public => "an internet address",
-                Scope::Private => "a private address outside the cluster",
-                Scope::Unknown => "outside the cluster",
-            },
-            if n == 1 { "vulnerability" } else { "vulnerabilities" },
             named.join("; "),
         ),
     ))
 }
 
 const LIST_MAX: i64 = 500;
-const ROW_COST_BYTES: u64 = 4096;
+const ROW_COST_BYTES: u64 = 6144;
 
 #[derive(QueryableByName)]
 struct Row {
@@ -431,23 +806,27 @@ struct Count {
     n: i64,
 }
 
-/// Worst first: open to the internet, then by what is exploitable.
+/// Worst first: a way in of its own, open to the internet, then by what is
+/// exploitable.
 const LIST_SQL: &str = concat!(
     "SELECT l.pod_namespace AS ns, l.workload_kind AS kind, l.workload_name AS name, \
         l.summary->'attackPath' AS path, l.computed_at \
      FROM workload_profile_latest l \
-     WHERE l.cluster_id = $1 AND l.summary->'attackPath'->>'state' = 'path' \
+     WHERE l.cluster_id = $1 AND l.summary->'attackPath'->>'state' IN ('path', 'through') \
        AND ($3::text[] IS NULL OR l.pod_namespace = ANY($3)) AND ",
     alive_sql!("l.pod_namespace", "l.workload_kind", "l.workload_name"),
-    " ORDER BY l.summary->'attackPath'->>'scope' IS DISTINCT FROM 'public', \
+    " ORDER BY l.summary->'attackPath'->>'state' <> 'path', \
+        COALESCE(CASE WHEN l.summary->'attackPath'->>'state' = 'path' \
+            THEN l.summary->'attackPath'->>'scope' \
+            ELSE l.summary->'attackPath'->'through'->0->>'scope' END, '') <> 'public', \
         (l.summary->'attackPath'->>'exploitable')::bigint DESC NULLS LAST, 1, 2, 3 \
      LIMIT $2"
 );
 
 /// Every workload with a live pod. `state` is null where nobody reported how it
 /// can be reached, or its profile was not worked out yet. An answer that is
-/// not renewed any more is unknown, except a path: that stays until it is
-/// known to be gone.
+/// not renewed any more is unknown, except a path, its own or through another
+/// workload: that stays until it is known to be gone.
 const COUNT_SQL: &str = concat!(
     "SELECT CASE WHEN l.summary->'attackPath'->>'state' IN ('none', 'exposed') \
                 AND (f.failed_at > l.computed_at \
@@ -492,14 +871,16 @@ pub fn list(conn: &mut PgConnection, only: &Only) -> QueryResult<Value> {
     };
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|r| {
+        .map(|mut r| {
+            keep_stored_to(&mut r.path, only);
             json!({ "namespace": r.ns, "kind": r.kind, "name": r.name,
                 "attackPath": r.path, "computedAt": utc(r.computed_at) })
         })
         .collect();
     Ok(json!({
         "items": items,
-        "counts": { "path": of(Some("path")), "exposed": of(Some("exposed")),
+        "counts": { "path": of(Some("path")), "through": of(Some("through")),
+            "exposed": of(Some("exposed")),
             "exposedNotJudged": of(Some("exposedNotJudged")),
             "none": of(Some("none")), "unknown": of(Some("unknown")), "notReported": of(None) },
     }))

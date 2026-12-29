@@ -233,9 +233,17 @@ fn covers<'a>(f: &'a Finding, p: &Profile) -> Found<'a> {
         found.facts = news.iter().cloned().collect();
     } else if let Some(paths) = p.file_changes.as_ref().and_then(|c| c.paths.get(&f.id)) {
         found.facts = paths.iter().cloned().collect();
-    } else if f.id == crate::attack_path::FINDING_ID {
+    } else if f.id == crate::attack_path::FINDING_ID || f.id == crate::attack_path::THROUGH_ID {
         let gains = p.attack_path.iter().flat_map(|a| &a.gains);
         found.facts = gains.map(|g| g.finding_id.clone()).collect();
+        if f.id == crate::attack_path::THROUGH_ID {
+            // Every one, not the few that are listed: which those are changes
+            // when another goes away.
+            let by = p.attack_path.iter().flat_map(|a| &a.through_all);
+            found
+                .facts
+                .extend(by.take(MAX_FACTS / 2).map(|w| format!("through {w}")));
+        }
     } else if f.id == "syscalls.denials" {
         found.facts = p
             .dimensions
