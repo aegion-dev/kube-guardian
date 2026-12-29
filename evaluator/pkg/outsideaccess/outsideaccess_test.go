@@ -34,7 +34,7 @@ const (
 	slice   = "apiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata: {name: web-x, namespace: shop, labels: {kubernetes.io/service-name: web}}\nendpoints: [{addresses: [10.0.0.5], conditions: {ready: false}, targetRef: {kind: Pod, name: web-1}}]"
 	plain   = "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: ClusterIP, clusterIPs: [10.96.0.7], ports: [{port: 80}]}"
 	class   = "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata: {name: envoy}\nspec: {controllerName: example.com/envoy}"
-	gw      = "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: edge, namespace: net}\nspec: {gatewayClassName: envoy, listeners: [{name: http, port: 80, protocol: HTTP}, {name: https, port: 443, protocol: HTTPS}, {name: game, port: 25565, protocol: TCP}]}\nstatus: {addresses: [{type: IPAddress, value: 203.0.113.9}]}"
+	gw      = "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: edge, namespace: net}\nspec: {gatewayClassName: envoy, listeners: [{name: http, port: 80, protocol: HTTP, allowedRoutes: {namespaces: {from: Selector}}}, {name: https, port: 443, protocol: HTTPS, allowedRoutes: {namespaces: {from: All}}}, {name: game, port: 25565, protocol: TCP, allowedRoutes: {namespaces: {from: All}}}]}\nstatus: {addresses: [{type: IPAddress, value: 203.0.113.9}]}"
 	routeTo = "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata: {name: web, namespace: %s}\nspec: {parentRefs: [{name: edge, namespace: net, sectionName: https}], hostnames: [shop.example.com], rules: [{backendRefs: [{name: web, namespace: shop, port: 80}]}]}\nstatus: {parents: [{controllerName: %s, parentRef: {name: edge, namespace: net, sectionName: https}, conditions: [{type: Accepted, status: '%s'}, {type: ResolvedRefs, status: '%s'}]}]}"
 )
 
@@ -195,7 +195,7 @@ func TestExternalNamesAreFollowed(t *testing.T) {
 	}
 	in := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: blog, namespace: blog}\nspec: {defaultBackend: {service: {name: front, port: {number: 80}}}}\nstatus: {loadBalancer: {ingress: [{ip: 203.0.113.9}]}}"
 	for to, want := range map[string]string{
-		"web.shop.svc.cluster.local": Open, "web.shop.svc": Open, "front.blog.svc": None, "web.example.com": None, "gone.shop.svc": None,
+		"web.shop.svc.cluster.local": Open, "web.shop.svc": Open, "web-1.web.shop.svc.cluster.local": Open, "front.blog.svc": None, "web.example.com": None, "gone.shop.svc": None,
 	} {
 		got := one(t, pod, slice, plain, alias(to), in)
 		if got.State != want {
@@ -204,6 +204,39 @@ func TestExternalNamesAreFollowed(t *testing.T) {
 		if want == Open && got.Ways[0].Name != "Ingress/blog/blog" {
 			t.Errorf("a pod elsewhere needs the namespace: %q", got.Ways[0].Name)
 		}
+	}
+}
+
+func TestPodsThatAreStartingOrHaveTheirOwnAddress(t *testing.T) {
+	starting := strings.NewReplacer("{podIPs: [{ip: 10.0.0.5}]}", "{phase: Pending}", "namespace: shop}", "namespace: shop, labels: {app: web}}").Replace(pod)
+	open := service("type: LoadBalancer, selector: {app: web}, ports: [{port: 80}]", "{ip: 203.0.113.9}")
+	if got := one(t, starting, open); got.State != Open {
+		t.Error(brief(got))
+	}
+	if got := one(t, starting, plain); got.State != Unknown || got.Reason != "the pod has no address yet" {
+		t.Error(brief(got), got.Reason)
+	}
+	if got := one(t, strings.Replace(pod, "10.0.0.5", "'2001:db8::5'", 1)); got.State != Unknown {
+		t.Error(brief(got))
+	}
+}
+
+func TestADoubtStaysBesideWhatWasFound(t *testing.T) {
+	in := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web, namespace: shop}\nspec: {defaultBackend: {service: {name: web, port: {number: 80}}}}"
+	got := one(t, pod, node, slice, service("type: NodePort, ports: [{port: 80, nodePort: 30080}]", ""), in)
+	if got.State != Open || !strings.Contains(got.Reason, "Ingress/web") {
+		t.Errorf("%s %q", brief(got), got.Reason)
+	}
+}
+
+func TestACutListSaysSo(t *testing.T) {
+	var ports []string
+	for i := range 13 {
+		ports = append(ports, fmt.Sprintf("{port: %d}", 80+i))
+	}
+	w := one(t, pod, slice, service("type: LoadBalancer, ports: ["+strings.Join(ports, ", ")+"]", "{ip: 203.0.113.9}")).Ways[0]
+	if len(w.Ports) != maxList || w.More != 3 {
+		t.Error(w)
 	}
 }
 
@@ -254,8 +287,12 @@ func TestGatewayRoutes(t *testing.T) {
 		{"served", good, "open; Gateway TCP/443 public"},
 		{"refused", fmt.Sprintf(routeTo, "shop", ours, "False", "True"), "none"},
 		// The status of a controller that was replaced stays on the route.
-		{"another controller's word", fmt.Sprintf(routeTo, "shop", "example.com/old", "True", "True"), "none"},
-		{"another listener's status", strings.Replace(good, "sectionName: https}, conditions", "sectionName: http}, conditions", 1), "none"},
+		{"another controller's word", fmt.Sprintf(routeTo, "shop", "example.com/old", "True", "True"), "unknown"},
+		{"no answer yet", good[:strings.Index(good, "\nstatus:")], "unknown"},
+		// As NGINX Gateway Fabric writes it: one status per listener.
+		{"a status for a listener the route does not name", strings.Replace(good, "namespace: net, sectionName: https}], host", "namespace: net}], host", 1), "open; Gateway TCP/443 public"},
+		{"a status without the port", strings.Replace(strings.Replace(good, "sectionName: https}], host", "port: 443}], host", 1), ", sectionName: https}, cond", "}, cond", 1), "open; Gateway TCP/443 public"},
+		{"another listener's status", strings.Replace(good, "sectionName: https}, conditions", "sectionName: http}, conditions", 1), "unknown"},
 		{"no such gateway", strings.ReplaceAll(good, "name: edge", "name: gone"), "none"},
 		{"every listener", strings.ReplaceAll(good, ", sectionName: https", ""), "open; Gateway TCP/443,TCP/80 public"},
 		{"by port", strings.ReplaceAll(good, "sectionName: https", "port: 80"), "open; Gateway TCP/80 public"},
@@ -266,12 +303,21 @@ func TestGatewayRoutes(t *testing.T) {
 		{"one backend of several missing", fmt.Sprintf(routeTo, "shop", ours, "True", "False"), "open; Gateway TCP/443 public"},
 		{"a mesh", strings.ReplaceAll(good, "{name: edge, namespace: net, sectionName: https}", "{group: '', kind: Service, name: web}"), "none"},
 		{"a listener set", strings.ReplaceAll(good, "{name: edge, namespace: net, sectionName: https}", "{kind: ListenerSet, name: more}"), "unknown"},
+		{"a listener set, to something else", strings.NewReplacer("{name: edge, namespace: net, sectionName: https}", "{kind: ListenerSet, name: more}", "{name: web, namespace: shop, port: 80}", "{group: gateway.envoyproxy.io, kind: Backend, name: x}").Replace(good), "unknown"},
 		{"tcp", strings.NewReplacer("HTTPRoute", "TCPRoute", "sectionName: https", "sectionName: game").Replace(good), "open; Gateway TCP/25565 public"},
 		{"another kind of backend", strings.Replace(good, "{name: web, namespace: shop, port: 80}", "{group: gateway.envoyproxy.io, kind: Backend, name: x}", 1), "unknown"},
 	} {
 		if got := brief(one(t, append(slices.Clone(base), x.doc)...)); got != x.want {
 			t.Errorf("%s: got %s, want %s", x.name, got, x.want)
 		}
+	}
+	noClass := []string{pod, node, slice, plain, gw, good}
+	if got := one(t, noClass...); got.State != Unknown {
+		t.Errorf("a Gateway of a class that is not there: %s", brief(got))
+	}
+	own := strings.Replace(gw, "from: Selector", "from: Same", 1)
+	if got := brief(one(t, pod, node, slice, plain, class, own, strings.ReplaceAll(good, ", sectionName: https", ""))); got != "open; Gateway TCP/443 public" {
+		t.Errorf("a listener that does not take routes from elsewhere: %s", got)
 	}
 	for at, want := range map[string]string{"10.96.0.7": "unknown", "192.168.1.9": "open; Gateway TCP/443 private"} {
 		if got := brief(one(t, pod, node, slice, plain, class, strings.Replace(gw, "203.0.113.9", at, 1), good)); got != want {

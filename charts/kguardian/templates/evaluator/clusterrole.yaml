@@ -104,7 +104,7 @@ rules:
   - apiGroups: [networking.internal.knative.dev]
     resources: [ingresses]
     verbs: [list]
-  - apiGroups: [elbv2.k8s.aws]
+  - apiGroups: [elbv2.k8s.aws, eks.amazonaws.com]
     resources: [targetgroupbindings]
     verbs: [list]
   - apiGroups: [networking.gke.io]

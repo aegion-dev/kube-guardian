@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 const (
@@ -36,8 +37,8 @@ const (
 
 // Bounds on what is listed per pod.
 const (
-	maxWays = 20
-	maxList = 5
+	maxWays = 50
+	maxList = 10
 )
 
 // Way is one way in.
@@ -57,6 +58,8 @@ type Way struct {
 	Scope string `json:"scope"`
 	// Limited: the load balancer lets in listed address ranges only.
 	Limited bool `json:"limited"`
+	// More is how many ports, addresses and hosts are not listed.
+	More int `json:"more"`
 }
 
 // cluster is what one pass read, and what it makes of it.
@@ -128,6 +131,19 @@ func newCluster(pods []*corev1.Pod, nodes []corev1.Node, services []corev1.Servi
 			}
 		}
 	}
+	// By selector as well: a slice lags behind, and holds no pod that is still
+	// starting.
+	for k, s := range c.services {
+		if len(s.Spec.Selector) == 0 {
+			continue
+		}
+		sel := labels.SelectorFromSet(s.Spec.Selector)
+		for _, p := range pods {
+			if pk := key(p.Namespace, p.Name); p.Namespace == s.Namespace && sel.Matches(labels.Set(p.Labels)) && !slices.Contains(c.behind[k], pk) {
+				c.behind[k] = append(c.behind[k], pk)
+			}
+		}
+	}
 	for k := range c.services {
 		if to := c.alias(k); to != k {
 			c.behind[k] = c.behind[to]
@@ -144,12 +160,14 @@ func (c *cluster) alias(k string) string {
 		if s == nil || s.Spec.Type != corev1.ServiceTypeExternalName {
 			break
 		}
-		// name.namespace.svc, and the cluster's own domain after it
+		// name.namespace.svc and the cluster's own domain, with the name of one
+		// pod before it or not
 		part := strings.Split(strings.ToLower(s.Spec.ExternalName), ".")
-		if len(part) < 3 || part[2] != "svc" {
+		i := slices.Index(part, "svc")
+		if i < 2 {
 			break
 		}
-		k = key(part[1], part[0])
+		k = key(part[i-1], part[i-2])
 	}
 	return k
 }
@@ -310,6 +328,15 @@ func (c *cluster) readServices() {
 func (c *cluster) readPods() {
 	for _, p := range c.pods {
 		k := key(p.Namespace, p.Name)
+		if len(p.Status.PodIPs) == 0 && !p.Spec.HostNetwork {
+			c.unsure[k] = append(c.unsure[k], "the pod has no address yet")
+		}
+		for _, ip := range p.Status.PodIPs {
+			if !p.Spec.HostNetwork && scopeOf([]string{ip.IP}) == Public {
+				c.unsure[k] = append(c.unsure[k], "the pod has an internet address of its own, and routing and firewalls decide who reaches that")
+				break
+			}
+		}
 		at := nodeAddresses(c.nodes[p.Spec.NodeName])
 		containers := slices.Clone(p.Spec.Containers)
 		for _, i := range p.Spec.InitContainers {
@@ -389,7 +416,7 @@ type Group struct {
 	Pods  []string `json:"pods"`
 	State string   `json:"state"`
 	Ways  []Way    `json:"ways"`
-	// Reason says why the state is unknown.
+	// Reason says why the state is unknown, or why there may be more ways in.
 	Reason string `json:"reason"`
 }
 
@@ -399,12 +426,17 @@ type Post struct {
 	Groups    []Group `json:"groups"`
 }
 
-func tidy(l []string) []string {
+// tidy drops repeats and cuts the list, and counts what it cut.
+func tidy(l []string, more *int) []string {
 	out := []string{}
 	for _, x := range l {
-		if !slices.Contains(out, x) && len(out) < maxList {
+		if !slices.Contains(out, x) {
 			out = append(out, x)
 		}
+	}
+	if n := len(out) - maxList; n > 0 {
+		*more += n
+		out = out[:maxList]
 	}
 	return out
 }
@@ -420,7 +452,7 @@ func (c *cluster) of(pod string) Group {
 		sort.SliceStable(w.Addresses, func(i, j int) bool {
 			return scopeOf(w.Addresses[i:i+1]) == Public && scopeOf(w.Addresses[j:j+1]) != Public
 		})
-		w.Ports, w.Hosts, w.Addresses = tidy(w.Ports), tidy(w.Hosts), tidy(w.Addresses)
+		w.Ports, w.Hosts, w.Addresses = tidy(w.Ports, &w.More), tidy(w.Hosts, &w.More), tidy(w.Addresses, &w.More)
 		g.Ways = append(g.Ways, w)
 	}
 	// The widest first, so a cut never hides an internet address.
@@ -432,15 +464,17 @@ func (c *cluster) of(pod string) Group {
 		}
 		return fmt.Sprint(a) < fmt.Sprint(b)
 	})
-	g.Ways = g.Ways[:min(len(g.Ways), maxWays)]
 	switch why := c.unsure[pod]; {
-	case len(g.Ways) > 0:
-		g.State = Open
+	case len(g.Ways) > maxWays:
+		g.Ways, g.Reason = g.Ways[:maxWays], fmt.Sprintf("only %d of %d ways in are listed", maxWays, len(g.Ways))
 	case len(why) > 0:
 		sort.Strings(why)
 		g.State, g.Reason = Unknown, why[0]
 	case len(c.unread) > 0:
 		g.State, g.Reason = Unknown, "the cluster also uses "+strings.Join(c.unread, " and ")+", which kguardian does not read"
+	}
+	if len(g.Ways) > 0 {
+		g.State = Open
 	}
 	return g
 }

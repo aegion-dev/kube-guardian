@@ -30,8 +30,8 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 const STALE_SECS: i64 = 3600;
 const MAX_GROUPS: usize = 2_000;
 const MAX_PODS: usize = 20_000;
-const MAX_WAYS: usize = 20;
-const MAX_LIST: usize = 5;
+const MAX_WAYS: usize = 50;
+const MAX_LIST: usize = 10;
 /// Read-budget charge for one workload's groups.
 pub const READ_COST_BYTES: u64 = 64 * 1024;
 
@@ -76,6 +76,9 @@ pub struct Way {
     /// The load balancer lets in listed address ranges only.
     #[serde(default)]
     pub limited: bool,
+    /// How many ports, addresses and hosts are not listed.
+    #[serde(default)]
+    pub more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,7 +87,7 @@ pub struct Group {
     pub state: State,
     #[serde(default)]
     pub ways: Vec<Way>,
-    /// Why it is unknown.
+    /// Why it is unknown, or why there may be more ways in.
     #[serde(default)]
     pub reason: String,
 }
@@ -240,7 +243,7 @@ pub struct View {
     pub state: State,
     /// The widest first.
     pub ways: Vec<Way>,
-    /// Why it is unknown.
+    /// Why it is unknown, or why there may be more ways in.
     pub reason: String,
     /// Live pods the answer is about.
     pub pods: usize,
@@ -269,15 +272,20 @@ pub fn view(r: &Read, now: DateTime<Utc>) -> View {
     }
     v.ways.sort_by_key(|w| w.scope);
     v.ways.truncate(MAX_WAYS);
-    let unknown = r.groups.iter().find(|g| g.state == State::Unknown);
-    if r.groups.iter().any(|g| g.state == State::Open) {
-        v.state = State::Open;
-    } else if let Some(g) = unknown {
-        v.reason.clone_from(&g.reason);
-    } else if !r.complete || r.groups.is_empty() {
-        v.reason = "not all of its running pods have been reported on yet".into();
+    let any = |s: State| r.groups.iter().any(|g| g.state == s);
+    let complete = r.complete && !r.groups.is_empty();
+    v.state = if any(State::Open) {
+        State::Open
+    } else if any(State::Unknown) || !complete {
+        State::Unknown
     } else {
-        v.state = State::None;
+        State::None
+    };
+    // Kept beside `open` too: a wider way in may be the one that is not known.
+    if let Some(g) = r.groups.iter().find(|g| !g.reason.is_empty()) {
+        v.reason.clone_from(&g.reason);
+    } else if !complete {
+        v.reason = "not all of its running pods have been reported on yet".into();
     }
     v
 }

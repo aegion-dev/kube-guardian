@@ -81,6 +81,10 @@ func Each(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionRes
 // InUse reports whether any of the resources exists in the group, or might:
 // what cannot be listed counts.
 func InUse(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic.Interface, g metav1.APIGroup, resources []string) bool {
+	if len(g.Versions) == 0 {
+		// Discovery drops the versions of an API whose server does not answer.
+		return true
+	}
 	for _, v := range g.Versions {
 		l, err := disco.ServerResourcesForGroupVersion(v.GroupVersion)
 		if err != nil {

@@ -25,7 +25,7 @@ fn the_evaluators_post_is_parsed_in_full() {
 #[test]
 fn bounds_hold() {
     let mut g = posted().remove(1);
-    g.ways = vec![g.ways[0].clone(); 50];
+    g.ways = vec![g.ways[0].clone(); 90];
     g.ways[0].hosts = vec!["h".repeat(5_000); 50];
     let (_, got) = sanitise(Ingest {
         namespace: "shop".into(),
@@ -52,7 +52,7 @@ fn one_way_in_is_enough_and_none_takes_every_pod() {
     for (groups, want, reason) in [
         (vec![none.clone()], State::None, ""),
         (vec![none.clone(), open.clone()], State::Open, ""),
-        (vec![unknown.clone(), open.clone()], State::Open, ""),
+        (vec![unknown.clone(), open.clone()], State::Open, "why"),
         (vec![none.clone(), unknown.clone()], State::Unknown, "why"),
         (
             vec![],

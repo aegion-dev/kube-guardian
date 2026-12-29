@@ -40,6 +40,7 @@ var otherRouters = map[string]struct {
 	"gateway.solo.io":                 {"Gloo virtual services", []string{"virtualservices"}},
 	"k8s.nginx.org":                   {"NGINX virtual servers", []string{"virtualservers", "transportservers"}},
 	"networking.internal.knative.dev": {"Knative routes", []string{"ingresses"}},
+	"eks.amazonaws.com":               {"AWS target group bindings", []string{"targetgroupbindings"}},
 	"elbv2.k8s.aws":                   {"AWS target group bindings", []string{"targetgroupbindings"}},
 	"networking.gke.io":               {"GKE network endpoint groups", []string{"servicenetworkendpointgroups"}},
 }
@@ -113,6 +114,9 @@ func (r *Runner) read(ctx context.Context) (*cluster, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the API groups: %w", err)
 	}
+	// Before the lists: a pod that starts in between is left out, not judged on
+	// lists that are older than it is.
+	pods := r.Pods()
 	var nodes []corev1.Node
 	var services []corev1.Service
 	var endpoints []discoveryv1.EndpointSlice
@@ -135,7 +139,7 @@ func (r *Runner) read(ctx context.Context) (*cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := newCluster(r.Pods(), nodes, services, endpoints)
+	c := newCluster(pods, nodes, services, endpoints)
 	for _, g := range groups.Groups {
 		if g.Name == gatewayGroup {
 			if err := r.readGateways(ctx, g, c); err != nil {

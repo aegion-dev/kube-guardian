@@ -237,12 +237,15 @@ export interface WayIn {
   scope: 'public' | 'private' | 'unknown';
   /** The load balancer lets in listed address ranges only. */
   limited: boolean;
+  /** Ports, addresses and hosts that are not listed. */
+  more?: number;
 }
 
 export interface OutsideAccess {
   /** `none`: no way in was found, which does not mean there is none. */
   state: 'open' | 'none' | 'unknown';
   ways: WayIn[];
+  /** Why it is unknown, or why there may be more ways in. */
   reason: string;
   pods: number;
   reportedAt: string;

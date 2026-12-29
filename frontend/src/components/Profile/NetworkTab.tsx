@@ -68,13 +68,14 @@ function Outside({ v }: { v: OutsideAccess }) {
                 {w.name === 'Pod' ? 'Set in the pod itself' : w.name}
                 {w.through && ` through ${w.through}`}
               </div>
-              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">{[...w.hosts, ...w.addresses, ...w.ports].join(' ')}</div>
+              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">{[...w.hosts, ...w.addresses, ...w.ports].join(' ')}{w.more ? ` and ${w.more} more` : ''}</div>
             </li>
           ))}
         </ul>
       )}
-      {v.state === 'none' && <p>No way in was found. A tunnel that a pod opens by itself does not show here.</p>}
+      {v.state === 'none' && <p>No way in was found. Tunnels, proxies you run yourself and routing outside Kubernetes do not show here.</p>}
       {v.state === 'unknown' && <p>Unknown: {v.reason}.</p>}
+      {v.state === 'open' && v.reason && <p>There may be more: {v.reason}.</p>}
       {v.state === 'open' && <p>Network policies and logins on the way are not taken into account. A private address can still be forwarded from the internet.</p>}
       <p className="text-tertiary" title={formatTimestamp(v.reportedAt)}>Reported {formatAgo(v.reportedAt)}</p>
     </div>

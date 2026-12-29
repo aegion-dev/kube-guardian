@@ -23,6 +23,21 @@ type listener struct {
 	Name     string `json:"name"`
 	Port     int32  `json:"port"`
 	Protocol string `json:"protocol"`
+	Allowed  *struct {
+		Namespaces *struct {
+			From *string `json:"from"`
+		} `json:"namespaces"`
+	} `json:"allowedRoutes"`
+}
+
+// admits reports whether routes of a namespace may attach. A selector is taken
+// to allow it.
+func (l listener) admits(route, gateway string) bool {
+	from := "Same"
+	if l.Allowed != nil && l.Allowed.Namespaces != nil {
+		from = or(l.Allowed.Namespaces.From, "Same")
+	}
+	return from == "All" || from == "Selector" || (from == "Same" && route == gateway)
 }
 
 type gateway struct {
@@ -111,20 +126,43 @@ var protocols = map[string][]string{
 // The resources of those kinds.
 var routeResources = []string{"httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes"}
 
-// attached reports whether the Gateway's own controller has taken the route in,
-// and whether it could resolve every backend. A route keeps the status of a
-// controller that no longer serves it, so only the current one's counts.
-func (r *route) attached(p parent, controller string) (accepted, resolved bool) {
+// covers reports whether a status is about this parent. Some controllers write
+// one status per listener for a route that names none, or leave out the port.
+func (p parent) covers(s parent) bool {
+	return p.group == s.group && p.kind == s.kind && p.namespace == s.namespace && p.name == s.name &&
+		(p.section == "" || s.section == "" || p.section == s.section) && (p.port == 0 || s.port == 0 || p.port == s.port)
+}
+
+// answer is what the Gateway's own controller says of a route.
+type answer struct {
+	accepted, refused bool
+	// resolved: it could resolve every backend.
+	resolved bool
+	// sections are the listeners that took it in, when it says which.
+	sections []string
+}
+
+// answer reads the status of the current controller only: a route keeps the
+// status of one that no longer serves it.
+func (r *route) answer(p parent, controller string) (a answer) {
 	for _, s := range r.Status.Parents {
-		if s.Controller != controller || s.Ref.in(r.Namespace) != p {
+		said := s.Ref.in(r.Namespace)
+		if controller == "" || s.Controller != controller || !p.covers(said) {
 			continue
 		}
 		for _, c := range s.Conditions {
-			accepted = accepted || (c.Type == "Accepted" && c.Status == metav1.ConditionTrue)
-			resolved = resolved || (c.Type == "ResolvedRefs" && c.Status == metav1.ConditionTrue)
+			switch {
+			case c.Type == "Accepted" && c.Status == metav1.ConditionTrue:
+				a.accepted = true
+				a.sections = append(a.sections, said.section)
+			case c.Type == "Accepted" && c.Status == metav1.ConditionFalse:
+				a.refused = true
+			case c.Type == "ResolvedRefs" && c.Status == metav1.ConditionTrue:
+				a.resolved = true
+			}
 		}
 	}
-	return accepted, resolved
+	return a
 }
 
 func (r *route) backends() (services []string, others bool) {
@@ -175,24 +213,33 @@ func (c *cluster) readRoutes(classes []gatewayClass, gateways []gateway, routes 
 				continue // routes traffic inside a mesh
 			}
 			name := r.Kind + "/" + r.Name
-			if p.kind != "Gateway" || p.group != gatewayGroup {
+			g := byName[key(p.namespace, p.name)]
+			direct := p.kind == "Gateway" && p.group == gatewayGroup
+			if direct && g == nil {
+				continue // nothing serves it
+			}
+			var said answer
+			if direct {
+				if said = r.answer(p, controllers[g.Spec.Class]); said.refused && !said.accepted {
+					continue
+				}
+			}
+			if others && !slices.Contains(c.unread, "routes to backends that are not Services") {
+				c.unread = append(c.unread, "routes to backends that are not Services")
+			}
+			if !direct {
 				for _, s := range services {
 					c.doubt(s, name+" sends to it through a "+p.kind+", which kguardian does not read")
 				}
 				continue
 			}
-			g := byName[key(p.namespace, p.name)]
-			if g == nil {
-				continue
-			}
-			accepted, resolved := r.attached(p, controllers[g.Spec.Class])
-			if !accepted {
-				continue
-			}
-			if others && !slices.Contains(c.unread, "routes to backends that are not Services") {
-				c.unread = append(c.unread, "routes to backends that are not Services")
-			}
 			through := key(g.Namespace, g.Name)
+			if !said.accepted {
+				for _, s := range services {
+					c.doubt(s, name+" sends to it, but the controller of Gateway "+through+" has not answered that yet")
+				}
+				continue
+			}
 			var at []string
 			for _, a := range g.Status.Addresses {
 				at = append(at, a.Value)
@@ -201,7 +248,8 @@ func (c *cluster) readRoutes(classes []gatewayClass, gateways []gateway, routes 
 			at = c.outer(at)
 			var ports []string
 			for _, l := range g.Spec.Listeners {
-				if (p.section != "" && p.section != l.Name) || (p.port != 0 && p.port != l.Port) || !slices.Contains(protocols[r.Kind], l.Protocol) {
+				if (p.section != "" && p.section != l.Name) || (p.port != 0 && p.port != l.Port) || !slices.Contains(protocols[r.Kind], l.Protocol) ||
+					!l.admits(r.Namespace, g.Namespace) || (!slices.Contains(said.sections, "") && !slices.Contains(said.sections, l.Name)) {
 					continue
 				}
 				pr := corev1.ProtocolTCP
@@ -212,15 +260,15 @@ func (c *cluster) readRoutes(classes []gatewayClass, gateways []gateway, routes 
 			}
 			for _, s := range services {
 				ns, _, _ := strings.Cut(s, "/")
-				said := name
+				full := name
 				if ns != r.Namespace {
-					said = r.Kind + "/" + key(r.Namespace, r.Name)
+					full = r.Kind + "/" + key(r.Namespace, r.Name)
 				}
 				switch {
-				case ns != r.Namespace && !resolved:
-					c.doubt(s, said+" sends to it from another namespace, and that may not be allowed")
+				case ns != r.Namespace && !said.resolved:
+					c.doubt(s, full+" sends to it from another namespace, and that may not be allowed")
 				case len(at) > 0:
-					c.open(s, Way{Kind: "Gateway", Name: said, Through: through, Ports: ports, Addresses: at, Hosts: r.Spec.Hostnames, Scope: scopeOf(at)})
+					c.open(s, Way{Kind: "Gateway", Name: full, Through: through, Ports: ports, Addresses: at, Hosts: r.Spec.Hostnames, Scope: scopeOf(at)})
 				case published:
 					c.doubt(s, "Gateway "+through+" only has an address inside the cluster, and something may lead to that")
 				default:

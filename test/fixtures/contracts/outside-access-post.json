@@ -14,7 +14,8 @@
           "addresses": ["203.0.113.9"],
           "hosts": ["shop.example.com"],
           "scope": "public",
-          "limited": false
+          "limited": false,
+          "more": 0
         },
         {
           "kind": "LoadBalancer",
@@ -24,7 +25,8 @@
           "addresses": ["192.168.1.9"],
           "hosts": [],
           "scope": "private",
-          "limited": true
+          "limited": true,
+          "more": 0
         }
       ],
       "reason": ""

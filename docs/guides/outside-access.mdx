@@ -38,9 +38,12 @@ an address that is only a name, as AWS load balancers have, kguardian cannot tel
 
 ## What it does not tell you
 
-- **"No way in was found" does not mean the workload is out of reach.** A tunnel, such
-  as `cloudflared` or a VPN, connects from the inside and leaves no trace in the
-  configuration.
+- **"No way in was found" does not mean the workload is out of reach.** These leave no
+  trace in the objects that are read: a tunnel such as `cloudflared` or a VPN, a proxy you
+  run yourself, the `tcp-services` ConfigMap of ingress-nginx, and pod or Service
+  addresses that your network announces, for example with BGP.
+- A pod with an internet address of its own, as with public IPv6, is `unknown`: routing
+  and firewalls decide who reaches it.
 - A private address can be forwarded from the internet by a router that kguardian
   does not know about.
 - Network policies, logins and firewalls on the way are not taken into account.
@@ -50,3 +53,7 @@ Routes of Istio, Traefik, Contour, OpenShift, Emissary, Kong, APISIX, Gloo, NGIN
 (`VirtualServer`) and Knative are not read, nor are AWS target group bindings and
 standalone GKE network endpoint groups. While the cluster has any of them, a
 workload without a known way in is `unknown`.
+
+A workload is also `unknown` while a pod is still starting, or while the controller of a
+Gateway has not answered a route yet. When a way in is known and another is in doubt,
+both are shown.
