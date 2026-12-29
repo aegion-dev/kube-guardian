@@ -1,0 +1,450 @@
+use super::*;
+use crate::exec_guard::tests::{pod, Cgroup, CID};
+use crate::models::pod_flags;
+use crate::watched_pods::note;
+use std::net::{SocketAddr, UdpSocket};
+use std::os::fd::RawFd;
+
+type Allowed<'a> = (&'a str, &'a [(u8, u16, u16)]);
+
+fn set(key: &str, entries: &[Allowed]) -> RuleSet {
+    let entries = entries.iter().map(|(cidr, ports)| Entry {
+        cidr: cidr.to_string(),
+        ports: ports.to_vec(),
+    });
+    RuleSet {
+        key: key.into(),
+        entries: entries.collect(),
+    }
+}
+
+#[test]
+fn rules_as_the_kernel_takes_them() {
+    let v4 = prefix("10.1.0.0/16").unwrap();
+    assert_eq!(v4.0, 112);
+    assert_eq!(v4.1[10..], [0xff, 0xff, 10, 1, 0, 0]);
+    assert_eq!(prefix("2001:db8::/32").unwrap().0, 32);
+    for bad in ["10.0.0.0", "10.0.0.0/33", "::/129", "x/8", "10.0.0.0/-1"] {
+        assert_eq!(prefix(bad), None, "{bad}");
+        assert_eq!(entries_of(&set("a", &[(bad, &[])])), None);
+    }
+    assert_eq!(entries_of(&set("a", &[("::/0", &[(6, 1, 1); 17])])), None);
+    assert_eq!(allowed_key(7, &v4).len(), 24);
+    assert_eq!(allowed_value(&[(6, 80, 80)]).len(), 132);
+    assert_eq!(pod_value(1, &[]).len(), 136);
+}
+
+/// As evaluator/pkg/connectionrules/compile_test.go says it is written.
+#[test]
+fn what_the_evaluator_writes_is_read() {
+    let r: Rules = serde_json::from_str(
+        r#"{"revision":"","pods":[{"uid":"shop-web","set":"shop: shop/web","own":["10.0.0.1","fd00::1","192.168.0.1"]}],"sets":[{"key":"shop: shop/web","entries":[{"cidr":"0.0.0.0/0","ports":[[0,0,65535]]},{"cidr":"::/0","ports":[[0,0,65535]]}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!((r.pods.len(), r.pods[0].own.len()), (1, 3));
+    assert_eq!(r.pods[0].set, r.sets[0].key);
+    assert_eq!(entries_of(&r.sets[0]).unwrap().len(), 2);
+    let r: Rules = serde_json::from_str(r#"{"revision":"a","unchanged":true}"#).unwrap();
+    assert!(r.unchanged && r.pods.is_empty());
+}
+
+// ---- On the running kernel, in the ebpf-kernels CI job -------------------
+
+const UID: &str = "4b0c4a52-6f0e-4b0c-9a51-0123456789ab";
+const EPERM: i32 = libc::EPERM;
+
+/// Runs `f` in a process of the container and returns what it does: an errno,
+/// or 0. Nothing in it may allocate much or panic.
+fn in_pod(cg: &Cgroup, f: impl FnOnce() -> i32) -> i32 {
+    let procs = cg.0.join("cgroup.procs");
+    unsafe {
+        match libc::fork() {
+            0 => {
+                if std::fs::write(&procs, std::process::id().to_string()).is_err() {
+                    libc::_exit(250);
+                }
+                libc::_exit(f())
+            }
+            pid => {
+                let mut status = 0;
+                assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+                assert!(libc::WIFEXITED(status), "{status}");
+                libc::WEXITSTATUS(status)
+            }
+        }
+    }
+}
+
+fn errno(rc: isize) -> i32 {
+    if rc >= 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap()
+    }
+}
+
+fn socket(domain: i32, kind: i32, proto: i32) -> RawFd {
+    unsafe { libc::socket(domain, kind | libc::SOCK_NONBLOCK, proto) }
+}
+
+fn sockaddr(to: &str, family: Option<u16>) -> (libc::sockaddr_storage, u32) {
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match to.parse::<SocketAddr>().unwrap() {
+        SocketAddr::V4(a) => {
+            let sin = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in) };
+            sin.sin_family = libc::AF_INET as u16;
+            sin.sin_port = a.port().to_be();
+            sin.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+            size_of::<libc::sockaddr_in>()
+        }
+        SocketAddr::V6(a) => {
+            let sin = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in6) };
+            sin.sin6_family = libc::AF_INET6 as u16;
+            sin.sin6_port = a.port().to_be();
+            sin.sin6_addr.s6_addr = a.ip().octets();
+            size_of::<libc::sockaddr_in6>()
+        }
+    };
+    if let Some(f) = family {
+        ss.ss_family = f;
+    }
+    (ss, len as u32)
+}
+
+fn domain(to: &str) -> i32 {
+    if to.starts_with('[') {
+        libc::AF_INET6
+    } else {
+        libc::AF_INET
+    }
+}
+
+fn connect_on(fd: RawFd, to: &str) -> i32 {
+    let (ss, len) = sockaddr(to, None);
+    errno(unsafe { libc::connect(fd, &ss as *const _ as *const _, len) } as isize)
+}
+
+fn send_on(fd: RawFd, to: &str, flags: i32, family: Option<u16>) -> i32 {
+    let (ss, len) = sockaddr(to, family);
+    let b = b"x".as_ptr().cast();
+    errno(unsafe { libc::sendto(fd, b, 1, flags, &ss as *const _ as *const _, len) })
+}
+
+fn tcp(to: &str) -> i32 {
+    connect_on(socket(domain(to), libc::SOCK_STREAM, 0), to)
+}
+
+fn udp(to: &str) -> i32 {
+    send_on(socket(domain(to), libc::SOCK_DGRAM, 0), to, 0, None)
+}
+
+/// A network of this thread's own, whose loopback also has `ip`.
+fn own_network(ip: [u8; 4]) {
+    #[repr(C)]
+    struct Req {
+        name: [u8; 16],
+        data: [u8; 24],
+    }
+    unsafe {
+        assert_eq!(libc::unshare(libc::CLONE_NEWNET), 0);
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        for (name, addr) in [("lo", [127, 0, 0, 1]), ("lo:1", ip)] {
+            let mut r = Req {
+                name: [0; 16],
+                data: [0; 24],
+            };
+            r.name[..name.len()].copy_from_slice(name.as_bytes());
+            r.data[0] = libc::AF_INET as u8;
+            r.data[4..8].copy_from_slice(&addr);
+            assert_eq!(libc::ioctl(fd, libc::SIOCSIFADDR as _, &mut r), 0, "{name}");
+        }
+        let mut r = Req {
+            name: [0; 16],
+            data: [0; 24],
+        };
+        r.name[..2].copy_from_slice(b"lo");
+        r.data[..2].copy_from_slice(&((libc::IFF_UP | libc::IFF_RUNNING) as u16).to_ne_bytes());
+        assert_eq!(libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &mut r), 0);
+        libc::close(fd);
+    }
+}
+
+struct Kernel<'a> {
+    rb: libbpf_rs::RingBuffer<'a>,
+    got: std::sync::Arc<Mutex<Vec<GuardEventData>>>,
+    modes: MapHandle,
+    applied: Applied,
+    reg: Registry,
+}
+
+impl<'a> Kernel<'a> {
+    fn new(loaded: &Loaded<'a>) -> Self {
+        let maps = &loaded.skel.maps;
+        let got = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&got);
+        let mut rb = RingBufferBuilder::new();
+        rb.add(&maps.guard_events, move |d: &[u8]| {
+            sink.lock().unwrap().push(GuardEventData::read(d).unwrap());
+            0
+        })
+        .unwrap();
+        let mut reg = Registry::default();
+        let web = pod("shop", UID, None);
+        note(&mut reg, &config(Some("block"), None), &web, true);
+        Kernel {
+            rb: rb.build().unwrap(),
+            got,
+            modes: MapHandle::try_from(&maps.guard_modes).unwrap(),
+            applied: Applied::new(
+                MapHandle::try_from(&maps.guard_allowed).unwrap(),
+                MapHandle::try_from(&maps.guard_pods).unwrap(),
+            ),
+            reg,
+        }
+    }
+
+    fn mode(&self, m: Mode) {
+        let g = pod_flags::generation_for_uid(Some(UID));
+        self.modes
+            .update(
+                &g.to_ne_bytes(),
+                &m.in_kernel().to_ne_bytes(),
+                MapFlags::ANY,
+            )
+            .unwrap();
+    }
+
+    fn rules(&mut self, own: &[&str], sets: Vec<RuleSet>) {
+        let pods = sets.first().map(|s| PodRules {
+            uid: UID.into(),
+            set: s.key.clone(),
+            own: own.iter().map(|a| a.parse().unwrap()).collect(),
+        });
+        let r = Rules {
+            pods: pods.into_iter().collect(),
+            sets,
+            ..Default::default()
+        };
+        self.applied.apply(&r, &self.reg);
+    }
+
+    fn entries(&self) -> usize {
+        self.applied.allowed.keys().count()
+    }
+
+    fn seen(&self) -> Vec<Sighting> {
+        for _ in 0..3 {
+            self.rb.poll(Duration::from_millis(50)).unwrap();
+        }
+        let all = std::mem::take(&mut *self.got.lock().unwrap());
+        assert!(all
+            .iter()
+            .all(|e| e.generation == pod_flags::generation_for_uid(Some(UID))));
+        all.iter().map(GuardEventData::sighting).collect()
+    }
+}
+
+#[test]
+#[ignore = "needs root, cgroup v2 and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
+fn a_connection_no_rule_allows_is_refused() {
+    own_network([10, 99, 0, 1]);
+    let mut storage = MaybeUninit::uninit();
+    let loaded = load(&mut storage).unwrap();
+    let mut k = Kernel::new(&loaded);
+    let cg = Cgroup::new(UID);
+    let run = |f: &dyn Fn() -> i32| in_pod(&cg, f);
+
+    // Nothing is refused without rules, whatever the mode.
+    k.mode(Mode::Block);
+    assert_ne!(run(&|| tcp("192.0.2.1:80")), EPERM);
+    k.rules(
+        &["198.51.100.7", "2001:db8:f::7"],
+        vec![set(
+            "shop/a",
+            &[
+                ("192.0.2.0/24", &[(6, 80, 80), (17, 1000, 2000)]),
+                ("192.0.2.128/25", &[]),
+                ("192.0.2.200/32", &[(0, 0, 65535)]),
+                ("2001:db8:a::/48", &[(6, 443, 443)]),
+            ],
+        )],
+    );
+
+    let allowed: &[(&str, &dyn Fn() -> i32)] = &[
+        ("tcp", &|| tcp("192.0.2.1:80")),
+        ("range", &|| udp("192.0.2.1:1000")),
+        ("range end", &|| udp("192.0.2.1:2000")),
+        ("any", &|| tcp("192.0.2.200:9")),
+        ("v6", &|| tcp("[2001:db8:a::1]:443")),
+        ("v4 as v6", &|| tcp("[::ffff:192.0.2.1]:80")),
+        ("own", &|| tcp("198.51.100.7:1")),
+        ("own v6", &|| tcp("[2001:db8:f::7]:1")),
+        ("loopback", &|| tcp("127.0.0.53:1")),
+        ("loopback v6", &|| tcp("[::1]:1")),
+        ("this host", &|| tcp("0.0.0.0:1")),
+        ("ping", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP);
+            send_on(fd, "203.0.113.1:0", 0, None)
+        }),
+        ("raw to all ports", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_TCP);
+            send_on(fd, "192.0.2.200:0", 0, None)
+        }),
+    ];
+    for (what, f) in allowed {
+        assert_ne!(run(f), EPERM, "{what}");
+    }
+    assert_eq!(k.seen(), []);
+
+    let refused: &[(&str, &dyn Fn() -> i32)] = &[
+        ("address", &|| tcp("203.0.113.1:80")),
+        ("port", &|| tcp("192.0.2.1:81")),
+        ("protocol", &|| udp("192.0.2.1:80")),
+        ("narrower", &|| tcp("192.0.2.130:80")),
+        ("v6", &|| tcp("[2001:db8:b::1]:443")),
+        ("v4 as v6", &|| tcp("[::ffff:203.0.113.1]:80")),
+        ("udp connect", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+            connect_on(fd, "203.0.113.1:53")
+        }),
+        // Taken for IPv4 by the kernel.
+        ("no family", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+            send_on(fd, "203.0.113.1:53", 0, Some(0))
+        }),
+        ("v4 on a v6 socket", &|| {
+            let fd = socket(libc::AF_INET6, libc::SOCK_DGRAM, 0);
+            send_on(fd, "203.0.113.1:53", 0, None)
+        }),
+        ("connect and send at once", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            send_on(fd, "203.0.113.1:80", libc::MSG_FASTOPEN, None)
+        }),
+        ("raw", &|| {
+            let fd = socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_TCP);
+            send_on(fd, "192.0.2.1:0", 0, None)
+        }),
+        ("raw v6 without a family", &|| {
+            let fd = socket(libc::AF_INET6, libc::SOCK_RAW, libc::IPPROTO_TCP);
+            send_on(fd, "[2001:db8:b::1]:0", 0, Some(0))
+        }),
+        ("whole frames", &|| {
+            let fd = socket(libc::AF_PACKET, libc::SOCK_RAW, 0);
+            errno(unsafe { libc::send(fd, b"0123456789abcdef".as_ptr().cast(), 16, 0) })
+        }),
+    ];
+    for (what, f) in refused {
+        assert_eq!(run(f), EPERM, "{what}");
+        let seen = k.seen();
+        assert!(
+            seen.len() <= 1 && seen.iter().all(|s| s.blocked),
+            "{what}: {seen:?}"
+        );
+        if *what == "address" {
+            assert_eq!(seen[0].address, Some("203.0.113.1".parse().unwrap()));
+            assert_eq!((seen[0].port, seen[0].protocol.as_str()), (80, "TCP"));
+            assert_eq!(seen[0].container.as_deref(), Some(CID));
+        }
+        if *what == "whole frames" {
+            assert_eq!((seen[0].address, seen[0].protocol.as_str()), (None, "raw"));
+        }
+    }
+    // The other sockets a program can get TCP with, where the kernel has them.
+    let mptcp = run(&|| {
+        let fd = socket(libc::AF_INET, libc::SOCK_STREAM, 262);
+        if fd < 0 {
+            return EPERM;
+        }
+        connect_on(fd, "203.0.113.1:80")
+    });
+    assert_eq!(mptcp, EPERM);
+    // Of a stream that is not to connect, the address says nothing.
+    let ignored = run(&|| {
+        let fd = socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        send_on(fd, "203.0.113.1:80", libc::MSG_NOSIGNAL, None)
+    });
+    assert_ne!(ignored, EPERM);
+    k.seen();
+
+    // A server answers who asked it, from where it was asked, and nobody else.
+    // Those two are outside the pod.
+    let client = UdpSocket::bind("10.99.0.1:5000").unwrap();
+    let _other = UdpSocket::bind("10.99.0.1:5001").unwrap();
+    let bound = |to: &str| {
+        let fd = socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        let (at, len) = sockaddr(to, None);
+        unsafe { libc::bind(fd, &at as *const _ as *const _, len) };
+        fd
+    };
+    let receive = |fd: RawFd, flags: i32| {
+        let mut b = [0u8; 8];
+        let (mut from, mut len) = sockaddr("10.99.0.1:5001", None);
+        let from = &mut from as *mut _ as *mut _;
+        errno(unsafe { libc::recvfrom(fd, b.as_mut_ptr().cast(), 8, flags, from, &mut len) })
+    };
+    let server = |flags: i32| {
+        // Nothing comes here: whatever address the kernel has then is no one's.
+        let deaf = bound("10.99.0.1:5301");
+        if receive(deaf, 0) != libc::EAGAIN || send_on(deaf, "10.99.0.1:5001", 0, None) != EPERM {
+            return 101;
+        }
+        let fd = bound("10.99.0.1:5300");
+        let mut tries = 0;
+        while receive(fd, flags) != 0 {
+            tries += 1;
+            if tries > 500 {
+                return 102;
+            }
+            unsafe { libc::usleep(10_000) };
+        }
+        if send_on(deaf, "10.99.0.1:5000", 0, None) != EPERM {
+            return 103;
+        }
+        if send_on(fd, "10.99.0.1:5001", 0, None) != EPERM {
+            return 104;
+        }
+        send_on(fd, "10.99.0.1:5000", 0, None)
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                let _ = client.send_to(b"?", "10.99.0.1:5300");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let got = [0, libc::MSG_PEEK].map(|flags| run(&|| server(flags)));
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(got, [0, 0]);
+    });
+    k.seen();
+
+    // Audit says so and lets it through; off and other pods are left alone.
+    k.mode(Mode::Audit);
+    assert_ne!(run(&|| tcp("203.0.113.9:80")), EPERM);
+    let seen = k.seen();
+    assert!(seen.len() == 1 && !seen[0].blocked, "{seen:?}");
+    k.mode(Mode::Block);
+    let other = Cgroup::new("5b0c4a52-6f0e-4b0c-9a51-0123456789ab");
+    assert_ne!(in_pod(&other, || tcp("203.0.113.1:80")), EPERM);
+
+    // Other rules of the same policies, then of others, then none.
+    let port = |n: u16| [(6, n, n)];
+    k.rules(&[], vec![set("shop/a", &[("192.0.2.0/24", &port(81))])]);
+    assert_eq!(k.entries(), 1);
+    assert_eq!(run(&|| tcp("192.0.2.1:80")), EPERM);
+    assert_ne!(run(&|| tcp("192.0.2.1:81")), EPERM);
+    assert_eq!(run(&|| tcp("198.51.100.7:1")), EPERM, "no longer its own");
+    k.rules(&[], vec![set("shop/b", &[("192.0.2.0/24", &port(82))])]);
+    assert_eq!(k.entries(), 1);
+    assert_eq!(run(&|| tcp("192.0.2.1:81")), EPERM);
+    assert_ne!(run(&|| tcp("192.0.2.1:82")), EPERM);
+    // Rules nobody can read are no rules.
+    k.rules(&[], vec![set("shop/b", &[("nonsense", &[])])]);
+    assert_ne!(run(&|| tcp("192.0.2.1:81")), EPERM);
+    k.rules(&[], vec![]);
+    assert_eq!(k.entries(), 0);
+    assert_ne!(run(&|| tcp("192.0.2.1:81")), EPERM);
+
+    drop(loaded);
+}

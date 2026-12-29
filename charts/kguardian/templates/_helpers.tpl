@@ -1302,3 +1302,17 @@ not start on a mistake; failing here keeps the running UI up.
   value: {{ $r.rules | toJson | quote }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+controller.connectionGuard.mode, checked: off, audit or block.
+*/}}
+{{- define "kguardian.connectionGuardMode" -}}
+{{- $mode := (.Values.controller.connectionGuard | default dict).mode | default "off" | toString | lower }}
+{{- if not (has $mode (list "off" "audit" "block")) }}
+{{- fail (printf "controller.connectionGuard.mode must be one of off, audit, block (got %q)" $mode) }}
+{{- end }}
+{{- if and (ne $mode "off") (not .Values.evaluator.enabled) }}
+{{- fail "controller.connectionGuard needs evaluator.enabled=true: the evaluator works out the rules" }}
+{{- end }}
+{{- $mode }}
+{{- end }}

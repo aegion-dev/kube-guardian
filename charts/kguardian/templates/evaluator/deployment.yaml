@@ -111,6 +111,12 @@ spec:
             - name: RBAC_INVENTORY_INTERVAL
               value: {{ .Values.evaluator.rbacInventory.interval | default "5m" | quote }}
             {{- end }}
+            {{- $connOn := ne (include "kguardian.connectionGuardMode" .) "off" }}
+            {{- if $connOn }}
+            # Connection guard: works out what the pods of a node may reach.
+            - name: CONNECTION_GUARD_ENABLED
+              value: "true"
+            {{- end }}
             {{- $netpolOn := include "kguardian.netpolInventoryEnabled" . }}
             {{- if $netpolOn }}
             # Network policy inventory: posts which running pods an applied
@@ -156,7 +162,7 @@ spec:
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $aiOn }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $aiOn $connOn }}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
             {{- with .Values.evaluator.env }}

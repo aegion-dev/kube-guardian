@@ -198,6 +198,7 @@ const NOT_LOGGED: &[&str] = &[
     "/attestations/running",
     "/attestations/policy",
     "/image-trust",
+    "/runtime/connection-rules",
     "/catalog/coverage",
     "/catalog/status",
 ];

@@ -159,6 +159,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/runtime/capabilities", INGEST),
     rule("POST", "/runtime/guard", INGEST),
     rule("POST", "/runtime/files", INGEST),
+    rule("GET", "/runtime/connection-rules", INGEST),
     rule("PUT", "/seccomp/crs/{namespace}/{name}", INGEST),
     rule("DELETE", "/seccomp/crs/{namespace}/{name}", INGEST),
     // Reads: UI, assistant, CLI (and the controller's reconciler and

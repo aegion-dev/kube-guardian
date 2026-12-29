@@ -237,6 +237,8 @@ The following table lists the configurable parameters of the kguardian chart and
 | controller.autoscaling.maxReplicas | int | `100` | Maximum number of controller replicas |
 | controller.autoscaling.minReplicas | int | `1` | Minimum number of controller replicas |
 | controller.autoscaling.targetCPUUtilizationPercentage | int | `80` | Target CPU utilization percentage for autoscaling |
+| controller.connectionGuard.mode | string | `"off"` | `audit` logs each such connection, `block` also refuses it. `off` loads nothing. A pod can choose for itself with the annotation `kguardian.dev/connection-guard: off|audit|block`. Use `audit` first. |
+| controller.connectionGuard.namespaces | list | `[]` | Only in these namespaces. Empty is all but `excludedNamespaces`. |
 | controller.containerdBundlePath | string | `"/run/containerd/io.containerd.runtime.v2.task"` | Path to the containerd runtime bundle directory on the host node. For k3s clusters, set to: /run/k3s/containerd/io.containerd.runtime.v2.task |
 | controller.containerdSockPath | string | `"/run/containerd/containerd.sock"` | Path to the containerd socket on the host node. For k3s clusters, set to: /run/k3s/containerd/containerd.sock |
 | controller.excludedNamespaces | list | `["kguardian","kube-system"]` | Namespaces excluded from network-flow and syscall capture (the inputs to NetworkPolicy and seccomp generation). Compute gauges and noisy-neighbour attribution still cover these namespaces when `compute.enabled` is on: a pod here still shows CPU/memory and can be a victim or a culprit. Opt a single pod out of compute with the `kguardian.dev/compute: "off"` annotation instead. |

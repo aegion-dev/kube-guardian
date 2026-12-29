@@ -245,6 +245,19 @@ controller:
     # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
     namespaces: []
 
+  # Connections a container starts that no rule allows. The rules are the egress
+  # rules of the AuditNetworkPolicies and AuditClusterNetworkPolicies with the
+  # annotation `kguardian.dev/connection-guard: "on"`; pods that none of those
+  # selects are left alone. Needs the evaluator. See
+  # https://docs.kguardian.dev/concepts/connection-guard for what that misses.
+  connectionGuard:
+    # -- `audit` logs each such connection, `block` also refuses it. `off`
+    # loads nothing. A pod can choose for itself with the annotation
+    # `kguardian.dev/connection-guard: off|audit|block`. Use `audit` first.
+    mode: "off"
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
   # Changes a container makes to files that matter: programs, libraries,
   # logins, certificates, cron jobs. See
   # https://docs.kguardian.dev/concepts/file-changes for the list, and for what

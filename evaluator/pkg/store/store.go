@@ -57,6 +57,43 @@ type Store struct {
 	// clusterPolicies caches typed AuditClusterNetworkPolicy items —
 	// always evaluated against every flow regardless of namespace.
 	clusterPolicies []*v1alpha1.AuditClusterNetworkPolicy
+
+	// onChange is called after pods, namespaces or audit policies changed.
+	onChange func()
+}
+
+// OnChange has f called after every change of a pod, a namespace or an audit
+// policy. f must not wait. Call before Start.
+func (s *Store) OnChange(f func()) error {
+	s.onChange = f
+	handler := cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(interface{}) { f() },
+		UpdateFunc: func(_, _ interface{}) { f() },
+		DeleteFunc: func(interface{}) { f() },
+	}
+	for _, i := range []cache.SharedIndexInformer{s.podInformer, s.nsInformer} {
+		if _, err := i.AddEventHandler(handler); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) changed() {
+	if s.onChange != nil {
+		s.onChange()
+	}
+}
+
+// Policies returns every AuditNetworkPolicy.
+func (s *Store) Policies() []*v1alpha1.AuditNetworkPolicy {
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	var out []*v1alpha1.AuditNetworkPolicy
+	for _, list := range s.policiesByNamespace {
+		out = append(out, list...)
+	}
+	return out
 }
 
 // AuditNetworkPolicyGVR is the GroupVersionResource the dynamic informer
@@ -170,6 +207,8 @@ func (s *Store) onPolicyAddOrUpdate(obj interface{}) {
 		s.log.WithError(err).Warn("could not convert AuditNetworkPolicy from Unstructured")
 		return
 	}
+	// After the lock is given back.
+	defer s.changed()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	// Replace the namespace's slice with a fresh one to handle updates
@@ -193,6 +232,8 @@ func (s *Store) onPolicyDelete(obj interface{}) {
 	}
 	ns := u.GetNamespace()
 	name := u.GetName()
+	// After the lock is given back.
+	defer s.changed()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	list := s.policiesByNamespace[ns]
@@ -278,6 +319,8 @@ func (s *Store) onClusterPolicyAddOrUpdate(obj interface{}) {
 		s.log.WithError(err).Warn("could not convert AuditClusterNetworkPolicy from Unstructured")
 		return
 	}
+	// After the lock is given back.
+	defer s.changed()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	updated := s.clusterPolicies[:0:0]
@@ -295,6 +338,8 @@ func (s *Store) onClusterPolicyDelete(obj interface{}) {
 		return
 	}
 	name := u.GetName()
+	// After the lock is given back.
+	defer s.changed()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	out := s.clusterPolicies[:0]
