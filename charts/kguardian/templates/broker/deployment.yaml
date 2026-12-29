@@ -275,6 +275,8 @@ spec:
             - name: ACCESS_LOG_ENABLED
               value: {{ if $accessLog.enabled }}"true"{{ else }}"false"{{ end }}
             {{- /* Also when off: it deletes what was logged before. */}}
+            - name: API_KEYS_ENABLED
+              value: {{ if include "kguardian.apiKeysEnabled" . }}"true"{{ else }}"false"{{ end }}
             - name: ACCESS_LOG_DAYS
               value: {{ $accessLog.retentionDays | default 365 | int | quote }}
             {{- $ciScans := .Values.broker.ciScans | default dict }}

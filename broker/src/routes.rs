@@ -130,6 +130,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         // need the catalog token; the upload reads and caps its own body.
         // Image scans from CI (ci_scans.rs): the POST needs the ci token.
         .service(crate::access_log::get_access_log)
+        .service(crate::api_keys::keys_resource())
+        .service(crate::api_keys::key_resource())
         .service(crate::ci_scans::scans_resource())
         .service(crate::ci_scans::scan_resource())
         .service(crate::node_catalog::claims_resource())

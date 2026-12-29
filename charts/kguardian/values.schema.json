@@ -73,6 +73,13 @@
             }
           }
         },
+        "apiKeys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
         "ciScans": {
           "type": "object",
           "additionalProperties": false,

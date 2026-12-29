@@ -12,14 +12,14 @@ export type Access =
   | { state: 'off' }
   /** Not found out, or no answer. With roles, the server refuses everything meanwhile. */
   | { state: 'unknown' }
-  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; accessLog: boolean; namespaces: Record<string, string[]> };
+  | { state: 'on'; signedIn: boolean; user?: string; roles: string[]; assistant: boolean; accessLog: boolean; apiKeys: boolean; namespaces: Record<string, string[]> };
 
 const RECHECK_MS = 60_000;
 
 const AccessContext = createContext<Access>({ state: 'off' });
 
 function parse(body: object): Access {
-  const { enabled, signedIn, user, roles, assistant, accessLog, namespaces } = body as Record<string, unknown>;
+  const { enabled, signedIn, user, roles, assistant, accessLog, apiKeys, namespaces } = body as Record<string, unknown>;
   if (enabled !== true) return { state: 'off' };
   return {
     state: 'on',
@@ -28,6 +28,7 @@ function parse(body: object): Access {
     roles: Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [],
     assistant: assistant === true,
     accessLog: accessLog === true,
+    apiKeys: apiKeys === true,
     // By cluster id; one that is not in it is shown whole.
     namespaces: namespaces && typeof namespaces === 'object' ? (namespaces as Record<string, string[]>) : {},
   };

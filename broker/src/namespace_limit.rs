@@ -173,7 +173,7 @@ impl FromRequest for Only {
     }
 }
 
-fn is_name(n: &str) -> bool {
+pub(crate) fn is_name(n: &str) -> bool {
     (1..=63).contains(&n.len())
         && n.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

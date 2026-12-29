@@ -635,3 +635,83 @@ async fn live_database_access_log_records_requests_through_auth() {
         .execute(&mut pool.get().unwrap())
         .unwrap();
 }
+
+/// One request of an API key, or with `None` of someone in the UI.
+fn seen_by(l: &AccessLog, key: Option<&str>, path: &str, now: DateTime<Utc>) {
+    l.note_at(
+        Seen {
+            method: &Method::GET,
+            route: "/compliance",
+            path,
+            query: "",
+            status: StatusCode::OK,
+            credential: Some(if key.is_some() { API_KEY } else { "read" }),
+            admin: false,
+            user: Some(key.unwrap_or("ann").as_bytes()),
+            component: None,
+            client: "10.0.0.8".into(),
+        },
+        now,
+    );
+}
+
+#[test]
+fn an_api_key_takes_no_room_from_people() {
+    let l = on();
+    let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    for i in 0..2000 {
+        seen_by(&l, Some("busy"), &format!("/x/{i}"), now);
+    }
+    seen_by(&l, Some("other"), "/a", now);
+    // The same an hour's fraction later is the same entry.
+    seen_by(
+        &l,
+        Some("other"),
+        "/a",
+        now + chrono::TimeDelta::minutes(20),
+    );
+    seen_by(&l, None, "/a", now);
+    assert_eq!(
+        listed(&l, |k| k.user == "busy" && k.action == VIEW),
+        MAX_CALLER_VIEWS
+    );
+    // The rest is counted under its name.
+    let lost = |k: &Key| k.action == LOST;
+    let all = entries(&l);
+    let of = |f: &dyn Fn(&Key) -> bool| -> Vec<_> {
+        all.iter()
+            .filter(|(k, _)| f(k))
+            .map(|(k, n)| (k.user.clone(), *n))
+            .collect()
+    };
+    let left = (2000 - MAX_CALLER_VIEWS) as i64;
+    assert_eq!(of(&lost), [("busy".to_string(), left)]);
+    assert_eq!(of(&|k| k.user == "other"), [("other".to_string(), 2)]);
+    assert_eq!(of(&|k| k.user == "ann").len(), 1);
+
+    // With their share of the table used up, people are still listed.
+    let l = on();
+    l.state.lock().unwrap().key_rows = KEY_ROWS;
+    seen_by(&l, Some("busy"), "/a", now);
+    seen_by(&l, None, "/a", now);
+    assert_eq!(listed(&l, |k| k.action == VIEW && k.user == "ann"), 1);
+    let lost = |l: &AccessLog| -> Vec<String> {
+        let of = entries(l).into_iter().filter(|(k, _)| k.action == LOST);
+        of.map(|(k, _)| k.user).collect()
+    };
+    assert_eq!(lost(&l), ["busy"]);
+    l.state.lock().unwrap().key_rows = KEY_MAX_ROWS;
+    seen_by(&l, Some("new"), "/a", now);
+    // Counted still, but no longer by name.
+    assert_eq!(listed(&l, |k| k.user == "new"), 0);
+    let mut all = lost(&l);
+    all.sort();
+    assert_eq!(all, ["", "busy"]);
+}
+
+#[test]
+fn an_hour_is_over_when_it_is() {
+    let at = |s| DateTime::from_timestamp(s, 0).unwrap();
+    assert!(!over(HOURLY + 500_000, at(500_000 * 3600 + 3599)));
+    assert!(over(HOURLY + 500_000, at(500_001 * 3600)));
+}

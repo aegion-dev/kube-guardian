@@ -13,6 +13,7 @@
 //! | `rbac`        | evaluator (RBAC inventory)           | rbac                       |
 //! | `ci`          | CI pipelines (`images scan --record`) | post CI scans              |
 //! | `audit`       | frontend proxy, for a role that has it | read the access log      |
+//! | `apikeys`     | frontend proxy, for a role that has it | manage API keys          |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -31,12 +32,17 @@
 //! The frontend holds it next to the read token, and uses it for people whose
 //! role includes the log (frontend/roles.ts).
 //!
+//! `apikeys` makes and revokes keys for use outside the cluster (api_keys.rs).
+//! Those are no tokens of these: they come from the database, only read, and
+//! can be limited to some namespaces.
+//!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
-//!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_ADMIN`
+//!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_APIKEYS`,
+//!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
 //!
@@ -61,9 +67,11 @@ use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::http::{header, Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse};
+use std::sync::Arc;
 use tracing::{error, warn};
 
-use crate::access_log::{AccessLog, Seen, ABANDONED, COMPONENT_HEADER, USER_HEADER};
+use crate::access_log::{AccessLog, Seen, ABANDONED, API_KEY, COMPONENT_HEADER, USER_HEADER};
+use crate::api_keys::{ApiKeys, Found, Key};
 
 /// A permission a token can carry and a route can require.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,10 +88,12 @@ pub enum Scope {
     Ci,
     /// The access log (access_log.rs).
     Audit,
+    /// Keys for use outside the cluster (api_keys.rs).
+    ApiKeys,
 }
 
 impl Scope {
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         match self {
             Scope::Read => 1,
             Scope::Ingest => 2,
@@ -93,6 +103,7 @@ impl Scope {
             Scope::Rbac => 32,
             Scope::Ci => 64,
             Scope::Audit => 128,
+            Scope::ApiKeys => 256,
         }
     }
 
@@ -106,6 +117,7 @@ impl Scope {
             Scope::Rbac => "rbac",
             Scope::Ci => "ci",
             Scope::Audit => "audit",
+            Scope::ApiKeys => "apikeys",
         }
     }
 }
@@ -145,6 +157,7 @@ const CATALOG: Access = Access::Requires(Scope::Catalog);
 const RBAC: Access = Access::Requires(Scope::Rbac);
 const CI: Access = Access::Requires(Scope::Ci);
 const AUDIT: Access = Access::Requires(Scope::Audit);
+const APIKEYS: Access = Access::Requires(Scope::ApiKeys);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -316,6 +329,9 @@ pub const ROUTES: &[RouteRule] = &[
     // Who read, exported or changed what (access_log.rs): it is about
     // other people, so not for the token everyone in the UI shares.
     rule("GET", "/access-log", AUDIT),
+    rule("GET", "/api-keys", APIKEYS),
+    rule("POST", "/api-keys", APIKEYS),
+    rule("DELETE", "/api-keys/{id}", APIKEYS),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.
@@ -338,6 +354,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ("BROKER_TOKEN_RBAC", &[Scope::Rbac]),
     ("BROKER_TOKEN_CI", &[Scope::Ci]),
     ("BROKER_TOKEN_AUDIT", &[Scope::Audit]),
+    ("BROKER_TOKEN_APIKEYS", &[Scope::ApiKeys]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -349,6 +366,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Rbac,
             Scope::Ci,
             Scope::Audit,
+            Scope::ApiKeys,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -361,7 +379,7 @@ const MIN_TOKEN_LEN: usize = 16;
 #[derive(Clone)]
 struct Credential {
     token: Vec<u8>,
-    scopes: u8,
+    scopes: u16,
 }
 
 /// The configured tokens. Cloned into each worker via `app_data`.
@@ -436,7 +454,7 @@ impl AuthConfig {
     }
 
     #[cfg(test)]
-    fn scopes_for(&self, presented: &[u8]) -> Option<u8> {
+    fn scopes_for(&self, presented: &[u8]) -> Option<u16> {
         self.granted(presented).map(|g| g.0)
     }
 
@@ -445,16 +463,16 @@ impl AuthConfig {
     /// Compares against every configured token without short-circuiting,
     /// so the time taken doesn't reveal which (if any) matched.
     fn granted(&self, presented: &[u8]) -> Option<Granted> {
-        let mut scopes = 0u8;
+        let mut scopes = 0u16;
         let mut matched = 0u8;
         let mut which = 0usize;
         for (i, c) in self.credentials.iter().enumerate() {
             let hit = ct_eq(&c.token, presented) as u8;
             matched |= hit;
             which |= i & 0usize.wrapping_sub(hit as usize);
-            scopes |= c.scopes & 0u8.wrapping_sub(hit);
+            scopes |= c.scopes & 0u16.wrapping_sub(hit.into());
         }
-        (matched == 1).then(|| Granted(scopes, credential_name(self.sources[which])))
+        (matched == 1).then(|| Granted(scopes, credential_name(self.sources[which]), None))
     }
 }
 
@@ -468,6 +486,7 @@ fn credential_name(var: &str) -> &'static str {
         "BROKER_TOKEN_RBAC" => "rbac",
         "BROKER_TOKEN_CI" => "ci",
         "BROKER_TOKEN_AUDIT" => "audit",
+        "BROKER_TOKEN_APIKEYS" => "apikeys",
         "BROKER_TOKEN_ADMIN" => "admin",
         _ => "shared",
     }
@@ -516,9 +535,9 @@ fn not_found() -> Error {
 }
 
 /// Scopes the presented token carries, set by [`authenticate`] for
-/// [`authorize`] to check, and which token it was.
-#[derive(Clone, Copy)]
-struct Granted(u8, &'static str);
+/// [`authorize`] to check, which token it was, and the API key if it was one.
+#[derive(Clone)]
+struct Granted(u16, &'static str, Option<Arc<Key>>);
 
 /// What the access log needs of a request (access_log.rs). A copy: actix
 /// panics when a resource adds its own data to a request someone still holds.
@@ -550,7 +569,10 @@ impl Note {
             pattern: pattern.to_string(),
             path: req.match_info().as_str().to_string(),
             query: req.query_string().to_string(),
-            user: header(USER_HEADER),
+            user: match granted.as_ref().and_then(|g| g.2.as_ref()) {
+                Some(key) => Some(key.name.clone().into_bytes()),
+                None => header(USER_HEADER),
+            },
             component: header(COMPONENT_HEADER),
             client: req
                 .peer_addr()
@@ -575,8 +597,11 @@ impl Drop for Note {
             path: &self.path,
             query: &self.query,
             status: self.status,
-            credential: self.granted.map(|g| g.1),
-            admin: self.granted.is_some_and(|g| g.1 == Scope::Admin.as_str()),
+            credential: self.granted.as_ref().map(|g| g.1),
+            admin: self
+                .granted
+                .as_ref()
+                .is_some_and(|g| g.1 == Scope::Admin.as_str()),
             user: self.user.as_deref(),
             component: self.component.as_deref(),
             client: std::mem::take(&mut self.client),
@@ -608,7 +633,7 @@ pub const AUTHORIZE_WRAP: &str = "::actix_web::middleware::from_fn(crate::auth::
 /// OPTIONS gets no exemption: real CORS preflights are answered by the
 /// Cors middleware outside this one and never get here.
 pub async fn authenticate(
-    req: ServiceRequest,
+    mut req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,
 ) -> Result<ServiceResponse<impl MessageBody>, Error> {
     let Some(cfg) = req.app_data::<web::Data<AuthConfig>>().cloned() else {
@@ -623,10 +648,41 @@ pub async fn authenticate(
         return Err(not_found());
     };
     if declared_access(req.method(), &pattern) == Some(Access::Open) {
+        // Open for the kubelet and Prometheus. An API key comes from outside,
+        // and nobody has checked it here.
+        if bearer(&req).is_some_and(|t| t.starts_with(crate::api_keys::PREFIX.as_bytes())) {
+            return Err(not_found());
+        }
         return next.call(req).await;
     }
 
-    let Some(granted) = bearer(&req).and_then(|t| cfg.granted(t)) else {
+    let found = req
+        .app_data::<web::Data<ApiKeys>>()
+        .and_then(|k| k.find(bearer(&req)?));
+    let granted = match found {
+        None => bearer(&req).and_then(|t| cfg.granted(t)),
+        Some(Found::Nothing) => None,
+        Some(Found::Key(key)) => Some(for_key(&mut req, key)),
+        Some(Found::TooMany(key, secs)) => {
+            let granted = for_key(&mut req, key);
+            if let Some(n) = Note::of(&req, &pattern, Some(granted)) {
+                n.ended(StatusCode::TOO_MANY_REQUESTS);
+            }
+            return Err(later(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many requests with this API key",
+                secs,
+            ));
+        }
+        Some(Found::CannotTell) => {
+            return Err(later(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "API keys cannot be checked right now",
+                5,
+            ))
+        }
+    };
+    let Some(granted) = granted else {
         if let Some(n) = Note::of(&req, &pattern, None) {
             n.ended(StatusCode::UNAUTHORIZED);
         }
@@ -634,6 +690,35 @@ pub async fn authenticate(
     };
     req.extensions_mut().insert(granted);
     next.call(req).await
+}
+
+/// What an API key grants. What the caller says about itself is dropped: the
+/// request is the key's, and is limited to the key's namespaces.
+fn for_key(req: &mut ServiceRequest, key: Arc<Key>) -> Granted {
+    let headers = req.headers_mut();
+    headers.remove(USER_HEADER);
+    headers.remove(COMPONENT_HEADER);
+    headers.remove(crate::namespace_limit::HEADER);
+    if let Some(ns) = &key.namespaces {
+        // One that is no header is refused as a list that cannot be read.
+        let list = header::HeaderValue::from_str(&ns.join(","))
+            .unwrap_or_else(|_| header::HeaderValue::from_static(""));
+        headers.insert(
+            header::HeaderName::from_static(crate::namespace_limit::HEADER),
+            list,
+        );
+    }
+    Granted(Scope::Read.bit(), API_KEY, Some(key))
+}
+
+fn later(status: StatusCode, message: &'static str, secs: u64) -> Error {
+    actix_web::error::InternalError::from_response(
+        message,
+        HttpResponse::build(status)
+            .insert_header((header::RETRY_AFTER, secs))
+            .body(message),
+    )
+    .into()
 }
 
 /// Resource-level half: authorisation. Runs AFTER routing, inside the
@@ -650,7 +735,7 @@ pub async fn authorize(
         return limited(req, next).await;
     }
 
-    let granted = req.extensions().get::<Granted>().copied();
+    let granted = req.extensions().get::<Granted>().cloned();
     let note = Note::of(&req, &req.match_pattern().unwrap_or_default(), granted);
     let result = match check_scope(&req) {
         Ok(()) => limited(req, next).await,
@@ -753,6 +838,7 @@ mod tests {
     const RBAC_TOK: &str = "rbac-token-0123456789";
     const CI_TOK: &str = "ci-token-0123456789";
     const AUDIT_TOK: &str = "audit-token-0123456789";
+    const KEYS_TOK: &str = "apikeys-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -763,6 +849,7 @@ mod tests {
             ("BROKER_TOKEN_RBAC", RBAC_TOK),
             ("BROKER_TOKEN_CI", CI_TOK),
             ("BROKER_TOKEN_AUDIT", AUDIT_TOK),
+            ("BROKER_TOKEN_APIKEYS", KEYS_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -800,7 +887,8 @@ mod tests {
         assert_eq!(s(RBAC_TOK), Scope::Rbac.bit());
         assert_eq!(s(CI_TOK), Scope::Ci.bit());
         assert_eq!(s(AUDIT_TOK), Scope::Audit.bit());
-        assert_eq!(s(ADMIN_TOK), 0b11111111);
+        assert_eq!(s(KEYS_TOK), Scope::ApiKeys.bit());
+        assert_eq!(s(ADMIN_TOK), 0b1_1111_1111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);

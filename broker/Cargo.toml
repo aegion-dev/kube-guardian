@@ -53,6 +53,9 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 # Inflates gzip supply-chain payloads under a hard ceiling (supplychain.rs).
 # Already in the tree through actix-http's compression support.
 flate2 = "1"
+# Random API keys and their hashes (api_keys.rs). Already in the tree through
+# reqwest's TLS.
+ring = "0.17"
 
 [dev-dependencies]
 # Used in unit tests to exercise the same query-string parsing path

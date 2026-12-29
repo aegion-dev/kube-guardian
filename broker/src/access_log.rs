@@ -78,6 +78,13 @@ const MAX_ADDRESS_MORE: usize = 200;
 const MAX_NAMED_LOST: usize = 100;
 /// Buckets from here on are days since 1970, not five minutes.
 const DAILY: i64 = 1 << 40;
+/// And from here on, hours: those of API keys. A program asks again and again,
+/// and this way its entries take no room from anyone else's.
+const HOURLY: i64 = 1 << 39;
+/// Rows of API keys. From here on what they do is only counted, by key, and
+/// from the second on not even that.
+const KEY_ROWS: i64 = 300_000;
+const KEY_MAX_ROWS: i64 = 350_000;
 /// In memory, for when the database is away.
 const MAX_WAITING: usize = 4 * MAX_ENTRIES;
 /// In the database. From each of these on, less is listed: no refusals without
@@ -97,7 +104,7 @@ static LOST_TOTAL: AtomicU64 = AtomicU64::new(0);
 const MAX_KEEP_DAYS: i64 = 3660;
 /// Bytes; they are part of a unique index, whose rows must stay under 2700.
 const MAX_TARGET: usize = 512;
-const MAX_USER: usize = 256;
+pub(crate) const MAX_USER: usize = 256;
 
 pub const VIEW: &str = "view";
 pub const EXPORT: &str = "export";
@@ -105,6 +112,8 @@ pub const CHANGE: &str = "change";
 pub const REFUSED: &str = "refused";
 /// Requests that did not fit and are not listed.
 pub const LOST: &str = "lost";
+/// The credential of every API key; the user is the key's name (api_keys.rs).
+pub const API_KEY: &str = "api-key";
 /// [`crate::auth`]'s name for the admin token, and the one for no valid token.
 const ADMIN: &str = "admin";
 const NOBODY: &str = "none";
@@ -115,6 +124,9 @@ const ACTIONS: [&str; 5] = [VIEW, EXPORT, CHANGE, REFUSED, LOST];
 const LOGGED: &[(&str, &str, &str)] = &[
     // Who looked at the log is part of it.
     ("GET", "/access-log", VIEW),
+    ("GET", "/api-keys", VIEW),
+    ("POST", "/api-keys", CHANGE),
+    ("DELETE", "/api-keys/{id}", CHANGE),
     ("GET", "/attack-paths", VIEW),
     ("GET", "/compliance", VIEW),
     ("GET", "/node/checks", VIEW),
@@ -208,7 +220,7 @@ const NOT_LOGGED: &[&str] = &[
 ];
 
 /// What to log a finished request as, if at all.
-fn action(method: &Method, route: &str, status: StatusCode, admin: bool) -> Option<&'static str> {
+fn action(method: &Method, route: &str, status: StatusCode, all: bool) -> Option<&'static str> {
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Some(REFUSED);
     }
@@ -216,8 +228,9 @@ fn action(method: &Method, route: &str, status: StatusCode, admin: bool) -> Opti
         .iter()
         .find(|(m, r, _)| *m == method.as_str() && *r == route)
         .map(|(_, _, a)| *a)
-        // A person holds the admin token, so all it does is logged.
-        .or_else(|| admin.then_some(if method == Method::GET { VIEW } else { CHANGE }))
+        // A person holds the admin token, and somebody outside an API key, so
+        // all they do is logged.
+        .or_else(|| all.then_some(if method == Method::GET { VIEW } else { CHANGE }))
 }
 
 /// Whether `n` can be a namespace. Anything else is not worth storing.
@@ -231,6 +244,7 @@ fn is_namespace(n: &str) -> bool {
 fn over(bucket: i64, now: DateTime<Utc>) -> bool {
     match bucket.checked_sub(DAILY) {
         Some(day) if day >= 0 => day < now.timestamp().div_euclid(86_400),
+        _ if bucket >= HOURLY => bucket - HOURLY < now.timestamp().div_euclid(3600),
         _ => bucket < now.timestamp().div_euclid(BUCKET_SECS),
     }
 }
@@ -244,7 +258,7 @@ fn known_method(m: &Method) -> &'static str {
 }
 
 /// At most `max` bytes, without control or invisible formatting characters.
-fn tidy(s: &str, max: usize) -> String {
+pub(crate) fn tidy(s: &str, max: usize) -> String {
     let mut out = String::new();
     for c in s.trim().chars() {
         let hidden = c.is_control()
@@ -360,6 +374,8 @@ impl Sizes {
             _ => (MAX_CHANGES, MAX_CALLER),
         };
         let address_most = match k.action {
+            // They all come from the frontend. Which key it was is certain.
+            _ if k.credential == API_KEY => usize::MAX,
             EXPORT | CHANGE => MAX_ADDRESS + MAX_ADDRESS_MORE,
             _ => MAX_ADDRESS,
         };
@@ -387,6 +403,8 @@ struct State {
     overflow: Option<i64>,
     /// Rows in the table when last counted, up to [`MAX_ROWS`].
     rows: i64,
+    /// Those of API keys, up to [`KEY_MAX_ROWS`].
+    key_rows: i64,
 }
 
 /// Cloned into each worker; the entries are shared.
@@ -439,6 +457,10 @@ impl AccessLog {
         self.on
     }
 
+    pub fn keep_days(&self) -> i64 {
+        self.keep_days
+    }
+
     pub fn note(&self, s: Seen<'_>) {
         self.note_at(s, Utc::now());
     }
@@ -447,7 +469,12 @@ impl AccessLog {
         if !self.enabled() {
             return;
         }
-        let Some(action) = action(s.method, s.route, s.status, s.admin) else {
+        let Some(action) = action(
+            s.method,
+            s.route,
+            s.status,
+            s.admin || s.credential == Some(API_KEY),
+        ) else {
             return;
         };
         // Without a valid token the caller chose every word: keep the route.
@@ -472,7 +499,9 @@ impl AccessLog {
         // kguardian's components read the same things on a timer: their views
         // are one entry a day. Anyone with a token can pose as one, and gets
         // no more out of it than that.
-        let evaluator = s.component == Some(b"evaluator") && !s.admin;
+        // No component has these tokens, so nobody hides behind one with them.
+        let personal = matches!(s.credential, Some("audit" | "apikeys"));
+        let evaluator = s.component == Some(b"evaluator") && !s.admin && !personal;
         let component = evaluator
             || matches!(
                 s.credential,
@@ -483,7 +512,9 @@ impl AccessLog {
         } else {
             user
         };
-        let bucket = if component && action == VIEW {
+        let bucket = if s.credential == Some(API_KEY) {
+            HOURLY + now.timestamp().div_euclid(3600)
+        } else if component && action == VIEW {
             DAILY + now.timestamp().div_euclid(86_400)
         } else {
             now.timestamp().div_euclid(BUCKET_SECS)
@@ -520,10 +551,16 @@ impl AccessLog {
         } else if st.entries.len() >= MAX_WAITING {
             // One for all of an outage, so these cannot add up.
             Key::lost(*st.overflow.get_or_insert(key.bucket))
-        } else if st.rows < key.most_rows() && sizes.fits(&key) {
+        } else if st.rows < key.most_rows()
+            && (key.credential != API_KEY || st.key_rows < KEY_ROWS)
+            && sizes.fits(&key)
+        {
             sizes.count(&key);
             key
-        } else if key.credential == NOBODY || st.rows >= VIEW_ROWS {
+        } else if key.credential == NOBODY
+            || st.rows >= VIEW_ROWS
+            || (key.credential == API_KEY && st.key_rows >= KEY_MAX_ROWS)
+        {
             // Strangers must not use up the named ones, nor any the disk.
             Key::lost(key.bucket)
         } else {
@@ -632,7 +669,20 @@ impl AccessLog {
         let n: N = sql_query("SELECT COUNT(*) AS n FROM (SELECT 1 FROM access_log LIMIT $1) t")
             .bind::<BigInt, _>(HARD_MAX_ROWS)
             .get_result(conn)?;
+        let of_keys: N = sql_query(
+            "SELECT COUNT(*) AS n FROM (SELECT 1 FROM access_log WHERE credential = $1 LIMIT $2) t",
+        )
+        .bind::<Text, _>(API_KEY)
+        .bind::<BigInt, _>(KEY_MAX_ROWS)
+        .get_result(conn)?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if of_keys.n >= KEY_ROWS && st.key_rows < KEY_ROWS {
+            warn!(
+                rows = of_keys.n,
+                "the access log has as many entries of API keys as it takes: what they do is only counted until old entries expire"
+            );
+        }
+        st.key_rows = of_keys.n;
         for (limit, what) in [
             (STRANGER_ROWS, "refusals without a valid token are"),
             (VIEW_ROWS, "views are too"),

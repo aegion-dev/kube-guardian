@@ -1565,6 +1565,35 @@ assert_render_fails roles-namespaces-null "is empty: leave it out" "${ROLES_ON[@
 assert_render_fails roles-namespaces-pattern "patterns are not supported" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop-*}'
 assert_render_fails roles-namespaces-text "must be a list" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces=shop'
 assert_render_fails roles-namespaces-assistant "reads the whole cluster" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop},frontend.roles.rules[0].assistant=true'
+# API keys: only with the access log, and with their own token only for a role that has them.
+KEYS_ON=("${AL_ON[@]}" --set broker.apiKeys.enabled=true,broker.image.tag=99.0.0,frontend.image.tag=99.0.0)
+render api-keys-off "${AL_ON[@]}" && {
+  assert_absent api-keys-off "name: API_KEYS$"
+  assert_absent api-keys-off "APIKEYS"
+  grep -A1 'name: API_KEYS_ENABLED' <<<"$OUT" | grep -q '"false"' || { echo "FAIL [api-keys-off]: must be off"; fail=1; }
+}
+render api-keys-on "${KEYS_ON[@]}" && {
+  grep -A1 'name: API_KEYS_ENABLED' <<<"$OUT" | grep -q '"true"' || { echo "FAIL [api-keys-on]: the Broker takes none"; fail=1; }
+  grep -A1 'name: API_KEYS$' <<<"$(workload Deployment kguardian-frontend)" | grep -q '"true"' || { echo "FAIL [api-keys-on]: the UI has no /v1"; fail=1; }
+  assert_absent api-keys-on "APIKEYS"
+  assert_absent api-keys-on "frontend-api"
+}
+render api-keys-sso "${KEYS_ON[@]}" --set 'frontend.sso.enabled=true,frontend.sso.httpRouteName=r,frontend.sso.hostnames[0]=kg.example.com,frontend.sso.parentRefs[0].name=gw' && {
+  route=$(workload HTTPRoute kguardian-frontend-api)
+  for want in 'value: /v1/' 'kg.example.com' 'name: kguardian-frontend'; do
+    grep -qF -- "$want" <<<"$route" || { echo "FAIL [api-keys-sso]: no $want in the route past the sign-in"; fail=1; }
+  done
+  grep -A60 'kind: SecurityPolicy' <<<"$OUT" | grep -q 'name: r$' || { echo "FAIL [api-keys-sso]: the UI's own route must stay behind the sign-in"; fail=1; }
+}
+render api-keys-role "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true' && {
+  [ "$(grep -c 'key: apikeys$' <<<"$OUT")" = 2 ] || { echo "FAIL [api-keys-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
+}
+assert_render_fails api-keys-no-log "requires broker.accessLog.enabled=true" --set broker.auth.enabled=true,broker.auth.existingSecret=kg-auth,broker.apiKeys.enabled=true
+assert_render_fails api-keys-old-broker "have no API keys" "${KEYS_ON[@]}" --set broker.image.tag=1.20.1
+assert_render_fails api-keys-old-ui "have no /v1" "${KEYS_ON[@]}" --set frontend.image.tag=1.21.1
+assert_render_fails api-keys-role-off "needs broker.apiKeys.enabled=true" "${AL_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true'
+assert_render_fails api-keys-role-namespaces "can read the whole cluster" "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true,frontend.roles.rules[0].namespaces={shop}'
+assert_render_fails api-keys-role-cluster "apiKeys are those of" "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].apiKeys=true,frontend.roles.rules[0].clusters={lab}'
 assert_render_fails roles-string-bool "must be true or false" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a' --set-string 'frontend.roles.rules[0].everyone=false'
 # The exec guard can refuse programs: off unless asked for, and a typo must not
 # pass as either.

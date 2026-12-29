@@ -3,6 +3,7 @@ import type { AccessEntry } from '../types/accessLog';
 /** By the start of the route, the more specific first. */
 const WHAT: [RegExp, string][] = [
   [/^\/access-log/, 'this log'],
+  [/^\/api-keys/, 'API keys'],
   [/^\/compliance/, 'compliance report'],
   [/^\/node\/checks/, 'node checks'],
   [/^\/node\/packages/, 'software of the nodes'],

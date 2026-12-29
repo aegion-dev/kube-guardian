@@ -37,15 +37,16 @@ a page. Pass the token with `--broker-token-file`, or set
 |---|---|
 | `view` | A compliance report, the node checks, a workload security profile, vulnerability list, SBOM, CI scan or this log was read |
 | `export` | An SBOM in CycloneDX, a seccomp profile or a workload's export bundle was generated |
-| `change` | A CI scan was posted, or the admin token was used to write |
+| `change` | A CI scan was posted, an API key made or revoked, or the admin token was used to write |
 | `refused` | The token was missing or wrong (401), or not allowed to do this (403) |
 | `lost` | Requests that are not listed, see below |
 
-Everything done with the admin token is logged. Reads of pods, traffic, images
+Everything done with the admin token or an [API key](/guides/api-keys) is logged. Other reads of pods, traffic, images
 and other lists are not, unless they are refused: the UI and kguardian's own
 components fetch those all the time.
 
-The same request repeated within five minutes is one entry with a count. A
+The same request repeated within five minutes, or with an API key within an hour, is one entry with a
+count. A
 status of 499 means the caller hung up before the answer; a change may have
 happened anyway.
 
@@ -62,8 +63,8 @@ has, so it shows as a `view`.
 | Column | How far to trust it |
 |---|---|
 | `TOKEN` | The Broker checked it. Everyone in the UI shares the frontend's `read` token |
-| `USER (REPORTED)` | What the frontend said. Anyone who holds a Broker token can send any name |
-| `CLIENT` | The address that connected. For the UI that is the frontend pod, not the person |
+| `USER (REPORTED)` | What the frontend said. Anyone who holds a Broker token can send any name. With the token `api-key` it is the key's name, which the Broker checked |
+| `CLIENT` | The address that connected. For the UI and for API keys that is the frontend pod, not the person or program |
 
 The user comes from a header your SSO proxy sets. With `frontend.sso.enabled`
 that is `x-auth-request-email`. With a proxy of your own, name the header in
@@ -93,6 +94,8 @@ reads with its own connection and no user.
   that one.
 - A component gets one entry a day for its first 1000 different views, about 500
   application security profiles. Further ones count as anyone's.
+- An API key gets 400 different views an hour, apart from everyone else's. Beyond 300,000 entries of
+  API keys in all, what they do is only counted until old ones expire.
 - The table is limited too. From 300,000 entries on, requests without a valid
   token are only counted, from 800,000 views as well, from a million everything
   but changes, and from 1.2 million everything not done with the admin token.

@@ -236,6 +236,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       name: {{ $secret }}
       key: {{ $keys.audit | default "audit" }}
 {{- end }}
+{{- if include "kguardian.apiKeysInUi" . }}
+- name: BROKER_TOKEN_APIKEYS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.apikeys | default "apikeys" }}
+{{- end }}
 {{- if (.Values.broker.ciScans | default dict).enabled }}
 - name: BROKER_TOKEN_CI
   valueFrom:
@@ -263,6 +270,40 @@ the UI server then both get the token that reads it and nothing else.
 {{- end -}}
 {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know this setting and would not start") -}}
 {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know the audit token, so the page would stay empty") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the Broker takes API keys, else "". They come from outside, so what
+is done with them has to be in the access log.
+*/}}
+{{- define "kguardian.apiKeysEnabled" -}}
+{{- $on := toString (.Values.broker.apiKeys | default dict).enabled -}}
+{{- if eq $on "true" -}}
+{{- if not (.Values.broker.accessLog | default dict).enabled -}}
+{{- fail "broker.apiKeys.enabled=true requires broker.accessLog.enabled=true: everything done with a key is in the log under its name" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.apiKeys.enabled" "effect" "have no API keys") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "broker.apiKeys.enabled" "effect" "have no /v1 for them") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may manage API keys, else "". The Broker and the UI
+server then both get the token that does it and nothing else.
+*/}}
+{{- define "kguardian.apiKeysInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .apiKeys) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- if not (include "kguardian.apiKeysEnabled" .) -}}
+{{- fail "frontend.roles.rules has a role with apiKeys, which needs broker.apiKeys.enabled=true: the Broker takes no keys otherwise" -}}
+{{- end -}}
 true
 {{- end -}}
 {{- end -}}
@@ -1332,7 +1373,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
 {{- $seen = append $seen $name -}}
 {{- range $k, $v := $rule -}}
-{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog")) -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys")) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
 {{- end -}}
 {{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
@@ -1345,7 +1386,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and (has $k (list "everyone" "assistant" "accessLog")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
 {{- end -}}
 {{- end -}}
@@ -1364,12 +1405,18 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if $rule.accessLog -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): the access log is about the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
 {{- end -}}
+{{- if $rule.apiKeys -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): a key can read the whole cluster, so a role with namespaces cannot make them" $n $name) -}}
+{{- end -}}
 {{- end -}}
 {{- if not (or $rule.groups $rule.users $rule.everyone) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s) is for nobody: set groups, users or everyone" $n $name) -}}
 {{- end -}}
 {{- if and $rule.accessLog $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): accessLog is the log of the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
+{{- if and $rule.apiKeys $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): apiKeys are those of the cluster \"primary\", which this role does not include" $n $name) -}}
 {{- end -}}
 {{- range $c := $rule.clusters | default list -}}
 {{- if not (has (toString $c) $known) -}}
@@ -1383,6 +1430,13 @@ not start on a mistake; failing here keeps the running UI up.
     secretKeyRef:
       name: {{ include "kguardian.brokerAuthSecret" . }}
       key: {{ .Values.broker.auth.keys.audit | default "audit" }}
+{{- end }}
+{{- if include "kguardian.apiKeysInUi" . }}
+- name: BROKER_APIKEYS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.apikeys | default "apikeys" }}
 {{- end }}
 - name: SSO_USERINFO_URL
   value: {{ $url | quote }}

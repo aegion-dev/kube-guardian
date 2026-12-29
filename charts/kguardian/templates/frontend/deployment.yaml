@@ -72,6 +72,11 @@ spec:
               value: {{ $userHeader | quote }}
             {{- end }}
             {{- include "kguardian.frontendRolesEnv" . | nindent 12 }}
+            {{- if include "kguardian.apiKeysEnabled" . }}
+            # Serves /v1 to API keys, without a sign-in.
+            - name: API_KEYS
+              value: "true"
+            {{- end }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the
                    server then answers any host and logs a warning. */}}

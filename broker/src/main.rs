@@ -432,6 +432,8 @@ async fn main() -> Result<(), std::io::Error> {
 
     let access_log = api::access_log::AccessLog::from_env(auth_config.enabled());
     api::access_log::spawn(pool.clone(), access_log.clone());
+    let api_keys = api::api_keys::ApiKeys::from_env(&access_log);
+    api::api_keys::spawn(pool.clone(), api_keys.clone());
     let (last_log, last_pool) = (access_log.clone(), pool.clone());
 
     let listener = broker_listener()?;
@@ -452,6 +454,7 @@ async fn main() -> Result<(), std::io::Error> {
             .app_data(web::Data::new(audit_client.clone()))
             .app_data(web::Data::new(auth_config.clone()))
             .app_data(web::Data::new(access_log.clone()))
+            .app_data(web::Data::new(api_keys.clone()))
             .app_data(version_state.clone())
             .app_data(read_budget.clone())
             .app_data(profiles_cache.clone())

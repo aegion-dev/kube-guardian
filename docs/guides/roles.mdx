@@ -19,6 +19,7 @@ frontend:
         clusters: ["*"]
         assistant: true
         accessLog: true
+        apiKeys: true
       - name: Staging testers
         groups: [qa]
         users: [contractor@example.com]
@@ -37,6 +38,7 @@ frontend:
 | `namespaces` | The namespaces of those clusters they see, by exact name. Left out, all of them. |
 | `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it needs all of that cluster and cannot be combined with `namespaces`. |
 | `accessLog` | Whether they may read who looked at what in the `primary` cluster, see [below](#the-access-log-in-the-ui). It cannot be combined with `namespaces` either. |
+| `apiKeys` | Whether they may make and revoke [API keys](/guides/api-keys) for the `primary` cluster. A key can read all of it, so it cannot be combined with `namespaces`. |
 
 Someone with several roles has all of them together: two roles with namespaces of the same cluster
 give both, and one without `namespaces` gives the whole cluster. Someone with none can sign in, but sees only
@@ -115,3 +117,5 @@ The name in the [access log](/cli/access-log) is then the one that was checked.
 - They do not narrow anything within a namespace. Whoever sees it sees all of it.
 - They do not cover the [MCP endpoint](/guides/mcp-endpoint) or the command line, which use
   tokens.
+- They do not follow an [API key](/guides/api-keys). It keeps working when the person who made it
+  loses their role. Revoke it then: the page says who made which.
