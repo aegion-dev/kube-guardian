@@ -4,13 +4,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Hand-rolled CiliumNetworkPolicy types. These replace the heavy
-// github.com/cilium/cilium dependency — pulled in transitively hive, statedb,
-// gopacket, otel, azure-sdk, etc. — which the advisor imported solely to build
-// and marshal a CiliumNetworkPolicy YAML. The structs below reproduce exactly
-// the YAML the library emitted; the G2 golden fixtures
-// (test/fixtures/generators/networkpolicy/cilium_*.golden.yaml) pin every
-// output path (CIDR peers, endpoint-resolved peers, default-deny) byte-for-byte.
+// What the CiliumNetworkPolicy of the broker has, plus the parts DNS names add.
+// They stand in for github.com/cilium/cilium, which pulls in hive, statedb,
+// gopacket, otel, azure-sdk and more.
 //
 // Field ordering in the emitted YAML is alphabetical because sigs.k8s.io/yaml
 // marshals through encoding/json (which sorts map keys) then to YAML — the same
@@ -40,7 +36,7 @@ type CiliumRule struct {
 }
 
 // CiliumEndpointSelector selects endpoints by label. Cilium serializes labels
-// with their source prefix, so keys are "k8s:<key>" (see newCiliumEndpointSelector).
+// with their source prefix, so keys are "k8s:<key>" .
 type CiliumEndpointSelector struct {
 	MatchLabels map[string]string `json:"matchLabels,omitempty"`
 }
@@ -95,18 +91,4 @@ type CiliumPortProtocol struct {
 type CiliumDefaultDeny struct {
 	Ingress *bool `json:"ingress,omitempty"`
 	Egress  *bool `json:"egress,omitempty"`
-}
-
-// newCiliumEndpointSelector builds a selector from pod/service labels, applying
-// Cilium's "k8s:" label-source prefix so the emitted matchLabels match what
-// NewESFromLabels(...LabelSourceK8s) produced.
-func newCiliumEndpointSelector(labels map[string]string) CiliumEndpointSelector {
-	if len(labels) == 0 {
-		return CiliumEndpointSelector{}
-	}
-	m := make(map[string]string, len(labels))
-	for k, v := range labels {
-		m["k8s:"+k] = v
-	}
-	return CiliumEndpointSelector{MatchLabels: m}
 }

@@ -54,14 +54,7 @@
       "# shop/api-5f7d8c9b6-abcde is selected by the selector of its workload Deployment/api, so this policy applies to every pod carrying those labels.",
       "# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:",
       "# traffic that only another of those pods makes is denied until that pod's policy allows it."
-    ],
-    "frontend": {
-      "target_comments": [
-        "# This policy selects by the selector of workload Deployment/api and applies to every pod carrying those labels.",
-        "# Its rules come from the traffic observed on 1 live pod: api-5f7d8c9b6-abcde.",
-        "# A pod that carries those labels and was not observed is restricted to the same rules."
-      ]
-    }
+    ]
   },
   "cases": [
     {
@@ -105,14 +98,7 @@
       "peer_selector": {
         "app": "web"
       },
-      "peer_comments": [],
-      "frontend": {
-        "target_comments": [
-          "# This policy selects by the selector of workload Deployment/web and applies to every pod carrying those labels.",
-          "# Its rules come from the traffic observed on 1 live pod: web-7d9f8b6c5-x2x4q.",
-          "# A pod that carries those labels and was not observed is restricted to the same rules."
-        ]
-      }
+      "peer_comments": []
     },
     {
       "name": "statefulset_stored_selector",
@@ -156,14 +142,7 @@
       "peer_selector": {
         "app": "db"
       },
-      "peer_comments": [],
-      "frontend": {
-        "target_comments": [
-          "# This policy selects by the selector of workload StatefulSet/db and applies to every pod carrying those labels.",
-          "# Its rules come from the traffic observed on 1 live pod: db-0.",
-          "# A pod that carries those labels and was not observed is restricted to the same rules."
-        ]
-      }
+      "peer_comments": []
     },
     {
       "name": "daemonset_stored_selector",
@@ -206,14 +185,7 @@
       "peer_selector": {
         "k8s-app": "node-agent"
       },
-      "peer_comments": [],
-      "frontend": {
-        "target_comments": [
-          "# This policy selects by the selector of workload DaemonSet/node-agent and applies to every pod carrying those labels.",
-          "# Its rules come from the traffic observed on 1 live pod: node-agent-7xk2p.",
-          "# A pod that carries those labels and was not observed is restricted to the same rules."
-        ]
-      }
+      "peer_comments": []
     },
     {
       "name": "stored_selector_workload_unknown",
@@ -255,14 +227,7 @@
       "peer_selector": {
         "app": "legacy"
       },
-      "peer_comments": [],
-      "frontend": {
-        "target_comments": [
-          "# This policy selects by a stored workload selector and applies to every pod carrying those labels.",
-          "# Its rules come from the traffic observed on 1 live pod: legacy-6d5f4c3b2-q1w2e.",
-          "# A pod that carries those labels and was not observed is restricted to the same rules."
-        ]
-      }
+      "peer_comments": []
     },
     {
       "name": "job_shared_chart_labels",
@@ -553,22 +518,7 @@
         "# Label the pod template and generate again."
       ],
       "peer_selector": null,
-      "peer_comments": [],
-      "frontend": {
-        "selector": {
-          "app": "scratch"
-        },
-        "target_comments": [
-          "# WARNING: shop/scratch has no labels and no usable workload selector, so the selector below is a guess",
-          "# (app: scratch) that most likely matches no pod. Label the pod template and generate again."
-        ],
-        "peer_selector": {
-          "app": "scratch"
-        },
-        "peer_comments": [
-          "# WARNING: peer shop/scratch has no labels and no usable workload selector; app: scratch is a guess that most likely matches no pod, so this traffic is denied"
-        ]
-      }
+      "peer_comments": []
     },
     {
       "name": "stored_selector_array",
@@ -794,22 +744,7 @@
         "# Label the pod template and generate again."
       ],
       "peer_selector": null,
-      "peer_comments": [],
-      "frontend": {
-        "selector": {
-          "app": "orphan-0"
-        },
-        "target_comments": [
-          "# WARNING: shop/orphan-0 has no labels and no usable workload selector, so the selector below is a guess",
-          "# (app: orphan-0) that most likely matches no pod. Label the pod template and generate again."
-        ],
-        "peer_selector": {
-          "app": "orphan-0"
-        },
-        "peer_comments": [
-          "# WARNING: peer shop/orphan-0 has no labels and no usable workload selector; app: orphan-0 is a guess that most likely matches no pod, so this traffic is denied"
-        ]
-      }
+      "peer_comments": []
     }
   ]
 }

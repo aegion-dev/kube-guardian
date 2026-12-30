@@ -1,7 +1,7 @@
 import type { SeccompProfile } from '../types/seccompProfile';
 import { CR_ARCHITECTURES, CR_DEFAULT_ACTIONS, CR_RULE_ACTIONS, type CaptureInfo, type CrInfo, type WorkloadProfileDetail } from '../types/seccompWorkload';
 import type { PodNodeData } from '../types';
-import { quoteYamlValue } from './networkPolicyGenerator';
+import { quoteYamlValue } from './networkPolicyYaml';
 import { describePartialCapture, normalizeLevel } from './seccompCapture';
 
 /**

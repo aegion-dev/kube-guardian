@@ -45,6 +45,9 @@ type NameOffer struct {
 	Sole bool
 }
 
+// ciliumNamespaceLabel is how an endpoint selector names a namespace.
+const ciliumNamespaceLabel = "k8s:io.kubernetes.pod.namespace"
+
 var fqdnRE = regexp.MustCompile(`^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$`)
 
 // NormaliseName is the form names are compared and written in; "" for one that no
@@ -350,4 +353,15 @@ func firstFew(all []string) string {
 		return fmt.Sprintf("%s and %d more", strings.Join(all[:3], ", "), n-3)
 	}
 	return strings.Join(all, ", ")
+}
+
+// portRulesKey tells port lists apart.
+func portRulesKey(rules []CiliumPortRule) string {
+	parts := make([]string, 0, len(rules))
+	for _, r := range rules {
+		for _, p := range r.Ports {
+			parts = append(parts, p.Port+"/"+p.Protocol)
+		}
+	}
+	return strings.Join(parts, ",")
 }

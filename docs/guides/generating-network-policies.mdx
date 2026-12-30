@@ -464,7 +464,7 @@ kguardian resolves IPs to Kubernetes resources. The resolution happens when the 
         matchLabels:
           kubernetes.io/metadata.name: databases
     ```
-    The selector is the Service's `spec.selector` as stored, never a label derived from the Service's name: DNS egress to `kube-system/kube-dns` renders as `k8s-app: kube-dns`. When the Broker never stored the Service's spec, the selector is unknown and the peer is pinned as an `ipBlock` on the observed address instead (the Policy Builder adds the `# unattributed peer` comment above it).
+    The selector is the Service's `spec.selector` as stored, never a label derived from the Service's name: DNS egress to `kube-system/kube-dns` renders as `k8s-app: kube-dns`. When the Broker never stored the Service's spec, the selector is unknown and the peer is pinned as an `ipBlock` on the observed address instead.
 
     **Ports are the backend's `targetPort`, not the Service port.** The Controller records egress from the client socket, which still holds the ClusterIP and the Service `port`: kube-proxy rewrites the destination to a backend pod afterwards. NetworkPolicy and Cilium match that rewritten destination, so a rule allowing the Service port would drop the traffic whenever `port` and `targetPort` differ. kguardian looks the observed port up in the Service's `spec.ports` (matching port and protocol) and emits its `targetPort`: a number as is, a named `targetPort` (`http`) as the named port, and an omitted one as the port itself. A Service `api` with `port: 80, targetPort: 8080` therefore renders as:
     ```yaml
@@ -629,7 +629,7 @@ spec:
 status: {}
 ```
 
-Ingress from a host-network peer (a host-network ingress controller, or kubelet probing a pod) renders the same way: `from: [ipBlock]` and `fromEntities: [host, remote-node]`. These examples are the generator fixtures in `test/fixtures/generators/networkpolicy/` that the CLI, advisor and UI generators are all tested against.
+Ingress from a host-network peer (a host-network ingress controller, or kubelet probing a pod) renders the same way: `from: [ipBlock]` and `fromEntities: [host, remote-node]`. These examples are the generator fixtures in `test/fixtures/generators/networkpolicy/` that the Broker's generator is tested against.
 
 ### Cilium entity semantics
 

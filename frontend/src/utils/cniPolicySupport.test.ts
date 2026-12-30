@@ -6,7 +6,7 @@ import {
   isDismissible,
   denyAllAdvisory,
   describeDenied,
-  incompleteTrafficAdvisory,
+  truncatedTrafficAdvisory,
   type PolicyType,
 } from './cniPolicySupport';
 
@@ -133,7 +133,7 @@ describe('denyAllAdvisory', () => {
   const both = ['Ingress', 'Egress'] as const;
 
   it('is an error the operator cannot dismiss, whichever the cause', () => {
-    for (const cause of ['no-traffic', 'read-failed', 'no-rules'] as const) {
+    for (const cause of ['no-traffic', 'no-rules'] as const) {
       const a = denyAllAdvisory(cause, both);
       expect(a.severity).toBe('error');
       expect(isDismissible(a)).toBe(false);
@@ -147,13 +147,6 @@ describe('denyAllAdvisory', () => {
     expect(a.detail).toMatch(/No connections were recorded/);
   });
 
-  it('names a failed read as the cause rather than presenting it as zero traffic', () => {
-    const a = denyAllAdvisory('read-failed', both);
-    expect(a.title).toMatch(/Traffic read failed/);
-    expect(a.detail).toMatch(/not evidence/);
-    expect(a.detail).not.toMatch(/No connections were recorded/);
-  });
-
   it('distinguishes observed traffic that produced no rule from no traffic', () => {
     const a = denyAllAdvisory('no-rules', both);
     expect(a.title).toMatch(/has no rules/);
@@ -164,7 +157,7 @@ describe('denyAllAdvisory', () => {
   // policyTypes [Egress] with no rules denies egress and leaves ingress
   // unrestricted; claiming "ingress and egress" there would be false.
   it('names only the covered direction', () => {
-    for (const cause of ['no-traffic', 'read-failed', 'no-rules'] as const) {
+    for (const cause of ['no-traffic', 'no-rules'] as const) {
       const a = denyAllAdvisory(cause, ['Egress']);
       expect(a.detail).toMatch(/denies all egress/);
       expect(a.detail).not.toMatch(/ingress/);
@@ -176,11 +169,11 @@ describe('denyAllAdvisory', () => {
   });
 });
 
-describe('incompleteTrafficAdvisory', () => {
-  it('is a dismissible warning that says peers may be missing', () => {
-    const a = incompleteTrafficAdvisory();
+describe('truncatedTrafficAdvisory', () => {
+  it('is a dismissible warning that says peers are missing', () => {
+    const a = truncatedTrafficAdvisory();
     expect(a.severity).toBe('warning');
     expect(isDismissible(a)).toBe(true);
-    expect(a.detail).toMatch(/peers may be missing/);
+    expect(a.detail).toMatch(/seen only before that are missing/);
   });
 });

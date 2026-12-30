@@ -26,27 +26,21 @@ const checkout = podRecord({
   workload_selector_labels: null,
   pod_obj: { metadata: { labels: { app: 'checkout', 'rollouts-pod-template-hash': '6c9f5d7b8f' } } },
 });
-const all = [web, checkout];
-
+const getPodPolicy = vi.hoisted(() => vi.fn());
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getAllPods: vi.fn(async () => all),
-    getPodDetailsByIP: vi.fn(async (ip: string) => all.find((p) => p.pod_ip === ip) ?? null),
-    getPodDetailsByName: vi.fn(async (name: string) => all.find((p) => p.pod_name === name) ?? null),
-    getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT),
-  };
+  const apiClient = { getPodPolicy, getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({
   seccompApi: new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }),
 }));
 
+import { answers } from './podPolicy.fixture';
 import NetworkPolicyEditor from './NetworkPolicyEditor';
 
-const target = (pod: PodInfo, traffic: unknown[]): PodNodeData =>
-  ({ id: pod.pod_name, label: pod.pod_name, pod, pods: [pod], traffic, isExpanded: false }) as PodNodeData;
-const egressTo = (ip: string) => ({ traffic_type: 'EGRESS', traffic_in_out_ip: ip, traffic_in_out_port: '8080', ip_protocol: 'TCP', time_stamp: '2026-09-03T10:00:00' });
+const target = (pod: PodInfo): PodNodeData =>
+  ({ id: pod.pod_name, label: pod.pod_name, pod, pods: [pod], traffic: [], isExpanded: false }) as PodNodeData;
+const outside = { cidr: '203.0.113.10/32', ports: ['8080/TCP'] };
 
 const yamlWith = (needle: string) =>
   screen.findByText((_, el) => el?.tagName === 'PRE' && !!el.textContent?.includes(needle));
@@ -57,36 +51,28 @@ const PEER_WARNING = 'WARNING: peer shop/checkout-6c9f5d7b8f-m4n7q has no usable
 
 afterEach(cleanup);
 
-test('a stored workload selector: the YAML says the policy covers the whole workload, and nothing is raised as an alert', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target(web, [egressTo('203.0.113.10')])} />);
-  const pre = await yamlWith(WORKLOAD_NOTE);
-  expect(pre.textContent).toContain('# Its rules come from the traffic observed on 1 live pod: web-7d9f8b6c5-x2x4q.');
-  expect(pre.textContent).toContain('    matchLabels:\n      app: web\n');
-  expect(pre.textContent).not.toContain('pod-template-hash');
-  expect(screen.queryByRole('alert')).toBeNull();
-});
-
-test('a node of two live pods: the rules are said to come from both, not from "this one pod"', async () => {
-  // What usePodData hands the editor: one node per identity, every live pod
-  // in `pods`, their traffic merged. Only the second pod reached the database.
+test('a stored workload selector: what the Broker says about it leads the YAML, and nothing is raised as an alert', async () => {
   const second = podRecord({ ...web, pod_name: 'web-7d9f8b6c5-bbbbb', pod_ip: '10.0.1.11' });
-  const node = {
-    id: 'shop-web', label: 'web', pod: web, pods: [web, second], isExpanded: false,
-    traffic: [{ ...egressTo('198.51.100.7'), pod_name: second.pod_name, pod_ip: second.pod_ip, traffic_in_out_port: '5432' }],
-  } as PodNodeData;
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={node} />);
+  getPodPolicy.mockImplementation(answers({ header: [WORKLOAD_NOTE.slice(2)], egress: [outside] }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={{ ...target(web), pods: [web, second] }} />);
   const pre = await yamlWith(WORKLOAD_NOTE);
-  expect(pre.textContent).toContain('cidr: 198.51.100.7/32');
-  expect(pre.textContent).toContain('# Its rules come from the traffic observed on 2 live pods: web-7d9f8b6c5-x2x4q, web-7d9f8b6c5-bbbbb.');
-  expect(pre.textContent).toContain('# A pod that carries those labels and was not observed is restricted to the same rules.');
-  // Nothing the UI did not do, and nothing it cannot do.
-  expect(pre.textContent).not.toContain('this one pod');
-  expect(pre.textContent).not.toMatch(/Generate and apply/);
+  expect(pre.textContent).toContain('    matchLabels:\n      app: web\n');
   expect(screen.queryByRole('alert')).toBeNull();
+  // Every live pod of the node, so that the rules cover what each of them does.
+  expect(getPodPolicy).toHaveBeenCalledWith(web.pod_name, 'shop', 'kubernetes', [web.pod_name, second.pod_name]);
 });
 
 test("a pod selected by its own labels: the WARNING is an alert and leads the YAML, with the labels untouched", async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target(checkout, [egressTo('203.0.113.10')])} />);
+  getPodPolicy.mockImplementation(answers({
+    header: [
+      OWN_LABELS,
+      'and stops matching when any of them changes. These change with every rollout, run or pod: rollouts-pod-template-hash.',
+      'Edit the selector down to labels that are stable and select only this workload before applying.',
+    ],
+    labels: { app: 'checkout', 'rollouts-pod-template-hash': '6c9f5d7b8f' },
+    egress: [outside],
+  }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target(checkout)} />);
   const pre = await yamlWith(`# ${OWN_LABELS}`);
   expect(pre.textContent).toContain('"rollouts-pod-template-hash": 6c9f5d7b8f');
   const alert = screen.getByRole('alert');
@@ -101,8 +87,12 @@ test("a pod selected by its own labels: the WARNING is an alert and leads the YA
 });
 
 test('a peer selected by labels known to change: the WARNING sits above the rule and is raised as an alert', async () => {
+  getPodPolicy.mockImplementation(answers({
+    header: [WORKLOAD_NOTE.slice(2)],
+    egress: [{ labels: { app: 'checkout', 'rollouts-pod-template-hash': '6c9f5d7b8f' }, ports: ['8080/TCP'], note: PEER_WARNING }],
+  }));
   // The target's own block does not warn here; the alert is the peer's.
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target(web, [egressTo(checkout.pod_ip)])} />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target(web)} />);
   const pre = await yamlWith(`  # ${PEER_WARNING}\n  - to:`);
   expect(pre.textContent).toContain('"rollouts-pod-template-hash": 6c9f5d7b8f');
   const alert = screen.getByRole('alert');

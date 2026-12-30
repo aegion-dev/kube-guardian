@@ -1,108 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
-
-// resolveTrafficIdentity reaches the broker; stub it so an unresolvable peer
-// falls through to the CIDR path, which is the branch under test.
-vi.mock('../services/api', () => ({
-  apiClient: {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getPodDetailsByIP: vi.fn().mockResolvedValue(null),
-  },
-}));
-
+import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { generateNetworkPolicy, invalidPolicyCidrs, invalidPolicyPorts, isValidPolicyPort, policyToYAML, quoteYamlValue, ruleHasPeers } from './networkPolicyGenerator';
-import { generateCiliumNetworkPolicy, ciliumPolicyToYAML, ciliumRuleHasPeers, invalidCiliumCidrs, invalidCiliumPorts } from './ciliumPolicyGenerator';
+import { invalidPolicyCidrs, invalidPolicyPorts, isValidPolicyPort, policyToYAML, quoteYamlValue, ruleHasPeers } from './networkPolicyYaml';
+import { ciliumPolicyToYAML, ciliumRuleHasPeers, invalidCiliumCidrs, invalidCiliumPorts } from './ciliumPolicyYaml';
 import type { NetworkPolicy, NetworkPolicyRule } from '../types/networkPolicy';
 import type { CiliumEgressRule, CiliumIngressRule, CiliumNetworkPolicy } from '../types/ciliumPolicy';
-
-// An observed direction whose every peer is unparseable must stay DENIED, not
-// become unrestricted.
-//
-// Dropping unparseable peers is correct on its own — a malformed ipBlock makes
-// kube-apiserver reject the whole policy, so one bad row would cost every
-// legitimate rule. But the rule list and the policyType are different
-// questions. `policyTypes: []` does not mean "deny", it means the policy stops
-// governing that direction at all, so gating the type on the surviving rule
-// list turns a dropped peer into an ALLOW. The type must therefore key off the
-// direction being observed. Both reference generators (advisor
-// standard_policy.go, llm-bridge networkpolicy.ts) do exactly this.
-//
-// Reaching it takes one row: peer IPs come from traffic_in_out_ip unvalidated.
-
-const podWith = (traffic: unknown[]) =>
-  ({
-    pod: {
-      pod_name: 'web',
-      pod_namespace: 'prod',
-      pod_ip: '10.0.0.1',
-      pod_obj: { metadata: { labels: { app: 'web' } } },
-    },
-    traffic,
-  }) as never;
-
-const badIngress = [
-  { traffic_type: 'INGRESS', pod_port: '8080', traffic_in_out_ip: 'not-an-ip', ip_protocol: 'TCP' },
-];
-const badEgress = [
-  { traffic_type: 'EGRESS', traffic_in_out_port: '5432', traffic_in_out_ip: 'not-an-ip', ip_protocol: 'TCP' },
-];
-
-describe('generateNetworkPolicy — unparseable peers must not open a direction', () => {
-  it('keeps the Ingress policyType when every ingress peer is dropped', async () => {
-    const policy = await generateNetworkPolicy(podWith(badIngress));
-    expect(policy.spec.policyTypes).toContain('Ingress');
-    // No rules survived, and an absent ingress key alongside the policyType is
-    // the canonical default-deny form.
-    expect(policy.spec.ingress ?? []).toEqual([]);
-  });
-
-  it('keeps the Egress policyType when every egress peer is dropped', async () => {
-    const policy = await generateNetworkPolicy(podWith(badEgress));
-    expect(policy.spec.policyTypes).toContain('Egress');
-    expect(policy.spec.egress ?? []).toEqual([]);
-  });
-
-  it('still emits a rule for a parseable peer', async () => {
-    const policy = await generateNetworkPolicy(
-      podWith([
-        { traffic_type: 'INGRESS', pod_port: '8080', traffic_in_out_ip: 'fd00::7', ip_protocol: 'TCP' },
-      ]),
-    );
-    expect(policy.spec.policyTypes).toContain('Ingress');
-    expect(policy.spec.ingress?.[0]?.peers?.[0]).toEqual({ ipBlock: { cidr: 'fd00::7/128' } });
-  });
-
-  it('does not claim a direction that was never observed', async () => {
-    const policy = await generateNetworkPolicy(podWith(badIngress));
-    expect(policy.spec.policyTypes).not.toContain('Egress');
-  });
-});
-
-describe('generateCiliumPolicy — unparseable peers must not disable defaultDeny', () => {
-  it('keeps defaultDeny.ingress when every ingress peer is dropped', async () => {
-    const policy = await generateCiliumNetworkPolicy(podWith(badIngress));
-    // false here would turn "deny everything not listed" into "restrict
-    // nothing" for a pod that demonstrably received traffic.
-    expect(policy.spec.defaultDeny.ingress).toBe(true);
-    expect(policy.spec.ingress ?? []).toEqual([]);
-  });
-
-  it('keeps defaultDeny.egress when every egress peer is dropped', async () => {
-    const policy = await generateCiliumNetworkPolicy(podWith(badEgress));
-    expect(policy.spec.defaultDeny.egress).toBe(true);
-    expect(policy.spec.egress ?? []).toEqual([]);
-    // Cilium's CRD needs an ingress or egress section, so the denied,
-    // rule-less direction is written as one empty rule; the other is absent.
-    const yaml = ciliumPolicyToYAML(policy);
-    expect(yaml).toContain('  egress:\n  - {}');
-    expect(yaml).not.toContain('\n  ingress:');
-  });
-
-  it('leaves an unobserved direction undefended rather than inventing a rule', async () => {
-    const policy = await generateCiliumNetworkPolicy(podWith(badIngress));
-    expect(policy.spec.defaultDeny.egress).toBe(false);
-  });
-});
 
 // quoteYamlValue used to test only for unsafe PUNCTUATION, which misses
 // every value YAML reinterprets because of what it resolves to. kubectl
@@ -291,49 +192,6 @@ describe('isValidPolicyPort / invalidPolicyPorts / port rendering', () => {
       { protocol: 'TCP', port: 8443 },
       { protocol: 'TCP', port: 'no' },
     ]);
-  });
-});
-
-// Observed rows whose port is not 1-65535 (ICMP carries pod_port "0") or is
-// missing are skipped, as the advisor's parsePort does
-// (advisor/pkg/network/standard_policy.go): they used to render `port: 0`,
-// which the API server rejects, and which the editor's port check would now
-// hold back from export. A protocol NetworkPolicy does not know maps to TCP,
-// as the advisor's protocolPtr does.
-describe('generators — observed rows with no usable port are skipped, as the advisor skips them', () => {
-  const icmpIngress = { traffic_type: 'INGRESS', pod_port: '0', traffic_in_out_ip: '10.9.0.1', ip_protocol: 'ICMP' };
-  const tcpIngress = { traffic_type: 'INGRESS', pod_port: '8080', traffic_in_out_ip: '10.9.0.2', ip_protocol: 'TCP' };
-  const portlessEgress = { traffic_type: 'EGRESS', traffic_in_out_port: '', traffic_in_out_ip: '10.9.0.3', ip_protocol: 'UDP' };
-  const outOfRangeEgress = { traffic_type: 'EGRESS', traffic_in_out_port: '70000', traffic_in_out_ip: '10.9.0.4', ip_protocol: 'TCP' };
-  const dnsEgress = { traffic_type: 'EGRESS', traffic_in_out_port: '53', traffic_in_out_ip: '10.9.0.5', ip_protocol: 'udp' };
-
-  it('standard: only the rows with a real port become rules, and the document exports', async () => {
-    const policy = await generateNetworkPolicy(podWith([icmpIngress, tcpIngress, portlessEgress, outOfRangeEgress, dnsEgress]));
-    expect(invalidPolicyPorts(policy)).toEqual([]);
-    const doc = parse(policyToYAML(policy));
-    expect(doc.spec.policyTypes).toEqual(['Ingress', 'Egress']);
-    expect(doc.spec.ingress).toEqual([{ from: [{ ipBlock: { cidr: '10.9.0.2/32' } }], ports: [{ protocol: 'TCP', port: 8080 }] }]);
-    expect(doc.spec.egress).toEqual([{ to: [{ ipBlock: { cidr: '10.9.0.5/32' } }], ports: [{ protocol: 'UDP', port: 53 }] }]);
-  });
-
-  it('cilium: the same rows, no empty or zero port', async () => {
-    const yaml = ciliumPolicyToYAML(await generateCiliumNetworkPolicy(podWith([icmpIngress, tcpIngress, portlessEgress, outOfRangeEgress, dnsEgress])));
-    const doc = parse(yaml);
-    expect(doc.spec.ingress).toEqual([{ fromCIDR: ['10.9.0.2/32'], toPorts: [{ ports: [{ port: '8080', protocol: 'TCP' }] }] }]);
-    expect(doc.spec.egress).toEqual([{ toCIDR: ['10.9.0.5/32'], toPorts: [{ ports: [{ port: '53', protocol: 'UDP' }] }] }]);
-  });
-
-  it('only ICMP observed: no direction has a usable row, so the reference deny-all, as the advisor', async () => {
-    const policy = await generateNetworkPolicy(podWith([icmpIngress]));
-    expect(invalidPolicyPorts(policy)).toEqual([]);
-    expect(parse(policyToYAML(policy)).spec).toEqual({ podSelector: { matchLabels: { app: 'web' } }, policyTypes: ['Ingress', 'Egress'] });
-    const cilium = parse(ciliumPolicyToYAML(await generateCiliumNetworkPolicy(podWith([icmpIngress]))));
-    expect(cilium.spec.enableDefaultDeny).toEqual({ ingress: true, egress: true });
-  });
-
-  it('an unknown protocol with a real port maps to TCP, as the advisor', async () => {
-    const policy = await generateNetworkPolicy(podWith([{ ...tcpIngress, ip_protocol: 'ICMP' }]));
-    expect(policy.spec.ingress?.[0].ports).toEqual([{ protocol: 'TCP', port: 8080 }]);
   });
 });
 

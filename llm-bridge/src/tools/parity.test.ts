@@ -59,6 +59,10 @@ const CALLS: Record<string, Record<string, unknown>> = {
 const postureDir = path.resolve(here, "../../../test/fixtures/posture");
 const postureFixture = (f: string): unknown => JSON.parse(fs.readFileSync(path.join(postureDir, f), "utf8"));
 const POSTURE_FIXTURES: Record<string, unknown> = {
+  "/pod/policy/web-1": {
+    namespace: "prod", podName: "web-1", workloadKind: null, workloadName: null, flows: 1,
+    policy: {}, comments: { header: [], ingress: {}, egress: {} }, yaml: "kind: NetworkPolicy\n",
+  },
   "/workloads/payments/Deployment/checkout/profile": postureFixture("profile_warn.json"),
   "/workloads": postureFixture("profiles_page.json"),
   "/workloads/payments/Deployment/checkout/profile/diff": postureFixture("profile_diff.json"),
@@ -101,16 +105,12 @@ const COMPUTE_FIXTURES: Record<string, unknown> = {
 };
 const COMPUTE_TOOLS = new Set(["get_pod_compute", "get_compute_findings", "get_resource_recommendations", "get_node_contention"]);
 
-// Both generate_* tools now run IN-PROCESS rather than proxying to the
-// advisor. Their output correctness is proven exhaustively by the G2 generator
-// fixture tests (seccomp.fixture.test.ts, networkpolicy.fixture.test.ts) which
-// lock every path to the advisor goldens. For generate_network_policy we only
-// assert the tool wiring executes without error against the fixture backend —
-// the broker DATA tools keep the strict semantic golden comparison below.
-// generate_seccomp_profile is compared like a data tool: its result is JSON
-// with a contract of its own (profile, capture tier, mode), and the fixture
-// pod record carries no capture_level, so the golden pins the default that
-// matters: an unknown tier is audit-only.
+// The broker generates the policy, so for generate_network_policy only the
+// wiring is checked here. generate_seccomp_profile runs in this process and is
+// compared like a data tool: its result is JSON with a contract of its own
+// (profile, capture tier, mode), and the fixture pod record carries no
+// capture_level, so the golden pins the default that matters: an unknown tier is
+// audit-only.
 const GENERATED_TOOLS = new Set(["generate_network_policy"]);
 
 let server: http.Server;

@@ -1,3 +1,4 @@
+import type { PodPolicy } from '../utils/brokerPolicy';
 import axios from 'axios';
 import { ACTIVE_CLUSTER, apiBaseOf } from './cluster';
 import type { AxiosInstance } from 'axios';
@@ -126,37 +127,14 @@ class BrokerAPIClient {
   }
 
   /**
-   * Get pod details by pod name
+   * The policy the Broker generates from the traffic of the pods named in
+   * `pods`, for the selector of `podName`. Rethrows on failure.
    */
-  async getPodDetailsByName(podName: string, namespace?: string): Promise<PodInfo | null> {
-    try {
-      const response = await this.client.get(`/pod/name/${podName}`, ofNamespace(namespace));
-      return onlyOf(namespace, [response.data])[0] ?? null;
-    } catch (error) {
-      console.error('Error fetching pod details by name:', error);
-      return null;
-    }
-  }
-
-  /**
-   * Get pod details by IP address. `at` (a traffic row's `time_stamp`) asks
-   * the broker for the pod that held the IP AT that time — it excludes pods
-   * started later and prefers one alive then (`GET /pod/ip/{ip}?at=`). A
-   * broker predating the parameter ignores it and returns the current
-   * holder, so callers apply the same start-time guard themselves
-   * (utils/peerResolution). 404 (no holder at that time) resolves to null;
-   * any other failure is rethrown, never returned as null: a lookup that
-   * failed does not say no pod held the address.
-   */
-  async getPodDetailsByIP(podIP: string, at?: string): Promise<PodInfo | null> {
-    try {
-      const response = await this.client.get(`/pod/ip/${podIP}`, at !== undefined ? { params: { at } } : undefined);
-      return response.data;
-    } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
-      console.error('Error fetching pod details by IP:', error);
-      throw error;
-    }
+  async getPodPolicy(podName: string, namespace: string | undefined, type: 'kubernetes' | 'cilium', pods: readonly string[]): Promise<PodPolicy> {
+    const response = await this.client.get(`/pod/policy/${encodeURIComponent(podName)}`, {
+      params: { type, ...(namespace && { namespace }), ...(pods.length > 1 && { pods: pods.join(',') }) },
+    });
+    return response.data;
   }
 
   /**
@@ -203,22 +181,6 @@ class BrokerAPIClient {
       return await request;
     } finally {
       this.servicesInFlight = null;
-    }
-  }
-
-  /**
-   * The Service whose ClusterIP is `serviceIP`. 404 (no such Service)
-   * resolves to null; any other failure is rethrown, never returned as
-   * null: a lookup that failed does not say the address is not a Service.
-   */
-  async getServiceByIP(serviceIP: string): Promise<ServiceInfo | null> {
-    try {
-      const response = await this.client.get(`/svc/ip/${serviceIP}`);
-      return response.data;
-    } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
-      console.error('Error fetching service by IP:', error);
-      throw error;
     }
   }
 

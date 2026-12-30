@@ -100,7 +100,7 @@ var networkPolicyCmd = &cobra.Command{
 		}
 
 		// Create the policy service
-		policyService := createPolicyService(config, policyServiceType)
+		policyService := network.NewPolicyService(&k8sConfigAdapter{config: config})
 		policyService.UseNames(dnsNames)
 
 		// Initialize output directory
@@ -184,21 +184,6 @@ func processPods(pods []corev1.Pod, policyService *network.PolicyService, policy
 	if err := policyService.BatchGenerateAndHandlePolicies(names, policyType); err != nil {
 		log.Error().Err(err).Msg("Error generating policies for pods")
 	}
-}
-
-// createPolicyService creates and initializes a policy service
-func createPolicyService(config *k8s.Config, defaultType network.PolicyType) *network.PolicyService {
-	// Create a config adapter to implement the ConfigProvider interface
-	configAdapter := &k8sConfigAdapter{config: config}
-
-	// Create the policy service
-	policyService := network.NewPolicyService(configAdapter, defaultType)
-
-	// Register generators
-	policyService.RegisterGenerator(network.NewStandardPolicyGenerator())
-	policyService.RegisterGenerator(network.NewCiliumPolicyGenerator())
-
-	return policyService
 }
 
 // k8sConfigAdapter adapts the k8s.Config to the network.ConfigProvider interface

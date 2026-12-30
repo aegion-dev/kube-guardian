@@ -17,28 +17,25 @@ const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): 
   pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
   pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
-const api = podRecord({ pod_name: 'api-0', pod_ip: '10.0.0.9', pod_namespace: 'prod', started_at: '2026-01-01T00:00:00', workload_selector_labels: { app: 'api' } });
 
+const getPodPolicy = vi.hoisted(() => vi.fn());
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getPodDetailsByIP: vi.fn(async (ip: string) => (ip === '10.0.0.9' ? api : null)),
-    getPodDetailsByName: vi.fn(async () => null),
-    getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT),
-  };
+  const apiClient = { getPodPolicy, getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({
   seccompApi: new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }),
 }));
 
+import { answers } from './podPolicy.fixture';
 import NetworkPolicyEditor from './NetworkPolicyEditor';
 
 const web = podRecord({ pod_name: 'web', pod_ip: '10.0.0.1', pod_namespace: 'prod', workload_selector_labels: { app: 'web' } });
 const target: PodNodeData = {
   id: 'web', label: 'web', pod: web, pods: [web], isExpanded: false,
-  traffic: [{ traffic_type: 'EGRESS', traffic_in_out_ip: '10.0.0.9', traffic_in_out_port: '8080', ip_protocol: 'TCP', time_stamp: '2026-09-03T00:00:00' }],
+  traffic: [],
 } as PodNodeData;
+getPodPolicy.mockImplementation(answers({ egress: [{ labels: { app: 'api' }, ports: ['8080/TCP'] }] }));
 
 const yamlText = () => document.querySelector('pre')?.textContent ?? '';
 const waitForYaml = (needle: string) =>
@@ -123,34 +120,6 @@ test('cilium: a rule with ports but no peer is flagged and left out, never an L4
   expect(doc.spec.ingress).toBeUndefined();
   expect(doc.spec.egress).toHaveLength(1);
   expect(doc.spec.egress[0].toEndpoints).toEqual([{ matchLabels: { app: 'api' } }]);
-});
-
-// The port check guards what a user types, not what was observed: rows with no
-// usable port (ICMP carries pod_port "0") are skipped by the generators, so
-// "Build policy" on such traffic still exports, in both formats.
-const withIcmp: PodNodeData = {
-  ...target,
-  traffic: [
-    ...target.traffic!,
-    { traffic_type: 'INGRESS', pod_port: '0', traffic_in_out_ip: '10.0.0.9', ip_protocol: 'ICMP', time_stamp: '2026-09-03T00:00:00' },
-    { traffic_type: 'EGRESS', traffic_in_out_port: '0', traffic_in_out_ip: '10.0.0.9', ip_protocol: 'ICMP', time_stamp: '2026-09-03T00:00:00' },
-  ],
-} as PodNodeData;
-
-test('observed ICMP / port 0 rows: the generated policy exports in both formats, without port 0', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={withIcmp} initialPolicyType="network" />);
-  await waitForYaml('app: api');
-  expect(screen.queryByText(/not a valid port/)).toBeNull();
-  const doc = parse(yamlText());
-  expect(doc.spec.policyTypes).toEqual(['Egress']);
-  expect(doc.spec.egress).toEqual([{ to: [{ podSelector: { matchLabels: { app: 'api' } } }], ports: [{ protocol: 'TCP', port: 8080 }] }]);
-
-  fireEvent.click(screen.getByRole('radio', { name: /CiliumNetworkPolicy/ }));
-  await waitForYaml('kind: CiliumNetworkPolicy');
-  expect(screen.queryByText(/not a valid port/)).toBeNull();
-  const cnp = parse(yamlText());
-  expect(cnp.spec.ingress).toBeUndefined();
-  expect(cnp.spec.egress).toEqual([{ toEndpoints: [{ matchLabels: { app: 'api' } }], toPorts: [{ ports: [{ port: '8080', protocol: 'TCP' }] }] }]);
 });
 
 test('cilium: an emptied port field is flagged and blocks the export instead of writing port: ""', async () => {

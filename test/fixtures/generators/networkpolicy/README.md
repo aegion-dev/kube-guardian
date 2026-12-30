@@ -1,40 +1,22 @@
-# G2 generator golden fixtures — network policy
+# Network policy fixtures
 
-Language-neutral goldens for the NetworkPolicy / CiliumNetworkPolicy generators.
-The advisor Go generators are the reference; each `*.golden.yaml` is their exact
-output for one scenario, and every other implementation must reproduce it. All of
-them read THIS directory (there are no copies):
+What the Broker's generator (`broker/src/netpol`) makes of each scenario. The Broker is the only
+place that generates network policies: the UI, the plugin and the assistant ask it at
+`GET /pod/policy/{name}`. The inputs are in `broker/src/netpol/tests.rs`, which compares the parsed
+policy and the comment lines, in order, with these files. A golden is changed by hand, with the
+change in the generator that calls for it.
 
-- advisor Go — `advisor/pkg/network` (`fixture_golden_test.go`; regenerate deliberately
-  with `UPDATE_GOLDEN=1 go test ./pkg/network -run FixtureGolden`)
-- broker Rust — `broker/src/netpol` (`tests.rs`, `cargo test --lib netpol`). This is the
-  canonical server-side generator: the workload export bundle
-  (`GET /workloads/{ns}/{kind}/{name}/export`) renders NetworkPolicy /
-  CiliumNetworkPolicy through it. The plan is to retire the other copies behind that
-  API.
-- llm-bridge TS — `llm-bridge/src/tools/generators/networkpolicy.ts`
-  (`networkpolicy.fixture.test.ts`)
-- frontend TS — `frontend/src/utils/` (fixture tests alongside)
+Others read this directory too:
 
-Golden parity alone does not catch a semantic error every implementation shares (the
-Cilium cross-namespace bug below slipped through that way), so each implementation
-should also assert Kubernetes / Cilium semantics directly; the broker's `tests.rs` does.
+- `frontend/src/utils/brokerPolicy.test.ts` takes every golden through the editor's own types and
+  back, to see that nothing is lost.
+- `cilium_names.*` is for the plugin and the assistant, which put DNS names into the policy they
+  get. `generated` in the JSON is that policy; a test of the Broker holds it to the input.
 
-## How to compare
-
-YAML serialisation differs harmlessly between emitters, so the reimplementations
-compare the **parsed** policy (deep-equal, key order immaterial), never the bytes.
-
-Some goldens carry `#` comments, which every parser drops. Those are part of the
-contract too: also compare the ordered list of comment lines,
-`lines.map(trim).filter(startsWith("#"))`, between output and golden. Indentation
-and blank lines around comments are not compared.
+A golden can be wrong about Kubernetes or Cilium and still match (the cross-namespace bug below
+was in all of them once), so `tests.rs` also checks what a rule means.
 
 ## Scenarios
-
-Inputs are defined in `fixture_golden_test.go`; the host-network ones are also
-spelled out (with the resolver identities and expected YAML) in the generators
-handoff so the TS ports can be written from it.
 
 | Golden | Scenario |
 |---|---|
@@ -50,7 +32,7 @@ handoff so the TS ports can be written from it.
 | `standard_stale_ip_peer`, `cilium_stale_ip_peer` | legacy rows (no `peer_*`) from an IP whose only known holder started AFTER the flows ⇒ unattributed ipBlock/CIDR + comment, never that pod's selector |
 | `standard_stored_peer_identity`, `cilium_stored_peer_identity` | rows carry `peer_kind` pod / service / node; the pod IP is NOW held by another pod ⇒ the stored identity wins |
 | `standard_service_target_port`, `cilium_service_target_port` | egress to Services observed on the Service port ⇒ the backend `targetPort` (numeric ≠ port, named, digit-led name `8080-tcp`, YAML 1.1 word `on` emitted quoted, omitted, multi-port, per-protocol); host-network backed: a named targetPort resolved through the backends' container ports (disagreeing backends ⇒ each number, unresolvable ⇒ kept + comment); a port missing from `spec.ports` and a Service with no ports ⇒ kept + comment; malformed ports (`" 80"`, `0x50`, `1e2`, `+80`, `80.0`) skipped |
-| `cilium_names` | DNS names in place of addresses, picked by hand. Input and picks are in `cilium_names.json`, for the advisor and the llm-bridge; the UI has its own editor for them and the broker writes no names |
+| `cilium_names` | DNS names in place of addresses, picked by hand. Input and picks are in `cilium_names.json`, for the plugin and the assistant; the UI has its own editor for them and the Broker writes no names |
 
 ## Selector labels
 
@@ -70,9 +52,8 @@ target and for a peer that resolves to a pod, and what the policy says about it:
   policy would then restrict pods it was never generated for. The policy carries a
   `# WARNING:` instead, because such a selector stops matching when a label changes
   (`pod-template-hash` does on every rollout, issue #1494).
-- A pod with no labels and no usable selector keeps what each generator always
-  emitted: an empty selector in the advisor and llm-bridge (it selects the whole
-  namespace), an `app: <pod name>` guess in the frontend. Both now carry a WARNING.
+- A pod with no labels and no usable selector gets an empty selector, which selects
+  the whole namespace, and a WARNING.
 - A peer selected by its own labels gets a line above its rule: a `# WARNING:` when
   those labels include one of `revision_label_keys` (the rule stops matching at the
   peer's next rollout or run and the observed traffic is then denied), a plain note
@@ -84,41 +65,14 @@ trusted. It never changes which labels are emitted.
 Each case holds the pod record as the broker serves it, the expected `selector`,
 `target_comments` (the header block when the pod is the target), `peer_selector`
 (`null` when the peer is pinned by its IP) and `peer_comments` (the line above the
-rule). Every implementation runs each case per policy kind as the target, with one
-egress row to `target_scenario` and again with nothing but self-traffic (the
-deny-all path), and as an ingress peer of `peer_scenario.target`; the cases in
-`peer_scenario.stored_cases` also as a peer the row names by its stored identity
-(`peer_kind: pod`), from an address no pod record holds. Cilium selector keys carry
-the `k8s:` prefix in the advisor and llm-bridge output. The policy name is not part
-of it and stays derived from the pod name.
+rule). The Broker runs each case per policy kind as the target, with one egress row to
+`target_scenario` and again with nothing but self-traffic (the deny-all path), and as
+an ingress peer of `peer_scenario.target`; the cases in `peer_scenario.stored_cases`
+also as a peer the row names by its stored identity (`peer_kind: pod`), from an
+address no pod record holds. Cilium selector keys carry the `k8s:` prefix.
 
-A `frontend` block overrides the expectation where the UI differs, in two ways. A
-pod with no labels gets the `app: <pod name>` guess. And the header of a policy on
-a stored selector says what the UI built the rules from: the advisor and llm-bridge
-read one pod's traffic and say so, while a node in the UI is every live pod that
-shares an identity, with their traffic merged, so its header gives their number and
-names. The cases here are nodes of one pod; nodes of several are covered in the
-frontend's own tests.
-
-The selector notes are opt-in in every generator and on in every path a user
-reaches: `PolicyService` (the CLI), the `generate_network_policy` tool handler, the
-UI's editor hooks. A bare generator call emits none, so the goldens above, which
-the broker also reproduces, are untouched. That is also why the cases are a table:
-the broker's `every_golden_file_has_a_scenario` needs a Rust scenario for every
-`*.golden.yaml` here.
-
-- advisor Go: `advisor/pkg/network/selector_labels_fixture_test.go`, through
-  `PolicyService`
-- llm-bridge TS: `llm-bridge/src/tools/selectorLabels.test.ts`, through the
-  `generate_network_policy` tool
-- frontend TS: `frontend/src/utils/selectorLabels.fixture.test.ts`
-
-Each of the three also asserts that every case whose selector is the pod's own
-labels emits exactly those labels; that test passes against the generators as they
-were before the stored selector was honoured.
-
-The broker export is not held to this file: `profile_export.rs` picks the target's
-labels itself before it calls the generator.
+The notes are left out of the goldens above: `generate` writes them only when it is
+told which pods the traffic is of.
 
 ## Service ports → targetPort
 
@@ -172,7 +126,7 @@ grouped by `(peer IP, identity)`:
 
 Sibling rules for one IP are ordered by identity key (`cidr`, `unattributed`,
 `host:<ns>/<who>`, `sel:<ns>:k=v,...`); with one identity per IP the order is
-the pre-existing IP order. Full algorithm and inputs: the v4 generators handoff.
+the pre-existing IP order.
 
 ## Default deny
 

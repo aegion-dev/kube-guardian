@@ -1,7 +1,7 @@
 import type { PodNodeData } from '../types';
 import type { SeccompProfile } from '../types/seccompProfile';
 import { parseSyscallString } from './syscalls';
-import { quoteYamlValue } from './networkPolicyGenerator';
+import { quoteYamlValue } from './networkPolicyYaml';
 
 // Map the controller-recorded CPU architecture (Rust std::env::consts::ARCH —
 // "x86_64" / "aarch64") to seccomp arch tokens. This is the single source of

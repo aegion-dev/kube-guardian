@@ -1,9 +1,7 @@
-// Single-host CIDR conversion for observed peer IPs, shared by the standard
-// (networkPolicyGenerator) and Cilium (ciliumPolicyGenerator) policy builders.
+// The address of one peer as a CIDR, as the Broker writes it in the policies it
+// generates (broker/src/netpol, host_cidr): names are looked up by it.
 //
-// Two invariants, both of which must agree with the advisor's Go reference
-// (common.HostCIDR) because the generators are compared against the same
-// goldens:
+// Two invariants:
 //
 //  1. The host mask follows the address family. /32 pins exactly one IPv4
 //     address, but the same /32 on an IPv6 address leaves 96 host bits free -

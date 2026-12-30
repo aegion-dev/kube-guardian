@@ -669,7 +669,7 @@ pub enum Found<T> {
 }
 
 impl<T: serde::Serialize> Found<T> {
-    fn answer(self) -> HttpResponse {
+    pub fn answer(self) -> HttpResponse {
         match self {
             Found::One(t) => HttpResponse::Ok().json(t),
             Found::Nothing => HttpResponse::NotFound().body("No data found"),

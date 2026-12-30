@@ -498,7 +498,9 @@ fn url(pattern: &str, rule: Rule, name: &str, ns: &str, image: u8) -> String {
         );
     let p = match pattern {
         "/pod/traffic/{name}" => p.replace("{name}", "twin-0"),
-        "/pod/name/{name}" | "/pod/syscalls/{name}" => p.replace("{name}", &format!("{name}-1")),
+        "/pod/name/{name}" | "/pod/syscalls/{name}" | "/pod/policy/{name}" => {
+            p.replace("{name}", &format!("{name}-1"))
+        }
         _ => p.replace("{name}", &format!("{name}-app")),
     };
     if rule == Rule::Query {

@@ -1,6 +1,6 @@
 # kguardian LLM Bridge
 
-A microservice that connects the kguardian frontend to LLM providers (OpenAI, Anthropic, Gemini, GitHub Copilot) and gives the model access to cluster data. All of the assistant's tools, plus NetworkPolicy and seccomp profile generation, run in-process — there's no separate backend service for the model to call.
+A microservice that connects the kguardian frontend to LLM providers (OpenAI, Anthropic, Gemini, GitHub Copilot) and gives the model access to cluster data. All of the assistant's tools, plus seccomp profile generation, run in-process; network policies come from the Broker — there's no separate backend service for the model to call.
 
 The same tools can optionally be served to *external* MCP clients (Claude Code, for one) over StreamableHTTP at `POST /mcp` on this service's existing port. That endpoint is off by default; see [MCP Endpoint](#mcp-endpoint) below and the [Connect an MCP client guide](https://docs.kguardian.dev/guides/mcp-endpoint) for the client-side setup.
 
@@ -20,9 +20,9 @@ The same tools can optionally be served to *external* MCP clients (Claude Code, 
                       └─────────────┘      └─────────────┘
 ```
 
-The bridge exists so LLM API keys stay isolated from the Broker, the AI workload can scale independently, and the Broker stays focused on telemetry. It selects the first provider with a configured API key and exposes streaming chat over SSE. When the model calls a tool, the bridge executes it in-process (`src/tools/execute.ts`): the read tools fetch and compact data straight from the Broker (`src/tools/backendClient.ts`, `src/tools/compaction.ts`, `src/tools/posture.ts` for the bounded profile and image tools, and `src/tools/vulns.ts` for the vulnerability and SBOM tools), and the two generation tools (`generate_network_policy`, `generate_seccomp_profile`) build the policy/profile locally from the same observed-traffic and observed-syscall data, using the same algorithms as the advisor CLI (`src/tools/generators/`). See `src/tools/registry.ts` for the full tool list and descriptions.
+The bridge exists so LLM API keys stay isolated from the Broker, the AI workload can scale independently, and the Broker stays focused on telemetry. It selects the first provider with a configured API key and exposes streaming chat over SSE. When the model calls a tool, the bridge executes it in-process (`src/tools/execute.ts`): the read tools fetch and compact data straight from the Broker (`src/tools/backendClient.ts`, `src/tools/compaction.ts`, `src/tools/posture.ts` for the bounded profile and image tools, and `src/tools/vulns.ts` for the vulnerability and SBOM tools), `generate_network_policy` gets the policy the Broker generates and puts in the DNS names that were picked, and `generate_seccomp_profile` builds the profile here from the observed syscalls, as the advisor CLI does (`src/tools/generators/`). See `src/tools/registry.ts` for the full tool list and descriptions.
 
-Its only upstream is the Broker (`BROKER_URL`) — there's no MCP transport hop and no advisor service call; tool execution and policy/seccomp generation both happen inside this process.
+Its only upstream is the Broker (`BROKER_URL`) — there's no MCP transport hop and no advisor service call; tools run and seccomp profiles are generated inside this process.
 
 ## Supported LLM Providers
 

@@ -8413,6 +8413,156 @@
     }
    }
   },
+  "/pod/policy/{name}": {
+   "get": {
+    "tags": [
+     "Network"
+    ],
+    "summary": "Generate a pod's network policy",
+    "description": "Made from the traffic seen so far. Nothing is applied.",
+    "operationId": "getPodPolicy",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "namespace",
+      "in": "query",
+      "description": "The pod's namespace. Needed when pods in several namespaces have the name.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "description": "The kind of policy.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "kubernetes",
+        "cilium"
+       ],
+       "default": "kubernetes"
+      }
+     },
+     {
+      "name": "pods",
+      "in": "query",
+      "description": "Other pods of the namespace whose traffic the policy should allow as well, comma-separated. At most 500.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "namespace": {
+           "type": "string"
+          },
+          "podName": {
+           "type": "string"
+          },
+          "workloadKind": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "workloadName": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "flows": {
+           "type": "integer",
+           "description": "How many connections it was made from. With 0 it denies everything."
+          },
+          "truncated": {
+           "type": "boolean",
+           "description": "There are more connections than were read. The newest are in it."
+          },
+          "policy": {
+           "type": "object",
+           "description": "The NetworkPolicy or CiliumNetworkPolicy."
+          },
+          "comments": {
+           "type": "object",
+           "properties": {
+            "header": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            },
+            "ingress": {
+             "type": "object",
+             "additionalProperties": {
+              "type": "array",
+              "items": {
+               "type": "string"
+              }
+             },
+             "description": "By the rule's place in the list."
+            },
+            "egress": {
+             "type": "object",
+             "additionalProperties": {
+              "type": "array",
+              "items": {
+               "type": "string"
+              }
+             },
+             "description": "By the rule's place in the list."
+            }
+           }
+          },
+          "yaml": {
+           "type": "string",
+           "description": "The policy with its comments."
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "Several namespaces have a pod of this name. The text lists up to ten of them."
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
   "/pod/syscalls/{name}": {
    "get": {
     "tags": [

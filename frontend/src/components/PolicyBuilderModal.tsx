@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { FileCode, Search, Server, Network, Activity, ChevronRight, Boxes, AlertTriangle, RefreshCw } from 'lucide-react';
-import type { PodInfo, PodNodeData, ServiceInfo } from '../types';
+import type { PodNodeData } from '../types';
 import { Modal } from './ui/Modal';
 import { EmptyState } from './ui/EmptyState';
 import NetworkPolicyEditor, { type PolicyWorkload } from './NetworkPolicyEditor';
@@ -14,10 +14,6 @@ interface PolicyBuilderModalProps {
   initialPod: PolicyWorkload | null;
   /** Tab to open on (a finding's "Policy" action picks the relevant one). */
   initialPolicyType?: PolicyType;
-  /** The app's pod and Service listings, so generation does not download
-   *  `/pod/info` again. Absent ⇒ the generator fetches as before. */
-  podsLookup?: PodInfo[];
-  services?: ServiceInfo[];
   /** The pod listing is still loading: the picker shows a loading row, not
    *  "No workloads in this namespace" with advice to switch namespaces. */
   loading?: boolean;
@@ -45,8 +41,6 @@ export function PolicyBuilderModal({
   workloads,
   initialPod,
   initialPolicyType,
-  podsLookup,
-  services,
   loading = false,
   error = null,
 }: PolicyBuilderModalProps) {
@@ -60,8 +54,6 @@ export function PolicyBuilderModal({
         pod={chosen}
         allPods={workloads}
         initialPolicyType={initialPolicyType}
-        podsLookup={podsLookup}
-        services={services}
       />
     );
   }

@@ -13,12 +13,16 @@ import (
 )
 
 type namesFixture struct {
-	Service api.SvcDetail    `json:"service"`
-	Traffic []api.PodTraffic `json:"traffic"`
-	Network json.RawMessage  `json:"network"`
-	Chosen  []string         `json:"chosen"`
-	Used    []string         `json:"used"`
-	Offered []string         `json:"offered"`
+	Network json.RawMessage `json:"network"`
+	Chosen  []string        `json:"chosen"`
+	Used    []string        `json:"used"`
+	Offered []string        `json:"offered"`
+	// Generated is what the broker makes of the fixture's traffic. Its own
+	// tests hold it to that.
+	Generated struct {
+		Policy   json.RawMessage `json:"policy"`
+		Comments json.RawMessage `json:"comments"`
+	} `json:"generated"`
 }
 
 func readNamesFixture(t *testing.T) (namesFixture, KnownNames) {
@@ -34,23 +38,14 @@ func readNamesFixture(t *testing.T) (namesFixture, KnownNames) {
 	return f, KnownNamesOf(&api.Profile{Dimensions: map[string]json.RawMessage{"network": f.Network}})
 }
 
-// namesBroker is stub data that knows names.
-type namesBroker struct {
-	stubBrokerData
-	known *KnownNames
-}
-
-func (b namesBroker) NamesOf(*api.PodDetail) (*KnownNames, error) { return b.known, nil }
-
-func namesPolicy(t *testing.T, f namesFixture, traffic []api.PodTraffic) (*CiliumNetworkPolicy, *PolicyComments) {
+func namesPolicy(t *testing.T, f namesFixture) (*CiliumNetworkPolicy, *PolicyComments) {
 	t.Helper()
-	gen := NewCiliumPolicyGenerator()
-	gen.setBrokerData(stubBrokerData{svcs: map[string]*api.SvcDetail{f.Service.SvcIp: &f.Service}})
-	policy, comments, err := gen.GenerateWithComments("web", traffic, fixturePodDetail("web", "prod", "10.0.0.1", map[string]string{"app": "web"}))
-	if err != nil {
+	var p CiliumNetworkPolicy
+	var c PolicyComments
+	if err := errors.Join(json.Unmarshal(f.Generated.Policy, &p), json.Unmarshal(f.Generated.Comments, &c)); err != nil {
 		t.Fatal(err)
 	}
-	return policy.(*CiliumNetworkPolicy), comments
+	return &p, &c
 }
 
 func TestFixtureGolden_CiliumNames(t *testing.T) {
@@ -58,7 +53,7 @@ func TestFixtureGolden_CiliumNames(t *testing.T) {
 	if !known.Complete {
 		t.Fatal("the fixture has complete names")
 	}
-	p, c := namesPolicy(t, f, f.Traffic)
+	p, c := namesPolicy(t, f)
 	offers, dns := OfferNames(p, c, known)
 	var offered []string
 	for _, o := range offers {
@@ -74,22 +69,38 @@ func TestFixtureGolden_CiliumNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkPolicyGolden(t, "cilium_names.golden.yaml", out)
+	golden, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "fixtures", "generators", "networkpolicy", "cilium_names.golden.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != string(golden) {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, golden)
+	}
 }
 
 // A label anyone can set, another namespace, or a server outside the cluster is
 // not the cluster's DNS server: its answers must not decide where a name leads.
 func TestUseNames_OnlyTheClustersOwnDNS(t *testing.T) {
 	f, known := readNamesFixture(t)
-	for name, change := range map[string]func(*namesFixture){
-		"another namespace": func(f *namesFixture) { f.Service.SvcNamespace = "shop" },
-		"other labels":      func(f *namesFixture) { f.Service.Service.Spec.Selector = map[string]string{"app": "dns"} },
-		"no DNS at all":     func(f *namesFixture) { f.Traffic = f.Traffic[2:] },
+	dns := func(labels map[string]string) func(*CiliumNetworkPolicy) {
+		return func(p *CiliumNetworkPolicy) {
+			for _, r := range p.Spec.Egress {
+				for i := range r.ToEndpoints {
+					r.ToEndpoints[i].MatchLabels = labels
+				}
+			}
+		}
+	}
+	for name, change := range map[string]func(*CiliumNetworkPolicy){
+		"another namespace": dns(map[string]string{"k8s:k8s-app": "kube-dns", "k8s:io.kubernetes.pod.namespace": "shop"}),
+		"other labels":      dns(map[string]string{"k8s:app": "dns", "k8s:io.kubernetes.pod.namespace": "kube-system"}),
+		"no DNS at all": func(p *CiliumNetworkPolicy) {
+			p.Spec.Egress = slices.DeleteFunc(p.Spec.Egress, func(r CiliumEgressRule) bool { return r.ToEndpoints != nil })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := f
-			change(&f)
-			p, c := namesPolicy(t, f, f.Traffic)
+			p, c := namesPolicy(t, f)
+			change(p)
 			before, _ := MarshalPolicyYAML(p, c)
 			if offers, dns := OfferNames(p, c, known); dns || len(offers) == 0 {
 				t.Fatalf("offers %v, dns %v", offers, dns)
@@ -107,7 +118,7 @@ func TestUseNames_OnlyTheClustersOwnDNS(t *testing.T) {
 // Picking one of two names denies a program that only looks up the other.
 func TestUseNames_SaysWhatIsLeftOut(t *testing.T) {
 	f, known := readNamesFixture(t)
-	p, c := namesPolicy(t, f, f.Traffic)
+	p, c := namesPolicy(t, f)
 	UseNames(p, c, known, []string{"cdn.example.com"})
 	out, err := MarshalPolicyYAML(p, c)
 	if err != nil {
@@ -128,32 +139,40 @@ func TestKnownNamesOf_NoTotal(t *testing.T) {
 	}
 }
 
-type countingNames struct{ asked int }
-
-func (c *countingNames) NamesOf(*api.PodDetail) (*KnownNames, error) {
-	c.asked++
-	if c.asked == 1 {
-		return nil, errors.New("busy")
+// brokerKnows replaces the broker's answer about a workload's profile.
+func brokerKnows(t *testing.T, f func(ns, kind, name string) (*api.Profile, error)) {
+	t.Helper()
+	before := api.GetProfileFunc
+	api.GetProfileFunc = func(ns, kind, name string) (*api.Profile, []byte, error) {
+		p, err := f(ns, kind, name)
+		return p, nil, err
 	}
-	return &KnownNames{}, nil
+	t.Cleanup(func() { api.GetProfileFunc = before })
 }
 
 // The pods of one workload have the same names: one question answers for all.
 func TestNamesOf_AsksOncePerWorkload(t *testing.T) {
-	src, svc := &countingNames{}, &PolicyService{}
-	pod := func(name, workload string) *api.PodDetail {
-		return &api.PodDetail{Name: name, Namespace: "prod", WorkloadKind: "Deployment", WorkloadName: workload}
+	f, _ := readNamesFixture(t)
+	asked, svc := 0, &PolicyService{}
+	brokerKnows(t, func(string, string, string) (*api.Profile, error) {
+		if asked++; asked == 1 {
+			return nil, errors.New("busy")
+		}
+		return &api.Profile{Dimensions: map[string]json.RawMessage{"network": f.Network}}, nil
+	})
+	pod := func(name, workload string) *api.PodPolicy {
+		return &api.PodPolicy{PodName: name, Namespace: "prod", WorkloadKind: "Deployment", WorkloadName: workload}
 	}
-	if _, err := svc.namesOf(src, pod("a", "web")); err == nil {
+	if _, err := svc.namesOf(pod("a", "web")); err == nil {
 		t.Fatal("the error is lost")
 	}
-	for _, p := range []*api.PodDetail{pod("a", "web"), pod("b", "web"), pod("c", "web"), pod("d", "api")} {
-		if known, err := svc.namesOf(src, p); err != nil || known == nil {
+	for _, p := range []*api.PodPolicy{pod("a", "web"), pod("b", "web"), pod("c", "web"), pod("d", "api")} {
+		if known, err := svc.namesOf(p); err != nil || known == nil {
 			t.Fatal(known, err)
 		}
 	}
-	if src.asked != 3 {
-		t.Fatalf("asked %d times", src.asked)
+	if asked != 3 {
+		t.Fatalf("asked %d times", asked)
 	}
 }
 
@@ -169,35 +188,40 @@ func TestNormaliseName(t *testing.T) {
 }
 
 func TestPolicyService_Names(t *testing.T) {
-	f, known := readNamesFixture(t)
-	web := fixturePodDetail("web", "prod", "10.0.0.1", map[string]string{"app": "web"})
-	run := func(k *KnownNames, kind PolicyType, names ...string) string {
-		svc := NewPolicyService(&mockConfigProvider{}, kind)
-		svc.RegisterGenerator(NewCiliumPolicyGenerator())
-		svc.RegisterGenerator(NewStandardPolicyGenerator())
-		svc.UseBrokerData(namesBroker{stubBrokerData{
-			traffic: f.Traffic,
-			pods:    map[string]*api.PodDetail{"10.0.0.1": web},
-			svcs:    map[string]*api.SvcDetail{f.Service.SvcIp: &f.Service},
-		}, k})
+	f, _ := readNamesFixture(t)
+	const own = "the broker's own text"
+	brokerGives(t, func(ns, name, _ string) (*api.PodPolicy, error) {
+		return &api.PodPolicy{Namespace: ns, PodName: name, Flows: 1, Policy: f.Generated.Policy, Comments: f.Generated.Comments, YAML: own}, nil
+	})
+	run := func(network json.RawMessage, kind PolicyType, names ...string) string {
+		brokerKnows(t, func(_, kind, name string) (*api.Profile, error) {
+			if kind != "Pod" || name != "web" {
+				t.Errorf("asked about %s %s", kind, name)
+			}
+			if network == nil {
+				return nil, nil
+			}
+			return &api.Profile{Dimensions: map[string]json.RawMessage{"network": network}}, nil
+		})
+		svc := NewPolicyService(&mockConfigProvider{})
 		svc.UseNames(names)
-		out, err := svc.GeneratePolicy("", "web", kind)
+		out, err := svc.GeneratePolicy("prod", "web", kind)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(out.YAML)
 	}
-	if got := run(&known, CiliumPolicy); strings.Contains(got, "toFQDNs") {
-		t.Errorf("names nobody asked for:\n%s", got)
-	}
-	if got := run(&known, CiliumPolicy, "db.example.com"); !strings.Contains(got, "matchName: db.example.com") || strings.Contains(got, "203.0.113.9/32") {
+	if got := run(f.Network, CiliumPolicy, "db.example.com"); !strings.Contains(got, "matchName: db.example.com") || strings.Contains(got, "203.0.113.9/32") {
 		t.Errorf("the name is missing:\n%s", got)
 	}
-	// Nothing known, or another kind: as without names.
-	if got := run(nil, CiliumPolicy, "db.example.com"); !strings.Contains(got, "203.0.113.9/32") {
-		t.Errorf("the address is missing:\n%s", got)
-	}
-	if got := run(&known, StandardPolicy, "db.example.com"); !strings.Contains(got, "203.0.113.9/32") {
-		t.Errorf("the address is missing:\n%s", got)
+	for what, got := range map[string]string{
+		"names nobody asked for": run(f.Network, CiliumPolicy),
+		"nothing known":          run(nil, CiliumPolicy, "db.example.com"),
+		"another name":           run(f.Network, CiliumPolicy, "other.example.com"),
+		"another kind":           run(f.Network, StandardPolicy, "db.example.com"),
+	} {
+		if got != own {
+			t.Errorf("%s: the policy changed:\n%s", what, got)
+		}
 	}
 }

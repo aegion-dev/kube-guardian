@@ -1,19 +1,15 @@
 package network
 
 import (
-	"fmt"
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/kguardian-dev/kguardian/advisor/pkg/api"
 	"github.com/kguardian-dev/kguardian/advisor/pkg/common"
 	"github.com/stretchr/testify/assert"
-	networkingv1 "k8s.io/api/networking/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/yaml"
 )
-
-// --- Mock Implementations ---
 
 type mockConfigProvider struct {
 	clientset interface{}
@@ -25,205 +21,54 @@ func (m *mockConfigProvider) GetClientset() interface{} { return m.clientset }
 func (m *mockConfigProvider) IsDryRun() bool            { return m.dryRun }
 func (m *mockConfigProvider) GetOutputDir() string      { return m.outputDir }
 
-type mockPolicyGenerator struct {
-	policyType PolicyType
-	policy     interface{}
-	genError   error
+// brokerGives replaces the broker's answer about policies.
+func brokerGives(t *testing.T, f func(namespace, name, kind string) (*api.PodPolicy, error)) {
+	t.Helper()
+	before := api.GetPodPolicyFunc
+	api.GetPodPolicyFunc = f
+	t.Cleanup(func() { api.GetPodPolicyFunc = before })
 }
 
-func (m *mockPolicyGenerator) Generate(podName string, podTraffic []api.PodTraffic, podDetail *api.PodDetail) (interface{}, error) {
-	if m.genError != nil {
-		return nil, m.genError
-	}
-	// Return a simple mock policy object for testing purposes
-	// We can make this more specific if needed for certain tests
-	if m.policy != nil {
-		return m.policy, nil
-	}
-	return &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-policy", podName, m.policyType)},
-	}, nil
-}
-func (m *mockPolicyGenerator) GetType() PolicyType { return m.policyType }
-
-// --- Test Cases ---
-
-func TestNewPolicyService(t *testing.T) {
-	config := &mockConfigProvider{}
-	service := NewPolicyService(config, StandardPolicy)
-	assert.NotNil(t, service)
-	assert.Equal(t, config, service.config)
-	assert.NotNil(t, service.generators)
-	assert.Equal(t, StandardPolicy, service.defaultType)
-}
-
-func TestRegisterGenerator(t *testing.T) {
-	service := NewPolicyService(&mockConfigProvider{}, StandardPolicy)
-	stdGen := &mockPolicyGenerator{policyType: StandardPolicy}
-	ciliumGen := &mockPolicyGenerator{policyType: CiliumPolicy}
-
-	service.RegisterGenerator(stdGen)
-	service.RegisterGenerator(ciliumGen)
-
-	assert.Equal(t, stdGen, service.generators[StandardPolicy])
-	assert.Equal(t, ciliumGen, service.generators[CiliumPolicy])
-}
-
-func TestGeneratePolicy_Success(t *testing.T) {
-	// --- Setup Mocks ---
-	origGetPodTrafficFunc := api.GetPodTrafficFunc
-	origGetPodSpecFunc := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = origGetPodTrafficFunc
-		api.GetPodSpecFunc = origGetPodSpecFunc
-	}()
-
-	mockPodTraffic := []api.PodTraffic{{SrcIP: "192.168.1.10"}}
-	mockPodDetail := &api.PodDetail{Name: "test-pod", Namespace: "default"}
-
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		assert.Equal(t, "test-pod", podName)
-		return mockPodTraffic, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		assert.Equal(t, "192.168.1.10", ip)
-		return mockPodDetail, nil
-	}
-
-	mockGen := &mockPolicyGenerator{policyType: StandardPolicy}
-	service := NewPolicyService(&mockConfigProvider{}, StandardPolicy)
-	service.RegisterGenerator(mockGen)
-	// --- End Mocks ---
-
-	output, err := service.GeneratePolicy("", "test-pod", StandardPolicy)
-
+func TestGeneratePolicy_IsTheBrokers(t *testing.T) {
+	const text = "# WARNING: x\nkind: NetworkPolicy\n"
+	brokerGives(t, func(ns, name, kind string) (*api.PodPolicy, error) {
+		assert.Equal(t, []string{"shop", "web-1", "kubernetes"}, []string{ns, name, kind})
+		return &api.PodPolicy{Namespace: ns, PodName: name, Flows: 3, Policy: json.RawMessage("{}"), YAML: text}, nil
+	})
+	out, err := NewPolicyService(&mockConfigProvider{}).GeneratePolicy("shop", "web-1", StandardPolicy)
 	assert.NoError(t, err)
-	assert.NotNil(t, output)
-	assert.Equal(t, StandardPolicy, output.Type)
-	assert.Equal(t, "test-pod", output.PodName)
-	assert.Equal(t, "default", output.Namespace)
-	assert.NotNil(t, output.Policy)
-	assert.NotEmpty(t, output.YAML)
-
-	// Check if YAML is valid (basic check)
-	var checkPolicy interface{}
-	errYAML := yaml.Unmarshal(output.YAML, &checkPolicy)
-	assert.NoError(t, errYAML)
+	assert.Equal(t, &PolicyOutput{YAML: []byte(text), PodName: "web-1", Namespace: "shop", Type: StandardPolicy}, out)
 }
 
-func TestGeneratePolicy_ApiErrors(t *testing.T) {
-	// --- Setup Mocks ---
-	origGetPodTrafficFunc := api.GetPodTrafficFunc
-	origGetPodByNameFunc := api.GetPodByNameFunc
-	origGetPodSpecFunc := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = origGetPodTrafficFunc
-		api.GetPodByNameFunc = origGetPodByNameFunc
-		api.GetPodSpecFunc = origGetPodSpecFunc
-	}()
-
-	mockGen := &mockPolicyGenerator{policyType: StandardPolicy}
-	service := NewPolicyService(&mockConfigProvider{}, StandardPolicy)
-	service.RegisterGenerator(mockGen)
-	// --- End Mocks ---
-
-	// Test GetPodTraffic error
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		return nil, assert.AnError
-	}
-	_, err := service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-
-	// Restore GetPodTraffic, test GetPodSpec error
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{{SrcIP: "192.168.1.10"}}, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return nil, assert.AnError
-	}
-	_, err = service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-
-	// Test PodDetail not found
-	api.GetPodByNameFunc = func(_, _ string) (*api.PodDetail, error) {
-		return nil, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return nil, nil // Not found, not an error
-	}
-	_, err = service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "pod details not found")
-
-	// Test No Traffic Data
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{}, nil // Empty slice
-	}
-	_, err = service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no traffic data found")
+// Without traffic the broker's policy denies everything. Nobody asked for that.
+func TestGeneratePolicy_NothingObserved(t *testing.T) {
+	brokerGives(t, func(ns, name, _ string) (*api.PodPolicy, error) {
+		return &api.PodPolicy{Namespace: ns, PodName: name}, nil
+	})
+	_, err := NewPolicyService(&mockConfigProvider{}).GeneratePolicy("shop", "web-1", StandardPolicy)
+	assert.ErrorContains(t, err, "no traffic data found for pod web-1")
 }
 
-func TestGeneratePolicy_GeneratorError(t *testing.T) {
-	// --- Setup Mocks ---
-	origGetPodTrafficFunc := api.GetPodTrafficFunc
-	origGetPodSpecFunc := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = origGetPodTrafficFunc
-		api.GetPodSpecFunc = origGetPodSpecFunc
-	}()
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{{SrcIP: "192.168.1.10"}}, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return &api.PodDetail{Name: "test-pod", Namespace: "default"}, nil
-	}
-
-	mockGenError := &mockPolicyGenerator{
-		policyType: StandardPolicy,
-		genError:   assert.AnError, // Simulate generator error
-	}
-	service := NewPolicyService(&mockConfigProvider{}, StandardPolicy)
-	service.RegisterGenerator(mockGenError)
-	// --- End Mocks ---
-
-	_, err := service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-	assert.Equal(t, assert.AnError, err)
-}
-
-func TestGeneratePolicy_NoGeneratorFallback(t *testing.T) {
-	// --- Setup Mocks ---
-	origGetPodTrafficFunc := api.GetPodTrafficFunc
-	origGetPodSpecFunc := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = origGetPodTrafficFunc
-		api.GetPodSpecFunc = origGetPodSpecFunc
-	}()
-	api.GetPodTrafficFunc = func(_, podName string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{{SrcIP: "192.168.1.10"}}, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return &api.PodDetail{Name: "test-pod", Namespace: "default"}, nil
-	}
-
-	// Service with only Cilium generator registered
-	mockCiliumGen := &mockPolicyGenerator{policyType: CiliumPolicy}
-	service := NewPolicyService(&mockConfigProvider{}, CiliumPolicy) // Default is Cilium
-	service.RegisterGenerator(mockCiliumGen)
-	// --- End Mocks ---
-
-	// Request Standard, should fall back to default (Cilium)
-	output, err := service.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.NoError(t, err)
-	assert.NotNil(t, output)
-	assert.Equal(t, CiliumPolicy, output.Type) // Check it used the fallback
-
-	// Test case where NO generator is available (even default)
-	serviceNoGen := NewPolicyService(&mockConfigProvider{}, StandardPolicy)
-	_, err = serviceNoGen.GeneratePolicy("", "test-pod", StandardPolicy)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no generator available")
+// One pod that fails does not keep the others from getting a policy, and the
+// first error is the one reported.
+func TestBatchGenerateAndHandlePolicies(t *testing.T) {
+	first := errors.New("first")
+	var asked []string
+	brokerGives(t, func(ns, name, _ string) (*api.PodPolicy, error) {
+		asked = append(asked, ns+"/"+name)
+		switch name {
+		case "a":
+			return nil, first
+		case "c":
+			return nil, errors.New("second")
+		}
+		return &api.PodPolicy{Namespace: ns, PodName: name, Flows: 1, YAML: "kind: NetworkPolicy\n"}, nil
+	})
+	s := NewPolicyService(&mockConfigProvider{})
+	pods := []types.NamespacedName{{Namespace: "x", Name: "a"}, {Namespace: "x", Name: "b"}, {Namespace: "y", Name: "c"}}
+	assert.Equal(t, first, s.BatchGenerateAndHandlePolicies(pods, StandardPolicy))
+	assert.Equal(t, []string{"x/a", "x/b", "y/c"}, asked)
+	assert.NoError(t, s.BatchGenerateAndHandlePolicies(nil, StandardPolicy))
 }
 
 func TestHandlePolicyOutput_DryRunNoDir(t *testing.T) {
@@ -240,7 +85,7 @@ func TestHandlePolicyOutput_DryRunNoDir(t *testing.T) {
 	defer func() { common.PrintDryRunMessageFunc = origCommonPrint }()
 
 	mockConfig := &mockConfigProvider{dryRun: true, outputDir: ""}
-	service := NewPolicyService(mockConfig, StandardPolicy)
+	service := NewPolicyService(mockConfig)
 
 	output := &PolicyOutput{
 		PodName:   "test-pod",
@@ -279,7 +124,7 @@ func TestHandlePolicyOutput_DryRunSaveFile(t *testing.T) {
 	defer func() { common.SaveToFileFunc = origCommonSave }()
 
 	mockConfig := &mockConfigProvider{dryRun: true, outputDir: "test-dir"}
-	service := NewPolicyService(mockConfig, StandardPolicy)
+	service := NewPolicyService(mockConfig)
 
 	output := &PolicyOutput{
 		PodName:   "test-pod",
@@ -313,7 +158,7 @@ func TestHandlePolicyOutput_ApplyMode(t *testing.T) {
 	defer func() { common.SaveToFileFunc = origCommonSave }()
 
 	mockConfig := &mockConfigProvider{dryRun: false, outputDir: "test-dir"}
-	service := NewPolicyService(mockConfig, StandardPolicy)
+	service := NewPolicyService(mockConfig)
 
 	output := &PolicyOutput{
 		PodName:   "test-pod",
@@ -339,7 +184,7 @@ func TestHandlePolicyOutput_SaveError(t *testing.T) {
 	defer func() { common.SaveToFileFunc = origCommonSave }()
 
 	mockConfig := &mockConfigProvider{dryRun: true, outputDir: "test-dir"}
-	service := NewPolicyService(mockConfig, StandardPolicy)
+	service := NewPolicyService(mockConfig)
 	output := &PolicyOutput{YAML: []byte("test")}
 	// --- End Mocks ---
 
@@ -364,7 +209,7 @@ func TestInitOutputDirectory(t *testing.T) {
 
 	// Test with dir
 	mockConfigWithDir := &mockConfigProvider{outputDir: "out"}
-	serviceWithDir := NewPolicyService(mockConfigWithDir, StandardPolicy)
+	serviceWithDir := NewPolicyService(mockConfigWithDir)
 	err := serviceWithDir.InitOutputDirectory()
 	assert.NoError(t, err)
 	assert.True(t, handleDirCalled)
@@ -373,7 +218,7 @@ func TestInitOutputDirectory(t *testing.T) {
 	// Test without dir
 	handleDirCalled = false // Reset flag
 	mockConfigNoDir := &mockConfigProvider{outputDir: ""}
-	serviceNoDir := NewPolicyService(mockConfigNoDir, StandardPolicy)
+	serviceNoDir := NewPolicyService(mockConfigNoDir)
 	err = serviceNoDir.InitOutputDirectory()
 	assert.NoError(t, err)
 	assert.True(t, handleDirCalled)
@@ -386,140 +231,4 @@ func TestInitOutputDirectory(t *testing.T) {
 	err = serviceWithDir.InitOutputDirectory()
 	assert.Error(t, err)
 	assert.Equal(t, assert.AnError, err)
-}
-
-// Note: Tests for GenerateAndHandlePolicy and BatchGenerateAndHandlePolicies
-// would primarily test the flow control and error handling by combining mocks
-// for GeneratePolicy and HandlePolicyOutput. They are omitted here for brevity
-// but should be added for full coverage.
-
-// --- GenerateAndHandlePolicy + BatchGenerateAndHandlePolicies ---
-//
-// The original test file noted these were "omitted for brevity but
-// should be added for full coverage". Add them now: regression in
-// the batch's "continue on error, return first error" semantics
-// would silently swallow the failure of the first pod and only
-// report a later one (or none).
-
-func TestGenerateAndHandlePolicy_NilOutputIsNotAnError(t *testing.T) {
-	// When GeneratePolicy returns (nil, nil) — pod had traffic but the
-	// generator decided not to emit a policy — GenerateAndHandlePolicy
-	// must log and return nil, NOT call HandlePolicyOutput which would
-	// NPE on nil.
-	prevTraffic := api.GetPodTrafficFunc
-	prevSpec := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = prevTraffic
-		api.GetPodSpecFunc = prevSpec
-	}()
-
-	// Non-empty traffic so GeneratePolicy doesn't bail out early on
-	// "no traffic data".
-	api.GetPodTrafficFunc = func(_, name string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{{SrcPodName: name, SrcIP: "10.0.0.1", TrafficType: "INGRESS"}}, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return &api.PodDetail{PodIP: ip, Name: "web-1", Namespace: "prod"}, nil
-	}
-
-	cfg := &mockConfigProvider{}
-	svc := NewPolicyService(cfg, StandardPolicy)
-	// Generator returns nil to force the nil-output branch in
-	// GenerateAndHandlePolicy.
-	svc.RegisterGenerator(&nilOutputGenerator{})
-
-	err := svc.GenerateAndHandlePolicy("", "web-1", StandardPolicy)
-	assert.NoError(t, err, "nil output must not error")
-}
-
-// nilOutputGenerator returns (nil, nil) so the GeneratePolicy
-// return-value gate inside GenerateAndHandlePolicy fires.
-type nilOutputGenerator struct{}
-
-func (nilOutputGenerator) Generate(podName string, podTraffic []api.PodTraffic, podDetail *api.PodDetail) (interface{}, error) {
-	return nil, nil
-}
-func (nilOutputGenerator) GetType() PolicyType { return StandardPolicy }
-
-func TestBatchGenerateAndHandlePolicies_EmptyListReturnsNil(t *testing.T) {
-	cfg := &mockConfigProvider{}
-	svc := NewPolicyService(cfg, StandardPolicy)
-	svc.RegisterGenerator(&mockPolicyGenerator{policyType: StandardPolicy})
-
-	err := svc.BatchGenerateAndHandlePolicies(nil, StandardPolicy)
-	assert.NoError(t, err, "empty list of pods must return nil")
-}
-
-func TestBatchGenerateAndHandlePolicies_ContinuesOnErrorAndReturnsFirst(t *testing.T) {
-	// Three pods. First fails, second succeeds, third fails differently.
-	// Contract: all three must be processed; the FIRST error returned.
-	prevTraffic := api.GetPodTrafficFunc
-	prevSpec := api.GetPodSpecFunc
-	defer func() {
-		api.GetPodTrafficFunc = prevTraffic
-		api.GetPodSpecFunc = prevSpec
-	}()
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return &api.PodDetail{PodIP: ip, Name: "pod-b", Namespace: "prod"}, nil
-	}
-
-	calls := []string{}
-	firstErr := fmt.Errorf("FIRST: deliberate failure for pod-a")
-	thirdErr := fmt.Errorf("THIRD: different failure for pod-c")
-
-	api.GetPodTrafficFunc = func(_, name string) ([]api.PodTraffic, error) {
-		calls = append(calls, name)
-		switch name {
-		case "pod-a":
-			return nil, firstErr
-		case "pod-b":
-			return []api.PodTraffic{{SrcPodName: "pod-b", SrcIP: "10.0.0.1", TrafficType: "INGRESS"}}, nil
-		case "pod-c":
-			return nil, thirdErr
-		}
-		return nil, nil
-	}
-
-	cfg := &mockConfigProvider{}
-	svc := NewPolicyService(cfg, StandardPolicy)
-	svc.RegisterGenerator(&mockPolicyGenerator{policyType: StandardPolicy})
-
-	err := svc.BatchGenerateAndHandlePolicies([]types.NamespacedName{{Name: "pod-a"}, {Name: "pod-b"}, {Name: "pod-c"}}, StandardPolicy)
-
-	if assert.Error(t, err) {
-		// Critical: must be the FIRST error, not the LAST. A regression
-		// that overwrites firstError with each iteration's err would
-		// slip past a non-checked test.
-		assert.Equal(t, firstErr, err, "expected first error to be returned, not later ones")
-	}
-	// All three pods processed (continue-on-error semantics).
-	assert.Equal(t, []string{"pod-a", "pod-b", "pod-c"}, calls)
-}
-
-func TestBatchGenerateAndHandlePolicies_AllSuccessReturnsNil(t *testing.T) {
-	prevTraffic := api.GetPodTrafficFunc
-	prevSpec := api.GetPodSpecFunc
-	prevByName := api.GetPodByNameFunc
-	defer func() {
-		api.GetPodTrafficFunc = prevTraffic
-		api.GetPodSpecFunc = prevSpec
-		api.GetPodByNameFunc = prevByName
-	}()
-
-	api.GetPodTrafficFunc = func(_, name string) ([]api.PodTraffic, error) {
-		return []api.PodTraffic{{SrcPodName: name, SrcIP: "10.0.0.1", TrafficType: "INGRESS"}}, nil
-	}
-	api.GetPodSpecFunc = func(ip string) (*api.PodDetail, error) {
-		return &api.PodDetail{PodIP: ip, Name: "another", Namespace: "prod"}, nil
-	}
-	api.GetPodByNameFunc = func(_, name string) (*api.PodDetail, error) {
-		return &api.PodDetail{PodIP: "10.0.0.1", Name: name, Namespace: "prod"}, nil
-	}
-
-	cfg := &mockConfigProvider{}
-	svc := NewPolicyService(cfg, StandardPolicy)
-	svc.RegisterGenerator(&mockPolicyGenerator{policyType: StandardPolicy})
-
-	err := svc.BatchGenerateAndHandlePolicies([]types.NamespacedName{{Name: "a"}, {Name: "b"}}, StandardPolicy)
-	assert.NoError(t, err)
 }

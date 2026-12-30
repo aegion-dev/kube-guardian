@@ -1,51 +1,32 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import type { PodNodeData } from '../../types';
 import type {
-  CiliumNetworkPolicy,
   CiliumIngressRule,
   CiliumEgressRule,
+  CiliumNetworkPolicy,
   EndpointSelector,
   PortProtocol,
   CiliumPortRule,
 } from '../../types/ciliumPolicy';
-import { generateCiliumNetworkPolicy } from '../../utils/ciliumPolicyGenerator';
-import type { IdentitySources } from '../../utils/trafficIdentity';
+import { readCiliumPolicy } from '../../utils/brokerPolicy';
+import { denyWithFirstRule } from '../../utils/ciliumPolicyYaml';
+import { useBrokerPolicy } from './useBrokerPolicy';
 import { namesByCidr, namesFor, peersKey, sawAllNames, withNames, type NamesByCidr } from '../../utils/ciliumNames';
 import { profileApi } from '../../services/profileApi';
 
 interface UseCiliumPolicyEditorProps {
   pod: PodNodeData | null;
   isOpen: boolean;
-  /** Listings the app already holds; generation reuses them instead of refetching. */
-  sources?: IdentitySources;
 }
 
-export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyEditorProps) => {
-  const [ciliumPolicy, setCiliumPolicy] = useState<CiliumNetworkPolicy | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+export const useCiliumPolicyEditor = ({ pod, isOpen }: UseCiliumPolicyEditorProps) => {
+  const { policy: ciliumPolicy, setPolicy, ...source } = useBrokerPolicy(pod, isOpen, readCiliumPolicy);
+  const setCiliumPolicy = (next: CiliumNetworkPolicy) => setPolicy(ciliumPolicy ? denyWithFirstRule(ciliumPolicy, next) : next);
   const [isIngressExpanded, setIsIngressExpanded] = useState(true);
   const [isEgressExpanded, setIsEgressExpanded] = useState(true);
   const [labelInputs, setLabelInputs] = useState<{ [key: string]: { key: string; value: string } }>({});
 
   const [known, setKnown] = useState<{ podId: string; names: NamesByCidr; complete: boolean } | null>(null);
-
-  const lastGeneratedPodId = useRef<string | null>(null);
-
-  useEffect(() => {
-    const currentPodId = pod?.id || null;
-
-    if (isOpen && pod && currentPodId !== lastGeneratedPodId.current) {
-      lastGeneratedPodId.current = currentPodId;
-      setIsLoading(true);
-      generateCiliumNetworkPolicy(pod, sources, { selectorNotes: true })
-        .then((generatedPolicy) => {
-          setCiliumPolicy(generatedPolicy);
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
-    }
-  }, [isOpen, pod, sources]);
 
   // The names behind its addresses. Without them the policy has addresses, as
   // it does when kguardian does not read DNS answers.
@@ -541,7 +522,7 @@ export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyE
     setEgressNames,
     ciliumPolicy,
     setCiliumPolicy,
-    isLoading,
+    ...source,
     isIngressExpanded,
     setIsIngressExpanded,
     isEgressExpanded,

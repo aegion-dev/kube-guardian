@@ -171,16 +171,14 @@ graph TB
   </Step>
 
   <Step title="5. Policy Generation" icon="file-shield">
-    The **CLI** queries the Broker API:
+    The **Broker** makes a network policy when the CLI, the UI or the assistant asks for one:
 
-    1. Fetches all traffic for a specific pod
-    2. Identifies unique source/destination IPs
-    3. Reads the peer identity the Broker stamped on each row at ingest; falls back to `/pod/ip/{ip}?at=` for unresolved rows ([how peers are attributed](/concepts/peer-attribution))
-    4. Groups traffic by protocol and port
-    5. Deduplicates rules
-    6. Generates K8s/Cilium NetworkPolicy YAML
+    1. Reads the traffic of the pod, or of all the pods the UI shows as one
+    2. Takes the peer that was stored with each flow, or finds it by its address at that time ([how peers are attributed](/concepts/peer-attribution))
+    3. Groups the flows by peer, and their ports by protocol
+    4. Writes a NetworkPolicy or CiliumNetworkPolicy, with comments that say what each selector is made from
 
-    For seccomp, it aggregates all observed syscalls and creates an allowlist.
+    For seccomp, the CLI aggregates all observed syscalls and creates an allowlist.
   </Step>
 
   <Step title="6. Visualization" icon="chart-network">
@@ -265,12 +263,9 @@ graph TB
 
   <Accordion icon="network-wired" title="Policy Generation Logic">
     Network policies:
-    1. Query `/pod/traffic/{pod}` from Broker
-    2. Use the row's stored `peer_*` identity; for rows without one, query `/pod/ip/{ip}?at=<time_stamp>` or `/svc/ip/{ip}`
-    3. Build `NetworkPolicyPeer` with `podSelector` + `namespaceSelector`
-    4. Group by direction (ingress/egress) and port/protocol
-    5. Deduplicate rules via JSON marshaling comparison
-    6. Generate YAML with `sigs.k8s.io/yaml`
+    The Broker generates them, and the plugin, the UI and the assistant all ask it at
+    [`/pod/policy/{name}`](/api-reference/endpoints/pods#get-podpolicy-name). The plugin puts in the
+    DNS names you picked, and applies or saves the result.
   </Accordion>
 
   <Accordion icon="shield-check" title="Seccomp Generation Logic">

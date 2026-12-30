@@ -1,6 +1,7 @@
 package network
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/kguardian-dev/kguardian/advisor/pkg/api"
@@ -9,12 +10,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// PolicyService handles network policy generation and management
+// PolicyService writes out the policies the broker generates
+// (broker/src/netpol), with the DNS names that were asked for.
 type PolicyService struct {
-	config      ConfigProvider
-	generators  map[PolicyType]PolicyGenerator
-	defaultType PolicyType
-	data        BrokerData
+	config ConfigProvider
 	// names are the DNS names Cilium policies may have, see UseNames.
 	names []string
 	// known are the names of the workloads asked about so far: pods of one
@@ -22,138 +21,46 @@ type PolicyService struct {
 	known map[string]*KnownNames
 }
 
-// NewPolicyService creates a new PolicyService backed by the default
-// (api-backed) broker data source. Inject a different source with UseBrokerData.
-func NewPolicyService(config ConfigProvider, defaultType PolicyType) *PolicyService {
-	return &PolicyService{
-		config:      config,
-		generators:  make(map[PolicyType]PolicyGenerator),
-		defaultType: defaultType,
-		data:        DefaultBrokerData(),
-	}
+// NewPolicyService creates a new PolicyService.
+func NewPolicyService(config ConfigProvider) *PolicyService {
+	return &PolicyService{config: config}
 }
 
-// UseBrokerData swaps the broker data source and propagates it to every
-// already-registered generator, so the whole synthesis path reads from one
-// injected source. Call it before or after RegisterGenerator.
-func (s *PolicyService) UseBrokerData(data BrokerData) {
-	if data == nil {
-		return
-	}
-	s.data = data
-	for _, g := range s.generators {
-		if aware, ok := g.(brokerDataAware); ok {
-			aware.setBrokerData(data)
-		}
-	}
-}
-
-// RegisterGenerator registers a policy generator for a specific policy type,
-// injecting the service's broker data source so peer resolution uses it, and
-// turning on its selector notes: a policy the CLI writes out says what its
-// selectors are built from (selector_labels.go).
-func (s *PolicyService) RegisterGenerator(generator PolicyGenerator) {
-	if aware, ok := generator.(brokerDataAware); ok {
-		aware.setBrokerData(s.data)
-	}
-	if aware, ok := generator.(selectorNotesAware); ok {
-		aware.setSelectorNotes(true)
-	}
-	s.generators[generator.GetType()] = generator
-}
-
-// GeneratePolicy generates a network policy for a pod
+// GeneratePolicy gets the network policy for a pod.
 func (s *PolicyService) GeneratePolicy(namespace, podName string, policyType PolicyType) (*PolicyOutput, error) {
-	// Get the pod traffic data
-	podTraffic, err := s.data.PodTraffic(namespace, podName)
+	made, err := api.GetPodPolicy(namespace, podName, policyType.brokerKind())
 	if err != nil {
-		log.Debug().Err(err).Msgf("Error retrieving %s pod traffic", podName)
 		return nil, err
 	}
-
-	if len(podTraffic) == 0 {
+	if made.Flows == 0 {
 		return nil, fmt.Errorf("no traffic data found for pod %s", podName)
 	}
-
-	podDetail, err := s.target(namespace, podName, podTraffic)
-	if err != nil {
-		log.Error().Err(err).Msgf("Error retrieving the record of pod %s", podName)
-		return nil, err
+	if made.Truncated {
+		log.Warn().Msgf("Pod %s/%s has more recorded connections than the broker reads for one policy. It used the newest %d. What was only seen before is missing: review the policy before enforcing it", made.Namespace, made.PodName, made.Flows)
 	}
-
-	// Select the appropriate generator
-	generator, exists := s.generators[policyType]
-	if !exists {
-		// Fall back to the default generator
-		generator, exists = s.generators[s.defaultType]
-		if !exists {
-			return nil, fmt.Errorf("no generator available for policy type %s", policyType)
-		}
-		log.Warn().Msgf("No generator found for policy type %s, using default type %s", policyType, s.defaultType)
+	out := &PolicyOutput{
+		YAML:      []byte(made.YAML),
+		PodName:   made.PodName,
+		Namespace: made.Namespace,
+		Type:      policyType,
 	}
-
-	// Generate the policy — with its explanatory comments when the
-	// generator can provide them (host-network peers / target).
-	var (
-		policy   interface{}
-		comments *PolicyComments
-	)
-	if cg, ok := generator.(CommentedPolicyGenerator); ok {
-		policy, comments, err = cg.GenerateWithComments(podName, podTraffic, podDetail)
-	} else {
-		policy, err = generator.Generate(podName, podTraffic, podDetail)
+	if policyType != CiliumPolicy {
+		return out, nil
 	}
-	if err != nil {
-		log.Error().Err(err).Msgf("Error generating %s policy for pod %s", policyType, podName)
-		return nil, err
+	var policy CiliumNetworkPolicy
+	var comments PolicyComments
+	if err := json.Unmarshal(made.Policy, &policy); err != nil {
+		return nil, fmt.Errorf("reading the policy of pod %s: %w", podName, err)
 	}
-
-	if cilium, ok := policy.(*CiliumNetworkPolicy); ok {
-		s.applyNames(cilium, comments, podDetail)
+	if err := json.Unmarshal(made.Comments, &comments); err != nil {
+		return nil, fmt.Errorf("reading the comments on the policy of pod %s: %w", podName, err)
 	}
-
-	// Convert to YAML (comments spliced in; byte-identical to yaml.Marshal
-	// when there are none).
-	policyYAML, err := MarshalPolicyYAML(policy, comments)
-	if err != nil {
-		log.Error().Err(err).Msgf("Error converting %s policy to YAML", policyType)
-		return nil, err
-	}
-
-	return &PolicyOutput{
-		Policy:    policy,
-		Comments:  comments,
-		YAML:      policyYAML,
-		PodName:   podDetail.Name,
-		Namespace: podDetail.Namespace,
-		Type:      generator.GetType(),
-	}, nil
-}
-
-// target returns the record of the pod the policy is for. The pod that has the
-// address of its traffic may be another one: on the host network they share
-// it, and an address is given out again.
-func (s *PolicyService) target(namespace, podName string, traffic []api.PodTraffic) (*api.PodDetail, error) {
-	if namespace == "" {
-		namespace = traffic[0].SrcNamespace
-	}
-	if ip := traffic[0].SrcIP; ip != "" {
-		pod, err := s.data.PodByIP(ip)
-		if err != nil {
+	if s.applyNames(&policy, &comments, made) {
+		if out.YAML, err = MarshalPolicyYAML(&policy, &comments); err != nil {
 			return nil, err
 		}
-		if pod != nil && pod.Name == podName && (namespace == "" || pod.Namespace == namespace) {
-			return pod, nil
-		}
 	}
-	pod, err := s.data.PodByName(namespace, podName)
-	if err != nil {
-		return nil, err
-	}
-	if pod == nil {
-		return nil, fmt.Errorf("pod details not found for pod %s/%s", namespace, podName)
-	}
-	return pod, nil
+	return out, nil
 }
 
 // HandlePolicyOutput handles the output of a generated policy

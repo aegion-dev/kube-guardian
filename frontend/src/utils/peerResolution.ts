@@ -1,5 +1,4 @@
-// Peer attribution for traffic rows — shared by the map (NetworkGraph,
-// DataTable) and both policy generators.
+// Peer attribution for traffic rows, for the map (NetworkGraph, DataTable).
 //
 // A traffic row records only the peer's IP, and pod IPs are recycled
 // constantly (hourly volsync Jobs, migration Jobs — one IP on cluster-00 had
@@ -34,11 +33,8 @@
 // its recycled IP that happened after it ended.
 //
 // Precedence among surviving candidates mirrors the broker's resolver
-// (scratchpad/broker-api-v4.md): alive before dead, then newest
-// `started_at`, then newest record, then `<ns>/<name>`. The same algorithm
-// runs in llm-bridge (`resolvePeerRow`) and the advisor
-// (`pkg/network/peer.go`); the goldens in test/fixtures/generators/
-// networkpolicy pin all three.
+// (broker/src/netpol, which attributes the peers in policies): alive before
+// dead, then newest `started_at`, then newest record, then `<ns>/<name>`.
 
 import type { NetworkTraffic, PodInfo, ServiceInfo } from '../types';
 import { isPrivateAddress } from './ipCidr';
@@ -169,13 +165,6 @@ export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, serv
     if (svc.svc_name) index.servicesByNsName.set(`${svc.svc_namespace ?? ''}/${svc.svc_name}`, svc);
   }
   return index;
-}
-
-/** The pod of a name in the listing. Without its namespace, only when no other pod has the name. */
-export function indexedPod(index: PeerIndex, name: string, namespace?: string): PodInfo | undefined {
-  if (namespace) return index.podsByNsName.get(`${namespace}/${name}`);
-  const named = index.podsAllByName.get(name);
-  return named?.length === 1 ? named[0] : undefined;
 }
 
 /**

@@ -103,7 +103,7 @@ pub use maintenance::{render_metrics as maintenance_metrics, spawn as spawn_main
 pub use node_status::get_node_status;
 pub use peer::spawn as spawn_peer_late_resolve;
 pub use profile_drift::{spawn_metrics_refresh as spawn_drift_metrics, DriftMetrics};
-pub use profile_export::{get_workload_export, post_workload_export};
+pub use profile_export::{get_pod_policy, get_workload_export, post_workload_export};
 pub use read_budget::*;
 pub use retention::spawn as spawn_retention;
 pub use runtime_capabilities::{get_workload_capabilities, runtime_capabilities_resource};
