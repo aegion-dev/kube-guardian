@@ -161,6 +161,12 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
   const keysHeader = keysAuthHeader(env)
   const followUpsHeader = followUpsAuthHeader(env)
   const others = clustersFromEnv(env).map((c) => c.id)
+  const tokenFor = (req: IncomingMessage, url = req.url): string | undefined => {
+    if (mayManageKeys(req, url)) return keysHeader
+    if (mayFollowUp(req, url)) return followUpsHeader
+    if (!brokerProxyDecision(req.method, url).allow) return undefined
+    return readsAccessLog(req, url) ? auditHeader : authHeader
+  }
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
@@ -169,6 +175,11 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
       applyUser(req.headers, env)
       // The path is still the browser's here.
       const url = req.url?.replace(/^\/api/, '')
+      // Here and not only in the proxyReq hook, which vite skips for a request
+      // with an Expect header (see llmProxy).
+      const token = tokenFor(req, url)
+      delete req.headers.authorization
+      if (token) req.headers.authorization = token
       applyNamespaces(req, LOCAL_CLUSTER, url)
       delete req.headers[KEY_CLUSTERS_HEADER]
       if (mayManageKeys(req, url)) applyKeyClusters(req, others)
@@ -187,8 +198,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
       proxy.on('proxyReq', (proxyReq, req) => {
         // Second line of defence: never attach the token to a request the
         // allowlist refuses, even if the bypass hook were skipped.
-        const ok = brokerProxyDecision(req.method, req.url).allow
-        applyBrokerAuth(proxyReq, mayManageKeys(req) ? keysHeader : mayFollowUp(req) ? followUpsHeader : !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
+        applyBrokerAuth(proxyReq, tokenFor(req))
       })
       proxy.on('proxyRes', refuseUnlimited)
     },

@@ -485,6 +485,49 @@ fn live_database_two_clicks_create_one_ticket() {
     c.batch_execute(clean).unwrap();
 }
 
+/// The pool connects to nothing: the answer comes before the database is asked.
+#[actix_web::test]
+async fn nothing_is_written_while_auth_is_off() {
+    let nowhere = diesel::r2d2::ConnectionManager::new("postgres://127.0.0.1:1/none");
+    let pool: DbPool = diesel::r2d2::Pool::builder().build_unchecked(nowhere);
+    let off = AuthConfig::from_lookup(|_| None).unwrap();
+    assert!(!off.enabled());
+    let app = atest::init_service(
+        App::new()
+            .wrap(from_fn(crate::auth::authenticate))
+            .app_data(web::Data::new(pool))
+            .app_data(web::Data::new(off))
+            .app_data(web::Data::new(ReadBudget::from_env()))
+            .configure(crate::routes::configure),
+    )
+    .await;
+    let at = "/workloads/kgf-shop/Deployment/web/follow-ups";
+    let id = "runAsNonRoot";
+    for (method, path, body) in [
+        (
+            "PUT",
+            at.to_string(),
+            json!({"findingId": id, "owner": "ann"}),
+        ),
+        (
+            "POST",
+            format!("{at}/comments"),
+            json!({"findingId": id, "text": "hi"}),
+        ),
+        ("POST", format!("{at}/ticket"), json!({"findingId": id})),
+    ] {
+        let r = atest::TestRequest::default()
+            .method(method.parse().unwrap())
+            .uri(&path)
+            .set_json(body)
+            .to_request();
+        let r = atest::call_service(&app, r).await;
+        assert_eq!(r.status(), 403, "{method} {path}");
+        let said: Value = atest::read_body_json(r).await;
+        assert!(said.to_string().contains("auth_disabled"), "{said}");
+    }
+}
+
 #[test]
 fn a_ticket_says_what_it_is_about_and_who_made_it() {
     let key = Key::parse(NS.into(), "Deployment".into(), "web".into()).unwrap();
