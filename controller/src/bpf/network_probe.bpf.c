@@ -31,7 +31,8 @@ struct network_event_data
     __u8 daddr[IPV6_ADDR_LEN];   // 24
     __u16 sport;                 // 40
     __u16 dport;                 // 42
-    __u16 kind;                  // 44 - 2-> Ingress, 1- Egress, 3-> UDP
+    __u16 kind;                  // 44 - 1 TCP egress, 2 TCP ingress,
+                                 //      3 UDP egress, 4 UDP ingress
     __u16 _pad;                  // 46
 };
 
@@ -240,6 +241,209 @@ struct
     __type(value, struct tcp_connect_ctx);
 } tcp_ctx SEC(".maps");
 
+// Who spoke first on a UDP flow.
+//
+// UDP has no handshake, so a packet does not say whether it opens a
+// conversation or answers one. A DNS server's answers used to be recorded as
+// its own connections to whichever port each client happened to use, and the
+// questions not at all. The first packet decides, as it does for a firewall,
+// and for as long: after UDP_IDLE_NS without a packet a firewall has forgotten
+// the flow as well, and the next one opens it again.
+//
+// Only for sockets whose port the program chose (see port_was_chosen): any
+// other one is a client's.
+#define UDP_IDLE_NS (120ULL * 1000000000ULL) // nf_conntrack_udp_timeout_stream
+#define UDP_TOUCH_NS 1000000000ULL           // how often `last` is written
+#define UDP_WE_SPOKE_FIRST 1
+#define UDP_PEER_SPOKE_FIRST 2
+#define UDP_PEER_UNREPORTED 3 // the same, and nobody was told of it yet
+
+struct udp_flow_key {
+    __u64 inum;                  // 0
+    __u8 peer[IPV6_ADDR_LEN];    // 8  unspecified: see udp_expect_answer
+    __u32 generation;            // 24
+    __u16 lport;                 // 28
+    __u16 pport;                 // 30
+};
+
+_Static_assert(sizeof(struct udp_flow_key) == 32,
+               "udp_flow_key must have no implicit padding");
+
+struct udp_flow {
+    __u64 last;
+    __u64 first; // one of the above; 0 for none
+};
+
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 65536);
+    __type(key, struct udp_flow_key);
+    __type(value, struct udp_flow);
+} udp_flows SEC(".maps");
+
+// Who spoke first on this flow, or 0 when nobody has for that long.
+static __always_inline __u64 udp_first(struct udp_flow_key *key, __u64 now)
+{
+    struct udp_flow *flow = bpf_map_lookup_elem(&udp_flows, key);
+    // The other CPU's clock may be ahead: then it is certainly not idle.
+    if (!flow || (now > flow->last && now - flow->last >= UDP_IDLE_NS))
+        return 0;
+    if (now > flow->last + UDP_TOUCH_NS)
+        flow->last = now;
+    return flow->first;
+}
+
+static __always_inline void udp_set_first(struct udp_flow_key *key, __u64 now, __u64 first)
+{
+    struct udp_flow fresh = {.last = now, .first = first};
+    bpf_map_update_elem(&udp_flows, key, &fresh, BPF_ANY);
+}
+
+// SOCK_BINDPORT_LOCK (include/net/sock.h): bind() was called with a port.
+// Without it the kernel picked one, and nobody can know to send there first.
+#define SOCK_BINDPORT_LOCK 8
+static __always_inline bool port_was_chosen(struct sock *sk)
+{
+    return BPF_CORE_READ_BITFIELD_PROBED(sk, sk_userlocks) & SOCK_BINDPORT_LOCK;
+}
+
+// Addresses clusters use inside. Service addresses are only ever such.
+static __always_inline bool addr_is_private(const __u8 *a)
+{
+    if (!addr_is_v4_mapped(a))
+        return (a[0] & 0xfe) == 0xfc;
+    return a[12] == 10 || (a[12] == 172 && (a[13] & 0xf0) == 16) ||
+           (a[12] == 192 && a[13] == 168) || (a[12] == 100 && (a[13] & 0xc0) == 64);
+}
+
+// New inbound UDP flows reported per pod and second. The sender's address of a
+// UDP packet can be made up, so anybody who reaches the pod could otherwise
+// have as many flows stored as they like. What is over the limit is reported
+// with the next packet in either direction.
+#define UDP_NEW_PER_SEC 100
+
+struct udp_budget {
+    __u64 second;
+    __u64 used;
+};
+
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u64);
+    __type(value, struct udp_budget);
+} udp_new SEC(".maps");
+
+static __always_inline bool within_udp_budget(__u64 inum, __u64 now)
+{
+    __u64 second = now / 1000000000ULL;
+    struct udp_budget *b = bpf_map_lookup_elem(&udp_new, &inum);
+    if (!b || b->second != second)
+    {
+        struct udp_budget fresh = {.second = second, .used = 1};
+        bpf_map_update_elem(&udp_new, &inum, &fresh, BPF_ANY);
+        return true;
+    }
+    if (b->used >= UDP_NEW_PER_SEC)
+        return false;
+    __sync_fetch_and_add(&b->used, 1);
+    return true;
+}
+
+// Where a Service's address is replaced below the send hook (Cilium does that in
+// the socket layer), the answer comes from a pod nobody was seen to send to. So
+// a send leaves word that one answer may come from that port, whoever it is
+// from; udp_is_answer takes it. One for each send and for a short time, so that
+// it does not hide a peer that calls by itself. Not when both ports are the
+// same: members of a gossip group all talk to each other that way, and each of
+// them may be the first.
+#define UDP_ANSWER_WITHIN_NS (10ULL * 1000000000ULL)
+
+static __always_inline void udp_expect_answer(struct udp_flow_key *key, __u64 now)
+{
+    if (key->lport == key->pport || !addr_is_private(key->peer))
+        return;
+    struct udp_flow_key any = *key;
+    __builtin_memset(any.peer, 0, IPV6_ADDR_LEN);
+    udp_set_first(&any, now, UDP_WE_SPOKE_FIRST);
+}
+
+// Tells userspace of a UDP flow that `peer` opened, unless it was told or that
+// is more than a pod may have.
+static __always_inline void report_udp_ingress(struct udp_flow_key *flow, const __u8 *local,
+                                               __u64 first, __u64 now)
+{
+    struct conn_key conn = {
+        .inum = flow->inum,
+        .generation = flow->generation,
+        .dport = flow->lport,
+        .protocol = 2,  // UDP
+        .direction = 2, // Ingress
+    };
+    __builtin_memcpy(conn.saddr, local, IPV6_ADDR_LEN);
+    __builtin_memcpy(conn.daddr, flow->peer, IPV6_ADDR_LEN);
+    __u64 state = UDP_PEER_SPOKE_FIRST;
+    if (!connection_already_seen(&conn))
+    {
+        struct network_event_data *event = NULL;
+        if (within_udp_budget(flow->inum, now))
+            event = bpf_ringbuf_reserve(&network_events, sizeof(*event), 0);
+        if (event)
+        {
+            event->inum = flow->inum;
+            __builtin_memcpy(event->saddr, local, IPV6_ADDR_LEN);
+            __builtin_memcpy(event->daddr, flow->peer, IPV6_ADDR_LEN);
+            event->sport = flow->lport;
+            event->dport = flow->pport;
+            event->kind = 4; // UDP ingress
+            event->_pad = 0; // ring-buffer memory is not zeroed on reserve
+            bpf_ringbuf_submit(event, 0);
+            mark_connection_seen(&conn);
+        }
+        else
+            state = UDP_PEER_UNREPORTED;
+    }
+    if (first != state)
+        udp_set_first(flow, now, state);
+}
+
+// Notes a send on a socket whose port the program chose. True when it answers
+// a peer that spoke first: then it is no connection of this pod's.
+static __always_inline bool udp_note_send(struct udp_flow_key *key, const __u8 *local)
+{
+    __u64 now = bpf_ktime_get_ns();
+    __u64 first = udp_first(key, now);
+    if (first == UDP_PEER_UNREPORTED)
+        report_udp_ingress(key, local, first, now);
+    if (first >= UDP_PEER_SPOKE_FIRST)
+        return true;
+    if (!first)
+        udp_set_first(key, now, UDP_WE_SPOKE_FIRST);
+    udp_expect_answer(key, now);
+    return false;
+}
+
+// Whether what arrives answers something this pod sent.
+static __always_inline bool udp_is_answer(struct udp_flow_key *key, __u64 first, __u64 now)
+{
+    if (first >= UDP_PEER_SPOKE_FIRST || key->lport == key->pport || !addr_is_private(key->peer))
+        return first == UDP_WE_SPOKE_FIRST;
+    struct udp_flow_key any_key = *key;
+    __builtin_memset(any_key.peer, 0, IPV6_ADDR_LEN);
+    struct udp_flow *any = bpf_map_lookup_elem(&udp_flows, &any_key);
+    bool expected = any && any->first && (now < any->last || now - any->last < UDP_ANSWER_WITHIN_NS);
+    // Taken also when it was not needed, or it would wait for a stranger.
+    if (expected)
+        any->first = 0;
+    if (first == UDP_WE_SPOKE_FIRST)
+        return true;
+    if (expected)
+        udp_set_first(key, now, UDP_WE_SPOKE_FIRST);
+    return expected;
+}
+
 // Shared body for the two UDP egress entry points below.
 //
 // udp_sendmsg only ever sees AF_INET sockets plus the v4-mapped sends
@@ -306,6 +510,19 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
     if (should_filter_udp_egress(saddr, daddr))
         return 0;
 
+    if (port_was_chosen(sk))
+    {
+        struct udp_flow_key flow = {
+            .inum = inum,
+            .generation = generation,
+            .lport = skc.skc_num,
+            .pport = dport,
+        };
+        __builtin_memcpy(flow.peer, daddr, IPV6_ADDR_LEN);
+        if (udp_note_send(&flow, saddr))
+            return 0; // An answer
+    }
+
     // Check if this is a new connection (reduces duplicate events by 80-90%)
     // Uses 4-tuple to handle ephemeral source port rotation
     struct conn_key conn = {
@@ -359,6 +576,73 @@ SEC("fentry/udpv6_sendmsg")
 int BPF_PROG(trace_udpv6_send, struct sock *sk, struct msghdr *msg, size_t len)
 {
     return handle_udp_send(sk, msg, /* skip_v4_mapped = */ true);
+}
+
+// A UDP packet on its way into a program's socket, IPv4 and IPv6 alike. Later
+// than any firewall, so what is seen here did arrive, and it is the address
+// the program sees. Autoload is turned off in bpf.rs where the kernel has no
+// such function to attach to.
+//
+// Runs for each packet of every process on the node: what is not a tracked
+// pod's leaves at the first lookup.
+SEC("fentry/__udp_enqueue_schedule_skb")
+int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
+{
+    __u64 inum = 0;
+    __u32 generation = 0;
+    if (!get_and_validate_inum(sk, &inum, &generation))
+        return 0;
+    if (!port_was_chosen(sk))
+        return 0; // A client's socket: this is an answer
+
+    unsigned char *head = BPF_CORE_READ(skb, head);
+    unsigned char *ip = head + BPF_CORE_READ(skb, network_header);
+    struct udphdr udp;
+    if (bpf_probe_read_kernel(&udp, sizeof(udp), head + BPF_CORE_READ(skb, transport_header)))
+        return 0;
+
+    // The packet's own addresses: the socket's are unset when it is bound to
+    // any, and it says nothing about who sent this.
+    __u8 local[IPV6_ADDR_LEN];
+    __u8 peer[IPV6_ADDR_LEN];
+    __u8 version = 0;
+    bpf_probe_read_kernel(&version, 1, ip);
+    if (version >> 4 == 4)
+    {
+        struct iphdr h;
+        if (bpf_probe_read_kernel(&h, sizeof(h), ip))
+            return 0;
+        ipv4_to_v4_mapped(local, h.daddr);
+        ipv4_to_v4_mapped(peer, h.saddr);
+    }
+    else if (version >> 4 == 6)
+    {
+        struct ipv6hdr h;
+        if (bpf_probe_read_kernel(&h, sizeof(h), ip))
+            return 0;
+        __builtin_memcpy(local, &h.daddr, IPV6_ADDR_LEN);
+        __builtin_memcpy(peer, &h.saddr, IPV6_ADDR_LEN);
+    }
+    else
+        return 0;
+
+    if (should_filter_traffic(local, peer))
+        return 0;
+
+    __u16 lport = bpf_ntohs(udp.dest);
+    __u16 pport = bpf_ntohs(udp.source);
+    __u64 now = bpf_ktime_get_ns();
+    struct udp_flow_key key = {
+        .inum = inum,
+        .generation = generation,
+        .lport = lport,
+        .pport = pport,
+    };
+    __builtin_memcpy(key.peer, peer, IPV6_ADDR_LEN);
+    __u64 first = udp_first(&key, now);
+    if (!udp_is_answer(&key, first, now))
+        report_udp_ingress(&key, local, first, now);
+    return 0;
 }
 
 // Hook into tcp_set_state to detect ESTABLISHED connections (outbound)

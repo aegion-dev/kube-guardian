@@ -24,9 +24,13 @@ younger than the old rows.
 Pods on the node's own network are the exception. They share it, so nobody can tell which of them
 a flow belongs to, and it is stored once for the node's address.
 
-UDP has a limit, because a server's replies are sends too, each to a port its
-client picked. For one pod and one peer address the Broker keeps every port
-below 1024, the first eight from 1024 to 32767, and one from 32768 up.
+UDP has limits. For one pod and one peer address the Broker keeps every port
+below 1024 that the pod sends to, the first eight from 1024 to 32767, and one from 32768
+up. And of the internet addresses that send UDP to one port of a pod, the first
+200 get a row each; those after them share one row with the address
+`0.0.0.0/0` or `2000::/3`. A generated policy allows the 200 and says that
+there were more. Private addresses that nothing in the cluster has are kept up
+to the same number; pods, Services and nodes always are.
 
 <Note>
 Until chart 1.30 the pod was not part of the comparison, and a UDP flow was

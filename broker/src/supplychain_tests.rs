@@ -1275,7 +1275,7 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
     assert_eq!(internal.ingress_from_public_ips, 0);
     assert_eq!(internal.ingress_from_other_namespaces, 0);
     // Pods with egress in the window but no ingress (a UDP server looks
-    // like this: inbound UDP is not captured): unknown, not safe.
+    // like this with a Controller before 1.18): unknown, not safe.
     let idle = &by("idle").network;
     assert_eq!(
         (

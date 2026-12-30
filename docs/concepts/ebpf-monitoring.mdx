@@ -17,7 +17,8 @@ kguardian attaches eBPF programs to kernel hooks to observe pod behavior:
 **Hook points:**
 - `fentry/tcp_set_state` - TCP connection lifecycle (both inbound and outbound)
 - `kprobe`/`kretprobe` on `inet_csk_accept` - Inbound TCP connections
-- `fentry/udp_sendmsg` - Outbound UDP traffic
+- `fentry/udp_sendmsg` and `fentry/udpv6_sendmsg` - Outbound UDP traffic
+- `fentry/__udp_enqueue_schedule_skb` - UDP that arrives in a program's socket
 
 **Captured data:**
 - Source and destination IP addresses
@@ -25,9 +26,27 @@ kguardian attaches eBPF programs to kernel hooks to observe pod behavior:
 - Protocol (TCP/UDP)
 - Network namespace (to map to containers)
 
-<Warning>
-Inbound UDP is not captured — there is no probe for UDP receive. Traffic arriving at a pod over UDP (e.g. DNS queries reaching CoreDNS) will not appear in the flow stream. Egress UDP and all TCP directions are tracked normally.
-</Warning>
+**Who opened a UDP flow:** UDP has no handshake, so the Controller goes by the
+first packet, as a firewall does. A DNS server's answers belong to the
+questions and are not recorded as connections of its own. After two minutes
+without a packet the flow counts as over, and whoever sends next opens a new
+one.
+
+A socket whose port the kernel picked is a client's, and what arrives there is
+an answer. So a program that lets the kernel pick a port and then tells others
+to send to it, as some voice and video servers do, shows only its own sends.
+
+The Controller reports at most 100 new inbound UDP flows per pod and second,
+because the sender's address in a UDP packet can be made up. One over that limit
+is reported with its next packet, whoever sends it.
+
+<Note>
+Controllers before 1.18 did not see UDP arrive. They recorded a server's
+answers instead, as outbound flows to the random ports of its clients. The
+Broker deletes those rows for a client in the cluster as soon as it is seen to
+call. It deletes only rows from before the upgrade. Those about addresses on the
+internet stay until the pod is replaced.
+</Note>
 
 ### Syscall Monitoring
 

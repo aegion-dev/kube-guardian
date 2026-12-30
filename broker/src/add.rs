@@ -175,12 +175,19 @@ pub(crate) fn create_pod_traffic_batch(
         .filter(|(_, of)| of.mode != Mode::Full)
         .map(|(pod, of)| (pod.clone(), of.since))
         .collect();
-    let mut summary = crate::traffic_mode::batch(conn, &less)?;
+    // UDP from the internet is summarised for any pod, past a number of peers.
+    let mut may_summarise = less;
+    for event in batch.iter().filter(|e| e.is_inbound_udp()) {
+        if let Some(pod) = event.pod() {
+            let since = subjects.get(&pod).and_then(|of| of.since);
+            may_summarise.entry(pod).or_insert(since);
+        }
+    }
+    let mut summary = crate::traffic_mode::batch(conn, &may_summarise)?;
+    let mut udp_senders = std::collections::HashMap::new();
     for event in batch.iter() {
         let of = event
-            .pod_namespace
-            .clone()
-            .zip(event.pod_name.clone())
+            .pod()
             .and_then(|pod| subjects.get(&pod).copied())
             .unwrap_or_default();
         if !seen_in_batch.insert(event.key(of)) {
@@ -201,6 +208,38 @@ pub(crate) fn create_pod_traffic_batch(
                 event.pod_name
             );
             continue;
+        }
+        if let Some(summary) = summary.as_mut().filter(|_| event.is_inbound_udp()) {
+            let internet = summary.is_internet(event);
+            let mut key = event.key(of);
+            key.6 = None;
+            let kept = match udp_senders.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(event.stored_senders(conn, of, summary)?)
+                }
+            };
+            let kept = if internet { &mut kept.0 } else { &mut kept.1 };
+            if *kept >= UDP_SENDERS_MAX {
+                if internet {
+                    summary.takes(Mode::Summary, event);
+                    continue;
+                }
+                let mut one = [event.clone()];
+                crate::peer::resolve_batch(conn, &mut one)?;
+                if one[0].peer_kind.is_none() {
+                    tracing::warn!(
+                        pod = event.pod_name.as_deref().unwrap_or_default(),
+                        namespace = event.pod_namespace.as_deref().unwrap_or_default(),
+                        port = event.pod_port.as_deref().unwrap_or_default(),
+                        "too many unknown private addresses sent UDP to this port; \
+                         further ones are not stored"
+                    );
+                    continue;
+                }
+            } else {
+                *kept += 1;
+            }
         }
         let limit = (event.ip_protocol.as_deref() == Some("UDP"))
             .then(|| udp_limit(event.traffic_in_out_port.as_deref()))
@@ -227,6 +266,14 @@ pub(crate) fn create_pod_traffic_batch(
         events_to_insert.push(event.clone());
     }
 
+    let callers: Vec<PodTraffic> = summary.as_ref().map_or_else(Vec::new, |s| {
+        let of_the_cluster = |e: &&PodTraffic| e.is_inbound_udp() && !s.is_internet(e);
+        events_to_insert
+            .iter()
+            .filter(of_the_cluster)
+            .cloned()
+            .collect()
+    });
     let (summary, mut first) = summary.map(|s| (s.rows, s.first)).unwrap_or_default();
     if events_to_insert.is_empty() && summary.is_empty() {
         debug!("All events in batch were duplicates, nothing to insert");
@@ -250,6 +297,7 @@ pub(crate) fn create_pod_traffic_batch(
     // Bulk insert only the new events
     let all: Vec<&PodTraffic> = events_to_insert.iter().chain(&summary).collect();
     diesel::insert_into(pod_traffic).values(all).execute(conn)?;
+    forget_replies(conn, &callers)?;
 
     debug!(
         "Successfully inserted {} network traffic events",
@@ -259,18 +307,64 @@ pub(crate) fn create_pod_traffic_batch(
     Ok(events_to_insert)
 }
 
+/// Where the kernel takes the ports from that nobody asked for.
+const EPHEMERAL: u16 = 32768;
+
+/// Controllers before 1.18 did not see UDP arrive and stored a server's replies
+/// as flows of its own. Now that a peer is known to call this pod, its rows to
+/// a port that peer had at random are those replies: they go, or the map shows
+/// the arrow the wrong way round and a policy allows what nobody needs.
+///
+/// Only what is older than this release, so that no packet can make what is
+/// recorded from now on disappear.
+fn forget_replies(conn: &mut PgConnection, callers: &[PodTraffic]) -> Result<(), DbError> {
+    use diesel::sql_types::{Nullable, Varchar};
+    for event in callers {
+        let gone = diesel::sql_query(FORGET_REPLIES_SQL)
+            .bind::<Nullable<Varchar>, _>(&event.pod_name)
+            .bind::<Nullable<Varchar>, _>(&event.pod_namespace)
+            .bind::<Nullable<Varchar>, _>(&event.pod_ip)
+            .bind::<Nullable<Varchar>, _>(&event.traffic_in_out_ip)
+            .execute(conn)?;
+        if gone > 0 {
+            info!(
+                pod = event.pod_name.as_deref().unwrap_or_default(),
+                rows = gone,
+                "UDP replies that an older Controller stored as connections were deleted"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The migration is the first of the release that knows who opened a UDP flow.
+const FORGET_REPLIES_SQL: &str = "\
+    DELETE FROM pod_traffic \
+    WHERE pod_name = $1 AND pod_namespace IS NOT DISTINCT FROM $2 AND pod_ip = $3 \
+      AND traffic_in_out_ip = $4 AND traffic_type = 'EGRESS' AND ip_protocol = 'UDP' \
+      AND traffic_in_out_port ~ '^[0-9]{5}$' AND traffic_in_out_port >= '32768' \
+      AND time_stamp < (SELECT run_on AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'UTC' \
+                        FROM __diesel_schema_migrations WHERE version = '20261231120000')";
+
+/// Addresses that sent UDP to one port of a pod and have a row each, counted
+/// for the internet and for private ones that are nobody known. A UDP packet's
+/// sender can be made up, so this must have an end. Of the internet, those that
+/// come later share one row, as with the mode `summary`. Unknown private ones
+/// are not stored; what is a pod, a Service or a node always is.
+pub(crate) const UDP_SENDERS_MAX: usize = 200;
+
 /// The ports a UDP flow shares its limit with, and how many of them are kept
 /// for one pod and one address. `None` for a port that is always kept.
 ///
-/// A UDP server's replies are sends too, each to whichever port its client
-/// happened to use. Without a limit a DNS server would leave a row for every
-/// question it answers. A port below 1024 is a service's own.
+/// Controllers before 1.18 report a UDP server's replies as well, each to
+/// whichever port its client happened to use, and later ones the first reply
+/// after a long silence. Without a limit a DNS server would leave a row for
+/// every question it answers. A port below 1024 is a service's own.
 fn udp_limit(port: Option<&str>) -> Option<(std::ops::RangeInclusive<u16>, usize)> {
     match port?.parse::<u16>().ok()? {
         0..=1023 => None,
         1024..=32767 => Some((1024..=32767, 8)),
-        // Where Linux takes the ports from that nobody asked for.
-        32768..=u16::MAX => Some((32768..=u16::MAX, 1)),
+        EPHEMERAL..=u16::MAX => Some((EPHEMERAL..=u16::MAX, 1)),
     }
 }
 
@@ -356,6 +450,40 @@ impl PodTraffic {
             rows = rows.filter(time_stamp.ge(since));
         }
         rows
+    }
+
+    fn pod(&self) -> Option<(String, String)> {
+        self.pod_namespace.clone().zip(self.pod_name.clone())
+    }
+
+    fn is_inbound_udp(&self) -> bool {
+        self.ip_protocol.as_deref() == Some("UDP")
+            && self.traffic_type.as_deref() == Some("INGRESS")
+    }
+
+    /// How many addresses nobody is known at have a row for UDP to this port of
+    /// this pod: those on the internet, and the others.
+    fn stored_senders(
+        &self,
+        conn: &mut PgConnection,
+        of: Subject,
+        summary: &crate::traffic_mode::Batch,
+    ) -> Result<(usize, usize), DbError> {
+        use schema::pod_traffic::dsl::*;
+        let mut rows = pod_traffic
+            .filter(pod_name.eq(&self.pod_name))
+            .filter(pod_namespace.is_not_distinct_from(&self.pod_namespace))
+            .filter(pod_port.eq(&self.pod_port))
+            .filter(traffic_type.eq("INGRESS"))
+            .filter(ip_protocol.eq("UDP"))
+            .filter(peer_kind.is_null())
+            .into_boxed();
+        if let Some(since) = of.since {
+            rows = rows.filter(time_stamp.ge(since));
+        }
+        let of_whom: Vec<PodTraffic> = rows.limit(5_000).load(conn)?;
+        let internet = of_whom.iter().filter(|r| summary.is_internet(r)).count();
+        Ok((internet, of_whom.len() - internet))
     }
 
     fn is_stored(&self, conn: &mut PgConnection, of: Subject) -> Result<bool, DbError> {
@@ -1711,6 +1839,122 @@ mod tests {
             assert_eq!(send(conn, "db-0", &[("UDP", 53)]), 0);
             pod(conn, "db-0", false, "2 hours");
             assert_eq!(send(conn, "db-0", &[("UDP", 53)]), 1);
+            Ok(())
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_udp_that_arrives_is_stored_and_replies_are_forgotten() {
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("./db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS)
+            .expect("apply the shipped migrations");
+        let flow = |inbound: bool, peer: &str, port: u16| {
+            let (own, theirs) = if inbound { (port, 0) } else { (0, port) };
+            PodTraffic {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                pod_name: Some("dns-in".into()),
+                pod_namespace: Some("udp-live".into()),
+                pod_ip: Some("10.99.8.1".into()),
+                pod_port: Some(own.to_string()),
+                ip_protocol: Some("UDP".into()),
+                traffic_type: Some(if inbound { "INGRESS" } else { "EGRESS" }.into()),
+                traffic_in_out_ip: Some(peer.into()),
+                traffic_in_out_port: Some(theirs.to_string()),
+                decision: Some("ALLOW".into()),
+                time_stamp: chrono::Utc::now().naive_utc(),
+                ..Default::default()
+            }
+        };
+        let add = |conn: &mut PgConnection, flows: Vec<PodTraffic>| {
+            create_pod_traffic_batch(conn, web::Json(flows))
+                .unwrap()
+                .len()
+        };
+        let (a, b) = ("10.99.8.2", "10.99.8.3");
+        conn.test_transaction::<_, DbError, _>(|conn| {
+            // From before: replies to two clients and to one on the internet,
+            // and a server of its own.
+            let outside = "203.0.113.200";
+            let old = [
+                flow(false, a, 40001),
+                flow(false, b, 40002),
+                flow(false, outside, 40009),
+                flow(false, a, 53),
+                flow(false, a, 5353),
+            ]
+            .map(|mut f| {
+                f.time_stamp -= chrono::Duration::days(400);
+                f
+            });
+            assert_eq!(add(conn, old.to_vec()), 5);
+            // One of now is kept, whoever calls.
+            assert_eq!(add(conn, vec![flow(false, "10.99.8.4", 40004)]), 1);
+            assert_eq!(add(conn, vec![flow(true, "10.99.8.4", 53)]), 1);
+            assert_eq!(add(conn, vec![flow(true, outside, 53)]), 1);
+            assert_eq!(stored(conn, "dns-in").len(), 8);
+            assert_eq!(add(conn, vec![flow(true, a, 53)]), 1);
+            // The other client has not been seen to call.
+            assert_eq!(
+                stored(conn, "dns-in"),
+                [
+                    "UDP 0",
+                    "UDP 0",
+                    "UDP 0",
+                    "UDP 40002",
+                    "UDP 40004",
+                    "UDP 40009",
+                    "UDP 53",
+                    "UDP 5353"
+                ]
+            );
+            assert_eq!(add(conn, vec![flow(true, a, 53)]), 0);
+            // An answer after a long silence is a send of its own.
+            assert_eq!(add(conn, vec![flow(false, a, 40003)]), 1);
+
+            // Senders on the internet: so many each have a row, the rest one.
+            let peer = |i: usize| format!("203.0.{}.{}", 113 + i / 256, i % 256);
+            let many = |range: std::ops::Range<usize>| {
+                range
+                    .map(|i| flow(true, &peer(i), 6881))
+                    .collect::<Vec<_>>()
+            };
+            let max = UDP_SENDERS_MAX;
+            assert_eq!(add(conn, many(0..150)), 150);
+            // Those left over are one row more, and one flow for the audit.
+            assert_eq!(add(conn, many(100..max + 60)), max - 150 + 1);
+            assert_eq!(add(conn, many(0..max + 90)), 0);
+            // Another port has its own, and an address in the cluster always has.
+            assert_eq!(add(conn, vec![flow(true, &peer(0), 6882)]), 1);
+            assert_eq!(add(conn, vec![flow(true, "10.99.8.77", 6881)]), 1);
+            // Private ones that are nobody: so many, and those that are somebody.
+            let unknown = |range: std::ops::Range<usize>| {
+                range
+                    .map(|i| flow(true, &format!("10.98.{}.{}", i / 256, i % 256), 6881))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(add(conn, unknown(0..max + 50)), max - 1);
+            diesel::sql_query(
+                "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, is_dead, time_stamp, \
+                     node_name, started_at) \
+                 VALUES ('late', '10.98.77.1', 'udp-live', false, now(), 'n1', \
+                     timezone('UTC', now()) - interval '1 hour')",
+            )
+            .execute(conn)?;
+            let mut last = unknown(max + 50..max + 60);
+            last.push(flow(true, "10.98.77.1", 6881));
+            assert_eq!(add(conn, last), 1);
+            use schema::pod_traffic::dsl::*;
+            let shared: Vec<(Option<String>, Option<String>)> = pod_traffic
+                .filter(pod_name.eq("dns-in"))
+                .filter(peer_kind.eq("internet"))
+                .select((pod_port, traffic_in_out_ip))
+                .load(conn)?;
+            assert_eq!(shared, [(Some("6881".into()), Some("0.0.0.0/0".into()))]);
             Ok(())
         });
     }

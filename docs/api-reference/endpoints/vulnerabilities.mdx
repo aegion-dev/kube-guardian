@@ -429,9 +429,7 @@ are generated from, with the peer identity the broker stamps at ingest
    observed in the window and none came from outside (node peers aside).
    It is `null` (unknown) when the broker knows no pods
    for the workload, or they had no ingress flows in the window, even if
-   they had egress: the controller does not capture inbound UDP, so a
-   UDP-only server shows outbound flows and no ingress. Nothing observed
-   is not the same as nothing reachable.
+   they had egress. Nothing observed is not the same as nothing reachable.
 
 `false` means no such ingress was seen in the window, not that none is
 possible: a Service nobody called this week reads `false`. The direction

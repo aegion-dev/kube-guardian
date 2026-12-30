@@ -110,7 +110,7 @@ Workloads:
   billing    Deployment/ledger        api        true     unknown  no       -                                       1
   shop       Deployment/storefront    web        true     unknown  yes      other_namespace,unattributed,public_ip  2
 
-Exposure window: 168h of observed traffic. unknown = no ingress observed (egress alone does not count; inbound UDP is not captured), never "not exposed".
+Exposure window: 168h of observed traffic. unknown = no ingress observed (egress alone does not count), never "not exposed".
 In use: unknown. IN USE is from observed exec and shared-library capture: unknown is potentially reachable, not-observed only means not seen in the window; never treat the package as unreachable.
 ```
 
@@ -120,7 +120,7 @@ In use: unknown. IN USE is from observed exec and shared-library capture: unknow
 |-------|---------|
 | `yes` | Ingress seen from another namespace, an unattributed or public IP, or a node IP. `VIA` names which. `node` also covers kubelet probes and NodePort or LoadBalancer traffic. |
 | `no` | Ingress was observed in the window and none of it came from outside. Not proof that none is possible. |
-| `unknown` | No ingress observed in the window, even if the workload had egress. The controller does not capture inbound UDP, so a UDP-only server looks like this. Never "not exposed". |
+| `unknown` | No ingress observed in the window, even if the workload had egress. Never "not exposed". |
 
 `FIXED` lists every fixed version the sources give, in source order. A
 vulnerability no inventory image with data lists exits non-zero with a

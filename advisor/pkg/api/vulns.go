@@ -162,8 +162,8 @@ type VulnsListOptions struct {
 
 // NetworkExposure is the observed ingress for one workload. Exposed is
 // false only when ingress was observed (IngressFlowsObserved > 0) and none
-// came from outside; nil = unknown (no ingress observed, even with egress:
-// inbound UDP is not captured), never "not exposed".
+// came from outside; nil = unknown (no ingress observed, even with egress),
+// never "not exposed".
 type NetworkExposure struct {
 	WindowHours                  int64    `json:"windowHours"`
 	PodsObserved                 int64    `json:"podsObserved"`

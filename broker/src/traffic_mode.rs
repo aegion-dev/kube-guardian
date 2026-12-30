@@ -2,7 +2,8 @@
 //! its namespace, or `controller.traffic.mode` in the chart. The Controller
 //! works out which counts and posts it with the pod.
 //!
-//! - `full`: every peer by its address (NULL is the same).
+//! - `full`: every peer by its address (NULL is the same). Of the internet's
+//!   addresses that send UDP to one port, the first 200.
 //! - `summary`: peers on the internet become one row for each direction,
 //!   protocol and port, with [`INTERNET_V4`] or [`INTERNET_V6`] as the address
 //!   and [`PEER_KIND_INTERNET`] as the peer. Everything else is as in `full`.
@@ -255,8 +256,8 @@ pub struct Batch {
     pub first: Vec<PodTraffic>,
 }
 
-/// `pods` are those of the batch with another mode than `full`, each with the
-/// time from which its rows count.
+/// `pods` are those of the batch some flow of which may be summarised, each with
+/// the time from which its rows count.
 pub fn batch(
     conn: &mut PgConnection,
     pods: &HashMap<(String, String), Option<chrono::NaiveDateTime>>,
@@ -298,6 +299,10 @@ fn add_stored(
 }
 
 impl Batch {
+    pub fn is_internet(&self, flow: &PodTraffic) -> bool {
+        internet(flow.traffic_in_out_ip.as_deref(), &self.own).is_some()
+    }
+
     /// Whether the flow is dealt with here and gets no row of its own.
     pub fn takes(&mut self, mode: Mode, flow: &PodTraffic) -> bool {
         if mode == Mode::Off {
@@ -420,6 +425,24 @@ pub fn no_policy(namespace: &str, pod: &str) -> String {
 pub fn with_internet(peer_kind: &str, address: &str) -> bool {
     peer_kind == PEER_KIND_INTERNET
         || (peer_kind.is_empty() && address.parse().is_ok_and(is_public))
+}
+
+/// What to know of a policy for a pod that more internet addresses sent UDP to
+/// than have a row each.
+pub fn crowd_note(ports: &std::collections::BTreeSet<&str>) -> Vec<String> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let ports: Vec<&str> = ports.iter().copied().take(PORTS_NAMED).collect();
+    vec![
+        format!(
+            "WARNING: more than {} internet addresses sent UDP to port {} of this pod.",
+            crate::add::UDP_SENDERS_MAX,
+            ports.join(", ")
+        ),
+        "Only the first ones are allowed here. If anybody may call, record the pod with".into(),
+        "kguardian.dev/traffic: summary and generate the policy again.".into(),
+    ]
 }
 
 /// The ports [`notes`] names for one direction.

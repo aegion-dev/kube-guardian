@@ -250,6 +250,29 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
     );
     assert!(!made.yaml.contains("WARNING"));
 
+    // Senders of UDP that share a row, for a pod whose every peer is recorded:
+    // anybody can cause it, so the port is not opened to everybody.
+    let sent = |address: &str, kind: &str| netpol::PodTraffic {
+        pod_port: "27015".into(),
+        traffic_type: "INGRESS".into(),
+        traffic_in_out_ip: address.into(),
+        peer_kind: kind.into(),
+        ip_protocol: "UDP".into(),
+        ..Default::default()
+    };
+    let flows = [sent("1.1.1.1", ""), sent(INTERNET_V4, PEER_KIND_INTERNET)];
+    let mode = std::mem::replace(&mut target.traffic_mode, Mode::Full);
+    for kind in [PolicyKind::Standard, PolicyKind::Cilium] {
+        let made = make(kind, &flows, &target);
+        assert!(made.yaml.contains("1.1.1.1/32"), "{}", made.yaml);
+        assert!(!made.yaml.contains(INTERNET_V4), "{}", made.yaml);
+        let said = "more than 200 internet addresses sent UDP to port 27015";
+        assert!(made.yaml.contains(said), "{}", made.yaml);
+    }
+    target.traffic_mode = mode;
+    let made = make(PolicyKind::Standard, &flows, &target);
+    assert!(made.yaml.contains(INTERNET_V4), "asked for: {}", made.yaml);
+
     // Seen and left out: the policy says so, and closes that direction, also
     // when nothing else was seen in it.
     target.traffic_mode = Mode::InCluster;
