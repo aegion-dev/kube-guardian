@@ -38,7 +38,8 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     skel.attach().unwrap();
     let register = |generation: u32| {
         let inum = std::fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
-        let flags = crate::models::pod_flags::pack(crate::capture_tiers::CaptureLevel::Full, generation);
+        let flags =
+            crate::models::pod_flags::pack(crate::capture_tiers::CaptureLevel::Full, generation);
         let (k, v) = (inum.to_ne_bytes(), flags.to_ne_bytes());
         skel.maps.inode_num.update(&k, &v, MapFlags::ANY).unwrap();
     };
