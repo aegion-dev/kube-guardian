@@ -553,6 +553,7 @@ mod tests {
                         ..Default::default()
                     })
                     .collect(),
+                secrets: None,
             },
         }
     }
@@ -871,6 +872,7 @@ mod tests {
                 scanner: Scanner::default(),
                 stats: serde_json::json!({}),
                 components: vec![],
+                secrets: None,
             },
             "set",
             "2026-10-03T10:00:00Z",

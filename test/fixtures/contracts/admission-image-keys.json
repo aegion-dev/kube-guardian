@@ -1,0 +1,14 @@
+[
+  {"written": "nginx", "full": "docker.io/library/nginx:latest", "key": "docker.io..library..nginx_.latest"},
+  {"written": "nginx:1.27", "full": "docker.io/library/nginx:1.27", "key": "docker.io..library..nginx_.1.27"},
+  {"written": "docker.io/redis:7", "full": "docker.io/library/redis:7", "key": "docker.io..library..redis_.7"},
+  {"written": "index.docker.io/library/redis:6", "full": "docker.io/library/redis:6", "key": "docker.io..library..redis_.6"},
+  {"written": "grafana/grafana:v1_2", "full": "docker.io/grafana/grafana:v1_2", "key": "docker.io..grafana..grafana_.v1_2"},
+  {"written": "ghcr.io/x/a.b/c-d", "full": "ghcr.io/x/a.b/c-d:latest", "key": "ghcr.io..x..a.b..c-d_.latest"},
+  {"written": "reg.example:5000/app", "full": "reg.example:5000/app:latest", "key": "reg.example_.5000..app_.latest"},
+  {"written": "localhost/app:1", "full": "localhost/app:1", "key": "localhost..app_.1"},
+  {"written": "GHCR.io/x/upper:Tag", "full": "GHCR.io/x/upper:Tag", "key": "ghcr.io..x..upper_.Tag"},
+  {"written": "ghcr.io:443/x/port:1", "full": "ghcr.io:443/x/port:1", "key": "ghcr.io..x..port_.1"},
+  {"written": "registry-1.docker.io/library/mirror:1", "full": "docker.io/library/mirror:1", "key": "docker.io..library..mirror_.1"},
+  {"written": "ghcr.io/x/pinned:1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "full": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "key": "sha256.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+]

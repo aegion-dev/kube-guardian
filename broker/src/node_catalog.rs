@@ -28,8 +28,8 @@
 //! the first claimable one ([`GRANT_SQL`]) with `FOR UPDATE SKIP LOCKED`,
 //! so concurrent claimers never wait on each other and never share a
 //! digest. A digest is claimable when it is pending, failed with its
-//! backoff elapsed, claimed with an expired lease, or done under an older
-//! catalog epoch; and only by a node whose epoch is at least the row's,
+//! backoff elapsed, claimed with an expired lease, or done or failed under
+//! an older catalog epoch; and only by a node whose epoch is at least the row's,
 //! that is not in the row's `skipped_nodes` (24 h), and on which the
 //! inventory sees a live pod running it (`kg_digest_runs_on_node`, in the
 //! migration). `NODE_CATALOG_GRANTS=false` stops every grant at once;
@@ -226,7 +226,7 @@ pub fn catalog_allowed(cfg: Option<&AuthConfig>) -> bool {
     cfg.is_some_and(|c| c.enabled() && c.configured_by(TOKEN_ENV))
 }
 
-fn not_configured() -> HttpResponse {
+pub(crate) fn not_configured() -> HttpResponse {
     HttpResponse::ServiceUnavailable()
         .insert_header(("Retry-After", "60"))
         .body(format!(
@@ -237,13 +237,13 @@ fn not_configured() -> HttpResponse {
 
 /// The pool, taken inside the handler (not as an extractor) so the 503
 /// for an unconfigured catalog comes first.
-fn pool_of(req: &HttpRequest) -> actix_web::Result<web::Data<DbPool>> {
+pub(crate) fn pool_of(req: &HttpRequest) -> actix_web::Result<web::Data<DbPool>> {
     req.app_data::<web::Data<DbPool>>()
         .cloned()
         .ok_or_else(|| actix_web::error::ErrorInternalServerError("no database pool"))
 }
 
-fn auth_of(req: &HttpRequest) -> Option<&AuthConfig> {
+pub(crate) fn auth_of(req: &HttpRequest) -> Option<&AuthConfig> {
     req.app_data::<web::Data<AuthConfig>>().map(|d| d.get_ref())
 }
 
@@ -735,19 +735,22 @@ ON CONFLICT DO NOTHING";
 /// epoch and never uploads moves nothing, and after a rollback the older
 /// cataloger still takes every row that is not done. A done row is
 /// claimable again under a higher epoch, or when its node SBOM is gone
-/// (the supply-chain GC removed it while the image was away).
+/// (the supply-chain GC removed it while the image was away). A failed row
+/// does not wait out its backoff under a higher epoch than it failed under:
+/// what made it fail may be what changed.
 pub(crate) const GRANT_SQL: &str = "\
 UPDATE node_catalog_claims c SET state = 'claimed', node = $2, claim_token = gen_random_uuid(), \
     lease_expires_at = now() + make_interval(secs => $5), attempts = c.attempts + 1, \
     grant_epoch = $3, claimed_at = now(), updated_at = now() \
 FROM ( \
     SELECT inventory_digest, CASE state WHEN 'pending' THEN 'pending' \
-        WHEN 'failed' THEN 'backoff_elapsed' WHEN 'claimed' THEN 'lease_expired' \
+        WHEN 'failed' THEN CASE WHEN next_attempt_at <= now() THEN 'backoff_elapsed' ELSE 'epoch' END \
+        WHEN 'claimed' THEN 'lease_expired' \
         ELSE CASE WHEN epoch < $3 THEN 'epoch' ELSE 'sbom_missing' END END AS why \
     FROM node_catalog_claims n \
     WHERE inventory_digest = ANY($1) \
       AND ( state = 'pending' \
-         OR (state = 'failed'  AND next_attempt_at <= now()) \
+         OR (state = 'failed'  AND (next_attempt_at <= now() OR COALESCE(grant_epoch, epoch) < $3)) \
          OR (state = 'claimed' AND lease_expires_at <= now()) \
          OR (state = 'done'    AND (epoch < $3 \
              OR (reason IS DISTINCT FROM 'no_packages_found' AND NOT EXISTS ( \
@@ -1243,6 +1246,8 @@ pub struct WireNodeSbom {
     /// os/arch[/variant] cataloged for; else the node's recorded platform.
     #[serde(default)]
     pub platform: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<crate::image_secrets::Found>,
 }
 
 /// Per-scan fields stored on the claim row when the SBOM completes.
@@ -1254,6 +1259,8 @@ pub struct ScanMeta {
     pub stats: serde_json::Value,
     pub platform: Option<String>,
     pub manifest_digest: Option<String>,
+    /// Secrets in the image's files; `None` when it was not searched.
+    pub secrets: Option<crate::image_secrets::Found>,
 }
 
 #[derive(Debug)]
@@ -1413,6 +1420,7 @@ pub fn normalise_upload(
             stats: bound_stats(w.stats),
             platform,
             manifest_digest,
+            secrets: w.secrets.map(crate::image_secrets::bound),
         },
     })
 }
@@ -1572,6 +1580,7 @@ pub fn store_upload(
                     .bind::<Array<Text>, _>(&meta.partial_reasons)
                     .bind::<Text, _>(meta.stats.to_string())
                     .bind::<Nullable<Text>, _>(set_id.as_deref())
+                    .bind::<Nullable<Jsonb>, _>(meta.secrets.as_ref().map(|s| serde_json::json!(s)))
                     .execute(conn)?;
                 if empty {
                     "no_packages_found"
@@ -1602,7 +1611,7 @@ UPDATE node_catalog_claims SET state = 'done', claim_token = NULL, lease_expires
     platform = COALESCE($4, (SELECT p.platform FROM node_catalog_platforms p \
         WHERE p.node = node_catalog_claims.node), platform), \
     manifest_digest = COALESCE($5, manifest_digest), completeness = $6, \
-    partial_reasons = $7, stats = $8::jsonb, sbom_set_id = $9, \
+    partial_reasons = $7, stats = $8::jsonb, sbom_set_id = $9, secrets = $10, \
     content_hash = (SELECT vs.content_hash FROM vuln_sources vs \
         WHERE vs.digest = $1 AND vs.source = 'node' AND vs.kind = 'sbom'), \
     cataloged_at = now(), updated_at = now() \

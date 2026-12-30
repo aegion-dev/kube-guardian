@@ -1,0 +1,104 @@
+---
+title: "Owners, due dates and comments"
+description: "Note who sees to a finding, until when and in which ticket, and talk about it"
+---
+
+A finding on a workload's page can have an owner, a due date, a link to a ticket and comments. The
+page **Follow-ups** lists them all, the overdue ones first. Everyone who can see the workload can
+read them. To write, someone needs a [role](/guides/roles) with `followUps: true`.
+
+Follow-ups are notes for people. They change no priority, no report and no alert. To accept a
+failed check in the compliance report, use an [exception](/cli/compliance#accept-a-failure).
+
+## Turn it on
+
+It needs [roles in the UI](/guides/roles) and one more key in the Broker's token Secret:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"followups\":\"$(openssl rand -hex 32)\"}}"
+```
+
+```yaml
+frontend:
+  roles:
+    rules:
+      - name: Shop team
+        groups: [shop]
+        namespaces: [shop, shop-jobs]
+        followUps: true
+```
+
+That role may write in `shop` and `shop-jobs` only, even if the same person sees more through
+another role. Without roles, nobody can write, because the Broker would not know who it was.
+
+## Create tickets in Jira
+
+With a Jira project set, a finding without a ticket gets the button **Create Jira ticket**. It creates an issue with
+the finding, the workload and a link to it, and puts the issue's address in the link field.
+
+Store the token in a Secret. For Jira Cloud that is an [API token](https://id.atlassian.com/manage-profile/security/api-tokens)
+with the mail address of its account; create it without scopes, as one with scopes does not work at your site's address. For Data Center it is a personal access token, without `user`:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-jira \
+  --from-literal=user='kguardian@example.com' \
+  --from-literal=token='...'
+```
+
+```yaml
+broker:
+  jira:
+    url: https://example.atlassian.net
+    project: SEC
+    existingSecret: kguardian-jira
+    issueType: Task       # as it is called in that project
+    labels: [kguardian]
+  alerts:
+    uiUrl: https://kguardian.example.com # for the link
+```
+
+Use an account that may browse that project and create issues in it, and nothing else. Everyone whose role has `followUps` creates issues
+with it, and their name is in the text. Everyone who can see the Jira project can read the finding there.
+
+kguardian does not follow the issue. Closing it changes nothing here, and a finding that goes away does not close it.
+If the project requires more fields than a summary and a description, Jira refuses, and the page shows what it said.
+If Jira does not answer, the ticket may exist all the same. The history of the finding says so until one is linked, and
+the button waits two minutes before it tries again.
+
+<Note>
+This follows Jira's documented REST API and is tested against a stand-in, not against Jira itself. Tell us if yours refuses an issue.
+</Note>
+
+## What is kept
+
+Each change is listed below the finding with the person's name and the time, next to the comments.
+Nothing can be edited or deleted afterwards. When the [access log](/cli/access-log) is on, it has an entry for
+each one too, without the text.
+
+The owner is free text, a person or a team. kguardian does not tell them; link or create a ticket if your
+team works from those. Don't write passwords or tokens in a comment.
+
+## When a finding goes away
+
+kguardian closes a follow-up when it looked again and no longer found the finding. The follow-up says
+since when, and moves to **Closed** in the list. When the finding comes back, so does the follow-up, with
+its owner and comments. If someone had marked it as done, it is open again. A crash loop, a failing image
+pull or an out-of-memory kill comes and goes, so it has to stay away for a day.
+
+If it could not look, the follow-up stays open and says so. That happens when no pod of the workload runs, when an
+image has not been scanned yet, or when the part that does the check is off. What a container did
+at some point, such as running a tool that was not in its image, is not looked for again either.
+Close those with **Mark as done**. A follow-up that is marked as done while the finding is still
+there stays in the list and says that too, but is no longer overdue.
+
+Follow-ups of a workload none of whose pods ran for a week are closed. They are deleted 90 days
+after its profile is, and not before 90 days without a change.
+
+## Limits
+
+A workload can have 500 follow-ups, and one follow-up 200 comments and changes together. A comment can
+have 4000 characters. The list shows 1000; choose a namespace to see the rest. They are kept per cluster, and
+can be written only in the cluster the UI runs in.
+
+To read them from a script, see `GET /follow-ups` in the [API reference](/api-reference/introduction).

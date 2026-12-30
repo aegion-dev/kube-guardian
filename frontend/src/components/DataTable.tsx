@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useListingsArePartial } from '../contexts/AccessContext';
 import type { NetworkTraffic, PodInfo, PodNodeData, ServiceInfo } from '../types';
 import { ArrowRight, ArrowDown, ArrowUp, ArrowUpDown, Activity, ChevronDown, ChevronRight, Filter, MousePointerClick, Inbox, Cpu } from 'lucide-react';
 import { EmptyState } from './ui/EmptyState';
@@ -16,7 +17,7 @@ import {
 import type { ComputeBlame, ComputeContainer } from '../types/compute';
 import { describeDrop, isDrop } from '../utils/dropCause';
 import { displaySyscallList } from '../utils/syscalls';
-import { PRIVATE_PEER_TOOLTIP, SERVICE_LOOKUP_FAILED_TOOLTIP, UNATTRIBUTED_PEER_TOOLTIP, buildPeerIndex, localPodForRow, resolvePeerForView } from '../utils/peerResolution';
+import { PRIVATE_PEER_TOOLTIP, buildPeerIndex, localPodForRow, resolvePeerForView, unattributedReasonTooltip, type UnattributedReason } from '../utils/peerResolution';
 import { isPrivateAddress } from '../utils/ipCidr';
 
 interface DataTableProps {
@@ -35,10 +36,9 @@ interface TrafficIdentity {
   podNamespace?: string;
   svcName?: string;
   svcNamespace?: string;
-  /** The start-time guard excluded every pod that ever held the IP, or (`lookupFailed`) the Service lookup failed. */
+  /** The start-time guard excluded every pod that ever held the IP, or what `reason` says. */
   unattributed?: boolean;
-  /** No pod ever held the IP and the Service listing could not be read: it may be a ClusterIP. */
-  lookupFailed?: boolean;
+  reason?: UnattributedReason;
   isExternal: boolean;
 }
 
@@ -164,7 +164,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
       // flow time, a private address (a load balancer, a VPC endpoint), or
       // the Internet. The same split as the map's aggregate cards.
       const kind = identity.unattributed
-        ? { label: 'Unattributed', title: identity.lookupFailed ? SERVICE_LOOKUP_FAILED_TOOLTIP : UNATTRIBUTED_PEER_TOOLTIP }
+        ? { label: 'Unattributed', title: unattributedReasonTooltip(identity.reason) }
         : !ip ? { label: 'External', title: undefined }
         : isPrivateAddress(ip) ? { label: 'Private IP', title: PRIVATE_PEER_TOOLTIP }
         : { label: 'Internet', title: undefined };
@@ -198,7 +198,8 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
   // The remote side is attributed per ROW (utils/peerResolution): the row's
   // stored peer_* first, else by IP guarded by the flow time — one IP can be
   // different peers at different times.
-  const peerIndex = useMemo(() => buildPeerIndex(allPodsLookup, services), [allPodsLookup, services]);
+  const partial = useListingsArePartial();
+  const peerIndex = useMemo(() => buildPeerIndex(allPodsLookup, services, partial), [allPodsLookup, services, partial]);
 
   // The local side of an external card's row is the pod that captured it,
   // named on the row itself (utils/peerResolution `localPodForRow`). It is
@@ -241,7 +242,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
             : { isExternal: true, unattributed: true });
           break;
         case 'unattributed':
-          identities.set(t, { isExternal: true, unattributed: true, ...(peer.reason === 'service-lookup-failed' && { lookupFailed: true }) });
+          identities.set(t, { isExternal: true, unattributed: true, reason: peer.reason });
           break;
         default:
           // No pod ever held the IP and it is no ClusterIP. Never derived
@@ -1024,8 +1025,9 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                     </tr>
                   </thead>
                   <tbody>
-                    {blameRows.map((b) => (
-                      <tr key={`${b.victim}:${b.cgroup_id}`} className="border-b border-hubble-border">
+                    {blameRows.map((b, i) => (
+                      // Pods of other namespaces all have the id 0.
+                      <tr key={`${b.victim}:${b.cgroup_id || `-${i}`}`} className="border-b border-hubble-border">
                         <td className="px-4 py-2 font-mono text-xs text-primary">{b.ref}</td>
                         <td className="px-4 py-2">
                           <span className={`px-2 py-0.5 rounded text-xs ${b.kind === 'pod' ? 'bg-hubble-error/15 text-hubble-error' : 'bg-hubble-border/30 text-secondary'}`}>{b.kind}</span>

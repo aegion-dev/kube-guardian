@@ -169,6 +169,7 @@ func encodeBounded(r Result) ([]byte, error) {
 	}
 	if len(r.Attestations) > maxAttestation {
 		r.Attestations = r.Attestations[:maxAttestation]
+		r.ProvenanceComplete = false
 	}
 	b, err := json.Marshal(r)
 	if err != nil || len(b) <= MaxPostBytes {
@@ -186,6 +187,7 @@ func encodeBounded(r Result) ([]byte, error) {
 			break
 		}
 		r.Attestations = r.Attestations[:len(r.Attestations)/2]
+		r.ProvenanceComplete = false
 	}
 	if len(b) > MaxPostBytes {
 		return nil, fmt.Errorf("attestation result for %s exceeds %d bytes", r.Digest, MaxPostBytes)

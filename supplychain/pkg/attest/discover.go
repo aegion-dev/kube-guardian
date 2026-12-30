@@ -223,6 +223,8 @@ func (v *Verifier) check(ctx context.Context, t Target) Result {
 	c.collect(ctx, t.Digest, "")
 	hasSig := len(c.sigs) > 0
 	hasProv := c.hasProvenance()
+	// Whether every place was read: this digest, and what lists it.
+	complete, known := !c.partial, false
 	if (!hasSig || !hasProv) && c.lookupErr == "" {
 		// Signatures and provenance are often on the multi-arch index,
 		// while the kubelet runs a platform manifest.
@@ -233,11 +235,13 @@ func (v *Verifier) check(ctx context.Context, t Target) Result {
 			}
 			tried++
 			idx, ok := v.fetch.indexListing(ctx, repo, tag, t.Digest)
+			known = known || ok
 			if !ok || idx == t.Digest {
 				continue
 			}
 			ic := &collector{f: v.fetch, sv: sv, repo: repo}
 			ic.collect(ctx, idx, idx)
+			complete = complete && !ic.partial && ic.lookupErr == ""
 			if !hasSig && len(ic.sigs) > 0 {
 				c.sigs = append(c.sigs, ic.sigs...)
 				r.SignedVia, r.SignedDigest = SignedViaIndex, idx
@@ -256,6 +260,7 @@ func (v *Verifier) check(ctx context.Context, t Target) Result {
 	if len(c.sigs) > 0 && r.SignedVia == "" {
 		r.SignedVia, r.SignedDigest = SignedViaSelf, t.Digest
 	}
+	r.ProvenanceComplete = complete && known && c.lookupErr == ""
 	c.neutralize()
 	r.Signatures, r.Attestations = c.sigs, c.atts
 	if r.Signatures == nil {
@@ -280,6 +285,9 @@ type collector struct {
 	// "no signature found" is not established.
 	lookupErr string
 	indexErr  string
+	// partial: there is more than was read, or something that could not be
+	// told to be provenance or not.
+	partial bool
 }
 
 func (c *collector) fail(err error) {
@@ -288,9 +296,10 @@ func (c *collector) fail(err error) {
 	}
 }
 
+// hasProvenance: one that does not verify is no reason to stop looking.
 func (c *collector) hasProvenance() bool {
 	for _, a := range c.atts {
-		if a.PredicateType == PredicateSLSAv1 || a.PredicateType == PredicateSLSAv02 {
+		if a.Verified && (a.PredicateType == PredicateSLSAv1 || a.PredicateType == PredicateSLSAv02) {
 			return true
 		}
 	}
@@ -354,6 +363,7 @@ func (c *collector) legacyAtts(ctx context.Context, digest, subject string) {
 	}
 	for i, l := range m.Layers {
 		if i == maxLayersPerTag {
+			c.partial = true
 			break
 		}
 		if string(l.MediaType) != mediaDSSE {
@@ -363,6 +373,7 @@ func (c *collector) legacyAtts(ctx context.Context, digest, subject string) {
 		env, err := c.f.blob(ctx, c.repo, l, maxAttestationBytes)
 		if err != nil {
 			a.Error, a.Detail = reasonOf(err), detail(err)
+			c.partial = c.partial || a.PredicateType == ""
 			c.atts = append(c.atts, a)
 			continue
 		}
@@ -376,6 +387,9 @@ func (c *collector) bundles(ctx context.Context, digest, subject string) {
 	if err != nil {
 		c.fail(err)
 		return
+	}
+	if len(refs) > maxReferrers {
+		refs, c.partial = refs[:maxReferrers], true
 	}
 	for _, ref := range refs {
 		pt := ref.Annotations["dev.sigstore.bundle.predicateType"]
@@ -426,6 +440,7 @@ func (c *collector) addBundleFailure(pt, subject string, err error) {
 		c.sigs = append(c.sigs, Signature{Format: FormatCosignBundle, Source: SourceReferrers, Subject: subject, Error: reasonOf(err), Detail: detail(err)})
 		return
 	}
+	c.partial = c.partial || pt == ""
 	c.atts = append(c.atts, Attestation{PredicateType: pt, Format: FormatBundle, Source: SourceReferrers, Subject: subject, Error: reasonOf(err), Detail: detail(err)})
 }
 

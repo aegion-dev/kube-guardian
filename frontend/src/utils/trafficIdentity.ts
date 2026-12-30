@@ -113,7 +113,7 @@ function serviceRowIdentity(serviceInfo: ServiceInfo, ip: string, at: string): T
  * Service with no `/svc/ip` read, and one not in it is not a Service when
  * `/svc/ip` fails.
  */
-export async function resolveTrafficIdentity(ip: string, at?: string, services?: readonly ServiceInfo[]): Promise<TrafficIdentity> {
+export async function resolveTrafficIdentity(ip: string, at?: string, services?: readonly ServiceInfo[], partial = false): Promise<TrafficIdentity> {
   if (!ip) {
     return { isExternal: true };
   }
@@ -127,7 +127,8 @@ export async function resolveTrafficIdentity(ip: string, at?: string, services?:
     if (serviceInfo && serviceInfo.svc_name) {
       return serviceRowIdentity(serviceInfo, ip, at ?? '');
     }
-  } catch {
+  } catch (e) {
+    if (partial && isElsewhere(e)) return { isExternal: true, unattributed: { ip, at: at ?? '', reason: 'other-namespace' } };
     // Service lookup failed (not a 404): continue to pod lookup, but the
     // address may still be a ClusterIP, unless the listing says it is not.
     serviceUnchecked = !services;
@@ -143,10 +144,14 @@ export async function resolveTrafficIdentity(ip: string, at?: string, services?:
       }
       return podIdentityFromRecord(podInfo);
     }
-  } catch {
+  } catch (e) {
+    if (partial && isElsewhere(e)) return { isExternal: true, unattributed: { ip, at: at ?? '', reason: 'other-namespace' } };
     // Pod lookup failed (not a 404): the address may still be a pod.
     podUnchecked = true;
   }
+
+  // Nor can one that was answered for some namespaces only.
+  if (partial && mayBeUncheckedClusterAddress(ip)) return { isExternal: true, unattributed: { ip, at: at ?? '', reason: 'other-namespace' } };
 
   // A lookup that failed cannot say a private address is external. The
   // Service lookup is named first: the address may be a ClusterIP.
@@ -166,6 +171,8 @@ export async function resolveTrafficIdentity(ip: string, at?: string, services?:
 export interface IdentitySources {
   pods?: readonly PodInfo[] | null;
   services?: readonly ServiceInfo[] | null;
+  /** They hold some namespaces only (the person's role), and so does what the Broker answers. */
+  partial?: boolean;
 }
 
 /**
@@ -186,6 +193,9 @@ export interface RowIdentityResolver {
   index: PeerIndex | null;
 }
 
+/** The Broker's word for an address that a namespace out of the person's role holds. */
+const isElsewhere = (e: unknown): boolean => (e as { response?: { status?: number } } | null)?.response?.status === 403;
+
 /** A `/svc/ip` lookup that failed (not a 404): the address may or may not be a ClusterIP. */
 const LOOKUP_FAILED = Symbol('service lookup failed');
 
@@ -201,7 +211,7 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
       pods = null;
     }
   }
-  const index = pods ? buildPeerIndex(pods, Array.isArray(sources.services) ? sources.services : []) : null;
+  const index = pods ? buildPeerIndex(pods, Array.isArray(sources.services) ? sources.services : [], sources.partial) : null;
 
   // A supplied listing answers "not a Service" for an address it lacks when
   // `/svc/ip` fails; without one, a failed lookup leaves it unchecked.
@@ -222,11 +232,14 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
     const key = `${ip}@${at}`;
     let p = byIpAt.get(key);
     if (!p) {
-      p = resolveTrafficIdentity(ip, at, Array.isArray(sources.services) ? sources.services : undefined);
+      p = resolveTrafficIdentity(ip, at, Array.isArray(sources.services) ? sources.services : undefined, sources.partial);
       byIpAt.set(key, p);
     }
     return p;
   };
+
+  // What is gone and what is in another namespace look the same then.
+  const elsewhere = sources.partial ? { reason: 'other-namespace' as const } : {};
 
   const resolve = async (row: NetworkTraffic): Promise<TrafficIdentity> => {
     const ip = row.traffic_in_out_ip;
@@ -243,7 +256,7 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
       case 'node': {
         // A stored peer that is gone from the broker (or whose uid changed)
         // has nothing to select: unattributed, never re-resolved by IP.
-        if (isPlaceholderPod(peer.pod)) return { isExternal: true, unattributed: { ip, at: row.time_stamp } };
+        if (isPlaceholderPod(peer.pod)) return { isExternal: true, unattributed: { ip, at: row.time_stamp, ...elsewhere } };
         const identity = podIdentityFromRecord(peer.pod);
         if (peer.kind === 'node' && identity.hostNetwork === undefined) identity.hostNetwork = true;
         if (peer.stored) identity.stored = true;
@@ -256,15 +269,20 @@ export async function createRowIdentityResolver(sources: IdentitySources = {}): 
         // recycled; gone, or a spec the broker never stored ⇒ unattributed.
         // A Service known to have no selector is still that Service.
         const found = await lookupService(ip);
-        const svc = found === LOOKUP_FAILED ? null : found;
+        const svc = typeof found === 'symbol' ? null : found;
         const same = svc && svc.svc_name === peer.name && (svc.svc_namespace || undefined) === (peer.namespace || undefined);
-        if (!same || !svc) return { isExternal: true, unattributed: { ip, at: row.time_stamp } };
+        if (!same || !svc) {
+          const named = sources.partial && !svc && peer.name && { service: `${peer.namespace || 'default'}/${peer.name}` };
+          return { isExternal: true, unattributed: { ip, at: row.time_stamp, ...elsewhere, ...named } };
+        }
         if (!serviceSelector(svc) && !serviceHasNoSelector(svc)) return { isExternal: true, unattributed: { ip, at: row.time_stamp } };
         return { ...serviceIdentity(svc), stored: true };
       }
       case 'unattributed':
-        return { isExternal: true, unattributed: { ip: peer.ip, at: peer.at } };
+        return { isExternal: true, unattributed: { ip: peer.ip, at: peer.at, ...(peer.reason && { reason: peer.reason }) } };
       case 'unknown': {
+        // The listing has no pods of other namespaces: the Broker is asked for both.
+        if (sources.partial) return lookupByIpAt(ip, row.time_stamp);
         // No pod ever held the IP: Service ClusterIP, else external. A
         // lookup that failed cannot say it is not a ClusterIP.
         const svc = await lookupService(ip);

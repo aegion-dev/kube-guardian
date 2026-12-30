@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { createServer } from 'vite'
 import config, {
   allowedHostsFromEnv, applyBrokerAuth, brokerAuthHeader, brokerProxy, brokerProxyDecision, chatAuthHeader, llmProxy,
-  llmProxyDecision, refuseDisallowed, SECURITY_HEADERS, setAuthorization,
+  llmProxyDecision, refuseDisallowed, SECURITY_HEADERS, setAuthorization, USER_HEADER,
 } from './vite.config'
 
 class FakeProxyReq {
@@ -55,6 +55,32 @@ describe('broker proxy auth', () => {
     refused.setHeader('Authorization', 'Bearer smuggled')
     proxy.emit('proxyReq', refused, { method: 'POST', url: '/pod/mark_dead' })
     expect(refused.headers.has('authorization')).toBe(false)
+  })
+})
+
+describe('the signed-in user', () => {
+  const pass = (headers: Record<string, string>, env: NodeJS.ProcessEnv) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    brokerProxy(env).bypass?.({ method: 'GET', url: '/api/compliance', headers } as any, undefined, {} as any)
+    return headers[USER_HEADER]
+  }
+
+  it('comes from the header SSO sets, never from the browser', () => {
+    const sso = { SSO_USER_HEADER: 'X-Auth-Request-Email' }
+    expect(pass({ 'x-auth-request-email': 'ann@example.com', [USER_HEADER]: 'root' }, sso)).toBe('ann@example.com')
+    expect(pass({ [USER_HEADER]: 'root' }, sso)).toBeUndefined()
+    // 'josà' as Node hands it over: its last byte is a space to trim().
+    expect(pass({ 'x-auth-request-email': 'jos\u00c3\u00a0' }, sso)).toBe('jos\u00c3\u00a0')
+  })
+
+  it('cannot be hidden by posing as a component', () => {
+    const headers: Record<string, string> = { 'x-kguardian-component': 'evaluator' }
+    pass(headers, {})
+    expect(headers).toEqual({})
+  })
+
+  it('is left out without SSO', () => {
+    expect(pass({ 'x-auth-request-email': 'ann@example.com', [USER_HEADER]: 'root' }, {})).toBeUndefined()
   })
 })
 

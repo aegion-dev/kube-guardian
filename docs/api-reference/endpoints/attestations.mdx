@@ -50,6 +50,7 @@ The stored result for one digest, or `404`.
      "integratedTime": "2024-05-23T21:35:29Z", "tlogIndex": 96410323}
   ],
   "attestations": [],
+  "provenanceComplete": true,
   "checkedAt": "2026-09-27T10:00:00",
   "receivedAt": "2026-09-27T10:00:01"
 }
@@ -58,6 +59,10 @@ The stored result for one digest, or `404`.
 - `signedVia` is `index` when the signature was found on the multi-arch
   index that lists the digest rather than on the digest itself;
   `signedDigest` is then the index.
+- `provenanceComplete` is `true` when every place in the registry that can hold
+  this image's provenance was read: the digest and the index that lists it. Only then
+  does no provenance in `attestations` mean there is none. It is `false` for
+  results from an older supplychain component.
 - A key signature has `signerKind: "key"`, `keyName` and `keyFingerprint`
   (sha256 of the DER public key) instead of `issuer` and `san`. A
   key-signed bundle also carries `keyHint`, verified or not.

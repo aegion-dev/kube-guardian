@@ -53,12 +53,24 @@ async fn main() -> Result<(), Error> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::Custom("API_ENDPOINT environment variable not set".to_string()))?;
 
-    // One-shot, fire-and-forget: derive this node's environment facts
-    // (provider/distro/CNI/IP family/OS) and report them to the broker
-    // for the anonymous telemetry check-in. Deliberately unsupervised —
-    // telemetry must never take capture down, and it is expected to
-    // finish.
-    tokio::spawn(kguardian::node_facts::report_node_facts(
+    // Derive this node's environment facts (provider/distro/CNI/IP
+    // family/OS, and whether network policies are enforced) and report them
+    // to the broker, now and every half hour. Deliberately unsupervised —
+    // it must never take capture down.
+    tokio::spawn(kguardian::node_facts::keep_reporting_node_facts(
+        node_name.clone(),
+        broker_url.clone(),
+    ));
+
+    // Kubelet and control plane checks (NODE_CHECKS_ENABLED, default off).
+    tokio::spawn(kguardian::node_checks::keep_reporting(
+        node_name.clone(),
+        broker_url.clone(),
+    ));
+
+    // The node's own packages (NODE_CATALOG and NODE_PACKAGES_DIR, default
+    // off).
+    tokio::spawn(kguardian::node_packages::keep_reporting(
         node_name.clone(),
         broker_url.clone(),
     ));
@@ -326,6 +338,13 @@ async fn main() -> Result<(), Error> {
         Subsystem::RuntimeInventory,
         kguardian::runtime_inventory::run(runtime_event_receiver, cap_receiver, runtime_mode),
     );
+    supervisor.spawn(Subsystem::ExecGuard, kguardian::exec_guard::run());
+    supervisor.spawn(
+        Subsystem::ConnectionGuard,
+        kguardian::connection_guard::run(),
+    );
+    supervisor.spawn(Subsystem::FileChanges, kguardian::file_changes::run());
+    supervisor.spawn(Subsystem::DnsNames, kguardian::dns_names::run());
     supervisor.spawn(
         Subsystem::NetpolicyDropEvents,
         handle_policy_drop_events(netpolicy_drop_receiver, Arc::clone(&container_map)),

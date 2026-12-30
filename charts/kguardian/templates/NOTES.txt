@@ -240,6 +240,21 @@ NOTE: ai.mcp.enabled=true has no effect while the assistant is off — the
 llm-bridge that would serve /mcp is not deployed. Set ai.enabled=true too.
 {{- end }}
 {{- end }}
+{{- $roles := .Values.frontend.roles | default dict }}
+{{- if eq (toString $roles.enabled) "true" }}
+
+UI roles: on. People see only what frontend.roles.rules gives them.
+{{- if ne (include "kguardian.imageAge" (dict "image" .Values.frontend.image "max" "1.21.1")) "new" }}
+The chart could not check the frontend image: a digest, or a tag that is not a version, does not
+say what the image contains. Releases up to frontend v1.21.1 know no roles and show everyone
+everything. This must print "enabled":true:
+  kubectl -n {{ include "kguardian.namespace" . }} port-forward svc/{{ .Values.frontend.service.name }} 8080:{{ .Values.frontend.service.port }}
+  curl -s http://localhost:8080/access.json
+{{- end }}
+{{- else if $roles.rules }}
+
+UI roles: OFF. frontend.roles.rules has no effect until frontend.roles.enabled is true.
+{{- end }}
 {{- if .Values.telemetry.enabled }}
 
 Telemetry: the broker performs a daily anonymous version check-in

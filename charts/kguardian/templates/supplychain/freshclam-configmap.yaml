@@ -1,0 +1,26 @@
+{{- if include "kguardian.malwareEnabled" . }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.supplychain.service.name }}-freshclam
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+data:
+  freshclam.conf: |
+    DatabaseDirectory /clamav
+    {{- with .Values.nodeCatalog.malware.freshclam.privateMirror }}
+    PrivateMirror {{ . }}
+    {{- else }}
+    DatabaseMirror database.clamav.net
+    {{- end }}
+    # Six times a day; ClamAV makes one or two updates.
+    Checks 6
+    LogTime yes
+    # Programs for ClamAV's own engine, which is not used.
+    Bytecode no
+    # Loads all signatures into memory. supplychain finds out itself when it
+    # cannot read a database, and keeps to the one before.
+    TestDatabases no
+{{- end }}

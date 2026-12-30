@@ -13,6 +13,11 @@ type PolicyService struct {
 	generators  map[PolicyType]PolicyGenerator
 	defaultType PolicyType
 	data        BrokerData
+	// names are the DNS names Cilium policies may have, see UseNames.
+	names []string
+	// known are the names of the workloads asked about so far: pods of one
+	// workload share them.
+	known map[string]*KnownNames
 }
 
 // NewPolicyService creates a new PolicyService backed by the default
@@ -118,6 +123,10 @@ func (s *PolicyService) GeneratePolicy(podName string, policyType PolicyType) (*
 	if err != nil {
 		log.Error().Err(err).Msgf("Error generating %s policy for pod %s", policyType, podName)
 		return nil, err
+	}
+
+	if cilium, ok := policy.(*CiliumNetworkPolicy); ok {
+		s.applyNames(cilium, comments, podDetail)
 	}
 
 	// Convert to YAML (comments spliced in; byte-identical to yaml.Marshal

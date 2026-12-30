@@ -181,7 +181,9 @@ scoped: BROKER_TOKEN_<SCOPE> per key. read and ingest are required keys
 (the pod will not start without them, which is the point: a typo must not
 silently leave a scope open). supplychain is required only when a
 supply-chain component is enabled; admin is always optional; catalog renders
-only with nodeCatalog.enabled, and is optional.
+only with nodeCatalog.enabled, and is optional; so does rbac with
+evaluator.rbacInventory.enabled. ci renders only with broker.ciScans.enabled,
+and is then required.
 shared: BROKER_AUTH_TOKEN from broker.auth.secretKey.
 Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 */}}
@@ -224,8 +226,482 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
 {{- if include "kguardian.nodeCatalogEnabled" . }}
 {{- include "kguardian.catalogTokenEnv" . | nindent 0 }}
 {{- end }}
+{{- if or (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.outsideAccessEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) (include "kguardian.managedClusterProvider" .) }}
+{{- include "kguardian.rbacTokenEnv" (dict "root" . "name" "BROKER_TOKEN_RBAC") | nindent 0 }}
+{{- end }}
+{{- if include "kguardian.accessLogInUi" . }}
+- name: BROKER_TOKEN_AUDIT
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.audit | default "audit" }}
+{{- end }}
+{{- if include "kguardian.apiKeysInUi" . }}
+- name: BROKER_TOKEN_APIKEYS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.apikeys | default "apikeys" }}
+{{- end }}
+{{- if include "kguardian.followUpsInUi" . }}
+- name: BROKER_TOKEN_FOLLOWUPS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.followups | default "followups" }}
+{{- end }}
+{{- if include "kguardian.scimOn" . }}
+- name: BROKER_TOKEN_SCIM
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.scim | default "scim" }}
+{{- end }}
+{{- if include "kguardian.editRolesInUi" . }}
+- name: BROKER_TOKEN_ROLES
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.roles | default "roles" }}
+{{- end }}
+{{- if (.Values.broker.ciScans | default dict).enabled }}
+- name: BROKER_TOKEN_CI
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.ci | default "ci" }}
+{{- end }}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Guard for a role setting that has a token of its own (a dict of root and what):
+without tokens per scope the Broker never gets it, and would refuse the UI.
+*/}}
+{{- define "kguardian.scopedForRole" -}}
+{{- if or (not .root.Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .root) "shared") -}}
+{{- fail (printf "%s in frontend.roles.rules requires broker.auth.enabled=true with broker.auth.mode=scoped: it has a token of its own" .what) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI includes the access log, else "". The Broker and
+the UI server then both get the token that reads it and nothing else.
+*/}}
+{{- define "kguardian.accessLogInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .accessLog) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "accessLog") -}}
+{{- if not (.Values.broker.accessLog | default dict).enabled -}}
+{{- fail "frontend.roles.rules has a role with accessLog, which needs broker.accessLog.enabled=true: there is no log otherwise" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know this setting and would not start") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "accessLog in frontend.roles.rules" "effect" "do not know the audit token, so the page would stay empty") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the Broker takes API keys, else "". They come from outside, so what
+is done with them has to be in the access log.
+*/}}
+{{- define "kguardian.apiKeysEnabled" -}}
+{{- $on := toString (.Values.broker.apiKeys | default dict).enabled -}}
+{{- if eq $on "true" -}}
+{{- if not (.Values.broker.accessLog | default dict).enabled -}}
+{{- fail "broker.apiKeys.enabled=true requires broker.accessLog.enabled=true: everything done with a key is in the log under its name" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.apiKeys.enabled" "effect" "have no API keys") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "broker.apiKeys.enabled" "effect" "have no /v1 for them") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may manage API keys, else "". The Broker and the UI
+server then both get the token that does it and nothing else.
+*/}}
+{{- define "kguardian.apiKeysInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .apiKeys) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "apiKeys") -}}
+{{- if not (include "kguardian.apiKeysEnabled" .) -}}
+{{- fail "frontend.roles.rules has a role with apiKeys, which needs broker.apiKeys.enabled=true: the Broker takes no keys otherwise" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may set owners and due dates and comment on
+findings, else "". The Broker and the UI server then both get the token that
+does it and nothing else.
+*/}}
+{{- define "kguardian.followUpsInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .followUps) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "followUps") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "followUps in frontend.roles.rules" "effect" "have no follow-ups") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may make other roles there, else "". The Broker
+and the UI server then both get the token that does it and nothing else.
+*/}}
+{{- define "kguardian.editRolesInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .editRoles) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "editRoles") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "editRoles in frontend.roles.rules" "effect" "do not know this setting and would not start") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "editRoles in frontend.roles.rules" "effect" "cannot keep roles") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the identity provider sends people and groups by SCIM, else "".
+*/}}
+{{- define "kguardian.scimOn" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $on := ($r.scim | default dict).enabled -}}
+{{- if and (not (kindIs "invalid" $on)) (not (kindIs "bool" $on)) -}}
+{{- fail "frontend.roles.scim.enabled must be true or false" -}}
+{{- end -}}
+{{- if $on -}}
+{{- if ne (toString $r.enabled) "true" -}}
+{{- fail "frontend.roles.scim.enabled=true requires frontend.roles.enabled=true: people and groups are for the roles and nothing else" -}}
+{{- end -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "frontend.roles.scim.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: your identity provider gets a token that does this and nothing else" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "frontend.roles.scim.enabled" "effect" "do not know SCIM, so whoever was deactivated would keep access") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "frontend.roles.scim.enabled" "effect" "do not know SCIM, so nobody would get in") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Jira, for the Broker. Empty without an address.
+*/}}
+{{- define "kguardian.jiraEnv" -}}
+{{- $j := .Values.broker.jira | default dict -}}
+{{- if $j.url -}}
+{{- if not $j.project -}}{{- fail "broker.jira.project is required with broker.jira.url" -}}{{- end -}}
+{{- if not $j.existingSecret -}}{{- fail "broker.jira.existingSecret is required with broker.jira.url: a Secret with the token" -}}{{- end -}}
+{{- if not (include "kguardian.followUpsInUi" .) -}}
+{{- fail "broker.jira.url is set, but no role in frontend.roles.rules has followUps: true, so nobody could create a ticket" -}}
+{{- end -}}
+- name: JIRA_URL
+  value: {{ $j.url | quote }}
+- name: JIRA_PROJECT
+  value: {{ $j.project | quote }}
+- name: JIRA_ISSUE_TYPE
+  value: {{ $j.issueType | default "Task" | quote }}
+- name: JIRA_LABELS
+  value: {{ $j.labels | default list | join "," | quote }}
+- name: JIRA_USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ $j.existingSecret }}
+      key: {{ $j.userKey | default "user" }}
+      optional: true
+- name: JIRA_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $j.existingSecret }}
+      key: {{ $j.tokenKey | default "token" }}
+      optional: true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The mail server and the reports, for the Broker. Empty without a mail server.
+*/}}
+{{- define "kguardian.mailEnv" -}}
+{{- $e := .Values.broker.email | default dict -}}
+{{- $a := .Values.broker.alerts | default dict -}}
+{{- $uses := list -}}
+{{- if .Values.broker.reports -}}{{- $uses = append $uses "broker.reports" -}}{{- end -}}
+{{- if $a.enabled -}}{{- range ($a.routes | default list) -}}{{- if eq (toString .format) "email" -}}{{- $uses = append $uses (printf "the alert route %q" .name) -}}{{- end -}}{{- end -}}{{- end -}}
+{{- if and $uses (not $e.host) -}}
+{{- fail (printf "%s sends mail: set broker.email.host and broker.email.from" (join " and " $uses)) -}}
+{{- end -}}
+{{- if and $e.host (not $e.from) -}}{{- fail "broker.email.from is required with broker.email.host" -}}{{- end -}}
+{{- if and (eq (toString $e.tls) "none") $e.existingSecret -}}
+{{- fail "broker.email.tls=none would send the password in broker.email.existingSecret unencrypted" -}}
+{{- end -}}
+{{- if and $uses $e.host -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.email" "effect" "send no mail") -}}
+- name: SMTP_HOST
+  value: {{ $e.host | quote }}
+- name: SMTP_PORT
+  value: {{ $e.port | default 587 | quote }}
+- name: SMTP_TLS
+  value: {{ $e.tls | default "starttls" | quote }}
+- name: SMTP_FROM
+  value: {{ $e.from | quote }}
+{{- if $e.existingSecret }}
+- name: SMTP_LOGIN
+  value: "true"
+- name: SMTP_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ $e.existingSecret }}
+      key: {{ $e.usernameKey | default "username" }}
+      optional: true
+- name: SMTP_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $e.existingSecret }}
+      key: {{ $e.passwordKey | default "password" }}
+      optional: true
+{{- end }}
+{{- if .Values.broker.reports }}
+- name: REPORTS
+  value: {{ .Values.broker.reports | toJson | quote }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Parts that send the Broker data, for its GET /setup (broker/src/setup.rs).
+*/}}
+{{- define "kguardian.setupParts" -}}
+{{- $on := list -}}
+{{- $sc := .Values.supplychain | default dict -}}
+{{- if and (include "kguardian.supplychainEnabled" .) ($sc.brokerIngest | default dict).enabled -}}
+{{- if or ($sc.grype | default dict).enabled (dig "sources" "trivyOperator" "enabled" false $sc) -}}{{- $on = append $on "vulnerabilities" -}}{{- end -}}
+{{- if ($sc.signatureDiscovery | default dict).enabled -}}{{- $on = append $on "signatures" -}}{{- end -}}
+{{- end -}}
+{{- if include "kguardian.nodeCatalogEnabled" . -}}{{- $on = append $on "nodeCatalog" -}}{{- end -}}
+{{- if include "kguardian.malwareEnabled" . -}}{{- $on = append $on "malware" -}}{{- end -}}
+{{- if (.Values.controller.nodeChecks | default dict).enabled -}}{{- $on = append $on "nodeChecks" -}}{{- end -}}
+{{- if include "kguardian.rbacInventoryEnabled" . -}}{{- $on = append $on "rbac" -}}{{- end -}}
+{{- if include "kguardian.netpolInventoryEnabled" . -}}{{- $on = append $on "networkPolicies" -}}{{- end -}}
+{{- if include "kguardian.outsideAccessEnabled" . -}}{{- $on = append $on "outsideAccess" -}}{{- end -}}
+{{- if include "kguardian.configMapSecretsEnabled" . -}}{{- $on = append $on "configMapSecrets" -}}{{- end -}}
+{{- if (.Values.database.backup | default dict).enabled -}}{{- $on = append $on "backup" -}}{{- end -}}
+{{- if include "kguardian.scimOn" . -}}{{- $on = append $on "people" -}}{{- end -}}
+{{- join "," $on -}}
+{{- end -}}
+
+{{/*
+RBAC inventory in the evaluator: "true" or "". Used by the evaluator
+Deployment, its ClusterRole, the broker's tokens and the broker
+NetworkPolicy, so they cannot disagree. Missing values (--reuse-values from
+an older release) read as off.
+*/}}
+{{- define "kguardian.rbacInventoryEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.rbacInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Network policy inventory in the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.netpolInventoryEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.networkPolicyInventory | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Outside access inventory in the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.outsideAccessEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.outsideAccess | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Image admission policies, whose list the evaluator keeps: "true" or "".
+*/}}
+{{- define "kguardian.admissionImagesEnabled" -}}
+{{- if ((.Values.admissionPolicies | default dict).images | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The ConfigMap the evaluator keeps for the image admission policies.
+*/}}
+{{- define "kguardian.admissionImagesConfigMap" -}}
+{{- printf "%s-admission-images" (include "kguardian.name" .) -}}
+{{- end -}}
+
+{{/*
+Counting agent writes by the node they come from: "true" or "". Used by the
+broker, the controller and the evaluator, so they cannot disagree.
+*/}}
+{{- define "kguardian.nodeIdentityEnabled" -}}
+{{- if (.Values.broker.auth.nodeIdentity | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the evaluator says where pods run, and on an open broker any pod could.
+*/}}
+{{- define "kguardian.nodeIdentityGuard" -}}
+{{- if include "kguardian.nodeIdentityEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.auth.nodeIdentity.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any pod could tell the broker where pods run. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- if not .Values.evaluator.enabled -}}
+{{- fail "broker.auth.nodeIdentity.enabled=true requires evaluator.enabled=true: the evaluator tells the broker which node each pod runs on." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Search for secrets in ConfigMaps by the evaluator: "true" or "". Same uses.
+*/}}
+{{- define "kguardian.configMapSecretsEnabled" -}}
+{{- if and .Values.evaluator.enabled (.Values.evaluator.configMapSecrets | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The provider the evaluator asks about this cluster: eks, gke, aks or "".
+*/}}
+{{- define "kguardian.managedClusterProvider" -}}
+{{- if .Values.evaluator.enabled -}}{{- (.Values.evaluator.managedCluster | default dict).provider -}}{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: each provider needs its own settings, and on an open broker any pod
+could report the cluster as safe.
+*/}}
+{{- define "kguardian.managedClusterGuard" -}}
+{{- with include "kguardian.managedClusterProvider" . -}}
+{{- $m := $.Values.evaluator.managedCluster -}}
+{{- $needs := dict "eks" (list "region" "name") "gke" (list "project" "region" "name") "aks" (list "resourceID") -}}
+{{- if not (hasKey $needs .) -}}
+{{- fail (printf "evaluator.managedCluster.provider=%q must be eks, gke or aks" .) -}}
+{{- end -}}
+{{- $provider := . -}}
+{{- range get $needs $provider -}}
+{{- if not (get $m .) -}}
+{{- fail (printf "evaluator.managedCluster.provider=%s requires evaluator.managedCluster.%s" $provider .) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not $.Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" $) "shared") -}}
+{{- fail "evaluator.managedCluster requires broker.auth.enabled=true with broker.auth.mode=scoped: the results say where the cluster is weak, and any pod could report it as safe. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the findings say where passwords are, and on an open broker any pod
+could read them or report itself clean.
+*/}}
+{{- define "kguardian.configMapSecretsAuthGuard" -}}
+{{- if include "kguardian.configMapSecretsEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.configMapSecrets.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the findings say where passwords are, and any pod could report a workload as clean. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: on an open broker any pod could report itself out of reach.
+*/}}
+{{- define "kguardian.outsideAccessGuard" -}}
+{{- if include "kguardian.outsideAccessEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.outsideAccess.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any component, or any pod, could report a workload as out of reach. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: on an open broker any pod could report itself protected.
+*/}}
+{{- define "kguardian.netpolInventoryAuthGuard" -}}
+{{- if include "kguardian.netpolInventoryEnabled" . -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "evaluator.networkPolicyInventory.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any component, or any pod, could report a workload as protected. Add an rbac key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the inventory says which workloads can take over the cluster, and an
+unauthenticated broker would let any pod post a clean one over it.
+*/}}
+{{- define "kguardian.rbacInventoryAuthGuard" -}}
+{{- if include "kguardian.rbacInventoryEnabled" . -}}
+{{- if not .Values.broker.auth.enabled -}}
+{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.enabled=true: the RBAC inventory shows which workloads could take over the cluster and accepts reports, so it is never served without authentication. Create the token Secret (keys read, ingest, rbac) and set broker.auth.enabled=true and broker.auth.existingSecret." -}}
+{{- end -}}
+{{- if eq (include "kguardian.brokerAuthMode" .) "shared" -}}
+{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.mode=scoped: in shared mode every component holds the same token, so any of them could post RBAC reports. Add an rbac key to the auth Secret and use scoped mode." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: scans come from outside the cluster with a token of their own, which
+only scoped auth has.
+*/}}
+{{- define "kguardian.ciScansAuthGuard" -}}
+{{- if (.Values.broker.ciScans | default dict).enabled -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.ciScans.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: CI posts scans with a token that can do nothing else. Add a ci key to the auth Secret." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: the access log tells callers apart by their token.
+*/}}
+{{- define "kguardian.accessLogGuard" -}}
+{{- $log := .Values.broker.accessLog | default dict -}}
+{{- if $log.enabled -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.accessLog.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: the log tells callers apart by their token, and only the admin and audit tokens read it." -}}
+{{- end -}}
+{{- if and (hasKey $log "retentionDays") (lt ($log.retentionDays | int) 1) -}}
+{{- fail "broker.accessLog.retentionDays must be at least 1. To stop logging set broker.accessLog.enabled=false." -}}
+{{- end -}}
+{{- end -}}
+{{- $forward := $log.forward | default dict -}}
+{{- if eq ($forward.enabled | toString) "true" -}}
+{{- if not $log.enabled -}}
+{{- fail "broker.accessLog.forward.enabled=true requires broker.accessLog.enabled=true: there is nothing to send otherwise" -}}
+{{- end -}}
+{{- if not $forward.existingSecret -}}
+{{- fail "broker.accessLog.forward.existingSecret is required when broker.accessLog.forward.enabled=true: a Secret with the receiver's address under `url` and its token under `token`" -}}
+{{- end -}}
+{{- if not (has ($forward.format | default "json") (list "json" "ndjson" "splunk")) -}}
+{{- fail "broker.accessLog.forward.format must be json, ndjson or splunk" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.accessLog.forward.enabled" "effect" "send nothing on") -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The rbac token as env var .name, for the Broker and the evaluator alike.
+optional: with the key missing both still start, the Broker refuses the
+posts and the evaluator logs it. The guard above has required scoped auth.
+*/}}
+{{- define "kguardian.rbacTokenEnv" -}}
+- name: {{ .name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" .root }}
+      key: {{ (.root.Values.broker.auth.keys | default dict).rbac | default "rbac" }}
+      optional: true
 {{- end -}}
 
 {{/*
@@ -343,6 +819,30 @@ Usage: include "kguardian.durationSeconds" (dict "d" "5m" "name" "supplychain.so
 {{- end -}}
 
 {{/*
+The image that has freshclam.
+*/}}
+{{- define "kguardian.freshclamImage" -}}
+{{- $i := .Values.nodeCatalog.malware.freshclam.image -}}
+{{- if $i.sha -}}{{ $i.repository }}@{{ $i.sha }}{{- else -}}{{ $i.repository }}:{{ $i.tag }}{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when container files are compared with malware signatures.
+*/}}
+{{- define "kguardian.malwareEnabled" -}}
+{{- $m := dig "malware" dict (.Values.nodeCatalog | default dict) | default dict -}}
+{{- if eq (toString $m.enabled) "true" -}}
+{{- if ne (include "kguardian.nodeCatalogEnabled" .) "true" -}}
+{{- fail "nodeCatalog.malware.enabled=true requires nodeCatalog.enabled=true: the node cataloger is what reads the containers' files." -}}
+{{- end -}}
+{{- if not (and .Values.supplychain.enabled .Values.supplychain.brokerIngest.enabled) -}}
+{{- fail "nodeCatalog.malware.enabled=true requires supplychain.enabled=true and supplychain.brokerIngest.enabled=true: supplychain downloads the signatures and gives them to the Broker." -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 kguardian.nodeCatalog: the nodeCatalog values, resolved and validated, as
 JSON (callers use `include "kguardian.nodeCatalog" . | fromJson`). Every
 key falls back to the same default as values.yaml, so a partial block
@@ -362,7 +862,7 @@ customManager in .github/renovate.json5 matches this exact line).
 {{- if not (kindIs "map" $u) -}}{{- $u = dict -}}{{- end -}}
 {{- $uw := $u.worker | default dict -}}
 {{- $ui := $uw.image | default dict -}}
-{{- $d := dict "enabled" false "epoch" 1 "grants" true "retentionDays" 14 "maxEpoch" 1000 "maxHoldSeconds" 7200 "scanTimeoutSeconds" 600 "maxFiles" 2000000 "maxComponents" 50000 "minScanIntervalSeconds" 30 "pressureThreshold" 40 "maxPressureDeferSeconds" 1800 "readOnlyClone" false -}}
+{{- $d := dict "enabled" false "epoch" 2 "grants" true "retentionDays" 14 "maxEpoch" 1000 "maxHoldSeconds" 7200 "scanTimeoutSeconds" 600 "maxFiles" 2000000 "maxComponents" 50000 "minScanIntervalSeconds" 30 "pressureThreshold" 40 "maxPressureDeferSeconds" 1800 "readOnlyClone" false "nodePackages" false -}}
 {{- $dw := dict "memoryLimit" "640Mi" "tmpLimit" "192Mi" "logLevel" "info" "resources" (dict "requests" (dict "cpu" "50m" "memory" "512Mi") "limits" (dict "cpu" "500m" "memory" "1Gi")) "seLinuxOptions" (dict "type" "container_t" "level" "s0-s0:c0.c1023") "appArmorProfile" (dict) -}}
 {{- $di := dict "repository" "ghcr.io/kguardian-dev/kguardian/cataloger" "pullPolicy" "IfNotPresent" "tag" "v0.1.4" "sha" "" -}}
 {{- $v := dict -}}
@@ -383,6 +883,7 @@ customManager in .github/renovate.json5 matches this exact line).
 {{- end -}}
 {{- $_ := set $out "grants" (ne (toString $v.grants) "false") -}}
 {{- $_ := set $out "readOnlyClone" (eq (toString $v.readOnlyClone) "true") -}}
+{{- $_ := set $out "nodePackages" (eq (toString $v.nodePackages) "true") -}}
 {{- $_ := set $out "catalogKey" (include "kguardian.catalogKey" .) -}}
 {{- $mem := "" -}}
 {{- $tmp := "" -}}
@@ -986,4 +1487,234 @@ is set.
 {{- $hosts = concat $hosts (list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.%s" $svc $ns $domain)) -}}
 {{- $hosts | uniq | join "," -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Other clusters the UI shows (frontend.clusters): CLUSTERS lists them, and entry
+N's token and CA are in CLUSTER_N_TOKEN and CLUSTER_N_CA. The server checks the
+list again and does not start with a wrong one; failing here is earlier.
+*/}}
+{{- define "kguardian.frontendClustersEnv" -}}
+{{- $seen := list "primary" -}}
+{{- $out := list -}}
+{{- range $n, $c := .Values.frontend.clusters | default list -}}
+{{- $id := toString ($c.id | default "") -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $id) -}}
+{{- fail (printf "frontend.clusters[%d].id %q must be lower-case letters, digits and dashes, at most 63" $n $id) -}}
+{{- end -}}
+{{- if has $id $seen -}}
+{{- fail (printf "frontend.clusters[%d].id %q is taken (\"primary\" is the cluster the UI runs in)" $n $id) -}}
+{{- end -}}
+{{- $seen = append $seen $id -}}
+{{- $url := toString ($c.url | default "") -}}
+{{- $http := eq (toString $c.allowHttp) "true" -}}
+{{- if not (or (hasPrefix "https://" $url) (and $http (hasPrefix "http://" $url))) -}}
+{{- fail (printf "frontend.clusters[%d].url must start with https:// (or http:// with allowHttp: true, which sends the token unencrypted)" $n) -}}
+{{- end -}}
+{{- if and $c.caKey (not $c.existingSecret) -}}
+{{- fail (printf "frontend.clusters[%d].caKey is a key in existingSecret, which is not set" $n) -}}
+{{- end -}}
+{{- $out = append $out (dict "id" $id "name" (toString ($c.name | default $id)) "url" $url "allowHttp" $http) -}}
+{{- end -}}
+{{- if $out }}
+- name: CLUSTERS
+  value: {{ $out | toJson | quote }}
+{{- range $n, $c := .Values.frontend.clusters }}
+{{- if $c.existingSecret }}
+- name: CLUSTER_{{ $n }}_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $c.existingSecret | quote }}
+      key: {{ $c.tokenKey | default "token" | quote }}
+{{- if $c.caKey }}
+- name: CLUSTER_{{ $n }}_CA
+  valueFrom:
+    secretKeyRef:
+      name: {{ $c.existingSecret | quote }}
+      key: {{ $c.caKey | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Roles for the UI server (frontend.roles). The server checks them again and does
+not start on a mistake; failing here keeps the running UI up.
+*/}}
+{{- define "kguardian.frontendRolesEnv" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $on := toString $r.enabled -}}
+{{- if and (not (kindIs "invalid" $r.enabled)) (not (has $on (list "true" "false"))) -}}
+{{- fail (printf "frontend.roles.enabled is %q; it must be true or false" $on) -}}
+{{- end -}}
+{{- if eq $on "true" -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "frontend.roles.enabled" "effect" "know no roles, so everyone would see everything") -}}
+{{- $sso := .Values.frontend.sso | default dict -}}
+{{- $url := toString ($r.userinfoUrl | default "") -}}
+{{- if and (not $url) (ne (toString $sso.enabled) "true") -}}
+{{- fail "frontend.roles needs to know who is signed in: set frontend.sso.enabled, or frontend.roles.userinfoUrl to the /oauth2/userinfo of your own oauth2-proxy" -}}
+{{- end -}}
+{{- if not $url -}}
+{{- $p := $sso.oauth2Proxy -}}
+{{- $url = printf "http://%s.%s.svc.cluster.local:%v/oauth2/userinfo" $p.name $p.namespace $p.port -}}
+{{- end -}}
+{{- if not (regexMatch "^https?://" $url) -}}
+{{- fail "frontend.roles.userinfoUrl must start with http:// or https://" -}}
+{{- end -}}
+{{- $in := .Values.frontend.ingress | default dict -}}
+{{- if and $in.enabled $in.apiPath -}}
+{{- fail "frontend.ingress.apiPath sends /api straight to the Broker, past the roles: set it to false with frontend.roles.enabled (the UI serves /api itself)" -}}
+{{- end -}}
+{{- if not $r.rules -}}
+{{- fail "frontend.roles.rules is empty, so nobody could see anything" -}}
+{{- end -}}
+{{- if not (kindIs "slice" $r.rules) -}}
+{{- fail "frontend.roles.rules must be a list" -}}
+{{- end -}}
+{{- $known := list "primary" "*" -}}
+{{- range .Values.frontend.clusters | default list -}}{{- $known = append $known (toString .id) -}}{{- end -}}
+{{- $seen := list -}}
+{{- range $n, $rule := $r.rules -}}
+{{- if not (kindIs "map" $rule) -}}{{- fail (printf "frontend.roles.rules[%d] must have a name and settings" $n) -}}{{- end -}}
+{{- $name := $rule.name -}}
+{{- if not (and (kindIs "string" $name) (trim (toString $name))) -}}{{- fail (printf "frontend.roles.rules[%d] needs a name, as text" $n) -}}{{- end -}}
+{{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
+{{- $seen = append $seen $name -}}
+{{- range $k, $v := $rule -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys" "followUps" "editRoles")) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
+{{- end -}}
+{{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
+{{- if not (kindIs "slice" $v) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s) must be a list" $n $k $name) -}}
+{{- end -}}
+{{- range $v -}}
+{{- if not (and (kindIs "string" .) (trim (toString .))) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s): each entry must be text; put quotes around a number" $n $k $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys" "followUps" "editRoles")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $rule "namespaces" -}}
+{{- if not $rule.namespaces -}}
+{{- fail (printf "frontend.roles.rules[%d].namespaces (%s) is empty: leave it out for all namespaces" $n $name) -}}
+{{- end -}}
+{{- range $rule.namespaces -}}
+{{- if not (regexMatch "^[a-z0-9-]{1,63}$" .) -}}
+{{- fail (printf "frontend.roles.rules[%d].namespaces (%s): %q is not the name of a namespace; patterns are not supported" $n $name .) -}}
+{{- end -}}
+{{- end -}}
+{{- if $rule.assistant -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): the assistant reads the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
+{{- end -}}
+{{- if $rule.accessLog -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): the access log is about the whole cluster, so a role with namespaces cannot have it" $n $name) -}}
+{{- end -}}
+{{- if $rule.apiKeys -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): a key can read the whole cluster, so a role with namespaces cannot make them" $n $name) -}}
+{{- end -}}
+{{- if $rule.editRoles -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): whoever edits roles decides about everything, so a role with namespaces cannot have it" $n $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or $rule.groups $rule.users $rule.everyone) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s) is for nobody: set groups, users or everyone" $n $name) -}}
+{{- end -}}
+{{- if and $rule.accessLog $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): accessLog is the log of the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
+{{- if and $rule.apiKeys $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): apiKeys are those of the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
+{{- if and $rule.editRoles $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): editRoles is about the UI in the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
+{{- if and $rule.followUps $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): followUps are set in the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
+{{- range $c := $rule.clusters | default list -}}
+{{- if not (has (toString $c) $known) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): there is no cluster %q in frontend.clusters" $n $name (toString $c)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+{{- if include "kguardian.accessLogInUi" . }}
+- name: BROKER_AUDIT_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.audit | default "audit" }}
+{{- end }}
+{{- if include "kguardian.apiKeysInUi" . }}
+- name: BROKER_APIKEYS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.apikeys | default "apikeys" }}
+{{- end }}
+{{- if include "kguardian.followUpsInUi" . }}
+- name: BROKER_FOLLOWUPS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.followups | default "followups" }}
+{{- end }}
+{{- if include "kguardian.scimOn" . }}
+- name: SCIM
+  value: "true"
+- name: BROKER_SCIM_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.scim | default "scim" }}
+{{- end }}
+{{- if include "kguardian.editRolesInUi" . }}
+- name: BROKER_ROLES_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.roles | default "roles" }}
+{{- end }}
+- name: SSO_USERINFO_URL
+  value: {{ $url | quote }}
+- name: ROLES
+  value: {{ $r.rules | toJson | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+controller.connectionGuard.mode, checked: off, audit or block.
+*/}}
+{{- define "kguardian.connectionGuardMode" -}}
+{{- $mode := (.Values.controller.connectionGuard | default dict).mode | default "off" | toString | lower }}
+{{- if not (has $mode (list "off" "audit" "block")) }}
+{{- fail (printf "controller.connectionGuard.mode must be one of off, audit, block (got %q)" $mode) }}
+{{- end }}
+{{- if and (ne $mode "off") (not .Values.evaluator.enabled) }}
+{{- fail "controller.connectionGuard needs evaluator.enabled=true: the evaluator works out the rules" }}
+{{- end }}
+{{- $mode }}
+{{- end }}
+
+{{/*
+Where an alert destination's address and token come from. All optional: with
+one missing the Broker says so, leaves that destination out and still starts.
+*/}}
+{{- define "kguardian.alertSecretEnv" -}}
+- name: {{ .prefix }}_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret }}
+      key: {{ .to.urlKey | default "url" }}
+      optional: true
+- name: {{ .prefix }}_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret }}
+      key: {{ .to.tokenKey | default "token" }}
+      optional: true
 {{- end -}}

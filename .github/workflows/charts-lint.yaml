@@ -10,6 +10,8 @@ on:
       - '.github/workflows/charts-lint.yaml'
       - 'charts/**'
       - 'test/helm-values-compat.sh'
+      - 'test/db-backup.sh'
+      - 'broker/db/migrations/**'
 
 jobs:
   lint-test:
@@ -58,9 +60,23 @@ jobs:
       - name: Values-compatibility check (G4)
         run: ./test/helm-values-compat.sh
 
+      # With the image the chart uses, so with its shell and its pg_dump.
+      - name: Backup and restore of the database
+        run: |
+          image="$(sed -n '/^database:/,/^frontend:/s/^    tag: "\(.*\)".*/\1/p' charts/kguardian/values.yaml)"
+          docker run --rm -u postgres --read-only --tmpfs /tmp:exec,mode=1777 -v "$PWD:/src:ro" "postgres:$image" sh /src/test/db-backup.sh
+
       - name: Create kind cluster
         if: steps.list-changed.outputs.changed == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+
+      # Judges good and bad workloads with the chart's admissionPolicies on
+      # the kind cluster's API server, then removes the policies again.
+      - name: Admission policies
+        if: steps.list-changed.outputs.changed == 'true'
+        run: |
+          ./test/admission-policies.sh
+          ./test/admission-images.sh
 
       # A chart bump PR typically references images whose release builds
       # are still running — release-please cuts the tag minutes before

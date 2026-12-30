@@ -5,8 +5,23 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: {{ include "kguardian.name" . }}-controller
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
+  # Accepted checkov findings for the eBPF agent; Trivy's are in
+  # .trivyignore.yaml at the repo root.
+  annotations:
+    checkov.io/skip1: CKV_K8S_16=eBPF agent; privileged is required to load and attach BPF programs
+    checkov.io/skip2: CKV_K8S_20=eBPF agent; a privileged container implies privilege escalation
+    checkov.io/skip3: CKV_K8S_23=eBPF agent; runs as root to load BPF programs and read host cgroup and proc state
+    checkov.io/skip4: CKV_K8S_40=eBPF agent; runs as root (UID 0)
+    checkov.io/skip5: CKV_K8S_25=eBPF agent; adds CAP_BPF
+    checkov.io/skip6: CKV_K8S_37=eBPF agent; adds CAP_BPF
+    checkov.io/skip7: CKV_K8S_28=eBPF agent; privileged, so NET_RAW is not dropped
+    checkov.io/skip8: CKV_K8S_19=eBPF agent; host network to observe node-level traffic and map flows to pods
+    checkov.io/skip9: CKV_K8S_38=Reads pods and nodes from the API server to label what it observes
+    checkov.io/skip10: CKV_K8S_8=The controller serves no HTTP endpoint to probe
+    checkov.io/skip11: CKV_K8S_9=The controller serves no HTTP endpoint to probe and receives no traffic
 spec:
   {{- with .Values.controller.updateStrategy }}
   updateStrategy:
@@ -48,6 +63,10 @@ spec:
           command: ["sh", "-c", "until wget -qO- http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}/health; do sleep 5; done"]
           securityContext:
             {{- toYaml .Values.controller.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.controller.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       containers:
         - name: controller
           {{- if .Values.controller.image.sha }}
@@ -134,6 +153,56 @@ spec:
             value: {{ $runtimeMode | quote }}
           - name: RUNTIME_INVENTORY_CAPABILITIES
             value: {{ $runtimeCaps | quote }}
+          {{- $guard := .Values.controller.execGuard | default dict }}
+          {{- $guardMode := $guard.mode | default "off" | toString | lower }}
+          {{- if not (has $guardMode (list "off" "audit" "block")) }}
+          {{- fail (printf "controller.execGuard.mode must be one of off, audit, block (got %q)" $guardMode) }}
+          {{- end }}
+          {{- if ne $guardMode "off" }}
+          # Programs the image did not ship (values.yaml `controller.execGuard`).
+          - name: EXEC_GUARD
+            value: {{ $guardMode | quote }}
+          - name: EXEC_GUARD_NAMESPACES
+            value: {{ join "," ($guard.namespaces | default list) | quote }}
+          {{- end }}
+          {{- $connMode := include "kguardian.connectionGuardMode" . }}
+          {{- if ne $connMode "off" }}
+          # Connections no rule allows (values.yaml `controller.connectionGuard`).
+          - name: CONNECTION_GUARD
+            value: {{ $connMode | quote }}
+          - name: CONNECTION_GUARD_NAMESPACES
+            value: {{ join "," (.Values.controller.connectionGuard.namespaces | default list) | quote }}
+          {{- end }}
+          {{- $files := .Values.controller.fileChanges | default dict }}
+          {{- if $files.enabled }}
+          {{- range $files.paths }}
+          {{- if or (not (hasPrefix "/" .)) (contains "," .) }}
+          {{- fail (printf "controller.fileChanges.paths: %q must start with / and have no comma" .) }}
+          {{- end }}
+          {{- end }}
+          # Changes to files that matter (values.yaml `controller.fileChanges`).
+          - name: FILE_CHANGES
+            value: "on"
+          - name: FILE_CHANGES_NAMESPACES
+            value: {{ join "," ($files.namespaces | default list) | quote }}
+          - name: FILE_CHANGES_PATHS
+            value: {{ join "," ($files.paths | default list) | quote }}
+          {{- end }}
+          {{- $dns := .Values.controller.dnsNames | default dict }}
+          {{- if $dns.enabled }}
+          # Names containers look up (values.yaml `controller.dnsNames`).
+          - name: DNS_NAMES
+            value: "on"
+          - name: DNS_NAMES_NAMESPACES
+            value: {{ join "," ($dns.namespaces | default list) | quote }}
+          - name: DNS_NAMES_CLUSTER_DOMAIN
+            value: {{ .Values.global.clusterDomain | default "cluster.local" | quote }}
+          {{- end }}
+          {{- if (.Values.controller.nodeChecks | default dict).enabled }}
+          # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
+          - name: NODE_CHECKS_ENABLED
+            value: "true"
+          {{- end }}
           {{- $compute := .Values.compute | default dict }}
           {{- if $compute.enabled }}
           # Compute gauges + noisy-neighbour detection (values.yaml `compute`).
@@ -176,13 +245,38 @@ spec:
             value: {{ $nc.maxPressureDeferSeconds | quote }}
           - name: NODE_CATALOG_RO_CLONE
             value: {{ if $nc.readOnlyClone }}"on"{{ else }}"off"{{ end }}
+          {{- if $nc.nodePackages }}
+          # The node's own packages (values.yaml `nodeCatalog.nodePackages`).
+          # The package database is copied here for the cataloger, which gets
+          # to see nothing else of the node.
+          - name: NODE_PACKAGES_DIR
+            value: /run/kguardian/node-packages
+          {{- end }}
+          {{- if include "kguardian.malwareEnabled" . }}
+          # Files compared with signatures of malware (values.yaml
+          # `nodeCatalog.malware`), which come from the Broker.
+          - name: MALWARE_SCAN
+            value: "on"
+          - name: MALWARE_SCAN_INTERVAL_SECS
+            value: {{ dig "malware" "intervalSeconds" 3600 .Values.nodeCatalog | int64 | quote }}
+          {{- end }}
           # The Controller never offers its own pod's images.
           - name: POD_UID
             valueFrom:
               fieldRef:
                 fieldPath: metadata.uid
           {{- end }}
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          # Tells the broker which node this is; good for nothing else.
+          - name: BROKER_NODE_TOKEN_FILE
+            value: /var/run/secrets/kguardian/broker/token
+          {{- end }}
           volumeMounts:
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          - name: broker-node-token
+            mountPath: /var/run/secrets/kguardian/broker
+            readOnly: true
+          {{- end }}
           {{- if .Values.seccomp.distribute }}
           - name: seccomp-profiles
             mountPath: {{ .Values.seccomp.kubeletRoot }}/seccomp
@@ -213,6 +307,10 @@ spec:
           {{- if $nc.enabled }}
           - name: catalog-socket
             mountPath: /run/kguardian/catalog
+          {{- if $nc.nodePackages }}
+          - name: node-packages
+            mountPath: /run/kguardian/node-packages
+          {{- end }}
           {{- end }}
           {{- with .Values.controller.resources }}
           resources:
@@ -310,6 +408,18 @@ spec:
       priorityClassName: {{ . | quote }}
       {{- end }}
       volumes:
+      {{- if include "kguardian.nodeIdentityEnabled" . }}
+      # A token for the broker alone, which the kubelet binds to this pod and
+      # so to this node, and replaces before it expires.
+      - name: broker-node-token
+        projected:
+          defaultMode: 0400
+          sources:
+          - serviceAccountToken:
+              path: token
+              audience: kguardian-broker
+              expirationSeconds: 3600
+      {{- end }}
       - name: bpffs
         hostPath:
           path: /sys/fs/bpf
@@ -364,10 +474,11 @@ spec:
           type: Directory
       {{- end }}
       {{- if $nc.enabled }}
-      # Shared by the Controller and the cataloger; holds only the socket.
+      # Shared by the Controller and the cataloger; holds the socket, and the
+      # malware signatures when those are used (about 5 MB, 64 at most).
       - name: catalog-socket
         emptyDir:
-          sizeLimit: 1Mi
+          sizeLimit: {{ if include "kguardian.malwareEnabled" . }}140Mi{{ else }}1Mi{{ end }}
       # Scan temp space (archive extraction). Memory-backed, so its pages
       # count against the cataloger's memory limit; sizeLimit equals
       # CATALOG_TMP_LIMIT, which the worker's watchdog enforces too.
@@ -378,6 +489,12 @@ spec:
       - name: catalog-no-token
         emptyDir:
           sizeLimit: 1Ki
+      {{- if $nc.nodePackages }}
+      # A copy of the node's package database while it is scanned.
+      - name: node-packages
+        emptyDir:
+          sizeLimit: 500Mi
+      {{- end }}
       {{- end }}
       nodeSelector:
         {{- if .Values.controller.nodeSelector }}

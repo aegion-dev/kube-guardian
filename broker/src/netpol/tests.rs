@@ -853,6 +853,8 @@ fn every_golden_file_has_a_scenario() {
             let name = e.ok()?.file_name().into_string().ok()?;
             name.strip_suffix(".golden.yaml").map(str::to_string)
         })
+        // The Broker writes no policies with DNS names: someone has to pick them.
+        .filter(|name| name != "cilium_names")
         .collect();
     on_disk.sort();
     let mut covered: Vec<String> = GOLDENS.iter().map(|(n, _, _)| n.to_string()).collect();

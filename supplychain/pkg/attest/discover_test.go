@@ -255,10 +255,16 @@ func TestSignedViaIndex(t *testing.T) {
 	if r.SignedVia != SignedViaIndex || r.SignedDigest != rec.Digest || verified(t, r).Subject != rec.Digest {
 		t.Fatalf("signed via %q %q", r.SignedVia, r.SignedDigest)
 	}
+	if !r.ProvenanceComplete {
+		t.Fatal("the image and its index were read")
+	}
 	// Without a tag there is no route to the index: unsigned for this
 	// digest, which is what a cosign verify of it would say.
 	r = newFixtureVerifier(t).Verify(context.Background(), Target{Repository: tg.Repository, Digest: platform, DigestKind: "repo"})
 	wantVerdict(t, r, VerdictUnsigned, "")
+	if r.ProvenanceComplete {
+		t.Fatal("the index is not known: provenance may be there")
+	}
 }
 
 // A private registry answers 401 anonymously: unknown, never unsigned.
@@ -398,4 +404,28 @@ func TestForgedSETForKnownLogIsInvalid(t *testing.T) {
 	}
 	r := newFixtureVerifier(t).Verify(context.Background(), reg.load(rec, ""))
 	wantVerdict(t, r, VerdictInvalid, ReasonBadSignature)
+}
+
+// No provenance is only a finding when every place for it was read.
+func TestProvenanceComplete(t *testing.T) {
+	reg := newFixtureRegistry(t, false)
+	rec := loadRecording(t, "kguardian-controller-v1.15.1")
+	tg := reg.load(rec, "")
+	for _, m := range rec.Manifests {
+		if m.Ref == rec.Digest {
+			reg.putManifest(repoPath(rec.Repository), "current", m.MediaType, m.Body)
+		}
+	}
+	for tag, want := range map[string]bool{"current": true, "gone": false} {
+		tg.Tags = []string{tag}
+		r := newFixtureVerifier(t).Verify(context.Background(), tg)
+		if len(r.Attestations) != 0 || r.ProvenanceComplete != want {
+			t.Errorf("%s: complete = %v, want %v", tag, r.ProvenanceComplete, want)
+		}
+	}
+	r := Result{ProvenanceComplete: true, Attestations: make([]Attestation, maxAttestation+1)}
+	body, err := encodeBounded(r)
+	if err != nil || strings.Contains(string(body), "provenance_complete") {
+		t.Errorf("complete although some were left out: %v", err)
+	}
 }

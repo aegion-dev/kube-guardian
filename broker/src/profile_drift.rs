@@ -53,6 +53,46 @@ pub const EXPORTS_MAX_PER_WORKLOAD: i64 = 20;
 /// Failing PSS checks keyed `(container or "" for pod level, check id)`.
 type FailingSet = BTreeMap<(String, String), Level>;
 
+/// PSS checks a snapshot could not evaluate, keyed `(container or "" for a
+/// workload-wide gap, check id)`.
+type UnevaluatedSet = BTreeSet<(String, String)>;
+
+/// Re-analysed posture of one snapshot: level, failing checks, and the checks
+/// it could not evaluate.
+type Posture = Option<(Option<Level>, FailingSet, UnevaluatedSet)>;
+
+/// True when `(container, check)` is undecidable given `uneval` — either
+/// workload-wide (the `""` container key) or for that exact container.
+fn is_unevaluated(uneval: &UnevaluatedSet, container: &str, check: &str) -> bool {
+    uneval.contains(&(String::new(), check.to_string()))
+        || uneval.contains(&(container.to_string(), check.to_string()))
+}
+
+/// The failing set restricted to checks that are decidable given `uneval`, so
+/// two snapshots are compared only on checks both could actually evaluate.
+fn evaluable_only(fail: &FailingSet, uneval: &UnevaluatedSet) -> FailingSet {
+    fail.iter()
+        .filter(|((c, check), _)| !is_unevaluated(uneval, c, check))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect()
+}
+
+/// Whether a candidate baseline's posture differs from live on the checks both
+/// could evaluate. A pure snapshot-schema difference (a check one side could
+/// not evaluate) is **not** a difference, so such a version is not chosen as
+/// the baseline — choosing it would compare live against a semantically
+/// equivalent snapshot and mask a real regression from an older version.
+fn evaluable_posture_differs(cand: &Posture, live: &Posture) -> bool {
+    match (cand, live) {
+        (Some((_, cf, cu)), Some((_, lf, lu))) => {
+            let union: UnevaluatedSet = cu.union(lu).cloned().collect();
+            evaluable_only(cf, &union) != evaluable_only(lf, &union)
+        }
+        // One side has containers and the other does not: a real difference.
+        (c, l) => c.is_some() != l.is_some(),
+    }
+}
+
 /// One `kguardian_workload_drift` series: namespace, kind, workload, type,
 /// value.
 pub type DriftSeries = (String, String, String, String, i64);
@@ -257,6 +297,10 @@ pub struct DriftView {
     pub evaluated: Vec<&'static str>,
     /// Per container, the checks that could not run and why (v1.7).
     pub not_evaluated: Vec<NotEvaluated>,
+    /// Why program starts alone cannot be vouched for. Libraries need not be
+    /// tracked, unlike for `unshippedExecutable`.
+    #[serde(skip)]
+    pub programs_not_evaluated: Vec<NotEvaluated>,
     pub items: Vec<DriftItem>,
 }
 
@@ -458,11 +502,12 @@ fn unshipped_severity(origins: &BTreeSet<&str>) -> &'static str {
 /// The `unshippedExecutable` check. One item per current container with
 /// unshipped files on a digest it runs now. `evaluated` only when every
 /// current running container is covered; otherwise `notEvaluated`
-/// entries (a workload with no running container is one, too).
+/// entries (a workload with no running container is one, too). The last
+/// list is those entries for programs alone.
 fn unshipped_check(
     containers: &[ImageContainerView],
     rt: Option<&RuntimeDriftInput>,
-) -> (bool, Vec<NotEvaluated>, Vec<DriftItem>) {
+) -> (bool, Vec<NotEvaluated>, Vec<DriftItem>, Vec<NotEvaluated>) {
     const T: &str = "unshippedExecutable";
     let whole = |reason: &str| NotEvaluated {
         kind: T,
@@ -474,16 +519,19 @@ fn unshipped_check(
         .filter(|c| !c.stale && !c.running.is_empty())
         .collect();
     let Some(rt) = rt else {
-        return (false, vec![whole("no_inventory")], Vec::new());
+        let not = vec![whole("no_inventory")];
+        return (false, not.clone(), Vec::new(), not);
     };
     if current.is_empty() {
-        return (false, vec![whole("no_running_containers")], Vec::new());
+        let not = vec![whole("no_running_containers")];
+        return (false, not.clone(), Vec::new(), not);
     }
     let mut items = Vec::new();
     let mut not = Vec::new();
     if rt.pairs_truncated {
         not.push(whole("truncated"));
     }
+    let mut programs_not = not.clone();
     for c in &current {
         let digests: BTreeSet<&str> = c.running.iter().map(|d| d.digest.as_str()).collect();
         // Positive evidence first: this container's running digests.
@@ -529,21 +577,24 @@ fn unshipped_check(
             });
         }
         // Can "nothing unshipped" be claimed for this container?
-        let reason = if !rt.has_inventory {
-            Some("no_inventory".to_string())
-        } else if rt.coverage_unavailable {
-            Some("coverage_unavailable".to_string())
-        } else {
+        let reason = |answer: fn(
+            &crate::runtime_inventory::CoverageView,
+        ) -> (Option<bool>, &Option<String>)| {
+            if !rt.has_inventory {
+                return Some("no_inventory".to_string());
+            }
+            if rt.coverage_unavailable {
+                return Some("coverage_unavailable".to_string());
+            }
             digests.iter().find_map(|d| {
-                match rt
+                let view = rt
                     .coverage
                     .iter()
-                    .find(|v| v.container_name == c.name && v.image_digest == *d)
-                {
-                    Some(v) if v.covered == Some(true) => None,
-                    Some(v) => Some(
-                        v.reason
-                            .clone()
+                    .find(|v| v.container_name == c.name && v.image_digest == *d);
+                match view.map(answer) {
+                    Some((Some(true), _)) => None,
+                    Some((_, r)) => Some(
+                        r.clone()
                             .filter(|r| !r.is_empty())
                             .unwrap_or_else(|| "capture_gap".into()),
                     ),
@@ -551,16 +602,16 @@ fn unshipped_check(
                 }
             })
         };
-        if let Some(reason) = reason {
-            not.push(NotEvaluated {
-                kind: T,
-                container: Some(c.name.clone()),
-                reason,
-            });
-        }
+        let gap = |reason| NotEvaluated {
+            kind: T,
+            container: Some(c.name.clone()),
+            reason,
+        };
+        not.extend(reason(|v| (v.covered, &v.reason)).map(gap));
+        programs_not.extend(reason(|v| (v.programs_covered, &v.programs_reason)).map(gap));
     }
     let evaluated = not.is_empty();
-    (evaluated, not, items)
+    (evaluated, not, items, programs_not)
 }
 
 // ---------------------------------------------------------------------
@@ -571,7 +622,7 @@ fn unshipped_check(
 /// `(container or "", check)`, plus its level. `None` when the snapshot has
 /// no containers. Re-runs the analyser, so the rules are exactly the live
 /// ones.
-fn failing_of(kind: &str, ps: &Value) -> Option<(Option<Level>, FailingSet)> {
+fn failing_of(kind: &str, ps: &Value) -> Posture {
     let containers = ps.get("containers")?.as_object()?;
     if containers.is_empty() {
         return None;
@@ -612,7 +663,36 @@ fn failing_of(kind: &str, ps: &Value) -> Option<(Option<Level>, FailingSet)> {
             out.insert((c.name.clone(), f.check.to_string()), f.level);
         }
     }
-    Some((a.level, out))
+    // Checks the baseline could not evaluate (e.g. the controller did not
+    // report volume types, or the snapshot predates a check): a later failure
+    // of one of these is newly *evaluated*, not a regression, so the caller
+    // skips it rather than raise a false alarm on the first post-upgrade diff.
+    // Keyed by (container, check): a workload-wide gap uses "" (matches any
+    // container), while runAsNonRoot / seccompRestricted are undecidable only
+    // for the specific containers whose own field is unset under an unknown
+    // pod block, and hostProbesLifecycle only for those that did not report it — so one container's gap must not mask another's regression.
+    let mut unevaluated: UnevaluatedSet = a
+        .unevaluated_checks
+        .iter()
+        .filter(|c| !["runAsNonRoot", "seccompRestricted", "hostProbesLifecycle"].contains(c))
+        .map(|c| (String::new(), c.to_string()))
+        .collect();
+    for inp in &inputs {
+        if inp.security.probe_hosts.is_none() {
+            unevaluated.insert((inp.name.clone(), "hostProbesLifecycle".to_string()));
+        }
+    }
+    if !a.pod.known {
+        for inp in &inputs {
+            if inp.security.run_as_non_root.is_none() {
+                unevaluated.insert((inp.name.clone(), "runAsNonRoot".to_string()));
+            }
+            if inp.security.seccomp_profile_type.is_none() {
+                unevaluated.insert((inp.name.clone(), "seccompRestricted".to_string()));
+            }
+        }
+    }
+    Some((a.level, out, unevaluated))
 }
 
 fn tag_moved(
@@ -660,7 +740,7 @@ pub fn detect(
     let mut evaluated: Vec<&'static str> = Vec::new();
 
     // --- unshipped executables (runtime inventory) ---------------------------
-    let (unshipped_ok, mut not_evaluated, unshipped_items) =
+    let (unshipped_ok, mut not_evaluated, unshipped_items, programs_not_evaluated) =
         unshipped_check(containers, s.runtime.as_ref());
     // Every check that does not run says so (never silently "no drift").
     let workload_gap = |kind: &'static str, reason: &str| NotEvaluated {
@@ -743,20 +823,38 @@ pub fn detect(
                 ps.clone(),
             )
         }),
-        None => s
-            .recent_versions
-            .iter()
-            .find(|v| v.pod_security_hash.as_ref() != live_hash)
-            .map(|v| {
-                (
-                    SecurityContextBaseline {
-                        source: "previousVersion",
-                        revision: Some(v.revision),
-                        since: utc(v.created_at),
-                    },
-                    v.pod_security.clone(),
-                )
-            }),
+        None => {
+            // Pick the newest earlier version whose *semantic posture* differs
+            // from live on the checks both could evaluate — not whose stored
+            // hash differs. After the snapshot schema gained fields, every
+            // older version's hash differs from live purely by schema; the
+            // raw-hash test would pick the newest such version even when its
+            // decidable posture matches live, and a real regression from an
+            // older version would be masked. Comparing only mutually-evaluable
+            // checks (evaluable_posture_differs) normalises the schema away.
+            let live = failing_of(workload_kind, &live_ps);
+            s.recent_versions
+                .iter()
+                .find(|v| {
+                    // Fast pre-filter: an identical stored hash means identical
+                    // content and so an identical posture — skip re-analysing.
+                    v.pod_security_hash.as_ref() != live_hash
+                        && evaluable_posture_differs(
+                            &failing_of(workload_kind, &v.pod_security),
+                            &live,
+                        )
+                })
+                .map(|v| {
+                    (
+                        SecurityContextBaseline {
+                            source: "previousVersion",
+                            revision: Some(v.revision),
+                            since: utc(v.created_at),
+                        },
+                        v.pod_security.clone(),
+                    )
+                })
+        }
     };
     let compared = baseline.as_ref().and_then(|(_, base_ps)| {
         Some((
@@ -773,7 +871,7 @@ pub fn detect(
         _ => {}
     }
     if let Some((_, base_ps)) = &baseline {
-        if let (Some((base_level, base_fail)), Some((live_level, live_fail))) = (
+        if let (Some((base_level, base_fail, base_uneval)), Some((live_level, live_fail, _))) = (
             failing_of(workload_kind, base_ps),
             failing_of(workload_kind, &live_ps),
         ) {
@@ -786,11 +884,32 @@ pub fn detect(
             // New failures per container that existed in the baseline
             // (a brand-new container is not a regression of anything).
             let mut per: BTreeMap<String, Vec<(String, Level)>> = BTreeMap::new();
+            let mut suppressed_unevaluated = false;
             for ((c, check), lv) in &live_fail {
                 let known = c.is_empty() || base_containers.contains(c);
-                if known && !base_fail.contains_key(&(c.clone(), check.clone())) {
-                    per.entry(c.clone()).or_default().push((check.clone(), *lv));
+                if !known || base_fail.contains_key(&(c.clone(), check.clone())) {
+                    // Unknown container, or already failing in the baseline:
+                    // not a new failure.
+                    continue;
                 }
+                // Undecidable in the baseline, either workload-wide ("") or for
+                // this exact container: we cannot prove the live failure is a
+                // regression (it may be newly *evaluated* — the common case
+                // right after the snapshot schema or the controller gained the
+                // check — or a genuine regression we cannot confirm). Do not
+                // raise a (possibly false) regression, but do not silently
+                // claim "no drift" either: surface it as not-evaluated below.
+                if is_unevaluated(&base_uneval, c, check) {
+                    suppressed_unevaluated = true;
+                    continue;
+                }
+                per.entry(c.clone()).or_default().push((check.clone(), *lv));
+            }
+            if suppressed_unevaluated {
+                not_evaluated.push(workload_gap(
+                    "securityContextRegression",
+                    "baseline_unevaluated",
+                ));
             }
             for (c, checks) in per {
                 let severity = if checks.iter().any(|(_, l)| *l == Level::Baseline) {
@@ -913,6 +1032,7 @@ pub fn detect(
             },
             evaluated,
             not_evaluated,
+            programs_not_evaluated,
             items,
         },
         findings,
@@ -1095,6 +1215,282 @@ mod live_tests {
         wp::build(&key, &s, chrono::Utc::now())
     }
 
+    // A pod-level AppArmor / SELinux / hostProcess regression must survive the
+    // snapshot round-trip in failing_of, which deserialises the pod view
+    // straight back into a PodSecurity. The extended fields therefore have to
+    // sit at the top of the view (not nested under securityContext) or they
+    // are silently lost and the regression goes undetected (fail open).
+    #[test]
+    fn pod_level_extended_regressions_survive_the_snapshot_round_trip() {
+        use crate::image_inventory::{ContainerSecurity, PodSecurity, SeLinuxOptions};
+        use crate::pod_security::{self, ContainerInput};
+        let bad = PodSecurity {
+            app_armor_profile: Some("Unconfined".into()),
+            host_process: Some(true),
+            se_linux_options: Some(SeLinuxOptions {
+                r#type: Some("container_runtime_t".into()),
+                ..Default::default()
+            }),
+            volume_types: Some(vec![]),
+            ..Default::default()
+        };
+        let input = ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity::default(),
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let a = pod_security::analyse("Deployment", Some(&bad), &[input]);
+        // Build the snapshot exactly as workload_profile::snapshot_of does.
+        let ps = json!({
+            "pod": serde_json::to_value(&a.pod).unwrap(),
+            "containers": { "app": {
+                "kind": "regular",
+                "securityContext": serde_json::to_value(&a.containers[0].security_context).unwrap(),
+            }},
+        });
+        let (_, failing, unevaluated) =
+            super::failing_of("Deployment", &ps).expect("has containers");
+        let checks: std::collections::BTreeSet<&str> =
+            failing.keys().map(|(_, c)| c.as_str()).collect();
+        assert!(checks.contains("appArmor"), "{checks:?}");
+        assert!(checks.contains("hostProcess"), "{checks:?}");
+        assert!(checks.contains("seLinux"), "{checks:?}");
+        // With the pod view fully populated, the extended checks are evaluated,
+        // so they are reported as failing, not swallowed into unevaluated.
+        assert!(
+            !unevaluated.iter().any(|(_, c)| c == "appArmor"),
+            "{unevaluated:?}"
+        );
+    }
+
+    /// A check the baseline could not evaluate is newly *evaluated*, not a
+    /// regression: an old snapshot with no volume data (extended checks
+    /// unevaluated) compared against a live one that fails them must not raise
+    /// a securityContextRegression, or every workload alarms once on upgrade.
+    #[test]
+    fn newly_evaluated_checks_are_not_reported_as_regressions() {
+        use crate::image_inventory::{ContainerSecurity, PodSecurity};
+        use crate::pod_security::{self, ContainerInput};
+        let input = || ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity::default(),
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let snap = |pod: &PodSecurity| {
+            let a = pod_security::analyse("Deployment", Some(pod), &[input()]);
+            json!({
+                "pod": serde_json::to_value(&a.pod).unwrap(),
+                "containers": { "app": {
+                    "kind": "regular",
+                    "securityContext":
+                        serde_json::to_value(&a.containers[0].security_context).unwrap(),
+                }},
+            })
+        };
+        // Baseline: no volume data reported -> extended checks unevaluated.
+        let base_ps = snap(&PodSecurity::default());
+        // Live: the controller now reports a hostPath volume and an Unconfined
+        // AppArmor profile, so those checks evaluate and fail.
+        let live_ps = snap(&PodSecurity {
+            volume_types: Some(vec!["hostPath".into()]),
+            app_armor_profile: Some("Unconfined".into()),
+            ..Default::default()
+        });
+        let (_, _, base_uneval) = super::failing_of("Deployment", &base_ps).expect("containers");
+        let uneval_check = |name: &str| base_uneval.iter().any(|(_, c)| c == name);
+        assert!(
+            uneval_check("appArmor") && uneval_check("volumeTypes"),
+            "extended checks should be unevaluated in the volume-less baseline: {base_uneval:?}"
+        );
+        let (_, live_fail, _) = super::failing_of("Deployment", &live_ps).expect("containers");
+        assert!(
+            live_fail
+                .keys()
+                .any(|(_, c)| c == "appArmor" || c == "hostPathVolumes"),
+            "live state should fail the now-evaluated checks: {live_fail:?}"
+        );
+        // detect() reports a live failure as a regression only when the check
+        // was *not* unevaluated in the baseline (workload-wide "" or for the
+        // exact container). Without that guard appArmor would alarm; with it,
+        // the newly-evaluated check is suppressed.
+        let reported: Vec<&String> = live_fail
+            .keys()
+            .filter(|(c, check)| {
+                !base_uneval.contains(&(String::new(), check.clone()))
+                    && !base_uneval.contains(&((*c).clone(), check.clone()))
+            })
+            .map(|(_, check)| check)
+            .collect();
+        assert!(
+            !reported.iter().any(|c| c.as_str() == "appArmor"),
+            "appArmor was unevaluated in the baseline, so it must not be a regression: {reported:?}"
+        );
+    }
+
+    /// Per-(container,check) granularity: when the pod block is unknown and
+    /// only one container leaves runAsNonRoot unset, that check is undecidable
+    /// for that container alone — a regression in a sibling container that
+    /// *does* set it (to false) must still be reported, not masked.
+    #[test]
+    fn one_containers_unevaluated_check_does_not_mask_a_siblings_regression() {
+        use crate::image_inventory::ContainerSecurity;
+        use crate::pod_security::{self, ContainerInput};
+        let input = |name: &str, rnr: Option<bool>| ContainerInput {
+            name: name.into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity {
+                run_as_non_root: rnr,
+                ..Default::default()
+            },
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        // No pod block (unknown): container "a" leaves runAsNonRoot unset (so
+        // the check is undecidable for "a"); container "b" sets it to false.
+        let inputs = [input("a", None), input("b", Some(false))];
+        let a = pod_security::analyse("Deployment", None, &inputs);
+        let ps = json!({
+            "pod": serde_json::to_value(&a.pod).unwrap(),
+            "containers": {
+                "a": { "kind": "regular",
+                    "securityContext": serde_json::to_value(&a.containers[0].security_context).unwrap() },
+                "b": { "kind": "regular",
+                    "securityContext": serde_json::to_value(&a.containers[1].security_context).unwrap() },
+            },
+        });
+        let (_, _, uneval) = super::failing_of("Deployment", &ps).expect("containers");
+        // Undecidable for "a" only, not for "b".
+        assert!(
+            uneval.contains(&("a".to_string(), "runAsNonRoot".to_string())),
+            "{uneval:?}"
+        );
+        assert!(
+            !uneval.contains(&("b".to_string(), "runAsNonRoot".to_string())),
+            "runAsNonRoot is decidable for b (it sets the field): {uneval:?}"
+        );
+        // And it is not suppressed workload-wide either.
+        assert!(
+            !uneval.contains(&(String::new(), "runAsNonRoot".to_string())),
+            "{uneval:?}"
+        );
+    }
+
+    /// The first report of a probe host is not a regression against a version
+    /// that never carried the field, but is against one that said "none".
+    #[test]
+    fn a_probe_host_is_a_regression_only_when_the_baseline_reported_the_field() {
+        let failing = |hosts: serde_json::Value| {
+            super::failing_of(
+                "Deployment",
+                &json!({
+                    "pod": {"known": true, "volumeTypes": []},
+                    "containers": {"app": {"kind": "regular",
+                        "securityContext": {"probeHosts": hosts}}},
+                }),
+            )
+            .unwrap()
+        };
+        let is_gap =
+            |set: &super::UnevaluatedSet| super::is_unevaluated(set, "app", "hostProbesLifecycle");
+        let (_, live, _) = failing(json!(["10.0.0.1"]));
+        assert!(live.contains_key(&("app".to_string(), "hostProbesLifecycle".to_string())));
+        assert!(is_gap(&failing(json!(null)).2));
+        assert!(!is_gap(&failing(json!([])).2));
+    }
+
+    /// Baseline selection compares the re-analysed failing set, not the raw
+    /// stored hash, so a version that differs from live only by snapshot schema
+    /// (the extended fields were added) is not chosen as the baseline — it has
+    /// the same posture, and choosing it would mask a real regression across
+    /// the schema change. A genuinely different posture still differs.
+    #[test]
+    fn baseline_selection_ignores_a_schema_only_difference() {
+        use crate::image_inventory::{ContainerSecurity, PodSecurity};
+        use crate::pod_security::{self, ContainerInput};
+        let priv_input = || ContainerInput {
+            name: "app".into(),
+            kind: "regular".into(),
+            source: "running",
+            digest: String::new(),
+            security: ContainerSecurity {
+                privileged: Some(true),
+                ..Default::default()
+            },
+            observed_capabilities: None,
+            probed_capabilities: Vec::new(),
+            probed_omitted: Vec::new(),
+        };
+        let snap = |pod: Option<&PodSecurity>| {
+            let a = pod_security::analyse("Deployment", pod, &[priv_input()]);
+            json!({
+                "pod": serde_json::to_value(&a.pod).unwrap(),
+                "containers": { "app": {
+                    "kind": "regular",
+                    "securityContext":
+                        serde_json::to_value(&a.containers[0].security_context).unwrap(),
+                }},
+            })
+        };
+        let safe_snap = || {
+            let a = pod_security::analyse(
+                "Deployment",
+                Some(&PodSecurity::default()),
+                &[ContainerInput {
+                    security: ContainerSecurity {
+                        privileged: Some(false),
+                        ..Default::default()
+                    },
+                    ..priv_input()
+                }],
+            );
+            json!({
+                "pod": serde_json::to_value(&a.pod).unwrap(),
+                "containers": { "app": {
+                    "kind": "regular",
+                    "securityContext":
+                        serde_json::to_value(&a.containers[0].security_context).unwrap(),
+                }},
+            })
+        };
+        let posture = |ps: &serde_json::Value| super::failing_of("Deployment", ps);
+        // Live: new schema, privileged + a hostPath volume (hostPathVolumes and
+        // volumeTypes now fail). Newest previous: same privileged container,
+        // old schema with no volume data -> privileged fails, hostPathVolumes
+        // and volumeTypes UNEVALUATED. Their serialisations differ, but their
+        // *decidable* posture is identical, so the newest previous version must
+        // NOT be chosen as the baseline (that would mask the privileged
+        // regression from the older safe version).
+        let live = snap(Some(&PodSecurity {
+            volume_types: Some(vec!["hostPath".into()]),
+            ..Default::default()
+        }));
+        let old_privileged = snap(Some(&PodSecurity::default()));
+        assert_ne!(live, old_privileged, "serialised snapshots differ (schema)");
+        assert!(
+            !super::evaluable_posture_differs(&posture(&old_privileged), &posture(&live)),
+            "a schema-only / unevaluated-only difference must not count as a baseline"
+        );
+        // The older safe version differs on a decidable check (privileged) and
+        // so is the baseline that surfaces the regression.
+        assert!(
+            super::evaluable_posture_differs(&posture(&safe_snap()), &posture(&live)),
+            "a real posture change (privileged) must count"
+        );
+    }
+
     /// Through the real reads: no inventory is not evaluated; an image-only
     /// inventory with coverage is evaluated and clean; a memfd exec is a
     /// high drift item and a drift finding, and posture does not move.
@@ -1112,6 +1508,37 @@ mod live_tests {
         ri::upsert_rows(&mut conn, &ok.rows).unwrap();
         let p = profile(&mut conn);
         assert_eq!(p.drift.not_evaluated[0].reason, "no_runtime_data");
+
+        // Mode exec: files cannot be vouched for, programs can.
+        let runtime_checks = |p: &crate::workload_profile::Profile| {
+            let all = crate::compliance::evaluate(p);
+            ["runtimeThreats", "unshippedPrograms"].map(|c| all[c].clone())
+        };
+        let mut exec = heartbeat();
+        (exec.mode, exec.lib_probe) = ("exec".into(), false);
+        ri::upsert_coverage(&mut conn, &[exec.clone()]).unwrap();
+        let p = profile(&mut conn);
+        assert_eq!(p.drift.not_evaluated[0].reason, "libraries_not_tracked");
+        assert!(p.detections.evaluated, "{:?}", p.detections);
+        use crate::compliance::Outcome;
+        assert_eq!(runtime_checks(&p), [Outcome::Pass, Outcome::Pass]);
+        // A gap the missing libraries would hide still counts.
+        exec.heartbeat_at += chrono::Duration::seconds(1);
+        exec.events_dropped = 1;
+        ri::upsert_coverage(&mut conn, &[exec]).unwrap();
+        let p = profile(&mut conn);
+        assert_eq!(p.drift.not_evaluated[0].reason, "libraries_not_tracked");
+        assert_eq!(p.detections.not_evaluated[0].reason, "events_dropped");
+        for o in runtime_checks(&p) {
+            assert!(
+                matches!(&o, Outcome::Unknown(e) if e.contains("events were lost")),
+                "{o:?}"
+            );
+        }
+        super::sql_query("DELETE FROM runtime_coverage WHERE pod_namespace = $1")
+            .bind::<super::Text, _>(NS)
+            .execute(&mut conn)
+            .unwrap();
 
         // Covered: evaluated, no drift.
         ri::upsert_coverage(&mut conn, &[heartbeat()]).unwrap();

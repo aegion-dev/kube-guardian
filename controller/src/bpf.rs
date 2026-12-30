@@ -67,7 +67,7 @@ pub fn signal_ebpf_shutdown() {
 
 /// True once any send-failure handler has tripped the flag.
 #[inline]
-fn ebpf_shutdown_requested() -> bool {
+pub(crate) fn ebpf_shutdown_requested() -> bool {
     EBPF_SHUTDOWN.load(Ordering::Relaxed)
 }
 
@@ -402,6 +402,24 @@ pub(crate) fn load_runtime_inventory(
 /// The kernel function the library probe attaches to.
 pub const RUNTIME_MMAP_SYMBOL: &str = "security_mmap_file";
 
+/// Empty a hash map. How many entries were deleted.
+///
+/// The walk goes from one key to the next, and from the start again when its
+/// key is gone: so a key is only deleted once the one after it is known. An
+/// LRU map can evict it even then; what was deleted so far is not met twice.
+fn delete_all<M: MapCore>(map: &M) -> usize {
+    // New entries come in while it runs.
+    let most = 4 * map.max_entries() as usize;
+    let mut keys = map.keys().take(most);
+    let mut deleted = 0;
+    let mut key = keys.next();
+    while let Some(k) = key {
+        key = keys.next();
+        deleted += usize::from(map.delete(&k).is_ok());
+    }
+    deleted
+}
+
 /// Delete `key` from `map` only while its value is still `expected`.
 /// True when something was deleted.
 fn compare_and_delete(map: &libbpf_rs::Map, key: &[u8], expected: &[u8]) -> bool {
@@ -455,10 +473,20 @@ fn populate_runtime_prefilter(map: &libbpf_rs::Map) {
 /// so reading it needs no capability beyond what the controller
 /// already runs with.
 fn symbol_location(kallsyms: &str, sym: &str) -> Option<Option<String>> {
+    find_symbol(kallsyms, |name| name == sym)
+}
+
+/// [`symbol_location`], also under the name link-time optimisation gives a
+/// static function: `ovl_open.llvm.8387790574885059706` (Talos 1.14).
+fn renamed_symbol_location(kallsyms: &str, sym: &str) -> Option<Option<String>> {
+    find_symbol(kallsyms, |name| name.split('.').next() == Some(sym))
+}
+
+fn find_symbol(kallsyms: &str, is: impl Fn(&str) -> bool) -> Option<Option<String>> {
     kallsyms.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let name = fields.nth(2)?;
-        if name != sym {
+        if !is(name) {
             return None;
         }
         Some(
@@ -504,8 +532,19 @@ fn kernel_symbol(sym: &str) -> Option<Option<String>> {
 /// kallsyms, the load still fails, and trusting kallsyms alone would
 /// crash-loop the controller. So a module symbol is only trusted when
 /// /sys/kernel/btf/<module> exists.
-fn kernel_can_fentry(sym: &str) -> bool {
-    match kernel_symbol(sym) {
+pub(crate) fn kernel_can_fentry(sym: &str) -> bool {
+    has_btf(sym, kernel_symbol(sym))
+}
+
+/// True when the kernel has type information for the code `sym` is in, whether
+/// or not `sym` itself can be traced. For probes that only read its types.
+pub(crate) fn kernel_has_types_of(sym: &str) -> bool {
+    let kallsyms = std::fs::read_to_string("/proc/kallsyms").unwrap_or_default();
+    has_btf(sym, renamed_symbol_location(&kallsyms, sym))
+}
+
+fn has_btf(sym: &str, location: Option<Option<String>>) -> bool {
+    match location {
         None => false,
         Some(None) => true,
         Some(Some(module)) => {
@@ -1021,6 +1060,13 @@ pub fn ebpf_handle(
             }
             consecutive_poll_errors = 0;
 
+            // Flows were lost on their way to the Broker, and it is back. A
+            // flow is reported once, so all have to be forgotten here.
+            if crate::network::take_report_again() {
+                let forgotten = delete_all(&network_sk.maps.connections);
+                info!(forgotten, "flows are reported again when they next occur");
+            }
+
             // Runtime inventory: publish the kernel's drop count for the
             // coverage heartbeat (a few times a minute is plenty).
             // Capability counts: a snapshot of the kernel map.
@@ -1264,7 +1310,7 @@ pub fn ebpf_handle(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
@@ -1338,6 +1384,21 @@ mod tests {
         let dump = "ffffffff81000000 T __pfx_udpv6_sendmsg\n\
                     ffffffff81000010 T udpv6_sendmsg_prelude\n";
         assert_eq!(symbol_location(dump, "udpv6_sendmsg"), None);
+    }
+
+    #[test]
+    fn a_function_renamed_by_the_linker_still_says_where_its_types_are() {
+        let dump = "0000000000000000 t ovl_open_realfile\n\
+                    0000000000000000 t ovl_open.llvm.8387790574885059706\n";
+        assert_eq!(renamed_symbol_location(dump, "ovl_open"), Some(None));
+        // It cannot be traced by the name in the source.
+        assert_eq!(symbol_location(dump, "ovl_open"), None);
+        assert_eq!(renamed_symbol_location(dump, "ovl"), None);
+        let dump = "0000000000000000 t ovl_open\t[overlay]\n";
+        assert_eq!(
+            renamed_symbol_location(dump, "ovl_open"),
+            Some(Some("overlay".to_string()))
+        );
     }
 
     // ---- syscall object load variants (round 3 crashloop) ------------------
@@ -1438,7 +1499,18 @@ mod tests {
         if !udpv6 {
             open.progs.trace_udpv6_send.set_autoload(false);
         }
-        open.load().expect("load network probe");
+        let network = open.load().expect("load network probe");
+        // Full, so that some are evicted before they are all deleted.
+        let seen = &network.maps.connections;
+        for i in 0..seen.max_entries() {
+            let mut key = [0u8; 48];
+            key[..4].copy_from_slice(&i.to_ne_bytes());
+            seen.update(&key, &[0u8; 24], MapFlags::ANY).unwrap();
+        }
+        let held = seen.keys().count();
+        assert!(held > 10_000, "{held}");
+        assert_eq!(delete_all(seen), held);
+        assert_eq!(seen.keys().count(), 0);
 
         let mut storage = MaybeUninit::uninit();
         let mut open = NetpolicyDropSkelBuilder::default()
@@ -1473,6 +1545,28 @@ mod tests {
             RUNTIME_CAP_SYMBOLS.iter().any(|s| kernel_can_fentry(s)),
             "capability program attached where a hook is traceable"
         );
+
+        let mut storage = MaybeUninit::uninit();
+        crate::exec_guard::load(&mut storage)
+            .map(drop)
+            .expect("exec guard");
+
+        let mut storage = MaybeUninit::uninit();
+        crate::connection_guard::load(&mut storage)
+            .map(drop)
+            .expect("connection guard");
+
+        for writes_only in [false, true] {
+            let mut storage = MaybeUninit::uninit();
+            crate::file_changes::load_as(&mut storage, writes_only)
+                .map(drop)
+                .expect("file changes");
+        }
+
+        let mut storage = MaybeUninit::uninit();
+        crate::dns_names::load(&mut storage)
+            .map(drop)
+            .expect("DNS names");
 
         let mut storage = MaybeUninit::uninit();
         crate::contention::sched_contention_skel::SchedContentionSkelBuilder::default()
@@ -2781,13 +2875,13 @@ mod tests {
     /// static release binaries (checksum-verified by the caller). A tmpfs
     /// holds the rootfs (this test binary and its libraries), the bundles
     /// and the runtimes' state; everything is removed on drop.
-    struct RealRuntimes {
-        base: std::path::PathBuf,
-        rootfs: std::path::PathBuf,
+    pub(crate) struct RealRuntimes {
+        pub(crate) base: std::path::PathBuf,
+        pub(crate) rootfs: std::path::PathBuf,
         /// Pod-level cgroup path below /sys/fs/cgroup, e.g. /kubepods/besteffort/pod<uid>.
         pods: Vec<String>,
         cgroups: Vec<String>,
-        runtimes: Vec<(&'static str, std::path::PathBuf)>,
+        pub(crate) runtimes: Vec<(&'static str, std::path::PathBuf)>,
     }
 
     const HELPER_ARGS: [&str; 5] = [
@@ -2799,7 +2893,7 @@ mod tests {
     ];
 
     impl RealRuntimes {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             use std::path::PathBuf;
             let wanted: Vec<(&'static str, PathBuf)> = [("runc", "KG_RUNC"), ("crun", "KG_CRUN")]
                 .into_iter()
@@ -2869,7 +2963,7 @@ mod tests {
 
         /// A container cgroup `pod`/`cid`, created now so its id is known
         /// before the runtime (which joins an existing cgroup) removes it.
-        fn cgroup(&mut self, pod: &str, cid: &str) -> u64 {
+        pub(crate) fn cgroup(&mut self, pod: &str, cid: &str) -> u64 {
             use std::os::unix::fs::MetadataExt;
             let dir = format!("/sys/fs/cgroup{pod}/{cid}");
             std::fs::create_dir_all(&dir).unwrap();
@@ -2883,7 +2977,13 @@ mod tests {
         /// A bundle whose process runs the helper in `mode`, in cgroup
         /// `pod`/`cid`, sharing this netns, with hostname set (so setup
         /// calls sethostname) and three capabilities.
-        fn bundle(&self, name: &str, pod: &str, cid: &str, mode: &str) -> std::path::PathBuf {
+        pub(crate) fn bundle(
+            &self,
+            name: &str,
+            pod: &str,
+            cid: &str,
+            mode: &str,
+        ) -> std::path::PathBuf {
             let dir = self.base.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let caps = ["CAP_NET_BIND_SERVICE", "CAP_KILL", "CAP_AUDIT_WRITE"];
@@ -2915,7 +3015,7 @@ mod tests {
             dir
         }
 
-        fn command(&self, name: &str, args: &[&str]) -> std::process::Command {
+        pub(crate) fn command(&self, name: &str, args: &[&str]) -> std::process::Command {
             let bin = &self.runtimes.iter().find(|r| r.0 == name).unwrap().1;
             let mut cmd = std::process::Command::new(bin);
             // The runtime's output, and a detached container's (it inherits
@@ -2937,12 +3037,12 @@ mod tests {
         }
 
         /// What runtime `name` and its containers wrote.
-        fn log(&self, name: &str) -> String {
+        pub(crate) fn log(&self, name: &str) -> String {
             std::fs::read_to_string(self.base.join(format!("{name}.log"))).unwrap_or_default()
         }
 
         /// Run runtime `name` with `args` (after its --root); must succeed.
-        fn run(&self, name: &str, args: &[&str]) {
+        pub(crate) fn run(&self, name: &str, args: &[&str]) {
             let st = self.command(name, args).status().expect("runtime");
             assert!(st.success(), "{name} {args:?}");
         }
@@ -2966,7 +3066,7 @@ mod tests {
         /// The way containerd and CRI-O drive a runtime: `create` (the
         /// runtime sets the container up and exits), `start`, wait for the
         /// command (the helper in the bundle's mode) to finish, `delete`.
-        fn run_container(&self, name: &str, id: &str, bundle: &std::path::Path) {
+        pub(crate) fn run_container(&self, name: &str, id: &str, bundle: &std::path::Path) {
             self.run(name, &["create", "--bundle", bundle.to_str().unwrap(), id]);
             self.run(name, &["start", id]);
             self.wait_stopped(name, id);
@@ -2990,7 +3090,7 @@ mod tests {
         /// A foreground `run`: the runtime stays the parent of the
         /// container's command (the helper in the bundle's mode) until it
         /// exits.
-        fn run_foreground(&self, name: &str, id: &str, bundle: &std::path::Path) {
+        pub(crate) fn run_foreground(&self, name: &str, id: &str, bundle: &std::path::Path) {
             self.run(name, &["run", "--bundle", bundle.to_str().unwrap(), id]);
         }
     }

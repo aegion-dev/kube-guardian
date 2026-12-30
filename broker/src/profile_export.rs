@@ -126,6 +126,8 @@ pub struct Plan {
     /// chosen SBOMs' sizes and charges the read budget for exactly this
     /// many (at most [`BUNDLE_SBOM_MAX_COMPONENTS`]).
     pub sbom_components: i64,
+    /// The namespaces the bundle may tell something about.
+    pub only: crate::namespace_limit::Only,
 }
 
 pub fn plan(q: &ExportQuery) -> Result<Plan, String> {
@@ -179,6 +181,7 @@ pub fn plan(q: &ExportQuery) -> Result<Plan, String> {
         acknowledge_partial: flag(q.acknowledge_partial.as_deref(), false),
         record: false,
         sbom_components: BUNDLE_SBOM_MAX_COMPONENTS,
+        only: Default::default(),
     })
 }
 
@@ -354,6 +357,7 @@ struct DbData<'a> {
     by_ip: RefCell<HashMap<String, Option<NpPod>>>,
     holders: RefCell<HashMap<String, Vec<NpPod>>>,
     svc: RefCell<HashMap<String, Option<NpSvc>>>,
+    only: &'a crate::namespace_limit::Only,
 }
 
 fn logged<T>(r: Result<T, DbError>, what: &str) -> Option<T> {
@@ -367,6 +371,10 @@ fn logged<T>(r: Result<T, DbError>, what: &str) -> Option<T> {
 }
 
 impl BrokerData for DbData<'_> {
+    fn shows(&self, namespace: &str) -> bool {
+        self.only.allows(Some(namespace))
+    }
+
     fn pod_by_ip(&self, ip: &str) -> Option<NpPod> {
         if let Some(v) = self.by_ip.borrow().get(ip) {
             return v.clone();
@@ -724,8 +732,12 @@ fn admission_doc(
 ) -> Result<Document, DbError> {
     let mode = if plan.enforce { "enforce" } else { "audit" };
     let artifact = "admission";
-    let Some(rows) =
-        crate::admission::load_rows(conn, Some(&key.namespace), Some((&key.kind, &key.name)))?
+    let Some(rows) = crate::admission::load_rows(
+        conn,
+        Some(&key.namespace),
+        Some((&key.kind, &key.name)),
+        &plan.only,
+    )?
     else {
         return Ok(unavailable(
             artifact,
@@ -1001,6 +1013,7 @@ pub(crate) fn sbom_docs(
     p: &Profile,
     mode: &'static str,
     max_components: i64,
+    only: &crate::namespace_limit::Only,
 ) -> Result<Vec<Document>, DbError> {
     use crate::supplychain_read::{cyclonedx_for, CycloneDx};
     let artifact = "sbom";
@@ -1030,7 +1043,7 @@ pub(crate) fn sbom_docs(
             scanned_at: None,
             components: None,
         };
-        let doc = match cyclonedx_for(conn, &digest, left)? {
+        let doc = match cyclonedx_for(conn, &digest, left, only)? {
             CycloneDx::NoSbom => Document {
                 file_name,
                 image: Some(image),
@@ -1100,10 +1113,11 @@ pub(crate) fn vex_doc(
     conn: &mut PgConnection,
     key: &Key,
     mode: &'static str,
+    only: &crate::namespace_limit::Only,
 ) -> Result<Document, DbError> {
-    use crate::in_use_store::{openvex_draft, VexOutcome};
+    use crate::in_use_store::{openvex_draft_for, VexOutcome};
     let artifact = "vex";
-    let draft = match openvex_draft(conn, key)? {
+    let draft = match openvex_draft_for(conn, key, only)? {
         VexOutcome::Draft(d) => d,
         VexOutcome::Unavailable(why) => {
             return Ok(unavailable(
@@ -1177,16 +1191,17 @@ pub fn build_documents(
                     by_ip: RefCell::default(),
                     holders: RefCell::default(),
                     svc: RefCell::default(),
+                    only: &plan.only,
                 };
                 network_doc(a, kind, key, p, plan, inputs.as_ref(), &data)
             }
             "seccompprofile" => seccomp_doc(conn, key, p, plan)?,
             "securitycontext" => security_context_doc(key, p, plan),
             "sbom" => {
-                docs.extend(sbom_docs(conn, p, mode, plan.sbom_components)?);
+                docs.extend(sbom_docs(conn, p, mode, plan.sbom_components, &plan.only)?);
                 continue;
             }
-            "vex" => vex_doc(conn, key, mode)?,
+            "vex" => vex_doc(conn, key, mode, &plan.only)?,
             _ => admission_doc(conn, key, p, plan)?,
         };
         docs.push(d);
@@ -1346,6 +1361,7 @@ pub async fn get_workload_export(
     budget: web::Data<ReadBudget>,
     path: web::Path<(String, String, String)>,
     query: web::Query<ExportQuery>,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<HttpResponse> {
     let q = query.into_inner();
     if flag(q.record.as_deref(), false) {
@@ -1355,7 +1371,7 @@ pub async fn get_workload_export(
             "GET never records an export; POST to the same path (admin scope) to record it as the drift baseline",
         ));
     }
-    export(pool, budget, path.into_inner(), q, false).await
+    export(pool, budget, path.into_inner(), q, false, only).await
 }
 
 /// The same bundle as GET, recorded as the workload's drift baseline.
@@ -1368,8 +1384,17 @@ pub async fn post_workload_export(
     budget: web::Data<ReadBudget>,
     path: web::Path<(String, String, String)>,
     query: web::Query<ExportQuery>,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<HttpResponse> {
-    export(pool, budget, path.into_inner(), query.into_inner(), true).await
+    export(
+        pool,
+        budget,
+        path.into_inner(),
+        query.into_inner(),
+        true,
+        only,
+    )
+    .await
 }
 
 async fn export(
@@ -1378,6 +1403,7 @@ async fn export(
     (ns, kind, name): (String, String, String),
     query: ExportQuery,
     record: bool,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<HttpResponse> {
     let Some(key) = Key::parse(ns, kind, name) else {
         return Ok(wp::bad_key());
@@ -1387,6 +1413,7 @@ async fn export(
         Err(m) => return Ok(error(StatusCode::BAD_REQUEST, "bad_request", &m)),
     };
     plan.record = record;
+    plan.only = only;
     // Size the SBOM part of the charge from the SBOMs this workload's images
     // would actually export (one cheap indexed read per digest), so a small
     // workload does not reserve the whole bundle cap.

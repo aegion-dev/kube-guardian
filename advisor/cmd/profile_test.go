@@ -484,3 +484,20 @@ func TestProfileGet_ImageTrustLine(t *testing.T) {
 		t.Errorf("no imageTrust must not render a line:\n%s", out.String())
 	}
 }
+
+func TestFmtProvenance(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"digests":[{"container":"app","provenance":"verified"}]}`: "signed build record for 1 of 1 current digests",
+		`{"digests":[{"container":"app","provenance":"verified"},{"container":"proxy","provenance":"none"},{"container":"init","provenance":"later"}],"truncated":true}`: "signed build record for 1 of 3 current digests listed; none in the registry: proxy; unknown: init",
+		`{"digests":[{"container":"app"}]}`: "",
+		`{}`:                                "",
+	} {
+		var sc api.ProfileSupplyChain
+		if err := json.Unmarshal([]byte(in), &sc); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmtProvenance(&sc); got != want {
+			t.Errorf("%s:\n got %q\nwant %q", in, got, want)
+		}
+	}
+}

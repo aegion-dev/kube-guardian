@@ -1,0 +1,36 @@
+{{- $keys := include "kguardian.apiKeysEnabled" . -}}
+{{- $scim := include "kguardian.scimOn" . -}}
+{{- if and .Values.frontend.sso.enabled (or $keys $scim) -}}
+# Sends /v1/* (API keys) and /scim/v2/* (the identity provider) on the app host
+# to the UI server without the sign-in: they have no session. Like the /oauth2 route this one is not covered
+# by the SecurityPolicy, on purpose. The UI server takes only API keys and the
+# scim token there, and the Broker checks them.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "kguardian.name" . }}-frontend-api
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    {{- required "frontend.sso.parentRefs is required when frontend.sso.enabled=true" .Values.frontend.sso.parentRefs | toYaml | nindent 4 }}
+  hostnames:
+    {{- required "frontend.sso.hostnames is required when frontend.sso.enabled=true" .Values.frontend.sso.hostnames | toYaml | nindent 4 }}
+  rules:
+    - matches:
+        {{- if $keys }}
+        - path:
+            type: PathPrefix
+            value: /v1/
+        {{- end }}
+        {{- if $scim }}
+        - path:
+            type: PathPrefix
+            value: /scim/v2/
+        {{- end }}
+      backendRefs:
+        - name: {{ .Values.frontend.service.name }}
+          port: {{ .Values.frontend.service.port }}
+          weight: 100
+{{- end }}

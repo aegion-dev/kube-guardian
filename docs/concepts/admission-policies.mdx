@@ -1,0 +1,146 @@
+---
+title: "Admission policies"
+description: "Warn about or refuse workloads with unsafe settings when they are applied"
+---
+
+The compliance report tells you about workloads that already run. Admission policies
+apply the same checks to a workload at the moment someone applies it.
+
+```yaml
+admissionPolicies:
+  enabled: true
+```
+
+With only this, whoever applies a workload that breaks the baseline level of the Pod
+Security Standards sees a warning, and nothing is blocked:
+
+```
+$ kubectl apply -f debug.yaml
+Warning: Validation failed for ValidatingAdmissionPolicy 'kguardian-kguardian-workloads' ...:
+kguardian privileged: privileged must not be true (container shell)
+deployment.apps/debug created
+```
+
+The API server does the checking itself with
+[ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/),
+which needs Kubernetes 1.30 or later. There is no webhook, so deployments keep working
+when kguardian is down.
+
+## Choose the checks
+
+```yaml
+admissionPolicies:
+  enabled: true
+  checks:
+    - privileged
+    - hostNamespaces
+    - hostPathVolumes
+    - runAsNonRoot
+    - memoryLimit
+```
+
+The names are the check ids of the [compliance report](/cli/compliance). These can be used:
+the 18 Pod Security Standards checks, and `hostNetwork`, `hostPID`, `hostIPC`, `netRaw`,
+`readOnlyRootFilesystem`, `secretsInEnv`, `tokenAutomount`, `defaultServiceAccount`,
+`defaultNamespace` and `memoryLimit`. Checks about network policies, permissions and
+runtime behaviour need more than the workload's settings and are only in the report. For
+images, see [below](#images-with-known-problems).
+
+Two checks are stricter than the report. `tokenAutomount` fails when the pod leaves the
+setting out, which the report calls `unknown`. `memoryLimit` fails on a Deployment that
+relies on a LimitRange for its limit, which the report counts as having one.
+
+## Refuse instead of warn
+
+First look at who would be affected. The compliance report lists the running workloads
+that fail each check. Those keep running, but a restarted Pod or a change to one would be
+refused. Then:
+
+```yaml
+admissionPolicies:
+  enabled: true
+  action: Deny
+```
+
+`Deny` also applies to the Pods that a controller creates. If a running Deployment fails a
+check, its Pods are refused the next time they are created, for example when a node is
+drained. Start with one namespace:
+
+```yaml
+admissionPolicies:
+  enabled: true
+  action: Deny
+  namespaceSelector:
+    matchLabels:
+      kguardian.dev/admission: enforce
+```
+
+Changing a label or the number of replicas of a failing workload is always allowed.
+
+`excludedNamespaces` holds `kube-system`, `kube-public` and `kube-node-lease` by default, and
+kguardian's own namespace is always left alone, since its Controller has to be privileged.
+A container added with `kubectl debug` is checked by itself, so a Pod that fails a check can
+still be debugged.
+
+`action: Audit` neither warns nor blocks. It only writes to the API server's audit log.
+
+## Images with known problems
+
+kguardian can also warn when a workload uses an image it has already found something in:
+
+```yaml
+admissionPolicies:
+  images:
+    enabled: true
+```
+
+```
+$ kubectl set image deployment/shop web=ghcr.io/example/shop:2.1
+Warning: Validation failed for ValidatingAdmissionPolicy 'kguardian-kguardian-images-workloads' ...:
+kguardian exploitedVulnerabilities: known or likely to be exploited:
+image ghcr.io/example/shop:2.1 (container web): CVE-2021-44228
+```
+
+This works without `admissionPolicies.enabled`, and uses the same `excludedNamespaces` and
+`namespaceSelector`. It needs the evaluator (`evaluator.enabled`), and what it can say
+depends on what is turned on: vulnerabilities come from the
+supply chain component (`supplychain.enabled`), secrets from the
+[node catalog](/reference/node-catalog).
+
+| Check | Warns about |
+|---|---|
+| `exploitedVulnerabilities` | A vulnerability on CISA's list of exploited ones, or with a high probability of being exploited (EPSS, 0.10 or more by default) |
+| `imageSecrets` | A private key, token or password in the image's files |
+| `urgentVulnerabilities` | The first group, and every critical or high vulnerability |
+| `unscanned` | An image kguardian has not scanned |
+
+The first two are used when `images.checks` is empty. Most images have a critical or high
+vulnerability, so `urgentVulnerabilities` warns about nearly everything.
+
+**No warning does not mean the image is fine.** kguardian knows the images that run in the
+cluster or ran recently. A new one is unknown, and only `unscanned` says so. To know an
+image before it is deployed, scan it in CI with
+[`kguardian images scan --record`](/cli/images) and set `images.ciScans: true`. Anyone with the
+CI token can then cause a warning about any image, so it is off by default. A CI scan can
+only add: an image that only CI has scanned still counts as `unscanned`.
+
+An image is recognised by its digest, or by its tag if it has no digest. When a tag has
+moved, the newest image kguardian has seen under it counts, so a tag is a best effort and
+only a digest is certain.
+[Compliance exceptions](/cli/compliance) are for a workload that runs, and are not used here.
+
+### What is left alone
+
+The evaluator writes what kguardian knows into the ConfigMap `kguardian-admission-images`
+every five minutes, and the API server looks images up there. If kguardian is down, the last
+list stays in use. If the ConfigMap is gone, nothing is judged.
+
+This list changes without anyone touching the workload, so what already runs is never held
+up, also with `action: Deny`:
+
+- Only the images a change adds are judged. You can still edit a workload whose image has a
+  problem.
+- Pods that a controller creates are not judged, so they start again after a node is drained.
+  This includes Pods of operators and workflow engines, whose own resources are not judged
+  either. A service account that may create Pods can claim to be such a controller, so
+  `Deny` is a guard rail and not a barrier against one that wants to get around it.

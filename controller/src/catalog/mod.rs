@@ -40,6 +40,7 @@
 pub mod api;
 pub mod claim;
 pub mod feed;
+mod malware;
 pub mod mountinfo;
 pub mod post;
 pub mod root;
@@ -311,7 +312,7 @@ pub fn start(config: Config, node: String, broker_url: String) -> Option<JoinHan
         );
     }
     let inventory = Arc::new(Mutex::new(Inventory::default()));
-    let broker = Arc::new(HttpBroker::new(broker_url, &token));
+    let broker = Arc::new(HttpBroker::new(broker_url.clone(), &token));
     let policy = Arc::new(PeerPolicy {
         mode,
         allowed_uids: config.peer_uids.clone(),
@@ -322,7 +323,14 @@ pub fn start(config: Config, node: String, broker_url: String) -> Option<JoinHan
         config,
         node,
         platform,
+        turn: Arc::clone(turn()),
     });
+    let malware = malware::interval(|k| std::env::var(k).ok());
+    let client = crate::client::build_http_client(
+        crate::client::REQUEST_TIMEOUT,
+        crate::client::CONNECT_TIMEOUT,
+        Some(&token),
+    );
     Some(tokio::spawn(async move {
         // Procfs reads off the runtime (L5): the own pod, and whether
         // trusted.* xattrs are readable (N3), both once.
@@ -350,6 +358,22 @@ pub fn start(config: Config, node: String, broker_url: String) -> Option<JoinHan
             config: ctx.config.clone(),
             trusted_xattrs,
         });
+        if let Some(every) = malware {
+            info!(
+                every_secs = every.as_secs(),
+                "malware: comparing files is on"
+            );
+            let m = Arc::new(malware::Malware {
+                env: Arc::clone(&env),
+                inventory: Arc::clone(&inventory),
+                client,
+                broker_url,
+                node: ctx.node.clone(),
+                every,
+                turn: Arc::clone(&ctx.turn),
+            });
+            tokio::spawn(supervise(move || Arc::clone(&m).run(), RESTART_AFTER));
+        }
         supervise(
             move || {
                 claim_loop(
@@ -379,7 +403,7 @@ where
                 error!(
                     error = %e,
                     restart_secs = restart_after.as_secs(),
-                    "node catalog: claim loop crashed; restarting"
+                    "node catalog: a loop crashed; restarting"
                 );
                 tokio::time::sleep(restart_after).await;
             }
@@ -413,7 +437,7 @@ fn own_pod(config: &Config) -> Option<String> {
     }
 }
 
-fn lock(inv: &Mutex<Inventory>) -> std::sync::MutexGuard<'_, Inventory> {
+fn lock<T>(inv: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     inv.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -430,6 +454,15 @@ pub struct LoopCtx {
     pub config: Config,
     pub node: String,
     pub platform: String,
+    /// See [`turn`].
+    pub turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Held by whoever uses the worker, which does one thing at a time. Those who
+/// wait get it in the order they came.
+pub fn turn() -> &'static Arc<tokio::sync::Mutex<()>> {
+    static TURN: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    TURN.get_or_init(Arc::default)
 }
 
 /// Counters, logged every [`SUMMARY_EVERY`] (the Controller exports no
@@ -730,6 +763,8 @@ async fn claim_loop<B: Broker + 'static, E: LoopEnv>(
         }
         deferred_since = None;
 
+        // Before claiming: a lease does not wait for the malware scan.
+        let turn = ctx.turn.lock().await;
         if let Err(e) = env.ping().await {
             stats.worker_unavailable += 1;
             if !worker_down_logged {
@@ -774,11 +809,13 @@ async fn claim_loop<B: Broker + 'static, E: LoopEnv>(
                     );
                     unavailable_logged = true;
                 }
+                drop(turn);
                 tokio::time::sleep(d).await;
                 continue;
             }
             Answer::Missing => {
                 warn!("node catalog: the Broker has no catalog routes (404); idle for 30 min");
+                drop(turn);
                 tokio::time::sleep(UNAVAILABLE_CAP).await;
                 continue;
             }
@@ -788,6 +825,7 @@ async fn claim_loop<B: Broker + 'static, E: LoopEnv>(
                     wait_secs = d.as_secs(),
                     "node catalog: claim failed; backing off"
                 );
+                drop(turn);
                 tokio::time::sleep(d).await;
                 continue;
             }
@@ -800,6 +838,7 @@ async fn claim_loop<B: Broker + 'static, E: LoopEnv>(
                      NODE_CATALOG_MAX_EPOCH. Not claiming; asking again under this \
                      epoch once an hour"
                 );
+                drop(turn);
                 degraded(&ctx, broker.as_ref(), &body, cfg.idle).await;
                 pacer = Pacer::new(cfg.min_scan_interval, cfg.idle);
                 continue;

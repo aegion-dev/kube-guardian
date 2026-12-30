@@ -348,6 +348,7 @@ async fn main() -> Result<(), std::io::Error> {
     }
     // Node catalog: its writes answer 503 until BROKER_TOKEN_CATALOG is set.
     api::node_catalog::record_auth(&auth_config);
+    api::node_identity::init().unwrap_or_else(|e| panic!("cannot check agents' nodes: {e}"));
     if audit_client.enabled() {
         info!(url = %audit_client.base_url(), "audit evaluator integration enabled");
     } else {
@@ -385,6 +386,11 @@ async fn main() -> Result<(), std::io::Error> {
     // GET /workloads read model and writes a profile version only when a
     // workload's content hash changes (workload_profile.rs).
     spawn_workload_profile_snapshotter(pool.clone());
+    api::compliance_history::spawn(pool.clone());
+    api::report::spawn(pool.clone());
+    api::right_sizing::spawn(pool.clone());
+    // Slack/webhook messages for new findings; off unless configured (alerts.rs).
+    api::spawn_alerts(pool.clone());
 
     // Daily anonymous version check-in + shared state for GET /version.
     // Disabled entirely (no task, no requests) with TELEMETRY_ENABLED=false.
@@ -425,6 +431,13 @@ async fn main() -> Result<(), std::io::Error> {
     // beside the read budget each rebuild takes a permit from.
     let profiles_cache = web::Data::new(SeccompProfilesCache::from_env());
 
+    let access_log = api::access_log::AccessLog::from_env(auth_config.enabled());
+    api::access_log::spawn(pool.clone(), access_log.clone());
+    api::access_log_forward::spawn(pool.clone(), access_log.enabled());
+    let api_keys = api::api_keys::ApiKeys::from_env(&access_log);
+    api::api_keys::spawn(pool.clone(), api_keys.clone());
+    let (last_log, last_pool) = (access_log.clone(), pool.clone());
+
     let listener = broker_listener()?;
     info!(addr = %listener.local_addr()?, "broker HTTP server starting");
     let server = HttpServer::new(move || {
@@ -442,6 +455,8 @@ async fn main() -> Result<(), std::io::Error> {
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(audit_client.clone()))
             .app_data(web::Data::new(auth_config.clone()))
+            .app_data(web::Data::new(access_log.clone()))
+            .app_data(web::Data::new(api_keys.clone()))
             .app_data(version_state.clone())
             .app_data(read_budget.clone())
             .app_data(profiles_cache.clone())
@@ -469,6 +484,7 @@ async fn main() -> Result<(), std::io::Error> {
         handle.stop(true).await;
     });
     let served = server.await;
+    last_log.flush_now(&last_pool).await;
     // A no-op after the signal path; covers the server stopping any other way.
     api::leader::shutdown().await;
     served
@@ -797,8 +813,13 @@ pub async fn metrics(
     body.push_str(&drift.get_ref().render());
     // Atomic loads (leader.rs).
     body.push_str(&api::leader::render_metrics());
+    // Atomic loads (alerts.rs).
+    body.push_str(&api::render_alert_metrics());
+    body.push_str(&api::access_log::render_metrics());
+    body.push_str(&api::access_log_forward::render_metrics());
     // Atomic loads and a short lock (maintenance.rs).
     body.push_str(&api::maintenance_metrics());
+    body.push_str(&api::node_identity::render_metrics());
 
     HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4; charset=utf-8")

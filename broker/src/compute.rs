@@ -947,6 +947,56 @@ mod tests {
     }
 
     #[test]
+    fn a_bully_of_another_namespace_is_not_named_to_a_limited_reader() {
+        let (history, pairs) = bully_victim();
+        let mut scope = crate::compute_api::FindingsScope {
+            victims: vec![VICTIM.into()],
+            truncated: false,
+            history,
+            pairs,
+            nodes: vec![node("worker-3", 0.0)],
+        };
+        let only = crate::namespace_limit::Only::these(&["payments"]);
+        crate::neighbours::hide_in_scope(&mut scope, &only);
+        let mut findings = compute_findings(
+            &scope.history,
+            &scope.pairs,
+            &scope.nodes,
+            &ComputeThresholds::default(),
+        );
+        crate::neighbours::hide_uids(&mut findings, &only);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, FindingKind::NoisyNeighbor);
+        let said = serde_json::to_string(&findings).unwrap();
+        for name in ["batch", "etl", BULLY, BULLY.split('/').next().unwrap()] {
+            assert!(!said.contains(name), "{name}: {said}");
+        }
+        assert_eq!(
+            findings[0].message,
+            "payments/api is starved for CPU by another-namespace/a-pod (70% of its wait)."
+        );
+        // One inside its request is not the culprit, and its request is its own.
+        let (mut history, pairs) = bully_victim();
+        for r in history.iter_mut().filter(|r| r.container_uid == BULLY) {
+            r.cpu_request_millis = Some(4321);
+        }
+        scope.history = history;
+        scope.pairs = pairs;
+        crate::neighbours::hide_in_scope(&mut scope, &only);
+        let mut findings = compute_findings(
+            &scope.history,
+            &scope.pairs,
+            &scope.nodes,
+            &ComputeThresholds::default(),
+        );
+        crate::neighbours::hide_uids(&mut findings, &only);
+        assert_eq!(
+            findings[0].message,
+            "payments/api is starved for CPU on node worker-3; another-namespace/a-pod tops its wait."
+        );
+    }
+
+    #[test]
     fn fires_noisy_neighbor_on_bully_victim_fixture() {
         let (history, pairs) = bully_victim();
         let nodes = [node("worker-3", 0.0)];

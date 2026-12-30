@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import type { PodNodeData } from '../../types';
 import type {
   CiliumNetworkPolicy,
@@ -10,6 +10,8 @@ import type {
 } from '../../types/ciliumPolicy';
 import { generateCiliumNetworkPolicy } from '../../utils/ciliumPolicyGenerator';
 import type { IdentitySources } from '../../utils/trafficIdentity';
+import { namesByCidr, namesFor, peersKey, sawAllNames, withNames, type NamesByCidr } from '../../utils/ciliumNames';
+import { profileApi } from '../../services/profileApi';
 
 interface UseCiliumPolicyEditorProps {
   pod: PodNodeData | null;
@@ -24,6 +26,8 @@ export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyE
   const [isIngressExpanded, setIsIngressExpanded] = useState(true);
   const [isEgressExpanded, setIsEgressExpanded] = useState(true);
   const [labelInputs, setLabelInputs] = useState<{ [key: string]: { key: string; value: string } }>({});
+
+  const [known, setKnown] = useState<{ podId: string; names: NamesByCidr; complete: boolean } | null>(null);
 
   const lastGeneratedPodId = useRef<string | null>(null);
 
@@ -42,6 +46,40 @@ export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyE
         });
     }
   }, [isOpen, pod, sources]);
+
+  // The names behind its addresses. Without them the policy has addresses, as
+  // it does when kguardian does not read DNS answers.
+  const podId = pod?.id;
+  const { pod_namespace: ns, workload_kind: kind, workload_name: name } = pod?.pod ?? {};
+  useEffect(() => {
+    if (!isOpen || !podId || !ns || !kind || !name) return;
+    let current = true;
+    profileApi.getProfile(ns, kind, name).then(
+      (p) => { if (current) setKnown({ podId, names: namesByCidr(p), complete: sawAllNames(p) }); },
+      () => { /* No names to offer. */ },
+    );
+    return () => { current = false; };
+  }, [isOpen, podId, ns, kind, name]);
+
+  const named = useMemo(
+    () => (ciliumPolicy && known && known.podId === podId ? namesFor(ciliumPolicy, known.names) : []),
+    [ciliumPolicy, known, podId],
+  );
+  const applyNames = (chosen: ReadonlySet<string>) => {
+    if (ciliumPolicy && known && known.podId === podId) setCiliumPolicy(withNames(ciliumPolicy, known.names, chosen));
+  };
+
+  const setTrustDns = (ruleId: string, trust: boolean) => {
+    if (!ciliumPolicy) return;
+    const egress = ciliumPolicy.spec.egress?.map((r) => (r.id === ruleId ? { ...r, trustedDns: trust ? peersKey(r) : undefined } : r));
+    setCiliumPolicy({ ...ciliumPolicy, spec: { ...ciliumPolicy.spec, egress } });
+  };
+
+  const setEgressNames = (ruleId: string, change: (names: string[]) => string[]) => {
+    if (!ciliumPolicy) return;
+    const egress = ciliumPolicy.spec.egress?.map((r) => (r.id === ruleId ? { ...r, toFQDNs: change(r.toFQDNs ?? []) } : r));
+    setCiliumPolicy({ ...ciliumPolicy, spec: { ...ciliumPolicy.spec, egress } });
+  };
 
   const toggleDefaultDeny = (direction: 'ingress' | 'egress') => {
     if (!ciliumPolicy) return;
@@ -496,6 +534,11 @@ export const useCiliumPolicyEditor = ({ pod, isOpen, sources }: UseCiliumPolicyE
   };
 
   return {
+    named,
+    namesComplete: known?.complete ?? false,
+    applyNames,
+    setTrustDns,
+    setEgressNames,
     ciliumPolicy,
     setCiliumPolicy,
     isLoading,

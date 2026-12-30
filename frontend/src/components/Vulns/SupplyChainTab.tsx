@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { StatStrip, StatTile } from '../ui/StatTile';
 import { SectionSkeleton } from '../Profile/parts';
+import type { ProfileBuild } from '../../types/profile';
 import { VulnErrorState } from './parts';
 import { NotTrustedNote, SignatureBadge, SignerList } from './SignatureParts';
 import { AdmissionPolicyModal, type AdmissionScope } from './AdmissionPolicyModal';
@@ -124,7 +125,26 @@ export function SupplyChainTab({ namespace, scopeLabel, refreshTick, api, onOpen
 }
 
 /** One running digest: verdict, signer or reason, attestations, and (optionally) who runs it. */
-export function DigestRow({ r, onOpenWorkload }: { r: DigestSignature; onOpenWorkload?: (ns: string, kind: string, name: string) => void }) {
+/** What is known of how the image was built; nothing from a Broker that does not say. */
+function BuildLine({ provenance, builds }: { provenance?: string; builds?: ProfileBuild[] }) {
+  if (!provenance) return null;
+  const b = builds?.[0];
+  if (provenance === 'verified' && b) {
+    return (
+      <p className="text-[11px] text-secondary" data-testid="build-record">
+        Built by <span className="font-mono [overflow-wrap:anywhere]">{b.builderId}</span>, signed by{' '}
+        <span className="font-mono [overflow-wrap:anywhere]">{b.san ?? b.keyFingerprint}</span>
+      </p>
+    );
+  }
+  const text =
+    provenance === 'none' ? 'No signed build record in the registry.'
+    : provenance === 'invalid' ? 'It has a build record, but the record does not verify.'
+    : 'Not known whether it has a signed build record.';
+  return <p className={`text-[11px] ${provenance === 'invalid' ? 'text-severity-medium' : 'text-tertiary'}`} data-testid="build-record">{text}</p>;
+}
+
+export function DigestRow({ r, onOpenWorkload, build }: { r: DigestSignature; onOpenWorkload?: (ns: string, kind: string, name: string) => void; build?: { provenance?: string; builds?: ProfileBuild[] } }) {
   const why = r.state === 'verified' ? null : reasonText(r.reason);
   return (
     <li data-testid="signature-row" data-state={r.state} className="px-4 py-3 text-xs">
@@ -151,6 +171,7 @@ export function DigestRow({ r, onOpenWorkload }: { r: DigestSignature; onOpenWor
             {r.source && <> · built from <span className="font-mono [overflow-wrap:anywhere]">{r.source}</span></>}
           </p>
         )}
+        <BuildLine {...build} />
         {onOpenWorkload && <p className="text-[11px] text-tertiary">
           Run by{' '}
           {r.workloads.map((w, i) => (

@@ -39,6 +39,7 @@ const CALLS: Record<string, Record<string, unknown>> = {
   generate_seccomp_profile: { pod_name: "web-1" },
   get_pod_compute: { namespace: "default", pod_name: "web-1" },
   get_compute_findings: {},
+  get_resource_recommendations: {},
   get_node_contention: { node: "node-a" },
   get_workload_security_profile: { namespace: "payments", kind: "Deployment", name: "checkout" },
   list_workload_profiles: {},
@@ -96,8 +97,9 @@ const COMPUTE_FIXTURES: Record<string, unknown> = {
   "/compute/history/uid-web-1": { rows: [{ container_uid: "uid-web-1/web", container: "web", ts: "2026-09-10T02:41:00", cpu_usage_millis_avg: 100, cpu_usage_millis_max: 150, cpu_nr_periods: 600, cpu_period_usec: 100000, cpu_nr_throttled: 6, cpu_throttled_usec: 8100 }] },
   "/compute/findings": { findings: [] },
   "/compute/contention": { pairs: [] },
+  "/resources/recommendations": { items: [] },
 };
-const COMPUTE_TOOLS = new Set(["get_pod_compute", "get_compute_findings", "get_node_contention"]);
+const COMPUTE_TOOLS = new Set(["get_pod_compute", "get_compute_findings", "get_resource_recommendations", "get_node_contention"]);
 
 // Both generate_* tools now run IN-PROCESS rather than proxying to the
 // advisor. Their output correctness is proven exhaustively by the G2 generator

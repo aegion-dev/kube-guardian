@@ -206,6 +206,13 @@ type ProfileSupplyChain struct {
 		SAN        string `json:"san"`
 		KeyName    string `json:"keyName"`
 	} `json:"signers"`
+	Digests []struct {
+		Container string `json:"container"`
+		// Provenance is verified, invalid, none or unknown; empty from a
+		// broker before contract v1.18.
+		Provenance string `json:"provenance"`
+	} `json:"digests"`
+	Truncated bool `json:"truncated"`
 }
 
 // SupplyChain decodes images.supplyChain; nil when absent, null (a broker
@@ -222,6 +229,69 @@ func (p *Profile) SupplyChain() *ProfileSupplyChain {
 		return nil
 	}
 	return d.SupplyChain
+}
+
+// NetworkDimension is the network dimension's fields the policy generator reads:
+// who the workload talks to, and the names it looked up.
+type NetworkDimension struct {
+	Dimension
+	Peers []struct {
+		Direction string `json:"direction"`
+		Peer      struct {
+			Kind string  `json:"kind"`
+			IP   *string `json:"ip"`
+		} `json:"peer"`
+		// Names led to the address: the latest few of NamesTotal, which is
+		// nil when the Broker does not say how many there are.
+		Names      []string `json:"names"`
+		NamesTotal *int     `json:"namesTotal"`
+	} `json:"peers"`
+	// DNSNames is nil from a broker that does not know names.
+	DNSNames *struct {
+		Mode          string `json:"mode"`
+		NamesComplete bool   `json:"namesComplete"`
+	} `json:"dnsNames"`
+}
+
+// Network decodes the network dimension; nil when absent or malformed.
+func (p *Profile) Network() *NetworkDimension {
+	var d NetworkDimension
+	raw, ok := p.Dimensions["network"]
+	if !ok || json.Unmarshal(raw, &d) != nil {
+		return nil
+	}
+	return &d
+}
+
+// RBACDimension is the rbac dimension's fields the CLI reads (contract
+// section 2.7a). Analysis is nil when RBAC was not reported: unknown.
+type RBACDimension struct {
+	Dimension
+	Analysis *struct {
+		ServiceAccount string `json:"serviceAccount"`
+		BoundRoleCount int    `json:"boundRoleCount"`
+		Findings       []struct {
+			Severity    string `json:"severity"`
+			Title       string `json:"title"`
+			Role        string `json:"role"`
+			Binding     string `json:"binding"`
+			ClusterWide bool   `json:"clusterWide"`
+		} `json:"findings"`
+	} `json:"analysis"`
+}
+
+// RBAC decodes the rbac dimension; nil when absent (an older broker) or
+// malformed.
+func (p *Profile) RBAC() *RBACDimension {
+	raw, ok := p.Dimensions["rbac"]
+	if !ok {
+		return nil
+	}
+	var d RBACDimension
+	if json.Unmarshal(raw, &d) != nil {
+		return nil
+	}
+	return &d
 }
 
 // PodSecurity decodes the podSecurity dimension; nil when absent.

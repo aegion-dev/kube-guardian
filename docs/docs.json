@@ -43,8 +43,21 @@
             "pages": [
               "guides/generating-network-policies",
               "guides/mcp-endpoint",
+              "guides/alerts",
+              "guides/reports",
+              "guides/several-clusters",
+              "guides/managed-clusters",
+              "guides/outside-access",
+              "guides/health",
+              "guides/backup-and-upgrade",
+              "guides/roles",
+              "guides/scim",
+              "guides/api-keys",
+              "guides/siem",
+              "guides/follow-ups",
               "guides/distributing-seccomp-profiles",
-              "guides/compute-gauges"
+              "guides/compute-gauges",
+              "guides/resource-requests"
             ]
           },
           {
@@ -67,6 +80,17 @@
               "cli/gen-seccomp",
               "cli/compute-findings",
               "cli/profile",
+              "cli/compliance",
+              "concepts/admission-policies",
+              "concepts/exec-guard",
+              "concepts/connection-guard",
+              "concepts/file-changes",
+              "concepts/dns-names",
+              "concepts/malware",
+              "concepts/attack-paths",
+              "cli/nodes",
+              "cli/access-log",
+              "cli/api-keys",
               "cli/images",
               "cli/vulns"
             ]
@@ -110,7 +134,11 @@
             ]
           },
           {
-            "group": "Endpoints",
+            "group": "All endpoints",
+            "openapi": "api-reference/openapi.json"
+          },
+          {
+            "group": "In depth",
             "pages": [
               "api-reference/endpoints/pods",
               "api-reference/endpoints/nodes",

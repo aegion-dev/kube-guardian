@@ -1,6 +1,13 @@
 import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'fs'
+import type { IncomingMessage, ServerResponse } from 'http'
+import {
+  clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
+} from './clusters.ts'
+import { scimRoute } from './people.ts'
+import { forPrograms, fromOwnPage, NOT_ELSEWHERE, noV1, v1Clusters, v1KeyOf, v1Proxy } from './apiKeys.ts'
+import { accessOf, applyKeyClusters, applyNamespaces, keptToNamespaces, KEY_CLUSTERS_HEADER, mayCluster, mayFollowUp, mayManageKeys, NAMESPACES_HEADER, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -13,6 +20,49 @@ const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 export function brokerAuthHeader(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const token = env.BROKER_AUTH_TOKEN?.trim()
   return token ? `Bearer ${token}` : undefined
+}
+
+/**
+ * The same for the token that reads the access log and nothing else. It is
+ * used only for people whose role includes the log (roles.ts).
+ */
+export const auditAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_AUDIT_TOKEN')
+
+/** And for the one that manages API keys (apiKeys.ts). */
+export const keysAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_APIKEYS_TOKEN')
+
+/** And for the one that sets owners and dates and comments on findings (roles.ts). */
+export const followUpsAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_FOLLOWUPS_TOKEN')
+
+function bearerFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const token = env[name]?.trim()
+  if (token && !BEARER_TOKEN.test(token)) throw new Error(`${name} is not usable as a bearer token: it must be printable ASCII with no spaces, at most 1024 characters`)
+  return token ? `Bearer ${token}` : undefined
+}
+
+/** Tells the broker who is signed in, for its access log. */
+export const USER_HEADER = 'x-kguardian-user'
+
+type IncomingHeaders = Record<string, string | string[] | undefined>
+
+/**
+ * Puts the signed-in user on a request to the broker. The browser's own
+ * USER_HEADER is always dropped. SSO_USER_HEADER names the header the SSO
+ * proxy sets; the chart passes it only with frontend.sso.enabled, since
+ * without a proxy in front anyone could send that header.
+ *
+ * It changes the incoming request, which every proxied request passes
+ * through: vite skips the proxyReq hook for one with an Expect header.
+ */
+export function applyUser(headers: IncomingHeaders, env: NodeJS.ProcessEnv = process.env): void {
+  delete headers[USER_HEADER]
+  // Set by kguardian's own components, whose reads are logged in less detail.
+  delete headers['x-kguardian-component']
+  const from = env.SSO_USER_HEADER?.trim().toLowerCase()
+  const user = from ? headers[from] : undefined
+  // Passed on as it is: Node gives UTF-8 a byte per character, so trimming or
+  // cutting it here could break one. The broker does both.
+  if (typeof user === 'string' && user) headers[USER_HEADER] = user
 }
 
 interface HeaderSink {
@@ -29,7 +79,7 @@ interface HeaderSink {
  */
 export function applyBrokerAuth(req: HeaderSink, authHeader: string | undefined): void {
   req.removeHeader('authorization')
-  if (authHeader) req.setHeader('authorization', authHeader)
+  if (authHeader) setAuthorization(req, authHeader)
 }
 
 /** One path segment: unreserved characters plus `:` and `@` (IPv6
@@ -43,6 +93,17 @@ const EXPORT_POST = /^\/seccomp\/profiles\/[^/]+\/[^/]+\/[^/]+\/export$/
 export type ProxyDecision =
   | { allow: true }
   | { allow: false; status: 400 | 405; reason: string }
+
+/** Whether a path has only segments that mean what they say. */
+function plainPath(url: string | undefined): boolean {
+  const path = (url ?? '').split('?')[0].split('#')[0]
+  const segments = path.split('/').slice(1)
+  return (
+    path.startsWith('/') &&
+    !path.includes('\\') &&
+    segments.every((s, i) => (s === '' ? i === segments.length - 1 : SEGMENT.test(s) && s !== '.' && s !== '..'))
+  )
+}
 
 /**
  * Whether the /api proxy forwards a request. The proxy holds a broker
@@ -58,12 +119,7 @@ export type ProxyDecision =
 export function brokerProxyDecision(method: string | undefined, url: string | undefined): ProxyDecision {
   const raw = (url ?? '').split('?')[0].split('#')[0]
   const path = raw.replace(/^\/api(?=\/|$)/, '') || '/'
-  const segments = path.split('/').slice(1)
-  const pathOk =
-    path.startsWith('/') &&
-    !path.includes('\\') &&
-    segments.every((s, i) => (s === '' ? i === segments.length - 1 : SEGMENT.test(s) && s !== '.' && s !== '..'))
-  if (!pathOk) {
+  if (!plainPath(path)) {
     return { allow: false, status: 400, reason: 'path contains encoded or unsupported characters' }
   }
   const m = (method ?? '').toUpperCase()
@@ -101,18 +157,187 @@ export function refuseDisallowed(req: BypassRequest, res: BypassResponse | undef
 /** The /api → broker proxy shared by the dev server and vite preview. */
 export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions {
   const authHeader = brokerAuthHeader(env)
+  const auditHeader = auditAuthHeader(env)
+  const keysHeader = keysAuthHeader(env)
+  const followUpsHeader = followUpsAuthHeader(env)
+  const others = clustersFromEnv(env).map((c) => c.id)
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
     rewrite: (path) => path.replace(/^\/api/, ''),
-    bypass: (req, res) => refuseDisallowed(req, res),
+    bypass: (req, res) => {
+      applyUser(req.headers, env)
+      // The path is still the browser's here.
+      const url = req.url?.replace(/^\/api/, '')
+      applyNamespaces(req, LOCAL_CLUSTER, url)
+      delete req.headers[KEY_CLUSTERS_HEADER]
+      if (mayManageKeys(req, url)) applyKeyClusters(req, others)
+      // The only writes from the UI.
+      if (mayManageKeys(req, url) || (mayFollowUp(req, url) && plainPath(url))) {
+        if (req.method === 'GET' || fromOwnPage(req.headers)) return undefined
+        if (!res) return false
+        res.statusCode = 403
+        res.setHeader('Content-Type', 'text/plain')
+        res.end('this has to come from the UI itself')
+        return req.url ?? '/'
+      }
+      return refuseDisallowed(req, res)
+    },
     configure: (proxy) => {
       proxy.on('proxyReq', (proxyReq, req) => {
         // Second line of defence: never attach the token to a request the
         // allowlist refuses, even if the bypass hook were skipped.
         const ok = brokerProxyDecision(req.method, req.url).allow
-        applyBrokerAuth(proxyReq, ok ? authHeader : undefined)
+        applyBrokerAuth(proxyReq, mayManageKeys(req) ? keysHeader : mayFollowUp(req) ? followUpsHeader : !ok ? undefined : readsAccessLog(req) ? auditHeader : authHeader)
       })
+      proxy.on('proxyRes', refuseUnlimited)
+    },
+  }
+}
+
+/**
+ * Holds back an answer that a Broker did not limit to the namespaces it was
+ * given: one from before it could, which would send everything. Of an error only
+ * the status goes on, as its text can say what is in the cluster.
+ */
+function refuseUnlimited(proxyRes: IncomingMessage, req: IncomingMessage, res: ServerResponse): void {
+  if (keptToNamespaces(req, proxyRes)) return
+  // Ended here, so vite sends nothing of the answer.
+  const status = proxyRes.statusCode ?? 0
+  const failed = status >= 400 && status <= 599
+  res.statusCode = failed ? status : 502
+  res.setHeader('Content-Type', 'text/plain')
+  res.end(failed ? `the Broker answered ${status}` : 'the Broker of this cluster is too old to show single namespaces')
+  proxyRes.resume()
+}
+
+/** The proxy to one other cluster's Broker, with that cluster's own token. */
+function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
+  const prefix = clusterPrefix(c.id)
+  const strip = (url: string | undefined) => (url ?? '').slice(prefix.length) || '/'
+  return {
+    target: c.url,
+    changeOrigin: true,
+    // The certificate is always checked. The CA goes here: one inside `ssl`
+    // is overwritten.
+    ca: c.ca,
+    secure: true,
+    timeout: 30_000,
+    proxyTimeout: 30_000,
+    rewrite: strip,
+    bypass: (req, res) => {
+      const refused = refuseDisallowed({ method: req.method, url: strip(req.url) }, res)
+      // Any answer but undefined ends the request here.
+      if (refused !== undefined) return refused === false ? false : (req.url ?? '/')
+      if (res && NOT_ELSEWHERE.test(strip(req.url))) {
+        // The other Broker refuses these too, unless the token set for it is too strong.
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'text/plain')
+        res.end('only in the UI of that cluster')
+        return req.url ?? '/'
+      }
+      const key = v1KeyOf(req)
+      if (key) {
+        // So that nobody there takes it for a person's name.
+        req.headers[USER_HEADER] = `API key ${key.name}`
+        delete req.headers[NAMESPACES_HEADER]
+        if (key.namespaces) req.headers[NAMESPACES_HEADER] = key.namespaces.join(',')
+      } else {
+        applyUser(req.headers, env)
+        applyNamespaces(req, c.id)
+      }
+      onlySentHeaders(req.headers, c.token)
+      return undefined
+    },
+    configure: (proxy) => {
+      proxy.on('proxyReq', (proxyReq, _req, res) => {
+        // Nothing asks for another protocol. Without this the request hangs.
+        proxyReq.on('upgrade', (_answer, socket) => {
+          socket.destroy()
+          if (!res.headersSent) res.statusCode = 502
+          res.end()
+        })
+      })
+      proxy.on('proxyRes', (proxyRes, req, res) => {
+        refuseUnlimited(proxyRes, req, res)
+        if (v1KeyOf(req) && !res.writableEnded) {
+          // The key is fine: it is this server's own token that is not.
+          if (proxyRes.statusCode === 401) proxyRes.statusCode = 502
+          forPrograms(proxyRes, res)
+        }
+        onlyData(proxyRes.headers)
+        // Node throws on a status it cannot send, which ends the server.
+        const status = proxyRes.statusCode ?? 0
+        if (status < 200 || status > 599) proxyRes.statusCode = 502
+        proxyRes.statusMessage = ''
+      })
+    },
+  }
+}
+
+export function clusterProxies(env: NodeJS.ProcessEnv = process.env): Record<string, ProxyOptions> {
+  return Object.fromEntries(clustersFromEnv(env).map((c) => [`${clusterPrefix(c.id)}/`, clusterProxy(c, env)]))
+}
+
+/**
+ * Answers /clusters.json, and 404 for a cluster that is not set up: vite would
+ * send the app's page for it, with status 200.
+ */
+export function clusterRoutes(env: NodeJS.ProcessEnv = process.env) {
+  const list = clusterList(clustersFromEnv(env), env)
+  const known = list.map((c) => `${clusterPrefix(c.id)}/`)
+  return (req: MiddlewareRequest, res: BypassResponse, next: () => void): void => {
+    const path = (req.url ?? '').split('?')[0]
+    if (path !== '/clusters.json' && (!path.startsWith('/clusters/') || known.slice(1).some((k) => path.startsWith(k)))) {
+      return next()
+    }
+    const found = path === '/clusters.json'
+    res.statusCode = found ? 200 : 404
+    res.setHeader('Content-Type', found ? 'application/json' : 'text/plain')
+    res.setHeader('Cache-Control', 'no-store')
+    // With roles, only the clusters of this person's.
+    const access = accessOf(req)
+    res.end(found ? JSON.stringify(access ? list.filter((c) => mayCluster(access, c.id)) : list) : 'no such cluster')
+  }
+}
+
+/** In front of all other routes (roles.ts), so it has to be the first plugin that adds any. */
+function rolesPlugin(): Plugin {
+  const gate = roleGate(process.env, clustersFromEnv().map((c) => c.id))
+  return {
+    name: 'kguardian:roles',
+    configureServer(server) {
+      server.middlewares.use(gate)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(gate)
+    },
+  }
+}
+
+/** After the roles: it has its own token instead of a session, and they leave it alone. */
+function scimPlugin(): Plugin {
+  const route = scimRoute()
+  return {
+    name: 'kguardian:scim',
+    configureServer(server) {
+      server.middlewares.use(route)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(route)
+    },
+  }
+}
+
+function clusterRoutesPlugin(): Plugin {
+  const routes = clusterRoutes()
+  return {
+    name: 'kguardian:clusters',
+    configureServer(server) {
+      server.middlewares.use(routes)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(routes)
     },
   }
 }
@@ -312,6 +537,24 @@ function noSsoUserinfoPlugin(): Plugin {
   }
 }
 
+function v1Plugin(): Plugin {
+  const clusters = v1Clusters(process.env, clusterList(clustersFromEnv()), brokerProxyDecision)
+  return {
+    name: 'kguardian:v1',
+    configureServer(server) {
+      server.middlewares.use(noV1())
+      server.middlewares.use(clusters)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(noV1())
+      server.middlewares.use(clusters)
+      // Nothing here speaks another protocol. Node leaves such a connection
+      // open for good when a listener does nothing with it, and vite's does not.
+      server.httpServer.on('upgrade', (_req, socket) => { socket.destroy() })
+    },
+  }
+}
+
 /**
  * Headers vite preview (the production server) sends. The UI is never meant
  * to be framed. The CSP allows only the app's own scripts, connections and
@@ -339,7 +582,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), allowedHostsWarning(), noSsoUserinfoPlugin()],
+  plugins: [react(), allowedHostsWarning(), rolesPlugin(), scimPlugin(), noSsoUserinfoPlugin(), v1Plugin(), clusterRoutesPlugin()],
 
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
@@ -350,6 +593,8 @@ export default defineConfig({
     allowedHosts,
     proxy: {
       '/api': brokerProxy(),
+      ...clusterProxies(),
+      ...v1Proxy(process.env, brokerProxyDecision),
       '/llm-api': llmProxy(),
     },
   },
@@ -403,6 +648,8 @@ export default defineConfig({
     headers: SECURITY_HEADERS,
     proxy: {
       '/api': brokerProxy(),
+      ...clusterProxies(),
+      ...v1Proxy(process.env, brokerProxyDecision),
       '/llm-api': llmProxy(),
     },
   },

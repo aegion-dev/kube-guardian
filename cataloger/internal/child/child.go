@@ -27,6 +27,7 @@ import (
 const (
 	FDRoot = 3 // the container root (O_PATH directory)
 	FDConn = 4 // socketpair to the parent: request in, response out
+	FDSigs = 5 // the signatures, only with EnvSignatures
 )
 
 // Environment the parent sets for the child.
@@ -37,6 +38,7 @@ const (
 	EnvTmpRoot     = "KG_CATALOG_TMP_ROOT"     // where the scan's temp dir goes
 	EnvVersion     = "KG_CATALOG_VERSION"
 	EnvVerbose     = "KG_CATALOG_VERBOSE"
+	EnvSignatures  = "KG_CATALOG_SIGNATURES" // "1": FDSigs is open
 )
 
 // ProbeResult is what "probe-caps" reports to the parent.
@@ -107,7 +109,11 @@ func Main() int {
 	if memLimit > 0 {
 		dataLimit = memLimit + 64<<20
 	}
-	if err := sandbox.Harden(sandbox.Limits{KeepFDs: FDConn + 1, MemoryLimit: soft, MaxFileSize: tmpLimit,
+	keep := FDConn + 1
+	if os.Getenv(EnvSignatures) == "1" {
+		keep = FDSigs + 1
+	}
+	if err := sandbox.Harden(sandbox.Limits{KeepFDs: keep, MemoryLimit: soft, MaxFileSize: tmpLimit,
 		DataLimit: dataLimit, OnFileTooLarge: func() { scan.NoSpaceSeen.Store(true) }}); err != nil {
 		fmt.Fprintln(os.Stderr, "harden:", err)
 		return 3
@@ -156,7 +162,13 @@ func Main() int {
 	defer cancel()
 	go watch(ctx, &req, out, memLimit, tmp, tmpLimit)
 
-	resp := scan.Run(ctx, FDRoot, scan.Options{
+	run := scan.Run
+	if req.Op == protocol.OpMalware {
+		run = func(ctx context.Context, root int, o scan.Options) *protocol.Response {
+			return scan.Malware(ctx, root, os.NewFile(FDSigs, "signatures"), req.ChangedOnly, o)
+		}
+	}
+	resp := run(ctx, FDRoot, scan.Options{
 		Profile:             req.Profile,
 		Budgets:             req.Budgets,
 		ContainerStartNanos: req.ContainerStartUnixNanos,

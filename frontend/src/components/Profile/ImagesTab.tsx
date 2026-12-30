@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Box, Bug, FileBadge2, FileSignature, Package } from 'lucide-react';
+import { Box, FileBadge2, FileSignature, Package } from 'lucide-react';
 import type { VulnApi } from '../../services/vulnApi';
 import type { WorkloadSignatureState } from '../../hooks/useSignatures';
 import { Button } from '../ui/Button';
@@ -10,6 +10,7 @@ import { AdmissionPolicyModal } from '../Vulns/AdmissionPolicyModal';
 import { SectionSkeleton } from './parts';
 import type { ImageContainer, ImageDigestRow, ImagesDimension, SupplyChainDimension } from '../../types/profile';
 import { ImageTrustBlock } from './ImageTrustBlock';
+import { VulnerabilitiesPanel } from './VulnerabilitiesPanel';
 import { asStatus, formatAgo, formatTimestamp, shortDigest } from '../../utils/posture';
 import { digestStateLabel } from '../../utils/profileView';
 import { EmptyState } from '../ui/EmptyState';
@@ -105,7 +106,7 @@ function SupplyChainPanel({ sig, workload, api, supplyChain, containers }: { sig
       ) : (
         <>
           <ul className="divide-y divide-hubble-border">
-            {sig.rows.map((r) => <DigestRow key={r.digest} r={r} />)}
+            {sig.rows.map((r) => <DigestRow key={r.digest} r={r} build={supplyChain?.digests?.find((d) => d.digest === r.digest)} />)}
           </ul>
           <NotTrustedNote className="px-4 py-2.5 border-t border-hubble-border" />
         </>
@@ -139,18 +140,7 @@ export function ImagesTab({ dim, signatures, workload, api }: { dim: ImagesDimen
         </div>
       </Panel>
 
-      <Panel icon={Bug} title="Vulnerabilities">
-        {dim.vulnerabilities === null ? (
-          <EmptyState
-            icon={Bug}
-            compact
-            title="Vulnerability data not configured"
-            description="No vulnerability source is connected, so these images are inventoried but not scanned. This is not the same as zero vulnerabilities."
-          />
-        ) : (
-          <p className="px-4 py-3 text-xs text-secondary">Vulnerability data is available from the Broker; the detailed view ships with the Images inventory.</p>
-        )}
-      </Panel>
+      <VulnerabilitiesPanel dim={dim} />
 
       {signatures && workload && api ? (
         <SupplyChainPanel sig={signatures} workload={workload} api={api} supplyChain={dim.supplyChain} containers={dim.containers} />

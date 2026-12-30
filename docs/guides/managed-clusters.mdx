@@ -1,0 +1,130 @@
+---
+title: "Managed Clusters"
+description: "Ask AWS, Google Cloud or Azure how it runs the control plane of your cluster"
+icon: "cloud"
+---
+
+On EKS, GKE and AKS the provider runs the API server, and nothing inside the
+cluster can see how it is set up. The evaluator can ask the provider instead.
+It reads the settings of this one cluster every half hour and changes nothing.
+The rest of your cloud account is not looked at.
+
+## What is checked
+
+| Check | Fails when | EKS | GKE | AKS |
+|---|---|---|---|---|
+| `cloudApiEndpoint` | The API server answers every address on the internet. A range wider than a /8 counts as that, and so does access for all of Google Cloud | Yes | Yes | Yes |
+| `apiServerAuditLog` | The audit log goes nowhere | Yes | Always kept | Yes |
+| `apiServerEncryption` | Secrets are stored with no encryption but that of the disks | Yes | Yes | Yes |
+| `apiServerAuthorization` | GKE's legacy authorization is on | | Yes | |
+| `cloudSharedCredentials` | A password, a client certificate or a local admin account opens the API | | Yes | Yes |
+| `cloudNetworkPolicies` | The provider runs nothing that enforces network policies, so yours do nothing | | Yes | Yes |
+| `cloudNodeIdentity` | Pods can sign in to the cloud as the node. Pods on the node's own network always can | | Yes | |
+| `cloudPrivateNodes` | Nodes have public addresses | | Yes | Yes |
+
+An empty field is something kguardian does not read from that provider. The check
+is then `not seen`, or `unknown` beside others in the compliance report. It is
+never a pass.
+
+EKS encrypts Secrets with a key that AWS owns since Kubernetes 1.28, so there the
+check passes without a key of your own, except for local clusters on Outposts. AKS
+does the same for clusters created with 1.37 or later, and may not for
+older ones that were upgraded, so without a setting the check is `unknown` from 1.37 on. GKE always records changes; whether it
+records reads is a setting of the project.
+
+`cloudNetworkPolicies` only knows what the provider runs. If you installed Calico or
+Cilium yourself, accept the failure as an
+[exception](/cli/compliance#accept-a-failure).
+
+## Give it access
+
+The evaluator signs in as its ServiceAccount, so there is no key to store. It also
+needs [Broker authentication](/api-reference/introduction) in scoped mode with an
+`rbac` key in the Secret.
+
+<Tabs>
+<Tab title="EKS">
+
+Create an IAM role that the ServiceAccount `evaluator` may assume
+([IAM roles for service accounts](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html)
+or Pod Identity), with one permission:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "eks:DescribeCluster",
+    "Resource": "arn:aws:eks:eu-west-1:111122223333:cluster/prod"
+  }]
+}
+```
+
+```yaml
+evaluator:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/kguardian-evaluator
+  managedCluster:
+    provider: eks
+    name: prod
+    region: eu-west-1
+```
+
+If the role is missing, the AWS client tries the role of the node instead, where
+pods can reach it. When results appear although you set up no role, that is why.
+
+</Tab>
+<Tab title="GKE">
+
+Give a Google service account the role **Kubernetes Engine Cluster Viewer**
+(`roles/container.clusterViewer`) in the project, and let the ServiceAccount
+`evaluator` act as it with
+[Workload Identity Federation](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
+
+```yaml
+evaluator:
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: kguardian@my-project.iam.gserviceaccount.com
+  managedCluster:
+    provider: gke
+    project: my-project
+    region: europe-west1   # the zone, for a zonal cluster
+    name: prod
+```
+
+</Tab>
+<Tab title="AKS">
+
+Create a managed identity with the role **Reader** on the cluster, and a federated
+credential for the ServiceAccount `evaluator`
+([Workload ID](https://learn.microsoft.com/azure/aks/workload-identity-overview)).
+Reader on the cluster also covers the diagnostic settings, which say where the
+audit log goes.
+
+```yaml
+evaluator:
+  serviceAccount:
+    annotations:
+      azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+  managedCluster:
+    provider: aks
+    resourceID: /subscriptions/…/resourceGroups/…/providers/Microsoft.ContainerService/managedClusters/prod
+```
+
+The chart puts the label that Azure asks for on the evaluator's pod.
+
+</Tab>
+</Tabs>
+
+## See the result
+
+```bash
+kubectl kguardian nodes
+```
+
+The cluster is listed as `EKS cluster prod` beside the nodes, and the
+[compliance report](/cli/compliance) uses it for the controls about the control
+plane. If the provider refuses, the evaluator's log says why, and after two hours
+without an answer the results become `unknown`.

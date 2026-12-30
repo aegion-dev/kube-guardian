@@ -1580,9 +1580,11 @@ impl Sampler {
             let registered = self.registry.containers();
             for c in &registered {
                 seen.insert(c.cgroup_id);
-                let Some((raw, delta)) = self.read_with_delta(c.cgroup_id, &c.cgroup_path) else {
+                let Some((raw, mut delta)) = self.read_with_delta(c.cgroup_id, &c.cgroup_path)
+                else {
                     continue;
                 };
+                delta.oom_kill += self.registry.take_killed(&c.pod_uid, &c.container_name);
                 let (runq, blame) = match &snapshot {
                     Some(s) => {
                         let victim = s.per_victim.get(&c.cgroup_id);
@@ -2851,7 +2853,10 @@ mod tests {
 
         // Advance the fixture and tick again.
         write_cgroup(&root.join(&api_rel), 2_500, 150);
+        registry.note_killed("u1", "api");
         let (b2, _) = s.collect();
+        assert_eq!(b2.containers[0].memory.oom_kill, 1, "of the one before");
+        assert_eq!(registry.take_killed("u1", "api"), 0, "once");
         assert_eq!(b2.containers.len(), 1, "the opted-out bully is not sampled");
         let c = &b2.containers[0];
         assert_eq!(c.container_uid, "u1/api");

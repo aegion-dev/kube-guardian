@@ -11,6 +11,7 @@ import ReactFlow, {
   ReactFlowProvider,
   Panel,
 } from 'reactflow';
+import { useListingsArePartial } from '../contexts/AccessContext';
 import type { Node, Edge } from 'reactflow';
 import 'reactflow/dist/style.css';
 import ELK from 'elkjs/lib/elk.bundled.js';
@@ -170,7 +171,8 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
   // stored peer_* identity first, else a by-IP lookup guarded by the flow
   // time. Pod IPs are recycled, so this — not an IP → pod map — decides
   // which node a flow connects to. Shared by externalNodes and initialEdges.
-  const peerIndex = useMemo(() => buildPeerIndex(allPodsLookup, services), [allPodsLookup, services]);
+  const partial = useListingsArePartial();
+  const peerIndex = useMemo(() => buildPeerIndex(allPodsLookup, services, partial), [allPodsLookup, services, partial]);
   const rowPeers = useMemo(() => {
     const map = new Map<NetworkTraffic, PeerResolution>();
     trafficPods.forEach((pod) => {

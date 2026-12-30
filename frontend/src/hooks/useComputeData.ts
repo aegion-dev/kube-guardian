@@ -69,6 +69,8 @@ export interface UseComputeDataOptions {
    *  requests, no timers. Polling starts, with an immediate refresh, when it
    *  turns true. Default true. */
   enabled?: boolean;
+  /** False for someone who may not see the cluster's nodes: they are not read. Default true. */
+  nodes?: boolean;
   /** Test hook: the API to call. */
   api?: Pick<typeof apiClient, 'getComputeLatest' | 'getComputeFindings' | 'getComputeNodes' | 'getComputeHistory'>;
 }
@@ -133,6 +135,7 @@ export function useComputeData(namespace: string, opts: UseComputeDataOptions = 
   const pollMs = opts.pollMs ?? COMPUTE_POLL_MS;
   const findingsPollMs = opts.findingsPollMs ?? COMPUTE_FINDINGS_POLL_MS;
   const polling = opts.enabled ?? true;
+  const readNodes = opts.nodes ?? true;
   const api = opts.api ?? apiClient;
 
   const [containers, setContainers] = useState<ComputeContainer[]>([]);
@@ -387,6 +390,7 @@ export function useComputeData(namespace: string, opts: UseComputeDataOptions = 
   // Every node's row, once per namespace load, so a pod with no sample yet
   // can still say `off` / `unsupported` / `pending` from its node's state.
   const loadNodes = useCallback(async () => {
+    if (!readNodes) return;
     const gen = generation.current;
     if (nodesLoadedGen.current === gen) return; // once per namespace session
     nodesLoadedGen.current = gen;
@@ -409,7 +413,7 @@ export function useComputeData(namespace: string, opts: UseComputeDataOptions = 
       // unknown for the whole namespace session.
       nodesLoadedGen.current = -1;
     }
-  }, [api, markUnsupported]);
+  }, [api, markUnsupported, readNodes]);
 
   useEffect(() => {
     generation.current += 1;

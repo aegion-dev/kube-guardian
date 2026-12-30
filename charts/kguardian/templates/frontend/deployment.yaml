@@ -3,6 +3,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "kguardian.name" . }}-frontend
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:
@@ -56,6 +57,26 @@ spec:
             {{- if or (eq (include "kguardian.brokerAuthMode" $) "scoped") .Values.frontend.brokerAuth.allowSharedToken }}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
+            {{- /* The header the SSO proxy names the user in, for the broker's
+                   access log. Only behind SSO, the chart's or your own: else
+                   anyone could send it. */}}
+            {{- $sso := .Values.frontend.sso | default dict }}
+            {{- /* With roles the UI server writes that header itself, with the name it checked. */}}
+            {{- $roles := .Values.frontend.roles | default dict }}
+            {{- $userHeader := $sso.userHeader | default (ternary "x-auth-request-email" "" (or (eq (toString $sso.enabled) "true") (eq (toString $roles.enabled) "true"))) }}
+            {{- if $userHeader }}
+            {{- if and $sso.enabled (.Values.broker.accessLog | default dict).enabled (not (has (lower $userHeader) (splitList "," (lower (join "," ($sso.headersToBackend | default list)))))) }}
+            {{- fail (printf "frontend.sso.userHeader %q must be one of frontend.sso.headersToBackend: the gateway replaces only those, so a visitor could send any other and choose the name in the access log." $userHeader) }}
+            {{- end }}
+            - name: SSO_USER_HEADER
+              value: {{ $userHeader | quote }}
+            {{- end }}
+            {{- include "kguardian.frontendRolesEnv" . | nindent 12 }}
+            {{- if include "kguardian.apiKeysEnabled" . }}
+            # Serves /v1 to API keys, without a sign-in.
+            - name: API_KEYS
+              value: "true"
+            {{- end }}
             {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
                    Empty when the chart does not know every external name: the
                    server then answers any host and logs a warning. */}}
@@ -63,6 +84,11 @@ spec:
             - name: ALLOWED_HOSTS
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.frontend.clusterName }}
+            - name: CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "kguardian.frontendClustersEnv" . | nindent 12 }}
             {{- if include "kguardian.llmBridgeEnabled" . }}
             - name: VITE_LLM_BRIDGE_URL
               value: "http://{{ .Values.llmBridge.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.llmBridge.service.port }}"

@@ -87,7 +87,7 @@ type childResult struct {
 // command builds the child process: only the root fd and the socketpair
 // end are passed (plus stdio: /dev/null in and out, stderr to a bounded
 // buffer), with a minimal environment.
-func (s *Server) command(ctx context.Context, arg string, m Model, root *os.File, peer *os.File, stderr io.Writer) *exec.Cmd {
+func (s *Server) command(ctx context.Context, arg string, m Model, root, peer, sigs *os.File, stderr io.Writer) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, s.cfg.ChildPath, append(append([]string{}, s.cfg.ChildArgs...), arg)...)
 	cmd.Env = []string{
 		"GOMAXPROCS=1",
@@ -104,6 +104,10 @@ func (s *Server) command(ctx context.Context, arg string, m Model, root *os.File
 	}
 	cmd.Env = append(cmd.Env, s.cfg.ChildEnv...)
 	cmd.ExtraFiles = []*os.File{root, peer}
+	if sigs != nil {
+		cmd.Env = append(cmd.Env, child.EnvSignatures+"=1")
+		cmd.ExtraFiles = append(cmd.ExtraFiles, sigs)
+	}
 	cmd.Stderr = stderr
 	// Setpgid: the child leads its own process group, which the kill
 	// covers too. Pdeathsig fires when the forking thread exits, not the
@@ -123,7 +127,7 @@ func (s *Server) command(ctx context.Context, arg string, m Model, root *os.File
 
 // run starts one child, sends it msg (if any) and reads back one frame of
 // at most max bytes.
-func (s *Server) run(ctx context.Context, arg string, m Model, root *os.File, msg any, max int) childResult {
+func (s *Server) run(ctx context.Context, arg string, m Model, root, sigs *os.File, msg any, max int) childResult {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return childResult{startErr: err}
@@ -137,7 +141,7 @@ func (s *Server) run(ctx context.Context, arg string, m Model, root *os.File, ms
 		defer func() { _ = root.Close() }()
 	}
 	stderr := &stderrBuffer{headMax: 4 * 1024, tailMax: 12 * 1024}
-	cmd := s.command(ctx, arg, m, root, peer, stderr)
+	cmd := s.command(ctx, arg, m, root, peer, sigs, stderr)
 	uid := -1
 	if m.SetUID {
 		uid = ScanUID
@@ -220,7 +224,7 @@ func (s *Server) probeModel(ctx context.Context) (Model, error) {
 	try := func(m Model) (child.ProbeResult, error) {
 		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		r := s.run(pctx, "probe-caps", m, nil, nil, 4096)
+		r := s.run(pctx, "probe-caps", m, nil, nil, nil, 4096)
 		if r.startErr != nil {
 			return child.ProbeResult{}, r.startErr
 		}

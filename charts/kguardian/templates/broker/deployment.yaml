@@ -1,10 +1,19 @@
 {{- /* Refuses to render supply-chain components against an open broker. */ -}}
 {{- include "kguardian.supplychainAuthGuard" . }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
+{{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
+{{- include "kguardian.ciScansAuthGuard" . }}
+{{- include "kguardian.accessLogGuard" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "kguardian.name" . }}-broker
+  namespace: {{ include "kguardian.namespace" . }}
   labels:
     {{- include "kguardian.labels" . | nindent 4 }}
 spec:
@@ -64,6 +73,10 @@ spec:
           command: ["sh", "-c", "until nc -z {{ include "kguardian.dbHost" . }} {{ include "kguardian.dbPort" . }}; do echo 'waiting for db'; sleep 2; done"]
           securityContext:
             {{- toYaml .Values.broker.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.broker.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       containers:
         - name: broker
           securityContext:
@@ -251,6 +264,106 @@ spec:
             */}}
             - name: SIGNATURE_DISCOVERY_ENABLED
               value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
+            {{- $compliance := .Values.broker.compliance | default dict }}
+            - name: COMPLIANCE_HISTORY_DAYS
+              value: {{ (hasKey $compliance "historyDays") | ternary $compliance.historyDays 400 | quote }}
+            {{- if $compliance.exceptions }}
+            - name: COMPLIANCE_EXCEPTIONS_FILE
+              value: /etc/kguardian/compliance/exceptions.json
+            {{- end }}
+            {{- $accessLog := .Values.broker.accessLog | default dict }}
+            - name: ACCESS_LOG_ENABLED
+              value: {{ if $accessLog.enabled }}"true"{{ else }}"false"{{ end }}
+            - name: API_KEYS_ENABLED
+              value: {{ if include "kguardian.apiKeysEnabled" . }}"true"{{ else }}"false"{{ end }}
+            {{- /* Also when off: it deletes what was logged before. */}}
+            - name: ACCESS_LOG_DAYS
+              value: {{ $accessLog.retentionDays | default 365 | int | quote }}
+            {{- $forward := $accessLog.forward | default dict }}
+            {{- if eq ($forward.enabled | toString) "true" }}
+            - name: ACCESS_LOG_FORWARD_ENABLED
+              value: "true"
+            - name: ACCESS_LOG_FORWARD_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.urlKey | default "url" }}
+            - name: ACCESS_LOG_FORWARD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.tokenKey | default "token" }}
+                  optional: true
+            - name: ACCESS_LOG_FORWARD_FORMAT
+              value: {{ $forward.format | default "json" | quote }}
+            - name: ACCESS_LOG_FORWARD_HEADER
+              value: {{ $forward.tokenHeader | default "" | quote }}
+            - name: ACCESS_LOG_FORWARD_CLUSTER
+              value: {{ $forward.clusterName | default "" | quote }}
+            {{- end }}
+            {{- $ciScans := .Values.broker.ciScans | default dict }}
+            {{- if $ciScans.enabled }}
+            - name: CI_SCANS_RETENTION_DAYS
+              value: {{ (hasKey $ciScans "retentionDays") | ternary $ciScans.retentionDays 90 | quote }}
+            {{- end }}
+            {{- $alerts := .Values.broker.alerts | default dict }}
+            {{- if $alerts.enabled }}
+            {{- $routes := $alerts.routes | default list }}
+            {{- if or $alerts.existingSecret (not $routes) }}
+            {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true and there are no broker.alerts.routes. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" "ALERT_WEBHOOK" "secret" $alertSecret "to" $alerts) | nindent 12 }}
+            - name: ALERT_MAIN
+              value: "true"
+            {{- end }}
+            {{- if or $routes (has $alerts.format (list "teams" "pagerduty")) }}
+            {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.alerts.routes, or the format teams or pagerduty," "effect" "do not know it") }}
+            {{- end }}
+            {{- if $routes }}
+            {{- $list := list }}
+            {{- $names := list }}
+            {{- /* secret/key of every address and token: used by two, one would get what is the other's. */}}
+            {{- $used := dict }}
+            {{- if $alerts.existingSecret }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.urlKey | default "url")) "the main destination" }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.tokenKey | default "token")) "the main destination" }}
+            {{- end }}
+            {{- range $i, $r := $routes }}
+            {{- if has $r.name $names }}{{ fail (printf "broker.alerts.routes: the name %q is used twice" $r.name) }}{{ end }}
+            {{- $names = append $names $r.name }}
+            {{- if ne $r.format "email" }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $at := printf "%s/%s" $r.existingSecret $key }}
+            {{- if hasKey $used $at }}
+            {{- fail (printf "broker.alerts.routes: %q shares the key %q of the Secret %q with %s: give each its own urlKey and tokenKey (a tokenKey may name a key that is not there), or its own Secret" $r.name $key $r.existingSecret (get $used $at)) }}
+            {{- end }}
+            {{- end }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $_ := set $used (printf "%s/%s" $r.existingSecret $key) (quote $r.name) }}
+            {{- end }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
+            {{- end }}
+            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier" "to") }}
+            {{- end }}
+            - name: ALERT_ROUTES
+              value: {{ $list | toJson | quote }}
+            - name: ALERT_UNROUTED_ONLY
+              value: {{ $alerts.unroutedOnly | default false | quote }}
+            {{- end }}
+            - name: ALERT_FORMAT
+              value: {{ $alerts.format | default "slack" | quote }}
+            - name: ALERT_MIN_TIER
+              value: {{ $alerts.minTier | default "P1" | quote }}
+            {{- end }}
+            {{- with $alerts.uiUrl }}
+            - name: ALERT_UI_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "kguardian.mailEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with include "kguardian.jiraEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- $inventory := .Values.broker.imageInventory | default dict }}
             {{- $inventoryRetention := $inventory.retention | default dict }}
             {{- if hasKey $inventory "runningWindowSeconds" }}
@@ -260,6 +373,10 @@ spec:
             {{- if hasKey $inventoryRetention "days" }}
             - name: IMAGE_INVENTORY_RETENTION_DAYS
               value: {{ $inventoryRetention.days | quote }}
+            {{- end }}
+            {{- if hasKey $inventoryRetention "finishedRunDays" }}
+            - name: IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS
+              value: {{ $inventoryRetention.finishedRunDays | quote }}
             {{- end }}
             {{- if hasKey $inventoryRetention "intervalSeconds" }}
             - name: IMAGE_INVENTORY_RETENTION_INTERVAL_SECS
@@ -444,6 +561,14 @@ spec:
               {{- if .Values.broker.networkPolicy.enabled }}{{- $features = append $features "netpol" }}{{- end }}
               {{- if .Values.frontend.sso.enabled }}{{- $features = append $features "sso" }}{{- end }}
               value: {{ join "," $features | quote }}
+            # Which parts are on, so GET /setup can tell a silent one from one
+            # that is off.
+            - name: SETUP_PARTS
+              value: {{ include "kguardian.setupParts" . | quote }}
+            {{- if (.Values.database.backup | default dict).enabled }}
+            - name: DB_BACKUP_STALE_HOURS
+              value: {{ .Values.database.backup.staleAfterHours | default 48 | int | quote }}
+            {{- end }}
             # VACUUM of the small high-churn tables when autovacuum falls
             # behind (leader only; see broker/README.md).
             - name: BROKER_MAINTENANCE_VACUUM_ENABLED
@@ -474,6 +599,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- end }}
+            {{- if include "kguardian.nodeIdentityEnabled" . }}
+            # Counts agent writes by whether they are about the agent's own
+            # node. The API server checks the agents' tokens (TokenReview).
+            - name: NODE_IDENTITY_ACCOUNT
+              value: "system:serviceaccount:{{ include "kguardian.namespace" . }}:{{ default "controller" .Values.controller.serviceAccount.name }}"
+            - name: NODE_IDENTITY_API_DIR
+              value: /var/run/secrets/kubernetes.io/serviceaccount
             {{- end }}
           {{- with .Values.broker.startupProbe }}
           startupProbe:
@@ -507,21 +640,39 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.broker.leaderElection.enabled }}
+          {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+          {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
           volumeMounts:
+            {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            {{- end }}
+            {{- if $exceptions }}
+            {{- /* A directory, not a subPath: a subPath never sees an edit. */}}
+            - name: compliance-exceptions
+              mountPath: /etc/kguardian/compliance
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if .Values.broker.leaderElection.enabled }}
+      {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
+      volumes:
+        {{- if $exceptions }}
+        - name: compliance-exceptions
+          configMap:
+            name: {{ include "kguardian.name" . }}-compliance-exceptions
+        {{- end }}
+      {{- end }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
       {{- /*
-        The API credentials leader election needs, and only when it is on.
+        The API credentials leader election and node identity need, and only
+        when one of them is on.
         The pod keeps automountServiceAccountToken: false and mounts the
         same projected token automount would, explicitly: a token exists in
-        the broker only when there is a Role for it to use, and a future
+        the broker only when there is a role for it to use, and a future
         container added to this pod does not inherit one by default.
       */}}
-      volumes:
         - name: kube-api-access
           projected:
             defaultMode: 0444

@@ -238,6 +238,7 @@ pub fn spawn(pool: DbPool) {
                         run_pass(&pool, audit_days).await;
                     }
                     run_dead_pod_pass(&pool, dead_pod_days).await;
+                    run_orphan_syscalls_pass(&pool, dead_pod_days).await;
                 })
                 .await;
             cadence.wait(&pool).await;
@@ -1144,6 +1145,61 @@ fn run_dead_pod_batch(pool: &DbPool, days: u32, batch_size: i64) -> Result<usize
     Ok(deleted)
 }
 
+/// Deletes the system calls of pods whose `pod_details` row is gone: nothing
+/// can say whose they are any more. The timestamp is when the first ones
+/// arrived, so it only keeps rows that may be ahead of their pod's; it does
+/// not say that a pod is old. Workloads keep their own list
+/// (`workload_syscalls`).
+const ORPHAN_SYSCALLS_SQL: &str = "WITH orphans AS (\
+         SELECT s.pod_name FROM pod_syscalls s \
+         WHERE s.time_stamp < timezone('UTC', NOW()) - $1::interval \
+           AND NOT EXISTS (SELECT 1 FROM pod_details d WHERE d.pod_name = s.pod_name) \
+         LIMIT $2 \
+     ) \
+     DELETE FROM pod_syscalls WHERE pod_name IN (SELECT pod_name FROM orphans)";
+
+async fn run_orphan_syscalls_pass(pool: &DbPool, days: u32) {
+    let batch_size = retention_batch_size();
+    let mut rows = 0;
+    for _ in 0..MAX_BATCHES_PER_PASS {
+        if !crate::leader::still_leader("run_orphan_syscalls_pass") {
+            break;
+        }
+        let pool = pool.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<usize, RetentionError> {
+            let mut conn = pool.get().map_err(RetentionError::Pool)?;
+            sql_query(ORPHAN_SYSCALLS_SQL)
+                .bind::<diesel::sql_types::Text, _>(format!("{days} days"))
+                .bind::<diesel::sql_types::BigInt, _>(batch_size)
+                .execute(&mut conn)
+                .map_err(RetentionError::Diesel)
+        })
+        .await;
+        match result {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => rows += n,
+            Ok(Err(RetentionError::Pool(e))) => {
+                warn!(error = %e, rows, "pod_syscalls retention: could not get db conn");
+                return;
+            }
+            Ok(Err(RetentionError::Diesel(e))) => {
+                warn!(error = %e, rows, "pod_syscalls retention: DELETE failed");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, rows, "pod_syscalls retention task panicked");
+                return;
+            }
+        }
+    }
+    if rows > 0 {
+        info!(
+            rows,
+            "pod_syscalls retention pruned rows of pods that are gone"
+        );
+    }
+}
+
 /// One cleanup pass — issues batched DELETEs in a loop until the
 /// window is empty, the per-pass cap is hit, or an error occurs.
 /// Each batch runs in its own `spawn_blocking` task so the broker's
@@ -1877,11 +1933,15 @@ fn retention_batch_size() -> i64 {
 // deleted workload's container rows and then the digests they held.
 //
 // - `IMAGE_INVENTORY_RETENTION_DAYS` (default 30; 0 disables)
+// - `IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS` (default 1; 0 gives these
+//   rows the window above): the shorter window of workloads that never come
+//   back under the same name. See FINISHED_RUNS_PRUNE_SQL.
 // - `IMAGE_INVENTORY_RETENTION_INTERVAL_SECS` (default 3600, floor 60)
 // - `IMAGE_INVENTORY_RETENTION_BATCH_SIZE` (default 5 000, clamped to
 //   [100, 100 000])
 
 const DEFAULT_IMAGE_INVENTORY_RETENTION_DAYS: u32 = 30;
+const DEFAULT_FINISHED_RUN_RETENTION_DAYS: u32 = 1;
 const DEFAULT_IMAGE_INVENTORY_INTERVAL_SECS: u64 = 3600;
 
 fn image_inventory_retention_days() -> u32 {
@@ -1889,6 +1949,15 @@ fn image_inventory_retention_days() -> u32 {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_IMAGE_INVENTORY_RETENTION_DAYS)
+}
+
+/// The shorter window for finished runs, or `None` when it would not be
+/// shorter than `days` (0 turns it off).
+fn finished_run_retention_days(raw: Option<&str>, days: u32) -> Option<u32> {
+    let d = raw
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_FINISHED_RUN_RETENTION_DAYS);
+    (d > 0 && d < days).then_some(d)
 }
 
 fn image_inventory_retention_interval() -> Duration {
@@ -1926,6 +1995,27 @@ pub(crate) const WORKLOAD_CONTAINERS_PRUNE_SQL: &str = "WITH expired AS (\
        AND wc.workload_kind = e.workload_kind AND wc.workload_name = e.workload_name \
        AND wc.container_name = e.container_name AND wc.image_digest = e.image_digest";
 
+/// [`WORKLOAD_CONTAINERS_PRUNE_SQL`] for one-off runs only: a Job no CronJob
+/// owns, and a bare pod. Each run is a workload of its own name, so an
+/// operator that creates a Job every few minutes adds thousands of rows a
+/// month that nothing will ever refresh, and every per-workload rebuild pays
+/// for them (#2073). A CronJob's runs are rows of the CronJob and a static
+/// pod keeps being reported, so neither is touched.
+pub(crate) const FINISHED_RUNS_PRUNE_SQL: &str = "WITH expired AS (\
+         SELECT cluster_id, pod_namespace, workload_kind, workload_name, container_name, \
+                image_digest \
+         FROM workload_containers \
+         WHERE workload_kind IN ('Job', 'Pod') \
+           AND last_seen < timezone('UTC', NOW()) - $1::interval \
+           AND (ref_seen_at IS NULL OR ref_seen_at < timezone('UTC', NOW()) - $1::interval) \
+         ORDER BY last_seen \
+         LIMIT $2 \
+     ) \
+     DELETE FROM workload_containers wc USING expired e \
+     WHERE wc.cluster_id = e.cluster_id AND wc.pod_namespace = e.pod_namespace \
+       AND wc.workload_kind = e.workload_kind AND wc.workload_name = e.workload_name \
+       AND wc.container_name = e.container_name AND wc.image_digest = e.image_digest";
+
 /// Batched prune of images last seen before the window that no container
 /// row still references. A digest still referenced is kept however old
 /// its `last_seen` — the reference is the evidence it runs.
@@ -1937,6 +2027,19 @@ pub(crate) const IMAGES_PRUNE_SQL: &str = "WITH expired AS (\
          LIMIT $2 \
      ) \
      DELETE FROM images WHERE digest IN (SELECT digest FROM expired)";
+
+/// Batched prune of RBAC rows the evaluator has not re-posted within the
+/// window: the ServiceAccount is gone, or no workload runs as it any more.
+pub(crate) const RBAC_PRUNE_SQL: &str = "WITH expired AS (\
+         SELECT cluster_id, namespace, service_account \
+         FROM rbac_service_account_permissions \
+         WHERE updated_at < timezone('UTC', NOW()) - $1::interval \
+         ORDER BY updated_at \
+         LIMIT $2 \
+     ) \
+     DELETE FROM rbac_service_account_permissions r USING expired e \
+     WHERE r.cluster_id = e.cluster_id AND r.namespace = e.namespace \
+       AND r.service_account = e.service_account";
 
 fn spawn_image_inventory(pool: DbPool) {
     let days = image_inventory_retention_days();
@@ -1964,6 +2067,17 @@ fn spawn_image_inventory(pool: DbPool) {
 
 async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
     let batch = image_inventory_batch_size();
+    let raw = std::env::var("IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS").ok();
+    if let Some(run_days) = finished_run_retention_days(raw.as_deref(), days) {
+        run_batched_prune(
+            pool,
+            "workload_containers",
+            FINISHED_RUNS_PRUNE_SQL,
+            run_days,
+            batch,
+        )
+        .await;
+    }
     run_batched_prune(
         pool,
         "workload_containers",
@@ -1973,6 +2087,54 @@ async fn run_image_inventory_pass(pool: &DbPool, days: u32) {
     )
     .await;
     run_batched_prune(pool, "images", IMAGES_PRUNE_SQL, days, batch).await;
+    run_batched_prune(
+        pool,
+        "rbac_service_account_permissions",
+        RBAC_PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
+        "network_policy_coverage",
+        crate::netpolicy_inventory::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
+        "outside_access",
+        crate::outside_access::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
+        "config_secrets",
+        crate::config_secrets::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
+        "malware_scans",
+        crate::malware::PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
+    run_batched_prune(
+        pool,
+        "malware_pods",
+        crate::malware::PODS_PRUNE_SQL,
+        days,
+        batch,
+    )
+    .await;
 }
 
 /// One statement's prune, as bounded batches — same discipline and caps
@@ -2141,8 +2303,8 @@ pub(crate) const RUNTIME_COVERAGE_PRUNE_SQL: &str = "WITH expired AS (\
 pub(crate) fn runtime_inventory_prunes(
     days: u32,
     window_hours: i32,
-) -> [(&'static str, &'static str, u32); 3] {
-    [
+) -> Vec<(&'static str, &'static str, u32)> {
+    let mut all = vec![
         ("runtime_executables", RUNTIME_EXECUTABLES_PRUNE_SQL, days),
         ("runtime_coverage", RUNTIME_COVERAGE_PRUNE_SQL, days),
         (
@@ -2150,7 +2312,9 @@ pub(crate) fn runtime_inventory_prunes(
             RUNTIME_CAPABILITIES_PRUNE_SQL,
             capability_retention_days(days, window_hours),
         ),
-    ]
+    ];
+    all.extend(crate::watch_modes::PRUNES.map(|(table, sql)| (table, sql, days)));
+    all
 }
 
 fn spawn_runtime_inventory(pool: DbPool) {
@@ -2596,6 +2760,22 @@ pub(crate) async fn run_supplychain_pass(pool: &DbPool, days: u32, grace_hours: 
     }
     // 2a. Node catalog: priorities, gauges and retention (node_catalog.rs).
     run_node_catalog_pass(pool, batch).await;
+    if !crate::leader::still_leader("supply-chain pass") {
+        return;
+    }
+    // 2b. Scans CI posted (ci_scans.rs), by age.
+    let p = pool.clone();
+    match tokio::task::spawn_blocking(move || -> Result<usize, RetentionError> {
+        let mut conn = p.get().map_err(RetentionError::Pool)?;
+        crate::ci_scans::prune(&mut conn).map_err(RetentionError::Diesel)
+    })
+    .await
+    {
+        Ok(Ok(0)) => {}
+        Ok(Ok(n)) => info!(scans = n, "CI scan retention removed old scans"),
+        Ok(Err(e)) => warn!(error = %e, "CI scan retention failed"),
+        Err(e) => warn!(error = %e, "CI scan retention task panicked"),
+    }
     if !crate::leader::still_leader("supply-chain pass") {
         return;
     }
@@ -3152,6 +3332,44 @@ mod image_inventory_retention_tests {
             .get_result::<C>(conn)
             .expect("count")
             .n
+    }
+
+    #[test]
+    fn finished_run_window_is_only_used_when_shorter() {
+        assert_eq!(finished_run_retention_days(None, 30), Some(1));
+        assert_eq!(finished_run_retention_days(Some(" 7 "), 30), Some(7));
+        assert_eq!(finished_run_retention_days(Some("junk"), 30), Some(1));
+        assert_eq!(finished_run_retention_days(Some("0"), 30), None);
+        assert_eq!(finished_run_retention_days(Some("30"), 30), None);
+        assert_eq!(finished_run_retention_days(None, 1), None);
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_database_prunes_only_finished_one_off_runs_early() {
+        let mut conn = live_conn();
+        let d = format!("sha256:{:064x}", 7);
+        for (name, kind, age) in [
+            ("run-old", "Job", 2),
+            ("run-new", "Job", 0),
+            ("bare-old", "Pod", 2),
+            ("static", "Pod", 0),
+            ("nightly", "CronJob", 2),
+            ("scaled-down", "Deployment", 2),
+        ] {
+            seed(&mut conn, name, &d, age);
+            conn.batch_execute(&format!(
+                "UPDATE workload_containers SET workload_kind = '{kind}' \
+                 WHERE workload_name = '{name}'"
+            ))
+            .unwrap();
+        }
+        assert_eq!(
+            prune_batch(&mut conn, FINISHED_RUNS_PRUNE_SQL, 1, 100).unwrap(),
+            2
+        );
+        let left: Vec<String> = remaining_rows(&mut conn).into_iter().map(|r| r.0).collect();
+        assert_eq!(left, ["nightly", "run-new", "scaled-down", "static"]);
     }
 
     #[test]
@@ -3915,6 +4133,52 @@ mod tests {
             ["live-a", "live-b"].map(String::from),
             "one pass must clear every dead container, not one batch of them"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_database_syscalls_go_with_their_pod_and_never_before_it() {
+        use diesel::connection::SimpleConnection;
+        let mut conn = live_conn();
+        conn.batch_execute(
+            "DELETE FROM pod_syscalls WHERE pod_namespace = 'kgtest-orphans'; \
+             DELETE FROM pod_details WHERE pod_namespace = 'kgtest-orphans'; \
+             INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead) VALUES \
+               ('kgo-running', '10.9.0.1', 'kgtest-orphans', timezone('UTC', NOW()), 'n', false), \
+               ('kgo-dead', '10.9.0.2', 'kgtest-orphans', timezone('UTC', NOW()), 'n', true); \
+             INSERT INTO pod_syscalls (pod_name, pod_namespace, syscalls, arch, time_stamp) \
+             SELECT n, 'kgtest-orphans', 'read', 'x86_64', timezone('UTC', NOW()) - a::interval FROM (VALUES \
+               ('kgo-running', '90 days'), ('kgo-dead', '90 days'), ('kgo-new', '1 hour')) v(n, a); \
+             INSERT INTO pod_syscalls (pod_name, pod_namespace, syscalls, arch, time_stamp) \
+             SELECT 'kgo-gone-' || i, 'kgtest-orphans', 'read', 'x86_64', timezone('UTC', NOW()) - INTERVAL '8 days' \
+             FROM generate_series(1, 250) i;",
+        )
+        .expect("seed");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(url))
+            .expect("pool");
+        with_env("AUDIT_VERDICTS_RETENTION_BATCH_SIZE", Some("100"), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(run_orphan_syscalls_pass(&pool, 7));
+        });
+        use crate::schema::pod_syscalls::dsl;
+        let left: Vec<String> = dsl::pod_syscalls
+            .filter(dsl::pod_namespace.eq("kgtest-orphans"))
+            .select(dsl::pod_name)
+            .order(dsl::pod_name)
+            .load(&mut conn)
+            .unwrap();
+        assert_eq!(left, ["kgo-dead", "kgo-new", "kgo-running"]);
+        conn.batch_execute(
+            "DELETE FROM pod_syscalls WHERE pod_namespace = 'kgtest-orphans'; \
+             DELETE FROM pod_details WHERE pod_namespace = 'kgtest-orphans';",
+        )
+        .unwrap();
     }
 
     /// The fold sums each (container, bucket)'s histograms element-wise and
