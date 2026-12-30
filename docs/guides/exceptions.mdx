@@ -1,0 +1,92 @@
+---
+title: "Exceptions and accepted risk"
+description: "Ask to accept a failed check, have someone else approve it, and keep the reason, the mitigation and the history in one place"
+---
+
+Some checks fail for a reason. A backup agent has to read the host, a network plugin has to be privileged,
+or something else already keeps the risk small. An exception records that: what it is about, why, what is done
+instead, who answers for it and until when.
+
+An exception never changes what was measured. The result shows as `accepted`, with the reason next to
+it. It does not become passing, and it counts as failing again the day after its last day.
+
+## How it goes
+
+1. Under **Compliance**, open a control and choose **Ask for an exception** next to a workload that fails.
+2. Say why, who answers for it and the last day. Choose what fits:
+   - **We accept the risk**: it is known, and nothing more is done about it for now.
+   - **It is dealt with another way**: something else keeps the risk small. You have to say what.
+   - **It does not apply here**: the check is not about what this workload is for.
+3. It waits under **Exceptions**. The report has not changed yet.
+4. Someone else opens it, sees how many failures it covers, and approves or declines it. To decline, they have to write why.
+5. Once approved, it counts from the next time the report is opened.
+
+It can cover one workload, everything in a namespace, one node or every node. What it covers is worked out
+from the current state, so an exception for a namespace also applies to workloads added later.
+
+## Who may do what
+
+It needs [roles in the UI](/guides/roles), because the Broker has to know who asks:
+
+```yaml
+frontend:
+  roles:
+    rules:
+      - name: Shop team
+        groups: [shop]
+        namespaces: [shop, shop-jobs]
+        followUps: true          # ask, comment, withdraw what they asked for
+      - name: Risk owners
+        groups: [security]
+        approveExceptions: true  # approve, decline, revoke
+```
+
+Everyone who can see the namespace can read its exceptions. With `namespaces`, a role can ask or decide
+in those only. Exceptions about nodes belong to no namespace, so they need a role without `namespaces`.
+
+Someone with both rights still cannot approve what they asked for themselves. If you work alone, set
+`broker.compliance.selfApproval: true`. The history then shows the same name twice.
+
+If you made the Broker's token Secret yourself, add the two keys to it. The `exceptions` token can decide
+and do nothing else, and the `followups` token cannot decide:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"followups\":\"$(openssl rand -hex 32)\",\"exceptions\":\"$(openssl rand -hex 32)\"}}"
+```
+
+That command replaces a `followups` key you already have. Leave it out if there is one.
+
+## When it ends
+
+The last day can be at most 365 days ahead. `broker.compliance.maxExceptionDays` changes that. An exception
+cannot be extended or edited: ask for a new one, so that someone looks at it again.
+
+- **Revoke** ends one that is in force, at once. Whoever does it has to write why.
+- **Withdraw** takes back a request that still waits. Only the person who asked can do that.
+- A [report by mail](/guides/reports) says how many exceptions wait for a decision and how many end in the next 14 days.
+
+## What is kept
+
+Every step and comment is listed with the person's name and the time, and nothing can be edited or
+deleted afterwards. Exceptions that were approved are kept, also after they end, so you can show later why a
+check was accepted and by whom. Requests that were declined or withdrawn are deleted after 400 days.
+With the [access log](/cli/access-log) on, it has an entry for each step too, without the text.
+
+Don't write passwords or tokens in a reason or a comment.
+
+## Exceptions in the chart
+
+You can also set them [in the chart's values](/cli/compliance#accept-a-failure), where a change goes through
+your own review. They count the same and are in the same list, marked as set in the chart. They can only be
+changed there.
+
+## What it does not do
+
+- It changes compliance results only. The findings on a workload's page, the priorities of vulnerabilities,
+  alerts and admission checks stay as they are.
+- It does not turn `unknown` into anything. A check without evidence stays unknown.
+- kguardian tells nobody that a request waits, apart from the report by mail.
+- It is kept per cluster, and can be asked for only in the cluster the UI runs in.
+
+To read exceptions from a script, use `GET /compliance/exceptions` in the [API reference](/api-reference/introduction).

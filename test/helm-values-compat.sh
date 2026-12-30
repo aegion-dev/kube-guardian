@@ -1662,6 +1662,17 @@ render follow-ups-off "${FU_ON[@]}" && assert_absent follow-ups-off "FOLLOWUPS"
 render follow-ups-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].namespaces={shop}' && {
   [ "$(grep -c 'key: followups$' <<<"$OUT")" = 2 ] || { echo "FAIL [follow-ups-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
 }
+# Exceptions: asked for with the follow-ups token, decided on with another one.
+render approve-off "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true' && assert_absent approve-off "TOKEN_EXCEPTIONS\|EXCEPTIONS_TOKEN"
+render approve-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].approveExceptions=true,frontend.roles.rules[0].namespaces={shop},broker.compliance.selfApproval=true,broker.compliance.maxExceptionDays=90' && {
+  assert_has approve-role 'name: BROKER_TOKEN_EXCEPTIONS'
+  assert_has approve-role 'name: BROKER_EXCEPTIONS_TOKEN'
+  [ "$(grep -c 'key: exceptions$' <<<"$OUT")" = 2 ] || { echo "FAIL [approve-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
+  grep -A1 'name: COMPLIANCE_SELF_APPROVAL' <<<"$OUT" | grep -q '"true"' || { echo "FAIL [approve-role]: selfApproval does not reach the Broker"; fail=1; }
+  grep -A1 'name: COMPLIANCE_EXCEPTION_MAX_DAYS' <<<"$OUT" | grep -q '"90"' || { echo "FAIL [approve-role]: maxExceptionDays does not reach the Broker"; fail=1; }
+}
+assert_render_fails approve-alone "nobody could ask" "${FU_ON[@]}" --set 'frontend.roles.rules[0].approveExceptions=true'
+assert_render_fails approve-old-broker "nothing to approve" "${FU_ON[@]}" --set 'frontend.roles.rules[0].approveExceptions=true,broker.image.tag=1.20.1'
 render edit-roles-off "${FU_ON[@]}" && assert_absent edit-roles-off "_ROLES$\|ROLES_TOKEN"
 render edit-roles "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true' && {
   assert_has edit-roles 'name: BROKER_TOKEN_ROLES'

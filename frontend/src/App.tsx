@@ -20,7 +20,7 @@ import { useClusterEnvironment } from './hooks/useClusterEnvironment';
 import { findingAction, policyTypeForFinding, type FindingKind } from './utils/findingPolicyType';
 import { recommendedPolicyType } from './utils/cniPolicySupport';
 import type { PolicyType } from './hooks/policyEditor';
-import { limitIn, mayFollowUpIn, useAccess } from './contexts/AccessContext';
+import { limitIn, mayFollowUpIn, mayIn, useAccess } from './contexts/AccessContext';
 import { useCluster } from './contexts/ClusterContext';
 import { LOCAL_CLUSTER } from './services/cluster';
 import { paramsForSelection } from './utils/mapSelection';
@@ -866,6 +866,11 @@ function App() {
               framework={loc.params.tab}
               onFrameworkChange={(tab) => navigate('compliance', { ...loc.params, tab }, { replace: true })}
               onOpenWorkload={(ns, kind, name) => navigate('workload', workloadParams(ns, kind, name))}
+              rights={{
+                ask: (ns) => mayIn(access, activeCluster.id, 'followUps', ns),
+                approve: (ns) => mayIn(access, activeCluster.id, 'approveExceptions', ns),
+                me: access.state === 'on' ? access.user : undefined,
+              }}
             />
           </Suspense>
         ) : view === 'health' ? (

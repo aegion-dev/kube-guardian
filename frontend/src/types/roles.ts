@@ -12,6 +12,7 @@ export interface RoleRule {
   accessLog?: boolean;
   apiKeys?: boolean;
   followUps?: boolean;
+  approveExceptions?: boolean;
   /** Only in the chart's values. */
   editRoles?: boolean;
 }
@@ -36,6 +37,6 @@ export interface RoleList {
   history: MadeRole[];
   /** Rights that are set up here. */
   people?: SentPeople;
-  can: { accessLog: boolean; apiKeys: boolean; followUps: boolean };
+  can: { accessLog: boolean; apiKeys: boolean; followUps: boolean; approveExceptions?: boolean };
   problem?: string;
 }

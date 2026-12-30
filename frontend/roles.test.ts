@@ -36,6 +36,8 @@ describe('rolesFromEnv', () => {
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, apiKeys: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_APIKEYS_TOKEN/)
     expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], followUps: true }])).toThrow(/does not include/)
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, followUps: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_FOLLOWUPS_TOKEN/)
+    expect(() => parse([{ name: 'a', everyone: true, clusters: ['staging'], approveExceptions: true }])).toThrow(/does not include/)
+    expect(() => roleGate({ ...env([{ name: 'a', everyone: true, approveExceptions: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_EXCEPTIONS_TOKEN/)
     expect(() => roleGate({ ...env([{ name: 'a', everyone: true, accessLog: true }]), SSO_USERINFO_URL: 'http://p/u' }, [])).toThrow(/BROKER_AUDIT_TOKEN/)
     const many = (from: number) => Array.from({ length: 150 }, (_, i) => `n${from + i}`)
     expect(() => parse([{ name: 'a', everyone: true, namespaces: many(0) }, { name: 'b', everyone: true, namespaces: many(100) }])).toThrow(/more than 200/)
@@ -138,6 +140,9 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     'sess=team': { user: '4', email: 'team@example.com', groups: ['shop'] },
     'sess=triage': { user: '7', email: 'triage@example.com', groups: ['triage'] },
     'sess=pay': { user: '8', email: 'pay@example.com', groups: ['pay'] },
+    'sess=risk': { user: '11', email: 'risk@example.com', groups: ['risk'] },
+    'sess=shoprisk': { user: '12', email: 'shoprisk@example.com', groups: ['shoprisk'] },
+    'sess=payrisk': { user: '13', email: 'payrisk@example.com', groups: ['pay', 'shoprisk'] },
     'sess=both': { user: '9', email: 'both@example.com', groups: ['pay', 'shop'] },
     'sess=wide': { user: '10', email: 'wide@example.com', groups: ['pay', 'ops'] },
     'sess=keys': { user: '6', email: 'keys@example.com', groups: ['keys'] },
@@ -176,13 +181,15 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     })
     Object.assign(process.env, {
       VITE_API_URL: primary, VITE_LLM_BRIDGE_URL: primary, SSO_USERINFO_URL: `${oauth}/oauth2/userinfo`, SSO_USER_HEADER: 'x-auth-request-email',
-      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok', BROKER_APIKEYS_TOKEN: 'keys-tok', BROKER_FOLLOWUPS_TOKEN: 'follow-tok', API_KEYS: 'true',
+      BROKER_AUTH_TOKEN: 'read-tok', BROKER_AUDIT_TOKEN: 'audit-tok', BROKER_APIKEYS_TOKEN: 'keys-tok', BROKER_FOLLOWUPS_TOKEN: 'follow-tok', BROKER_EXCEPTIONS_TOKEN: 'except-tok', API_KEYS: 'true',
       CLUSTERS: JSON.stringify([{ id: 'staging', name: 'Staging', url: primary, allowHttp: true }]),
       ROLES: JSON.stringify([
         { name: 'Operators', groups: ['ops'], clusters: ['*'], assistant: true },
         { name: 'Auditors', groups: ['audit'], accessLog: true },
         { name: 'Key makers', groups: ['keys'], apiKeys: true },
         { name: 'Triage', groups: ['triage'], followUps: true },
+        { name: 'Risk', groups: ['risk'], approveExceptions: true },
+        { name: 'Shop risk', groups: ['shoprisk'], namespaces: ['shop'], approveExceptions: true },
         { name: 'Pay team', groups: ['pay'], clusters: ['primary', 'staging'], namespaces: ['pay'], followUps: true },
         { name: 'Testers', groups: ['qa'], clusters: ['staging'], assistant: true },
         { name: 'Shop', groups: ['shop'], clusters: ['primary', 'staging'], namespaces: ['shop', 'pay'] },
@@ -224,7 +231,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, editRoles: false, followUps: [], namespaces: {} })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, editRoles: false, followUps: [], approveExceptions: [], namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
   })
   it('reads the access log with its own token, and only for a role that has it', async () => {
@@ -290,6 +297,38 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     expect(JSON.stringify(seen)).not.toContain('keys-tok')
     await get('/api/api-keys', 'sess=keys', { expect: '100-continue' })
     expect(seen.pop()?.auth).toBe('Bearer keys-tok')
+    seen.length = 0
+  })
+  it('asks for exceptions with one token and decides on them with another', async () => {
+    const page = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
+    const all = '/compliance/exceptions'
+    const asks = [all, `${all}/7/comments`, `${all}/7/withdraw`]
+    const decide = `${all}/7/decision`
+    // Who has which right, and where. "payrisk" has each in another namespace.
+    for (const [who, path, auth, limit] of [
+      ...asks.flatMap((p) => [['triage', p, 'follow-tok', undefined], ['pay', p, 'follow-tok', 'pay'], ['payrisk', p, 'follow-tok', 'pay']] as const),
+      ['risk', decide, 'except-tok', undefined], ['shoprisk', decide, 'except-tok', 'shop'], ['payrisk', decide, 'except-tok', 'shop'],
+    ] as const) {
+      expect((await get(`/api${path}`, `sess=${who}`, { ...page, authorization: 'Bearer mine', 'x-auth-request-email': 'eve@example.com' }, 'POST')).status, `${who} ${path}`).toBe(200)
+      expect(seen.pop(), `${who} ${path}`).toMatchObject({ method: 'POST', path, auth: `Bearer ${auth}`, user: `${who}@example.com` })
+      await get(`/api${path}`, `sess=${who}`, { ...page, 'x-kguardian-namespaces': 'all' }, 'POST')
+      expect(seen.pop()?.namespaces, `${who} ${path}`).toBe(limit)
+    }
+    expect(JSON.parse((await get('/access.json', 'sess=payrisk')).body)).toMatchObject({ followUps: ['pay'], approveExceptions: ['shop'] })
+    // Nobody else's, and no other way to write the path or method.
+    for (const [who, m, p] of [
+      ['triage', 'POST', decide], ['pay', 'POST', decide], ['ops', 'POST', decide], ['ops', 'POST', all], ['risk', 'POST', all], ['shoprisk', 'POST', `${all}/7/withdraw`],
+      ['risk', 'PUT', decide], ['risk', 'POST', `${decide}/`], ['risk', 'POST', `/${decide}`], ['risk', 'POST', `${all}/x/decision`], ['risk', 'POST', `${all}/7/%64ecision`], ['risk', 'POST', `${all}/7/comments/../decision`],
+    ]) {
+      expect((await get(`/api${p}`, `sess=${who}`, page, m)).status, `${who} ${m} ${p}`).toBeGreaterThanOrEqual(400)
+    }
+    expect((await get(`/clusters/staging/api${decide}`, 'sess=risk', page, 'POST')).status).toBeGreaterThanOrEqual(400)
+    expect(seen).toEqual([])
+    await get(`/api${all}`, 'sess=payrisk')
+    expect(seen.pop()).toMatchObject({ auth: 'Bearer read-tok', namespaces: 'pay,shop' })
+    // Without the proxyReq hook it has the same token.
+    await get(`/api${decide}`, 'sess=risk', { ...page, expect: '100-continue', authorization: 'Bearer mine' }, 'POST')
+    for (const s of seen) expect(['Bearer except-tok']).toContain(s.auth)
     seen.length = 0
   })
   it('writes follow-ups only where the role that allows it reaches', async () => {

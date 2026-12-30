@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(s(EXCEPT_TOK), Scope::Exceptions.bit());
         assert_eq!(s(ROLES_TOK), Scope::Roles.bit());
         assert_eq!(s(SCIM_TOK), Scope::Scim.bit());
-        assert_eq!(s(ADMIN_TOK), 0b1111_1111_1111);
+        assert_eq!(s(ADMIN_TOK), 0b1_1111_1111_1111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);

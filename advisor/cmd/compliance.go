@@ -35,8 +35,8 @@ it, or for one namespace (-n).
 
 "unknown" means some evidence is missing, or older than a day; it is never a
 pass. Controls kguardian has no evidence for are listed as not assessed.
-"accepted" means every failure is covered by an exception from the chart's
-broker.compliance.exceptions; it is not a pass either.
+"accepted" means every failure is covered by an exception, from the chart's
+broker.compliance.exceptions or approved in the UI; it is not a pass either.
 
 The report is evidence for an assessment. It has no score and is not a
 statement of compliance. Control titles are kguardian's own wording.
@@ -151,6 +151,21 @@ func warnIncomplete(rep *api.ComplianceReport, w io.Writer) {
 	}
 }
 
+// insteadOf is what is done about an accepted failure, as the end of a remark.
+func insteadOf(mitigations *string) string {
+	if mitigations == nil || *mitigations == "" {
+		return ""
+	}
+	return "; instead: " + strings.Join(strings.Fields(*mitigations), " ")
+}
+
+func orEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func exceptionScope(e api.ComplianceException) string {
 	if e.Node != nil {
 		if *e.Node == "*" {
@@ -230,7 +245,7 @@ func complianceWorkloads(f api.ComplianceFramework, c api.ComplianceControl, nam
 		for _, x := range r.Results {
 			ev := orDash(x.Evidence)
 			if e := x.Exception; e != nil {
-				ev += fmt.Sprintf(" (accepted by %s until %s: %s)", e.Owner, e.Expires, e.Reason)
+				ev += fmt.Sprintf(" (accepted by %s until %s: %s%s)", e.Owner, e.Expires, e.Reason, insteadOf(e.Mitigations))
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", resultName(r), cell(x.Check), cell(x.Status), cell(ev))
 		}
@@ -274,7 +289,7 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 		}
 		return w.Write(cols)
 	}
-	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at", "accepted_reason", "accepted_by", "accepted_until"); err != nil {
+	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at", "accepted_reason", "accepted_by", "accepted_until", "treatment", "mitigations", "approved_by"); err != nil {
 		return err
 	}
 	for _, f := range rep.Frameworks {
@@ -302,11 +317,12 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 					if r.ComputedAt != nil {
 						at = *r.ComputedAt
 					}
-					var reason, by, until string
+					var reason, by, until, treatment, instead, approved string
 					if e := x.Exception; e != nil {
 						reason, by, until = e.Reason, e.Owner, e.Expires
+						treatment, instead, approved = orEmpty(e.Treatment), orEmpty(e.Mitigations), orEmpty(e.ApprovedBy)
 					}
-					if err := row(f.Name, c.ID, c.Title, c.Status, r.Namespace, r.Kind, r.Name, x.Check, x.Status, ev, at, reason, by, until); err != nil {
+					if err := row(f.Name, c.ID, c.Title, c.Status, r.Namespace, r.Kind, r.Name, x.Check, x.Status, ev, at, reason, by, until, treatment, instead, approved); err != nil {
 						return err
 					}
 				}

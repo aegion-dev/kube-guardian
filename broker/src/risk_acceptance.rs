@@ -134,7 +134,7 @@ struct Acceptance {
 }
 
 impl Acceptance {
-    fn as_of(mut self, today: NaiveDate) -> Self {
+    fn on_day(mut self, today: NaiveDate) -> Self {
         if self.state == "approved" && self.expires < today {
             self.state = "expired".into();
         }
@@ -261,7 +261,7 @@ impl Wanted {
             owner: self.owner.clone(),
             expires: self.expires,
             treatment: self.treatment,
-            mitigations: None,
+            mitigations: Some(self.mitigations.clone()),
             record: None,
         }
     }
@@ -393,17 +393,18 @@ fn not_there() -> HttpResponse {
 }
 
 /// Who writes. Nothing here may be anonymous: a second person has to be another.
-fn writer(req: &HttpRequest) -> Result<String, HttpResponse> {
+// Boxed: HttpResponse is large (clippy::result_large_err).
+fn writer(req: &HttpRequest) -> Result<String, Box<HttpResponse>> {
     if let Some(r) = crate::follow_ups::auth_off(req) {
-        return Err(r);
+        return Err(Box::new(r));
     }
     let by = crate::access_log::reported_user(req);
     if by.is_empty() {
-        return Err(error(
+        return Err(Box::new(error(
             StatusCode::FORBIDDEN,
             "nobody",
             "the request does not say who it is from",
-        ));
+        )));
     }
     Ok(by)
 }
@@ -426,7 +427,7 @@ async fn post_request(
 ) -> actix_web::Result<HttpResponse> {
     let by = match writer(&req) {
         Ok(by) => by,
-        Err(r) => return Ok(r),
+        Err(r) => return Ok(*r),
     };
     let w = match body
         .into_inner()
@@ -453,7 +454,7 @@ async fn post_comment(
 ) -> actix_web::Result<HttpResponse> {
     let by = match writer(&req) {
         Ok(by) => by,
-        Err(r) => return Ok(r),
+        Err(r) => return Ok(*r),
     };
     let text = match body.into_inner().check() {
         Ok(t) => t,
@@ -472,7 +473,7 @@ async fn post_withdraw(
 ) -> actix_web::Result<HttpResponse> {
     let by = match writer(&req) {
         Ok(by) => by,
-        Err(r) => return Ok(r),
+        Err(r) => return Ok(*r),
     };
     let id = id.into_inner();
     let done = run(pool, move |c| withdraw(c, id, &only, &by)).await?;
@@ -488,7 +489,7 @@ async fn post_decision(
 ) -> actix_web::Result<HttpResponse> {
     let by = match writer(&req) {
         Ok(by) => by,
-        Err(r) => return Ok(r),
+        Err(r) => return Ok(*r),
     };
     let d = match body.into_inner().check() {
         Ok(d) => d,
@@ -529,7 +530,7 @@ fn list(conn: &mut PgConnection, ns: Option<&str>, only: &Only) -> QueryResult<V
     .bind::<Date, _>(today)
     .bind::<BigInt, _>(MAX_LIST + 1)
     .load(conn)?;
-    Ok(all.into_iter().map(|a| a.as_of(today)).collect())
+    Ok(all.into_iter().map(|a| a.on_day(today)).collect())
 }
 
 fn read(
@@ -548,7 +549,7 @@ fn read(
     // One that may not be seen is not there.
     Ok(found
         .filter(|a| only.allows(a.namespace.as_deref()))
-        .map(|a| a.as_of(Utc::now().date_naive())))
+        .map(|a| a.on_day(Utc::now().date_naive())))
 }
 
 fn one(conn: &mut PgConnection, id: i64, only: &Only) -> QueryResult<Option<Acceptance>> {
@@ -798,22 +799,38 @@ pub(crate) fn prune(conn: &mut PgConnection) -> QueryResult<usize> {
     .execute(conn)
 }
 
-pub fn configure(cfg: &mut web::ServiceConfig) {
-    let json = || web::JsonConfig::default().limit(BODY_LIMIT);
-    let on = |path: &str| {
-        web::resource(path.to_string())
-            .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
-            .app_data(json())
-    };
-    cfg.service(
-        on("/compliance/exceptions")
-            .route(web::get().to(get_all))
-            .route(web::post().to(post_request)),
-    )
-    .service(on("/compliance/exceptions/{id}").route(web::get().to(get_one)))
-    .service(on("/compliance/exceptions/{id}/comments").route(web::post().to(post_comment)))
-    .service(on("/compliance/exceptions/{id}/withdraw").route(web::post().to(post_withdraw)))
-    .service(on("/compliance/exceptions/{id}/decision").route(web::post().to(post_decision)));
+pub fn list_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/compliance/exceptions")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .app_data(web::JsonConfig::default().limit(BODY_LIMIT))
+        .route(web::get().to(get_all))
+        .route(web::post().to(post_request))
+}
+
+pub fn one_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/compliance/exceptions/{id}")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .route(web::get().to(get_one))
+}
+
+pub fn comments_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/compliance/exceptions/{id}/comments")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .app_data(web::JsonConfig::default().limit(BODY_LIMIT))
+        .route(web::post().to(post_comment))
+}
+
+pub fn withdraw_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/compliance/exceptions/{id}/withdraw")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .route(web::post().to(post_withdraw))
+}
+
+pub fn decision_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/compliance/exceptions/{id}/decision")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .app_data(web::JsonConfig::default().limit(BODY_LIMIT))
+        .route(web::post().to(post_decision))
 }
 
 #[cfg(test)]

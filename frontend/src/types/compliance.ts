@@ -1,3 +1,5 @@
+import type { Treatment } from './exceptions';
+
 /** Broker compliance report (`/compliance`, `/compliance/results`). */
 export type ControlStatus = 'passing' | 'failing' | 'accepted' | 'unknown';
 export type CheckStatus = 'pass' | 'fail' | 'accepted' | 'unknown';
@@ -19,7 +21,7 @@ export interface ComplianceControl {
   unknown: number;
 }
 
-/** A failure accepted in the chart's `broker.compliance.exceptions`. */
+/** An accepted failure: from the chart's `broker.compliance.exceptions`, or approved in the UI. */
 export interface ComplianceException {
   namespace: string | null;
   /** Set instead of `namespace` for checks on nodes: a name, or `*` for every node. Absent from an older Broker. */
@@ -35,6 +37,11 @@ export interface ComplianceException {
   /** Failures it accepts now. */
   accepted: number;
   problem: string | null;
+  /** Those approved in the UI have a number. An older Broker leaves these out. */
+  id?: number | null;
+  approvedBy?: string | null;
+  treatment?: Treatment | null;
+  mitigations?: string | null;
 }
 
 export interface ComplianceFramework {
@@ -64,7 +71,7 @@ export interface ComplianceResult {
   kind: string;
   name: string;
   computedAt: string | null;
-  results: Array<{ check: string; status: CheckStatus; evidence: string | null; exception: { reason: string; owner: string; expires: string } | null }>;
+  results: Array<{ check: string; status: CheckStatus; evidence: string | null; exception: { reason: string; owner: string; expires: string; treatment?: Treatment; mitigations?: string | null; id?: number | null; approvedBy?: string | null } | null }>;
 }
 
 export interface ComplianceResultsPage {

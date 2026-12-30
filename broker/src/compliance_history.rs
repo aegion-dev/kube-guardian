@@ -156,10 +156,8 @@ pub fn spawn(pool: DbPool) {
                 .pass(&pool, async move {
                     let r = tokio::task::spawn_blocking(move || -> Result<usize, DbError> {
                         let mut conn = p.get()?;
-                        {
-                            let ex = Exceptions::all(&mut conn, Utc::now())?;
-                            record(&mut conn, &ex, Utc::now(), keep)
-                        }
+                        let ex = Exceptions::all(&mut conn, Utc::now())?;
+                        record(&mut conn, &ex, Utc::now(), keep)
                     })
                     .await;
                     match r {
