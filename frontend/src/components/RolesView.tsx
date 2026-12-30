@@ -139,6 +139,14 @@ export function RolesView({ refreshTick, api = rolesApi }: { refreshTick?: numbe
         {error && <p role="alert" className="text-xs text-severity-critical">{error}</p>}
         {said && <p role="status" className="text-xs text-primary">{said}</p>}
         {data?.problem && <p role="alert" className="text-xs text-severity-medium">The roles made here could not be read just now ({data.problem}). What was read before still counts.</p>}
+        {data?.people && (
+          <p className="text-xs text-secondary">
+            {data.people.people
+              ? `Your identity provider has sent ${data.people.people} people, ${data.people.active} of them active. Their groups are the ones it sent last${data.people.changedAt ? `, on ${new Date(data.people.changedAt).toLocaleString()}` : ''}.`
+              : 'SCIM is on, but your identity provider has not sent anyone yet. Until it does, groups come from the sign-in.'}
+            {data.people.problem && ` They could not be read just now (${data.people.problem}), so those from before count.`}
+          </p>
+        )}
         {!data && !error && <SectionSkeleton rows={4} />}
 
         {draft && data && (

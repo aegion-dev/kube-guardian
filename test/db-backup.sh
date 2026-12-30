@@ -29,6 +29,9 @@ done
 q "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY, run_on TIMESTAMP NOT NULL DEFAULT now());
    INSERT INTO __diesel_schema_migrations VALUES ('1', '2026-01-02 03:04:05');
    INSERT INTO api_keys (name, hash, hint, created_by, expires_at) SELECT n, n || '-hash', 'x', 'ann', now() + interval '1 day' FROM unnest(ARRAY['stays', 'goes']) n;
+   INSERT INTO scim_users (id, user_name, name_key, active) VALUES ('1', 'ann', 'ann', true), ('2', 'bob', 'bob', true), ('3', 'cy', 'cy', true);
+   INSERT INTO scim_groups (id, display_name) VALUES ('g', 'ops');
+   INSERT INTO scim_members VALUES ('g', '1'), ('g', '3');
    CREATE EXTENSION pg_stat_statements;
    CREATE TABLE marker (v TEXT); INSERT INTO marker VALUES ('first')"
 schema >"$tmp/schema"
@@ -45,7 +48,9 @@ first=$(ls "$BACKUP_DIR" | grep '\.dump$')
 [ "$(ls -l "$BACKUP_DIR/$first" | cut -c5-10)" = "------" ] || bad "only its owner reads it"
 ok "a backup is written, and noted for the Health page"
 
-q "UPDATE marker SET v = 'second'; UPDATE api_keys SET revoked_at = now() WHERE name = 'goes'"
+q "UPDATE marker SET v = 'second'; UPDATE api_keys SET revoked_at = now() WHERE name = 'goes';
+   UPDATE scim_users SET active = false WHERE id = '2'; DELETE FROM scim_members WHERE user_id = '3'; INSERT INTO scim_former VALUES ('old');
+   INSERT INTO scim_users (id, user_name, name_key, emails, active) VALUES ('4', 'dee', 'dee', '[{\"value\": \"dee@x\"}]', false)"
 psql -qXAt -c "SELECT pg_sleep(30)" >/dev/null 2>&1 & s=$!
 sleep 1
 if restore; then bad "a restore with the Broker connected must be refused"; fi
@@ -62,6 +67,8 @@ old=$(psql -qXAt -d postgres -c "SELECT datname FROM pg_database WHERE datname L
 [ "$(psql -qXAt -d "$old" -c 'SELECT v FROM marker')" = second ] || bad "the database from before is kept"
 [ "$(q "SELECT string_agg(name || (revoked_at IS NULL), ',' ORDER BY name) FROM api_keys")" = goesfalse,staystrue ] || bad "a key revoked since must not work again"
 grep -q 'they are revoked: goes' "$tmp/out" || bad "says which"
+people() { q "SELECT string_agg(user_name || active || (SELECT count(*) FROM scim_members WHERE user_id = u.id), ',' ORDER BY id) || (SELECT count(*) FROM scim_former) FROM scim_users u"; }
+[ "$(people)" = anntrue1,bobfalse0,cytrue0,deefalse01 ] || bad "nobody gets back what they lost since: $(people)"
 ok "a restore brings back data and schema, and keeps the database from before"
 
 # Damaged, foreign and missing files leave everything as it is.
@@ -90,9 +97,10 @@ if restore; then bad "which one must be said"; fi
 grep -q "Set FILE" "$tmp/out" || bad "says what to do"
 restore "$(echo "$before" | tail -n 1)" || bad "one by name"
 [ "$(q "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL")" = 1 ] || bad "a key that works goes on working"
-q "DELETE FROM api_keys"
+q "DELETE FROM api_keys; DELETE FROM scim_users; DELETE FROM scim_former"
 sleep 1; KEEP_KEYS=true restore "$(echo "$before" | tail -n 1)" || bad "keys kept on request"
 [ "$(q "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL")" = 1 ] || bad "the keys of the backup"
+[ "$(q "SELECT count(*) FROM scim_users")" = 4 ] || bad "a database that knows nobody deactivates nobody"
 sleep 1; restore "$(echo "$before" | tail -n 1)" || bad "and once more"
 [ "$(q "SELECT min(run_on) FROM __diesel_schema_migrations")" = "2026-01-02 03:04:05" ] || bad "the one from before"
 ok "a database that starts anew pushes no backup out"
@@ -112,6 +120,17 @@ ok "the check says whether backups can be written"
 if PGDATABASE=nope backup; then bad "a failed dump must fail the job"; fi
 [ "$(count)" = 4 ] && [ -z "$(ls -A "$BACKUP_DIR" | grep unfinished || true)" ] || bad "older backups stay"
 ok "a failed backup removes nothing"
+
+q "DROP TABLE scim_members, scim_groups, scim_users, scim_former, scim_state"
+sleep 1; backup || bad "a backup from before SCIM"
+early=$(ls -t "$BACKUP_DIR" | grep '^kguardian-.*\.dump$' | head -n 1)
+psql -qX1 -v ON_ERROR_STOP=1 -f "$root"/broker/db/migrations/*_scim/up.sql
+q "INSERT INTO scim_users (id, user_name, name_key, active) VALUES ('9', 'eve', 'eve', false)"
+sleep 1; restore "$early" || bad "one from before SCIM"
+[ "$(people)" = evefalse00 ] || bad "who was deactivated stays so: $(people)"
+psql -qX1 -v ON_ERROR_STOP=1 -f "$root"/broker/db/migrations/*_scim/up.sql 2>/dev/null || bad "the migration after it"
+[ "$(people)" = evefalse00 ] || bad "and after the migration"
+ok "people deactivated since a backup from before SCIM stay so"
 
 q "DROP TABLE db_backup"
 sleep 1

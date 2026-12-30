@@ -5,6 +5,7 @@ const WHAT: [RegExp, string][] = [
   [/^\/access-log/, 'this log'],
   [/^\/api-keys/, 'API keys'],
   [/^\/ui-roles/, 'roles'],
+  [/^\/scim\//, 'people and groups'],
   [/^\/compliance/, 'compliance report'],
   [/^\/node\/checks/, 'node checks'],
   [/^\/node\/packages/, 'software of the nodes'],

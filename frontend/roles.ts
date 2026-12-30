@@ -13,6 +13,7 @@ import { createHash } from 'crypto'
 import { managesKeys } from './apiKeys.ts'
 import { madeRoles, ROLES_PATH } from './madeRoles.ts'
 import { LOCAL_CLUSTER } from './clusters.ts'
+import { people, scimOn } from './people.ts'
 
 type Env = NodeJS.ProcessEnv
 type Headers = Record<string, string | string[] | undefined>
@@ -383,7 +384,8 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
   if (roles?.some((r) => r.followUps) && !env.BROKER_FOLLOWUPS_TOKEN?.trim()) {
     throw new Error('ROLES lets someone set follow-ups, which needs BROKER_FOLLOWUPS_TOKEN')
   }
-  const made = roles?.some((r) => r.editRoles) ? madeRoles(env, roles, clusterIds) : undefined
+  const sent = roles && scimOn(env) ? people(env) : undefined
+  const made = roles?.some((r) => r.editRoles) ? madeRoles(env, roles, clusterIds, fetch, sent && (() => sent.counts())) : undefined
   const userHeader = env.SSO_USER_HEADER?.trim().toLowerCase()
   let warned = 0
   return async (req: Req, res: Res, next: () => void): Promise<void> => {
@@ -400,8 +402,11 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
     if (!need) return next()
 
     let id: Identity | null
+    /** null: the identity provider says they are gone. */
+    let person: Identity | null
     try {
       id = await who(req.headers)
+      person = id && sent ? await sent.known(id) : id
     } catch (e) {
       if (Date.now() - warned > 60_000) {
         warned = Date.now()
@@ -411,7 +416,8 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
     }
     if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false, followUps: false, editRoles: false }) : say(401, 'not signed in')
 
-    const access = accessFor(id, made ? [...roles, ...made.roles()] : roles)
+    // Not even a role for everyone is for somebody who is gone.
+    const access = person ? accessFor(person, made ? [...roles, ...made.roles()] : roles) : accessFor(id, [])
     // It reads the cluster it runs in, all of it.
     const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
     if (own) {

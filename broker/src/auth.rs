@@ -16,6 +16,7 @@
 //! | `apikeys`     | frontend proxy, for a role that has it | manage API keys          |
 //! | `followups`   | frontend proxy, for a role that has it | owners and comments on findings |
 //! | `roles`       | frontend proxy                       | read and change UI roles |
+//! | `scim`        | the identity provider, frontend      | people and groups          |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -43,6 +44,9 @@
 //! `roles` reads and changes the roles made in the UI (ui_roles.rs). Whoever has
 //! it decides who sees what there.
 //!
+//! `scim` says who exists, who is active and who is in which group (scim.rs).
+//! The identity provider holds it, outside the cluster, so it reads nothing else.
+//!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
@@ -50,6 +54,7 @@
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
 //!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_APIKEYS`,
 //!   `BROKER_TOKEN_FOLLOWUPS`, `BROKER_TOKEN_ROLES`,
+//!   `BROKER_TOKEN_SCIM`,
 //!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
@@ -102,6 +107,8 @@ pub enum Scope {
     FollowUps,
     /// Roles made in the UI (ui_roles.rs).
     Roles,
+    /// People and groups from the identity provider (scim.rs).
+    Scim,
 }
 
 impl Scope {
@@ -118,6 +125,7 @@ impl Scope {
             Scope::ApiKeys => 256,
             Scope::FollowUps => 512,
             Scope::Roles => 1024,
+            Scope::Scim => 2048,
         }
     }
 
@@ -134,6 +142,7 @@ impl Scope {
             Scope::ApiKeys => "apikeys",
             Scope::FollowUps => "followups",
             Scope::Roles => "roles",
+            Scope::Scim => "scim",
         }
     }
 }
@@ -176,6 +185,7 @@ const AUDIT: Access = Access::Requires(Scope::Audit);
 const APIKEYS: Access = Access::Requires(Scope::ApiKeys);
 const FOLLOWUPS: Access = Access::Requires(Scope::FollowUps);
 const ROLES: Access = Access::Requires(Scope::Roles);
+const SCIM: Access = Access::Requires(Scope::Scim);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -356,6 +366,22 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/ui-roles", ROLES),
     rule("PUT", "/ui-roles/{name}", ROLES),
     rule("DELETE", "/ui-roles/{name}", ROLES),
+    rule("GET", "/scim/v2/Users", SCIM),
+    rule("POST", "/scim/v2/Users", SCIM),
+    rule("GET", "/scim/v2/Users/{id}", SCIM),
+    rule("PUT", "/scim/v2/Users/{id}", SCIM),
+    rule("PATCH", "/scim/v2/Users/{id}", SCIM),
+    rule("DELETE", "/scim/v2/Users/{id}", SCIM),
+    rule("GET", "/scim/v2/Groups", SCIM),
+    rule("POST", "/scim/v2/Groups", SCIM),
+    rule("GET", "/scim/v2/Groups/{id}", SCIM),
+    rule("PUT", "/scim/v2/Groups/{id}", SCIM),
+    rule("PATCH", "/scim/v2/Groups/{id}", SCIM),
+    rule("DELETE", "/scim/v2/Groups/{id}", SCIM),
+    rule("GET", "/scim/v2/ServiceProviderConfig", SCIM),
+    rule("GET", "/scim/v2/ResourceTypes", SCIM),
+    rule("GET", "/scim/v2/Schemas", SCIM),
+    rule("GET", "/scim/people", SCIM),
     // Who sees to a finding, and what was said about it.
     rule("GET", "/follow-ups", READ),
     rule(
@@ -408,6 +434,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ("BROKER_TOKEN_APIKEYS", &[Scope::ApiKeys]),
     ("BROKER_TOKEN_FOLLOWUPS", &[Scope::FollowUps]),
     ("BROKER_TOKEN_ROLES", &[Scope::Roles]),
+    ("BROKER_TOKEN_SCIM", &[Scope::Scim]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -422,6 +449,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::ApiKeys,
             Scope::FollowUps,
             Scope::Roles,
+            Scope::Scim,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -544,6 +572,7 @@ fn credential_name(var: &str) -> &'static str {
         "BROKER_TOKEN_APIKEYS" => "apikeys",
         "BROKER_TOKEN_FOLLOWUPS" => "followups",
         "BROKER_TOKEN_ROLES" => "roles",
+        "BROKER_TOKEN_SCIM" => "scim",
         "BROKER_TOKEN_ADMIN" => "admin",
         _ => "shared",
     }
@@ -899,6 +928,7 @@ mod tests {
     const KEYS_TOK: &str = "apikeys-token-0123456789";
     const FOLLOW_TOK: &str = "followups-token-0123456789";
     const ROLES_TOK: &str = "roles-token-0123456789";
+    const SCIM_TOK: &str = "scim-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -912,6 +942,7 @@ mod tests {
             ("BROKER_TOKEN_APIKEYS", KEYS_TOK),
             ("BROKER_TOKEN_FOLLOWUPS", FOLLOW_TOK),
             ("BROKER_TOKEN_ROLES", ROLES_TOK),
+            ("BROKER_TOKEN_SCIM", SCIM_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -952,7 +983,8 @@ mod tests {
         assert_eq!(s(KEYS_TOK), Scope::ApiKeys.bit());
         assert_eq!(s(FOLLOW_TOK), Scope::FollowUps.bit());
         assert_eq!(s(ROLES_TOK), Scope::Roles.bit());
-        assert_eq!(s(ADMIN_TOK), 0b111_1111_1111);
+        assert_eq!(s(SCIM_TOK), Scope::Scim.bit());
+        assert_eq!(s(ADMIN_TOK), 0b1111_1111_1111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);

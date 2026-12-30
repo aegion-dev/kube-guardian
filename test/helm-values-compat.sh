@@ -1637,6 +1637,19 @@ render edit-roles "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true' &
   [ "$(grep -c '^ *key: roles$' <<<"$OUT")" = 2 ] || { echo "FAIL [edit-roles]: only the Broker and the UI get that token"; fail=1; }
 }
 assert_render_fails edit-roles-namespaces "decides about everything" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,frontend.roles.rules[0].namespaces={shop}'
+render scim-off "${FU_ON[@]}" && assert_absent scim-off "SCIM"
+render scim "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true' && {
+  assert_has scim 'name: BROKER_TOKEN_SCIM'
+  assert_has scim 'name: BROKER_SCIM_TOKEN'
+  [ "$(grep -c '^ *key: scim$' <<<"$OUT")" = 2 ] || { echo "FAIL [scim]: only the Broker and the UI get that token"; fail=1; }
+}
+render scim-route "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,frontend.sso.enabled=true,frontend.sso.httpRouteName=r,frontend.sso.hostnames[0]=kg.example.com,frontend.sso.parentRefs[0].name=gw' && {
+  assert_has scim-route 'value: /scim/v2/'
+  assert_absent scim-route 'value: /v1/'
+}
+assert_render_fails scim-no-roles "requires frontend.roles.enabled" --set 'frontend.roles.scim.enabled=true'
+assert_render_fails scim-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,broker.auth.mode=shared'
+assert_render_fails scim-old-ui "would keep access" "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,frontend.image.tag=1.21.1'
 assert_render_fails edit-roles-old-broker "cannot keep roles" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,broker.image.tag=1.20.1'
 assert_render_fails follow-ups-old-broker "have no follow-ups" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.image.tag=1.20.1'
 # Mail: the password from its Secret, and no use of mail without a server.

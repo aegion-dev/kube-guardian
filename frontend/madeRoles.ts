@@ -38,7 +38,7 @@ export interface MadeRoles {
   read(): Promise<void>
 }
 
-export function madeRoles(env: Env, fixed: readonly Role[], clusterIds: readonly string[], fetchImpl: typeof fetch = fetch): MadeRoles {
+export function madeRoles(env: Env, fixed: readonly Role[], clusterIds: readonly string[], fetchImpl: typeof fetch = fetch, sent?: () => unknown): MadeRoles {
   const token = env.BROKER_ROLES_TOKEN?.trim()
   if (!token) throw new Error('ROLES lets someone edit roles, which needs BROKER_ROLES_TOKEN')
   // As in vite.config.ts. fetch would name the token when it refuses it.
@@ -140,7 +140,7 @@ export function madeRoles(env: Env, fixed: readonly Role[], clusterIds: readonly
     const q = new URLSearchParams((req.url ?? '').split('?')[1] ?? '')
     if (req.method === 'GET') {
       await read()
-      return say(200, { fixed, items: rows, history, can, problem: failed })
+      return say(200, { fixed, items: rows, history, can, problem: failed, people: sent?.() })
     }
     if (req.method !== 'PUT' && req.method !== 'DELETE') return say(405, 'GET, PUT or DELETE')
     if (!fromOwnPage(req.headers)) return say(403, 'only from the page itself')

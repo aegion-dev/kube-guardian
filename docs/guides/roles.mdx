@@ -111,6 +111,11 @@ kubectl -n kguardian patch secret kguardian-broker-auth -p \
   "{\"stringData\":{\"roles\":\"$(openssl rand -hex 32)\"}}"
 ```
 
+## Groups that follow your identity provider
+
+Groups come from the sign-in, and stay as they were then until the session ends. With [SCIM](/guides/scim) your
+identity provider sends them itself, and someone who leaves loses access at once.
+
 ## Before you turn it on
 
 - oauth2-proxy has to pass groups on. With most providers that takes a `groups` scope or claim.

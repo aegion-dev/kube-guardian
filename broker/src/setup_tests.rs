@@ -156,6 +156,14 @@ fn a_backup_that_stopped_is_a_problem() {
 }
 
 #[test]
+fn people_are_sent_only_when_something_changes() {
+    assert_eq!(of_people(Some(true), Some(t(9000))).state, State::Ok);
+    assert_eq!(of_people(Some(true), None).state, State::Waiting);
+    assert_eq!(of_people(Some(false), Some(t(1))).state, State::Off);
+    assert_eq!(of_people(None, None).state, State::Unknown);
+}
+
+#[test]
 fn profiles_need_a_recent_pass() {
     let now = Utc::now().naive_utc();
     assert_eq!(of_profiles(None, 0, now).state, State::Waiting);
@@ -174,7 +182,7 @@ fn live_database_every_part_can_be_read() {
     let mut c = PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
     c.run_pending_migrations(M).unwrap();
     let r = read(&mut c, &Parts::read(None), Utc::now().naive_utc()).unwrap();
-    assert_eq!(r.parts.len(), FEEDS.len() + 5);
+    assert_eq!(r.parts.len(), FEEDS.len() + 6);
     assert!(r
         .parts
         .iter()

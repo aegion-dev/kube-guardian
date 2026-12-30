@@ -1450,7 +1450,8 @@ broker:
     # manages API keys and nothing else, the same way for a role with apiKeys;
     # followups sets owners and due dates and comments on findings, the same way
     # for a role with followUps; roles reads and changes the roles made in the UI,
-    # the same way for a role with editRoles.
+    # the same way for a role with editRoles; scim is what your identity provider
+    # sends people and groups with (frontend.roles.scim).
     keys:
       read: read
       ingest: ingest
@@ -1463,6 +1464,7 @@ broker:
       apikeys: apikeys
       followups: followups
       roles: roles
+      scim: scim
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
     nodeIdentity:
@@ -2070,6 +2072,15 @@ frontend:
     # -- Address of oauth2-proxy's `/oauth2/userinfo` as the UI pod reaches it.
     # Empty is the Service in `sso.oauth2Proxy`.
     userinfoUrl: ""
+    scim:
+      # -- Take people and groups from your identity provider (Entra ID, Okta and
+      # others) by SCIM 2.0, at `/scim/v2` on the UI's address. Their groups then
+      # count for the roles instead of those of the sign-in, and someone who is
+      # deactivated there loses access here within seconds. Your identity provider
+      # must reach that address; with `sso.enabled` this adds an HTTPRoute that
+      # lets the path past the sign-in, for the `scim` key of the Broker's Secret
+      # only. Read docs/guides/scim.mdx.
+      enabled: false
     # -- The roles. Someone with several has all of them together. `groups` are
     # compared exactly, as your identity provider sends them; `users` are email
     # addresses; `everyone` is everyone who is signed in. `clusters` are ids

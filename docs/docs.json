@@ -51,6 +51,7 @@
               "guides/health",
               "guides/backup-and-upgrade",
               "guides/roles",
+              "guides/scim",
               "guides/api-keys",
               "guides/siem",
               "guides/follow-ups",

@@ -65,6 +65,7 @@ pub mod routes;
 pub mod runtime_capabilities;
 pub mod runtime_inventory;
 mod runtime_threats;
+pub mod scim;
 mod seccomp;
 mod seccomp_denial;
 mod seccomp_profiles_cache;
