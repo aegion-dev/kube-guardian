@@ -247,7 +247,7 @@ it('lets an API key read the clusters it is for, with their own token and its na
       ['/v1/clusters/staging/workloads', 'home', 403], ['/v1/clusters/lab/workloads', 'both', 403], ['/v1/clusters/removed/workloads', 'both', 403],
       ['/v1/clusters/nope/workloads', 'both', 403], ['/v1/clusters/%73taging/workloads', 'home', 403], ['/v1/clusters/staging/workloads', 'nobody', 401],
       ['/v1/clusters', 'nobody', 401], ['/v1/clusters/staging/a%2fb', 'both', 400], ['/v1/clusters/staging/metrics', 'both', 404],
-      ['/v1/clusters/staging/access-log', 'both', 404], ['/v1/clusters/staging/api-keys', 'both', 404], ['/v1/clusters/staging/api-key', 'both', 404],
+      ['/v1/clusters/staging/access-log', 'both', 404], ['/v1/clusters/staging/api-keys', 'both', 404], ['/v1/clusters/staging/ui-roles', 'both', 404], ['/v1/clusters/staging/api-key', 'both', 404],
       // A key opens /v1 only, not what the browser uses.
     ] as const) expect((await get(p, who)).status, `${who} ${p}`).toBe(status)
     for (const method of ['POST', 'PUT', 'DELETE']) expect((await get('/v1/clusters/staging/api-keys', 'both', { method })).status, method).toBeGreaterThanOrEqual(404)

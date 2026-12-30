@@ -15,6 +15,7 @@
 //! | `audit`       | frontend proxy, for a role that has it | read the access log      |
 //! | `apikeys`     | frontend proxy, for a role that has it | manage API keys          |
 //! | `followups`   | frontend proxy, for a role that has it | owners and comments on findings |
+//! | `roles`       | frontend proxy                       | read and change UI roles |
 //! | `admin`       | operators, break-glass               | everything                 |
 //!
 //! `supplychain` is its own token so a compromised pod holding the
@@ -39,13 +40,16 @@
 //!
 //! `followups` sets owners and due dates and comments on findings (follow_ups.rs).
 //!
+//! `roles` reads and changes the roles made in the UI (ui_roles.rs). Whoever has
+//! it decides who sees what there.
+//!
 //! Tokens come from the environment (the chart mounts them from one
 //! Secret with a key per scope):
 //!
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
 //!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_APIKEYS`,
-//!   `BROKER_TOKEN_FOLLOWUPS`,
+//!   `BROKER_TOKEN_FOLLOWUPS`, `BROKER_TOKEN_ROLES`,
 //!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
 //!   read + ingest, i.e. what it granted before scopes existed.
@@ -96,6 +100,8 @@ pub enum Scope {
     ApiKeys,
     /// Owners, due dates and comments on findings (follow_ups.rs).
     FollowUps,
+    /// Roles made in the UI (ui_roles.rs).
+    Roles,
 }
 
 impl Scope {
@@ -111,6 +117,7 @@ impl Scope {
             Scope::Audit => 128,
             Scope::ApiKeys => 256,
             Scope::FollowUps => 512,
+            Scope::Roles => 1024,
         }
     }
 
@@ -126,6 +133,7 @@ impl Scope {
             Scope::Audit => "audit",
             Scope::ApiKeys => "apikeys",
             Scope::FollowUps => "followups",
+            Scope::Roles => "roles",
         }
     }
 }
@@ -167,6 +175,7 @@ const CI: Access = Access::Requires(Scope::Ci);
 const AUDIT: Access = Access::Requires(Scope::Audit);
 const APIKEYS: Access = Access::Requires(Scope::ApiKeys);
 const FOLLOWUPS: Access = Access::Requires(Scope::FollowUps);
+const ROLES: Access = Access::Requires(Scope::Roles);
 
 /// Every broker route and the access it needs. Keep sorted by area.
 pub const ROUTES: &[RouteRule] = &[
@@ -343,6 +352,10 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/api-keys", APIKEYS),
     rule("POST", "/api-keys", APIKEYS),
     rule("DELETE", "/api-keys/{id}", APIKEYS),
+    // Who may see what in the UI (ui_roles.rs).
+    rule("GET", "/ui-roles", ROLES),
+    rule("PUT", "/ui-roles/{name}", ROLES),
+    rule("DELETE", "/ui-roles/{name}", ROLES),
     // Who sees to a finding, and what was said about it.
     rule("GET", "/follow-ups", READ),
     rule(
@@ -394,6 +407,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ("BROKER_TOKEN_AUDIT", &[Scope::Audit]),
     ("BROKER_TOKEN_APIKEYS", &[Scope::ApiKeys]),
     ("BROKER_TOKEN_FOLLOWUPS", &[Scope::FollowUps]),
+    ("BROKER_TOKEN_ROLES", &[Scope::Roles]),
     (
         "BROKER_TOKEN_ADMIN",
         &[
@@ -407,6 +421,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Audit,
             Scope::ApiKeys,
             Scope::FollowUps,
+            Scope::Roles,
         ],
     ),
     // Pre-scopes shared token: exactly what it granted before.
@@ -528,6 +543,7 @@ fn credential_name(var: &str) -> &'static str {
         "BROKER_TOKEN_AUDIT" => "audit",
         "BROKER_TOKEN_APIKEYS" => "apikeys",
         "BROKER_TOKEN_FOLLOWUPS" => "followups",
+        "BROKER_TOKEN_ROLES" => "roles",
         "BROKER_TOKEN_ADMIN" => "admin",
         _ => "shared",
     }
@@ -882,6 +898,7 @@ mod tests {
     const AUDIT_TOK: &str = "audit-token-0123456789";
     const KEYS_TOK: &str = "apikeys-token-0123456789";
     const FOLLOW_TOK: &str = "followups-token-0123456789";
+    const ROLES_TOK: &str = "roles-token-0123456789";
 
     fn scoped() -> AuthConfig {
         AuthConfig::from_lookup(lookup(&[
@@ -894,6 +911,7 @@ mod tests {
             ("BROKER_TOKEN_AUDIT", AUDIT_TOK),
             ("BROKER_TOKEN_APIKEYS", KEYS_TOK),
             ("BROKER_TOKEN_FOLLOWUPS", FOLLOW_TOK),
+            ("BROKER_TOKEN_ROLES", ROLES_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
         ]))
         .unwrap()
@@ -933,7 +951,8 @@ mod tests {
         assert_eq!(s(AUDIT_TOK), Scope::Audit.bit());
         assert_eq!(s(KEYS_TOK), Scope::ApiKeys.bit());
         assert_eq!(s(FOLLOW_TOK), Scope::FollowUps.bit());
-        assert_eq!(s(ADMIN_TOK), 0b11_1111_1111);
+        assert_eq!(s(ROLES_TOK), Scope::Roles.bit());
+        assert_eq!(s(ADMIN_TOK), 0b111_1111_1111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);

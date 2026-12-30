@@ -69,6 +69,7 @@ fn every_route_for_people_is_in_the_reference() {
                         | Scope::Audit
                         | Scope::ApiKeys
                         | Scope::FollowUps
+                        | Scope::Roles
                 )
             )
         })

@@ -81,7 +81,7 @@ const keys = new WeakMap<object, V1Key>()
 export const v1KeyOf = (req: object): V1Key | undefined => keys.get(req)
 
 /** Of the cluster itself, not of what runs in it. The other Broker would refuse it too, unless its token is too strong. */
-const NOT_ELSEWHERE = /^\/(?:access-log|api-keys?)(?:[/?#]|$)/
+const NOT_ELSEWHERE = /^\/(?:access-log|api-keys?|ui-roles)(?:[/?#]|$)/
 const ASK_MS = 10_000
 const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((n) => typeof n === 'string')
 

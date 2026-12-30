@@ -40,6 +40,7 @@ frontend:
 | `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it needs all of that cluster and cannot be combined with `namespaces`. |
 | `accessLog` | Whether they may read who looked at what in the `primary` cluster, see [below](#the-access-log-in-the-ui). It cannot be combined with `namespaces` either. |
 | `apiKeys` | Whether they may make and revoke [API keys](/guides/api-keys) for the `primary` cluster, and let them read others this role shows whole. A key can read all of a cluster, so it cannot be combined with `namespaces`. |
+| `editRoles` | Whether they may make and change roles [in the UI](#make-roles-in-the-ui). It cannot be combined with `namespaces`. |
 | `followUps` | Whether they may give findings an [owner, a due date, a ticket and comments](/guides/follow-ups) in the `primary` cluster. With `namespaces`, only in those. |
 
 Someone with several roles has all of them together: two roles with namespaces of the same cluster
@@ -79,6 +80,36 @@ kubectl -n kguardian patch secret kguardian-broker-auth -p \
 
 That token reads the log and nothing else. The UI server keeps it to itself and uses it only for
 people with such a role. The log of another cluster is not shown: use the command line there.
+
+## Make roles in the UI
+
+A role with `editRoles: true` gets the page **Roles** under **Tools**. There, people make further roles
+without a change to the chart's values, with the same settings and checks. A role counts as soon as it is saved. With more than one UI
+server, the others follow within 15 seconds.
+
+Whoever has `editRoles` decides who sees what, for themselves as well. Treat it like the right to change the
+values, and give it to as few people.
+
+- The roles in the values are shown there, but can only be changed in the values. So nobody can lock
+  everyone out. A role made in the UI cannot have `editRoles` itself.
+- `accessLog`, `apiKeys` and `followUps` can only be given if some role in the values has them too, because
+  only then does the UI server hold the token for it. Take such a right out of the values later, or a cluster, and a role made
+  here that names it gives nobody anything until you change it. The page says which.
+- Each change is kept with who made it and when, under **Last changes**, and is in the
+  [access log](/cli/access-log).
+- Take `editRoles` out of the values, and none of the roles made in the UI counts any more. They are kept, and count again when
+  you put it back.
+- They are in kguardian's database, not in Git. [Restoring a backup](/guides/backup-and-upgrade) brings back the roles
+  of that day, also ones removed since. Look at the page afterwards.
+- While the Broker cannot be reached, a UI server goes on with the roles it read last. One that starts then
+  has only those of the values.
+
+It needs one more key in the Broker's token Secret:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"roles\":\"$(openssl rand -hex 32)\"}}"
+```
 
 ## Before you turn it on
 

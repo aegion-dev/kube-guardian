@@ -128,6 +128,8 @@ const LOGGED: &[(&str, &str, &str)] = &[
     ("GET", "/api-keys", VIEW),
     ("POST", "/api-keys", CHANGE),
     ("DELETE", "/api-keys/{id}", CHANGE),
+    ("PUT", "/ui-roles/{name}", CHANGE),
+    ("DELETE", "/ui-roles/{name}", CHANGE),
     (
         "PUT",
         "/workloads/{namespace}/{kind}/{name}/follow-ups",
@@ -195,6 +197,8 @@ const LOGGED: &[(&str, &str, &str)] = &[
 const NOT_LOGGED: &[&str] = &[
     // For an API key everything is.
     "/api-key",
+    // The UI's server reads it every 15 seconds.
+    "/ui-roles",
     "/pod/traffic",
     "/pod/traffic/{name}",
     "/pod/info",
@@ -550,7 +554,10 @@ impl AccessLog {
         // are one entry a day. Anyone with a token can pose as one, and gets
         // no more out of it than that.
         // No component has these tokens, so nobody hides behind one with them.
-        let personal = matches!(s.credential, Some("audit" | "apikeys" | "followups"));
+        let personal = matches!(
+            s.credential,
+            Some("audit" | "apikeys" | "followups" | "roles")
+        );
         let evaluator = s.component == Some(b"evaluator") && !s.admin && !personal;
         let component = evaluator
             || matches!(

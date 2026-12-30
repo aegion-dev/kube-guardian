@@ -224,7 +224,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('gives a role what it includes', async () => {
     for (const p of paths) expect((await get(p, 'sess=ops')).status, p).toBe(200)
     expect(seen.map((s) => s.user)).toEqual(['ops@example.com', 'ops@example.com', undefined])
-    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, followUps: [], namespaces: {} })
+    expect(JSON.parse((await get('/access.json', 'sess=ops')).body)).toEqual({ enabled: true, signedIn: true, user: 'ops@example.com', roles: ['Operators'], assistant: true, accessLog: false, apiKeys: false, editRoles: false, followUps: [], namespaces: {} })
     expect(JSON.parse((await get('/clusters.json', 'sess=ops')).body).map((c: { id: string }) => c.id)).toEqual(['primary', 'staging'])
   })
   it('reads the access log with its own token, and only for a role that has it', async () => {

@@ -11,6 +11,7 @@
  */
 import { createHash } from 'crypto'
 import { managesKeys } from './apiKeys.ts'
+import { madeRoles, ROLES_PATH } from './madeRoles.ts'
 import { LOCAL_CLUSTER } from './clusters.ts'
 
 type Env = NodeJS.ProcessEnv
@@ -28,6 +29,8 @@ export interface Role {
   accessLog: boolean
   apiKeys: boolean
   followUps: boolean
+  /** Make and change roles in the UI. Only for a role in the chart's values (madeRoles.ts). */
+  editRoles: boolean
 }
 
 export interface Access {
@@ -39,6 +42,7 @@ export interface Access {
   accessLog: boolean
   /** Make and revoke keys for that cluster (apiKeys.ts). */
   apiKeys: boolean
+  editRoles: boolean
 }
 
 export interface Identity {
@@ -48,7 +52,7 @@ export interface Identity {
   groups: string[]
 }
 
-const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog', 'apiKeys', 'followUps'])
+const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog', 'apiKeys', 'followUps', 'editRoles'])
 
 /** Tells a Broker which namespaces the person asking may see. Set here only (broker/src/namespace_limit.rs). */
 export const NAMESPACES_HEADER = 'x-kguardian-namespaces'
@@ -96,52 +100,71 @@ export function rolesFromEnv(env: Env, clusterIds: readonly string[]): Role[] | 
   if (!Array.isArray(list) || !list.length) throw new Error('ROLES must be a list with at least one role')
   const known = new Set([LOCAL_CLUSTER, '*', ...clusterIds])
   const seen = new Set<string>()
-  const roles = list.map((r: Record<string, unknown>, n) => {
-    const name = typeof r?.name === 'string' ? r.name.trim() : ''
+  const roles = list.map((r: unknown, n) => {
+    const name = nameOf(r)
     if (!name) throw new Error(`ROLES entry ${n + 1}: it needs a name`)
     const at = `ROLES "${name}": `
     if (seen.has(name)) throw new Error(`${at}the name is taken`)
     seen.add(name)
-    // A limit this version does not know would be a limit nobody applies.
-    const unknown = Object.keys(r).find((k) => !KEYS.has(k))
-    if (unknown) throw new Error(`${at}unknown setting "${unknown}"`)
-    const role: Role = {
-      name,
-      groups: strings(r.groups, `${at}groups`),
-      users: strings(r.users, `${at}users`).map((u) => u.toLowerCase()),
-      everyone: flag(r.everyone, `${at}everyone`),
-      clusters: strings(r.clusters, `${at}clusters`),
-      namespaces: namespacesOf(r.namespaces, at),
-      assistant: flag(r.assistant, `${at}assistant`),
-      accessLog: flag(r.accessLog, `${at}accessLog`),
-      apiKeys: flag(r.apiKeys, `${at}apiKeys`),
-      followUps: flag(r.followUps, `${at}followUps`),
-    }
-    if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
-    if (role.accessLog && role.namespaces) throw new Error(`${at}the access log is about the whole cluster; a role with namespaces cannot have it`)
-    if (role.apiKeys && role.namespaces) throw new Error(`${at}a key can read the whole cluster; a role with namespaces cannot make them`)
-    if (!role.clusters.length) role.clusters = [LOCAL_CLUSTER]
-    if (role.accessLog && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
-      throw new Error(`${at}the access log is that of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
-    }
-    if (role.apiKeys && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
-      throw new Error(`${at}API keys are those of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
-    }
-    if (role.followUps && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
-      throw new Error(`${at}follow-ups are set in the cluster "${LOCAL_CLUSTER}" only, which this role does not include`)
-    }
-    const stranger = role.clusters.find((c) => !known.has(c))
-    if (stranger) throw new Error(`${at}there is no cluster "${stranger}"`)
-    if (!role.everyone && !role.groups.length && !role.users.length) {
-      throw new Error(`${at}it is for nobody; set groups, users or everyone`)
-    }
-    return role
+    return parseRole(r, known, at)
   })
   // Whoever has all of the roles still fits in one header.
-  if (new Set(roles.flatMap((r) => r.namespaces ?? [])).size > NAMESPACES_MAX) {
-    throw new Error(`ROLES names more than ${NAMESPACES_MAX} namespaces`)
-  }
+  if (tooManyNamespaces(roles)) throw new Error(`ROLES names more than ${NAMESPACES_MAX} namespaces`)
   return roles
+}
+
+const nameOf = (r: unknown): string => {
+  const name = (r as Record<string, unknown> | null)?.name
+  return typeof name === 'string' ? name.trim() : ''
+}
+
+export const tooManyNamespaces = (roles: readonly Role[]): boolean =>
+  new Set(roles.flatMap((r) => r.namespaces ?? [])).size > NAMESPACES_MAX
+
+/** One role, checked. `at` starts each complaint. */
+export function parseRole(raw: unknown, known: ReadonlySet<string>, at: string): Role {
+  const name = nameOf(raw)
+  if (!name || Array.isArray(raw)) throw new Error(`${at}it needs a name`)
+  const r = raw as Record<string, unknown>
+  // A limit this version does not know would be a limit nobody applies.
+  const unknown = Object.keys(r).find((k) => !KEYS.has(k))
+  if (unknown) throw new Error(`${at}unknown setting "${unknown}"`)
+  const role: Role = {
+    name,
+    groups: strings(r.groups, `${at}groups`),
+    users: strings(r.users, `${at}users`).map((u) => u.toLowerCase()),
+    everyone: flag(r.everyone, `${at}everyone`),
+    clusters: strings(r.clusters, `${at}clusters`),
+    namespaces: namespacesOf(r.namespaces, at),
+    assistant: flag(r.assistant, `${at}assistant`),
+    accessLog: flag(r.accessLog, `${at}accessLog`),
+    apiKeys: flag(r.apiKeys, `${at}apiKeys`),
+    followUps: flag(r.followUps, `${at}followUps`),
+    editRoles: flag(r.editRoles, `${at}editRoles`),
+  }
+  if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
+  if (role.accessLog && role.namespaces) throw new Error(`${at}the access log is about the whole cluster; a role with namespaces cannot have it`)
+  if (role.apiKeys && role.namespaces) throw new Error(`${at}a key can read the whole cluster; a role with namespaces cannot make them`)
+  if (role.editRoles && role.namespaces) throw new Error(`${at}whoever edits roles decides about everything; a role with namespaces cannot have it`)
+  if (!role.clusters.length) role.clusters = [LOCAL_CLUSTER]
+  if (role.accessLog && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+    throw new Error(`${at}the access log is that of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
+  }
+  if (role.apiKeys && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+    throw new Error(`${at}API keys are those of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
+  }
+  if (role.followUps && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+    throw new Error(`${at}follow-ups are set in the cluster "${LOCAL_CLUSTER}" only, which this role does not include`)
+  }
+  if (role.editRoles && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+    throw new Error(`${at}roles are those of the UI in the cluster "${LOCAL_CLUSTER}", which this role does not include`)
+  }
+  const stranger = role.clusters.find((c) => !known.has(c))
+  if (stranger) throw new Error(`${at}there is no cluster "${stranger}"`)
+  if (!role.everyone && !role.groups.length && !role.users.length) {
+    throw new Error(`${at}it is for nobody; set groups, users or everyone`)
+  }
+  return role
 }
 
 /** All the roles a person has, added up. */
@@ -154,6 +177,7 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
     assistant: mine.some((r) => r.assistant),
     accessLog: mine.some((r) => r.accessLog),
     apiKeys: mine.some((r) => r.apiKeys),
+    editRoles: mine.some((r) => r.editRoles),
   }
 }
 
@@ -252,7 +276,7 @@ async function ask(url: string, headers: Record<string, string>, fetchImpl: type
 }
 
 /** What a request needs. null: nothing, it is a file of the app. */
-export type Need = { kind: 'role' } | { kind: 'cluster'; id: string } | { kind: 'assistant' } | null
+export type Need = { kind: 'role' } | { kind: 'cluster'; id: string } | { kind: 'assistant' } | { kind: 'roles' } | null
 
 /**
  * By the start of the raw URL, which is how vite picks a proxy: `/apix` is
@@ -263,6 +287,7 @@ export function needOf(url: string): Need {
   if (url.startsWith('/llm-api')) return { kind: 'assistant' }
   if (url.startsWith('/clusters/')) return { kind: 'cluster', id: url.slice('/clusters/'.length).split(/[/?#]/)[0] }
   if (url.startsWith('/clusters.json')) return { kind: 'role' }
+  if (url.startsWith(ROLES_PATH)) return { kind: 'roles' }
   return null
 }
 
@@ -358,6 +383,7 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
   if (roles?.some((r) => r.followUps) && !env.BROKER_FOLLOWUPS_TOKEN?.trim()) {
     throw new Error('ROLES lets someone set follow-ups, which needs BROKER_FOLLOWUPS_TOKEN')
   }
+  const made = roles?.some((r) => r.editRoles) ? madeRoles(env, roles, clusterIds) : undefined
   const userHeader = env.SSO_USER_HEADER?.trim().toLowerCase()
   let warned = 0
   return async (req: Req, res: Res, next: () => void): Promise<void> => {
@@ -383,20 +409,22 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
       }
       return say(503, 'could not check who is signed in')
     }
-    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false, followUps: false }) : say(401, 'not signed in')
+    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false, followUps: false, editRoles: false }) : say(401, 'not signed in')
 
-    const access = accessFor(id, roles)
+    const access = accessFor(id, made ? [...roles, ...made.roles()] : roles)
     // It reads the cluster it runs in, all of it.
     const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
     if (own) {
       const limited = [LOCAL_CLUSTER, ...clusterIds].filter((c) => mayCluster(access, c)).map((c) => [c, namespacesIn(access, c)]).filter(([, n]) => n)
-      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, apiKeys: access.apiKeys, followUps: followUpNamespaces(access) ?? true, namespaces: Object.fromEntries(limited) })
+      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, apiKeys: access.apiKeys, editRoles: access.editRoles, followUps: followUpNamespaces(access) ?? true, namespaces: Object.fromEntries(limited) })
     }
     const ok =
       need.kind === 'role' ? access.roles.length > 0
+      : need.kind === 'roles' ? access.editRoles
       : need.kind === 'cluster' ? mayCluster(access, need.id)
       : assistant
     if (!ok) return say(403, access.roles.length ? 'your role does not include this' : 'you have no role here')
+    if (need.kind === 'roles') return made && target.split('?')[0] === ROLES_PATH ? await made.answer(req as never, id, say) : say(404, 'no such page')
     // The name in the Broker's access log is the one that was checked.
     if (userHeader) req.headers[userHeader] = headerValue(id.user)
     accesses.set(req, access)

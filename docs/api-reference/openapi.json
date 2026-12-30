@@ -12070,6 +12070,200 @@
      }
     }
    }
+  },
+  "/ui-roles": {
+   "get": {
+    "tags": [
+     "Administration"
+    ],
+    "summary": "List the roles made in the UI",
+    "description": "Needs the `roles` token. The roles in the chart's values are not in it.",
+    "operationId": "getUiRoles",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/UiRole"
+           }
+          },
+          "history": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/UiRole"
+           },
+           "description": "The last 50 changes, the newest first."
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/ui-roles/{name}": {
+   "put": {
+    "tags": [
+     "Administration"
+    ],
+    "summary": "Set a role",
+    "description": "Needs the `roles` token. The Broker keeps it as it is; the UI's server checks and applies it, so change roles in the UI.",
+    "operationId": "putUiRolesByName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name of the role.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "role"
+        ],
+        "properties": {
+         "role": {
+          "type": "object",
+          "description": "As in `frontend.roles.rules` of the chart, with the name from the path."
+         },
+         "was": {
+          "type": [
+           "integer",
+           "null"
+          ],
+          "description": "Id of the role that is changed. Leave it out for a new one."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/UiRole"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     },
+     "409": {
+      "description": "Changed by somebody else meanwhile, the name is taken, or there are 100 roles."
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Administration"
+    ],
+    "summary": "Remove a role",
+    "description": "Needs the `roles` token.",
+    "operationId": "deleteUiRolesByName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name of the role.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "was",
+      "in": "query",
+      "required": true,
+      "description": "Id of the role that is removed.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/UiRole"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     },
+     "409": {
+      "description": "Changed or removed by somebody else meanwhile."
+     }
+    }
+   }
   }
  },
  "components": {
@@ -12256,6 +12450,31 @@
      },
      "body": {
       "type": "string"
+     }
+    }
+   },
+   "UiRole": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "role": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "null: it was removed."
+     },
+     "changedBy": {
+      "type": "string"
+     },
+     "changedAt": {
+      "type": "string",
+      "format": "date-time"
      }
     }
    }
