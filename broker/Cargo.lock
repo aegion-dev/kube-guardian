@@ -324,6 +324,7 @@ dependencies = [
  "dotenvy",
  "flate2",
  "lettre",
+ "percent-encoding",
  "reqwest",
  "ring",
  "serde",
@@ -334,6 +335,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
