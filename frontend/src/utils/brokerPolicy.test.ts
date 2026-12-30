@@ -106,6 +106,12 @@ describe('podNames', () => {
   });
 });
 
+test('a pod without labels gets an empty selector, written as one', () => {
+  const made = (policy: unknown) => ({ namespace: 'shop', podName: 'x', flows: 1, truncated: false, yaml: '', comments: { header: [], ingress: {}, egress: {} }, policy }) as PodPolicy;
+  expect(parse(policyToYAML(toNetworkPolicy(made({ spec: { podSelector: {}, policyTypes: ['Egress'] } }), 'x'))).spec.podSelector).toEqual({ matchLabels: {} });
+  expect(parse(ciliumPolicyToYAML(toCiliumPolicy(made({ spec: { endpointSelector: {} } }), 'x'))).spec.endpointSelector).toEqual({ matchLabels: {} });
+});
+
 test('why there is no policy', () => {
   const of = (status: number, data?: unknown) => policyReadFailure({ response: { status, data } });
   expect(of(404)).toMatch(/older than 1\.21\.0/);

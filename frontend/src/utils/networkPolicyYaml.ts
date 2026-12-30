@@ -162,7 +162,7 @@ export function policyToYAML(policy: NetworkPolicy): string {
   yaml.push(`  namespace: ${quoteYamlValue(policy.metadata.namespace)}`);
   yaml.push('spec:');
   yaml.push('  podSelector:');
-  yaml.push('    matchLabels:');
+  yaml.push(Object.keys(policy.spec.podSelector.matchLabels).length ? '    matchLabels:' : '    matchLabels: {}');
   Object.entries(policy.spec.podSelector.matchLabels).forEach(([key, value]) => {
     yaml.push(`      ${quoteYamlValue(key)}: ${quoteYamlValue(value)}`);
   });

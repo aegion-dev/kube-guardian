@@ -74,7 +74,7 @@ export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
 
   // Endpoint selector
   yaml.push('  endpointSelector:');
-  yaml.push('    matchLabels:');
+  yaml.push(Object.keys(policy.spec.endpointSelector.matchLabels).length ? '    matchLabels:' : '    matchLabels: {}');
   Object.entries(policy.spec.endpointSelector.matchLabels).forEach(([key, value]) => {
     yaml.push(`      ${quoteYamlValue(key)}: ${quoteYamlValue(value)}`);
   });
@@ -115,7 +115,7 @@ export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
       if (rule.fromEndpoints && rule.fromEndpoints.length > 0) {
         yaml.push('    fromEndpoints:');
         rule.fromEndpoints.forEach((ep) => {
-          yaml.push('    - matchLabels:');
+          yaml.push(Object.keys(ep.matchLabels).length ? '    - matchLabels:' : '    - matchLabels: {}');
           Object.entries(ep.matchLabels).forEach(([key, value]) => {
             yaml.push(`        ${quoteYamlValue(key)}: ${quoteYamlValue(value)}`);
           });
@@ -160,7 +160,7 @@ export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
       if (rule.toEndpoints && rule.toEndpoints.length > 0) {
         yaml.push('    toEndpoints:');
         rule.toEndpoints.forEach((ep) => {
-          yaml.push('    - matchLabels:');
+          yaml.push(Object.keys(ep.matchLabels).length ? '    - matchLabels:' : '    - matchLabels: {}');
           Object.entries(ep.matchLabels).forEach(([key, value]) => {
             yaml.push(`        ${quoteYamlValue(key)}: ${quoteYamlValue(value)}`);
           });

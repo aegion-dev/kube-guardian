@@ -67,6 +67,10 @@ test('without an answer there is no policy: it says why, and asks again when tol
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain('older than 1.21.0');
   expect(document.querySelector('pre')).toBeNull();
+  expect(screen.queryByText(/^Generating/)).toBeNull();
+  for (const name of ['Save Policy', 'Copy', 'Download']) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+  }
   // A refresh of the pod list is no reason to ask again.
   rerender(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   expect(getPodPolicy).toHaveBeenCalledTimes(1);

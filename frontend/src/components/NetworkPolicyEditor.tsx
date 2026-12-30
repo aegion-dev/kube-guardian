@@ -351,6 +351,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
             copiedToClipboard={copiedToClipboard}
             onCopy={handleCopy}
             onDownload={handleDownload}
+            nothingToExport={isLoading}
             onClose={onClose}
             podName={pod.pod.pod_name}
             podNamespace={pod.pod.pod_namespace}
@@ -388,7 +389,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
 
           {/* Content */}
           <div className="flex-1 overflow-hidden flex">
-            {isLoading ? (
+            {readError ? null : isLoading ? (
               /* Loading State */
               <div className="flex-1 flex items-center justify-center">
                 <div className="text-center">
@@ -2385,7 +2386,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
           <div className="border-t border-hubble-border px-6 py-4">
             <div className="flex items-center justify-between">
               <p className="text-xs text-tertiary">
-                {policyType === 'seccomp'
+                {isLoading ? '' : policyType === 'seccomp'
                   ? syscallsNotice
                     ? noSyscalls
                       ? 'The syscall read for this workload failed and the profile allows no syscalls: enforcing it denies every syscall.'
@@ -2416,7 +2417,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                 </button>
                 <button
                   onClick={handleDownload}
-                  className="px-4 py-2 text-sm bg-hubble-accent text-white rounded-lg hover:bg-hubble-accent-hover transition-colors whitespace-nowrap"
+                  disabled={isLoading}
+                  className="px-4 py-2 text-sm bg-hubble-accent text-white rounded-lg hover:bg-hubble-accent-hover transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {/* One label for every format. The footer note above already
                       says which resource is about to be written, and a button
