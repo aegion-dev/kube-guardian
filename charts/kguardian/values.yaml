@@ -21,10 +21,13 @@ telemetry:
   # -- Enable the daily anonymous version check-in. The broker asks the
   # kguardian version service for the latest released versions (surfacing an
   # update notice in the UI and at GET /version); the request doubles as the
-  # project's only usage signal. Exactly six fields are sent — a random
-  # install UUID, broker version, chart version, Kubernetes version, live
-  # node count, and CPU architecture. No cluster names, no IPs stored, no
-  # user data. Documented verbatim at https://docs.kguardian.dev/telemetry.
+  # project's only usage signal. 13 fields are sent: a random install UUID;
+  # the broker, chart and Kubernetes versions; the node count and CPU
+  # architecture; the cloud provider, distribution, CNI, IP family and node
+  # OS, each from a fixed list; a size bucket for the number of pods; and
+  # which of AI, audit, broker NetworkPolicy and SSO are on. No names,
+  # addresses or workload data. Each field is described at
+  # https://docs.kguardian.dev/telemetry.
   # Set to false to disable entirely: no task is spawned and no request is
   # ever made. Air-gapped/egress-restricted clusters can also just leave it
   # on — failures are silent and harmless.
@@ -213,8 +216,9 @@ controller:
   runtimeInventory:
     # -- Record which binaries each container executes and which files it
     # maps executable (shared libraries), per container and image digest,
-    # for the "in use" signal on vulnerabilities and for drift (a binary
-    # run from the container's writable layer or from memory). `off`
+    # for the "in use" signal on vulnerabilities, for drift (a binary
+    # run from the container's writable layer or from memory) and for the
+    # findings about miners and attack tools a container ran. `off`
     # (default) loads nothing. `exec` loads the `sched_process_exec` probe
     # only. `full` adds an fentry probe on `security_mmap_file` for
     # libraries (falls back to exec-only on a kernel that cannot attach
@@ -2986,9 +2990,8 @@ supplychain:
         memory: 128Mi
 
   brokerIngest:
-    # -- Send payloads to the broker. Leave false until the broker's
-    # supply-chain ingest endpoints are released; until then payloads are
-    # logged only.
+    # -- Send payloads to the broker, which is what puts vulnerabilities and
+    # SBOMs in the UI, the CLI and the API. While false they are only logged.
     enabled: false
 
   registryLookup:

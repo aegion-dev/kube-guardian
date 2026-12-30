@@ -1,12 +1,15 @@
 ---
 title: "Policy as Code"
-description: "kguardian generates and audits; you commit and apply; nothing is enforced on your behalf"
+description: "kguardian generates and audits; you commit and apply; nothing is enforced unless you turn it on"
 icon: "code-branch"
 ---
 
-Every security artefact kguardian produces follows the same rule: **kguardian
-observes and recommends; you own the resource; kguardian never mutates cluster
-or node state on its own.**
+Every policy and profile kguardian generates follows the same rule: **kguardian
+observes and recommends, and you own the resource.** Nothing is enforced unless
+you turn it on. Three opt-in features can refuse things: the
+[exec guard](/concepts/exec-guard) and the
+[connection guard](/concepts/connection-guard) in `block`, and
+[admission policies](/concepts/admission-policies) with `action: Deny`.
 
 | | kguardian generates | you commit and apply | kguardian audits |
 |---|---|---|---|

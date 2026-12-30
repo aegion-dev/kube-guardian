@@ -19,7 +19,7 @@ Two kinds of signal live here and they are not the same thing. The observed
 syscall set and its `drift` are kguardian's own **inference** — what the eBPF
 observer saw, compared against what a CR allows. A **denial** is the kernel's
 own verdict: `seccomp` was consulted, and it acted. See
-[`GET /seccomp/denials`](#get-seccomp-denials).
+[`GET /seccomp/denials`](#get-/seccomp/denials).
 
 ---
 
@@ -146,7 +146,7 @@ route below is never cached. Set the TTL to `0` to rebuild on every request.
 
   What separates them is whether anything is **watching**, which the Broker
   knows from the per-node capture heartbeat (see
-  [`POST /seccomp/denials`](#post-seccomp-denials)). A block needs at least
+  [`POST /seccomp/denials`](#post-/seccomp/denials)). A block needs at least
   one node to have reported inside its own staleness window with its probe
   attached. Until then every workload is `null`, because "this workload was
   never denied" and "nothing on this cluster is capturing" are the same
@@ -162,7 +162,7 @@ route below is never cached. Set the TTL to `0` to rebuild on every request.
   own workload would read `{"total": 0}`. Every workload in that namespace
   reads `null` until the row is resolved or pruned; other namespaces are
   unaffected. The Broker logs the namespaces, and
-  [`GET /seccomp/denials?namespace=<ns>`](#get-seccomp-denials) shows the
+  [`GET /seccomp/denials?namespace=<ns>`](#get-/seccomp/denials) shows the
   rows themselves, which is the endpoint that can show a denial without
   having to claim a workload for it. A Broker pass re-runs attribution
   hourly, so a denial that merely beat its pod's registration resolves on its
@@ -194,7 +194,7 @@ promoting a profile to enforcing on a fleet you know to be mixed.
 
 ---
 
-## GET /seccomp/profiles/{namespace}/{kind}/{name}
+## GET /seccomp/profiles/&#123;namespace&#125;/&#123;kind&#125;/&#123;name&#125;
 
 One workload's summary (all fields above) plus the observed set rendered as a
 seccomp document with `SCMP_ACT_LOG` — a preview, not what is on any node.
@@ -231,7 +231,7 @@ node-status report.
 
 ---
 
-## GET /seccomp/profiles/{namespace}/{kind}/{name}/export
+## GET /seccomp/profiles/&#123;namespace&#125;/&#123;kind&#125;/&#123;name&#125;/export
 
 The `SeccompProfile` manifest for the observed set, ready to commit.
 `Content-Type: application/yaml`.
@@ -328,7 +328,7 @@ acknowledgePartial=true to take this one as it is.
 blocks, so growing a profile in audit mode from a partial capture is safe
 and is the supported workflow.
 
-## POST /seccomp/profiles/{namespace}/{kind}/{name}/export
+## POST /seccomp/profiles/&#123;namespace&#125;/&#123;kind&#125;/&#123;name&#125;/export
 
 The same document, with staged edits applied server-side — what the UI's
 pre-export editor uses.
@@ -351,7 +351,7 @@ modified by this call. The same `409` partial-capture gate applies.
 
 ---
 
-## PUT /seccomp/crs/{namespace}/{name}
+## PUT /seccomp/crs/&#123;namespace&#125;/&#123;name&#125;
 
 Controller-only. Mirrors a `SeccompProfile` CR into the broker so the UI can
 show CR state and drift without talking to the API server. Every controller
@@ -668,7 +668,7 @@ That is also why it has its own env vars rather than sharing the audit ones.
 
 ---
 
-## GET /seccomp/profile-file/{namespace}/{kind}/{name}/{hash}
+## GET /seccomp/profile-file/&#123;namespace&#125;/&#123;kind&#125;/&#123;name&#125;/&#123;hash&#125;
 
 Debug render of the observed set as a bare seccomp document, addressed by the
 summary's `hash`. A stale hash returns `404`. Nothing reads this on the

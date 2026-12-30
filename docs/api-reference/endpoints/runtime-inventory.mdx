@@ -38,6 +38,10 @@ backfilled once from `/proc`. Namespaces in
 `controller.excludedNamespaces` and pods annotated
 `kguardian.dev/runtime-inventory: "off"` are not recorded.
 
+This is also what the findings about
+[miners and attack tools that ran](/concepts/malware#miners-and-attack-tools-that-ran)
+are based on.
+
 An empty inventory means nothing was observed, not that nothing ran: the
 feature may be off on that node, the pod may be excluded, or the process
 may have run before the controller started and exited before the
@@ -55,7 +59,7 @@ backfill.
 | `unknown` | Not determined: a `/proc` backfill (which cannot see layers; the broker stores every backfill row as `unknown` unless its path shows `deleted` or `memfd`), or overlayfs without its type in kernel BTF |
 
 When sightings of one path disagree, the most suspicious wins (in the
-order `unknown` < `image` < `otherFs` < `deleted` < `writableLayer` <
+order `unknown` &lt; `image` &lt; `otherFs` &lt; `deleted` &lt; `writableLayer` &lt;
 `memfd`) and is never downgraded: one replica running the file from its
 writable layer is the finding, whatever the others did. `deleted`,
 `writableLayer` and `memfd` together are the "unshipped" origins.

@@ -42,14 +42,18 @@ kubectl get pods -n kguardian
   </Accordion>
 
   <Accordion title="Insufficient privileges" icon="lock">
-    Controller needs CAP_BPF, CAP_PERFMON, CAP_SYS_RESOURCE.
+    The Controller container runs privileged (`controller.securityContext.privileged: true`), on the host network. A namespace that enforces the `baseline` or `restricted` Pod Security Standard refuses it, and the DaemonSet then has no pods at all.
 
     **Check pod security:**
     ```bash
     kubectl get pod -n kguardian kguardian-controller-xxxxx -o jsonpath='{.spec.containers[0].securityContext}'
     ```
 
-    **Solution:** Ensure pod has `privileged: true` or the required capabilities.
+    **Solution:** Leave `controller.securityContext` at the chart's default. If no pods are created, look at the DaemonSet's events and allow privileged pods in the namespace:
+    ```bash
+    kubectl describe daemonset -n kguardian kguardian-controller
+    kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
+    ```
   </Accordion>
 </AccordionGroup>
 
@@ -128,8 +132,9 @@ manual port-forward is needed. Ensure you have permissions:
 kubectl auth can-i create pods/portforward -n kguardian
 ```
 
-If kguardian is installed in a non-default namespace or with a
-renamed broker service, point the CLI at it:
+The CLI looks for the Service `kguardian-broker` in the namespace
+`kguardian`, then for one called `broker`. If kguardian is installed in
+another namespace or with a renamed broker service, point the CLI at it:
 
 ```bash
 kubectl kguardian gen netpol my-app --broker-namespace my-ns --broker-service my-broker

@@ -157,7 +157,15 @@ Only what was sent after you turned this on is reported. If you turn it off, or 
 | Another P1 vulnerability in a container that already had some | No |
 | Anything on a bare pod, or a Job no CronJob owns | No |
 
-Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. The malware, attack tool and file checks need `controller.runtimeInventory.mode`. They match programs by name after they ran: treat them as a tripwire, not as protection.
+Findings come from the workload profiles, which are recomputed every few minutes, so expect a delay of several minutes. The checks on what a container ran need the runtime inventory, which is off by default:
+
+```yaml
+controller:
+  runtimeInventory:
+    mode: exec # or full, which also records shared libraries
+```
+
+Malware and attack tools [are matched by name](/concepts/malware#miners-and-attack-tools-that-ran) after they ran: treat them as a tripwire, not as protection.
 
 Some programs unpack files with random names and run them, which reads as a new file each time. To stop recording what such a pod runs, annotate it with `kguardian.dev/runtime-inventory: "off"`.
 

@@ -120,8 +120,8 @@ to move these steps into the image build, and to
 
 ## Requirements
 
-Linux 5.17 or later with BTF, and on arm64 Linux 6.4 or later. It is tested on 6.1, 6.6,
-6.12 and 6.18 on x86. Seeing more than `write` and `create` also needs a kernel built with
+Linux 6.2 or later with BTF, as for all of kguardian, and on arm64 Linux 6.4 or later. It is
+tested on 6.6, 6.12 and 6.18 on x86. Seeing more than `write` and `create` also needs a kernel built with
 `CONFIG_SECURITY_PATH`, which any kernel with AppArmor or Landlock has. Without it the
 Controller logs a warning and reports only those two.
 

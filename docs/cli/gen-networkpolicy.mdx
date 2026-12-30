@@ -23,7 +23,7 @@ kubectl kguardian gen netpol [POD_NAME] [flags]  # Alias
 | `-t, --type` | string | Policy type: `kubernetes` (alias `k8s`) or `cilium` | `kubernetes` |
 | `--dns-names` | strings | With `--type cilium`: DNS names to allow in place of the addresses they led to, comma-separated ([how it works](/guides/generating-network-policies#names-instead-of-addresses)) | |
 | `--output-dir` | string | Directory to save policies | `network-policies` |
-| `--dry-run` | bool | Generate without applying | `true` |
+| `--dry-run` | bool | Has no effect on the result. `false` writes the same files and logs a warning that applying is not implemented | `true` |
 
 ## Examples
 
@@ -39,10 +39,18 @@ kubectl kguardian gen netpol -A --type cilium --output-dir ./cilium
 
 # Names in place of the addresses they led to
 kubectl kguardian gen netpol my-app --type cilium --dns-names api.example.com
-
-# Generate and apply
-kubectl kguardian gen netpol my-app --dry-run=false
 ```
+
+The CLI only writes files. Review them, then apply them yourself:
+
+```bash
+kubectl apply -f ./policies/
+```
+
+A pod without any observed traffic gets no file: the CLI reports `no traffic data found for pod`.
+A direction without observed traffic is left out of the policy and stays unrestricted, so
+[apply a default-deny policy](/guides/generating-network-policies#scenario-3-default-deny-+-allowlist)
+for the namespace as well.
 
 ---
 
