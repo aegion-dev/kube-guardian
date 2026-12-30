@@ -250,6 +250,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       name: {{ $secret }}
       key: {{ $keys.followups | default "followups" }}
 {{- end }}
+{{- if include "kguardian.scimOn" . }}
+- name: BROKER_TOKEN_SCIM
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.scim | default "scim" }}
+{{- end }}
 {{- if include "kguardian.editRolesInUi" . }}
 - name: BROKER_TOKEN_ROLES
   valueFrom:
@@ -371,6 +378,28 @@ true
 {{- end -}}
 
 {{/*
+"true" when the identity provider sends people and groups by SCIM, else "".
+*/}}
+{{- define "kguardian.scimOn" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $on := ($r.scim | default dict).enabled -}}
+{{- if and (not (kindIs "invalid" $on)) (not (kindIs "bool" $on)) -}}
+{{- fail "frontend.roles.scim.enabled must be true or false" -}}
+{{- end -}}
+{{- if $on -}}
+{{- if ne (toString $r.enabled) "true" -}}
+{{- fail "frontend.roles.scim.enabled=true requires frontend.roles.enabled=true: people and groups are for the roles and nothing else" -}}
+{{- end -}}
+{{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "frontend.roles.scim.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: your identity provider gets a token that does this and nothing else" -}}
+{{- end -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "frontend.roles.scim.enabled" "effect" "do not know SCIM, so whoever was deactivated would keep access") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "frontend.roles.scim.enabled" "effect" "do not know SCIM, so nobody would get in") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 Jira, for the Broker. Empty without an address.
 */}}
 {{- define "kguardian.jiraEnv" -}}
@@ -471,6 +500,7 @@ Parts that send the Broker data, for its GET /setup (broker/src/setup.rs).
 {{- if include "kguardian.outsideAccessEnabled" . -}}{{- $on = append $on "outsideAccess" -}}{{- end -}}
 {{- if include "kguardian.configMapSecretsEnabled" . -}}{{- $on = append $on "configMapSecrets" -}}{{- end -}}
 {{- if (.Values.database.backup | default dict).enabled -}}{{- $on = append $on "backup" -}}{{- end -}}
+{{- if include "kguardian.scimOn" . -}}{{- $on = append $on "people" -}}{{- end -}}
 {{- join "," $on -}}
 {{- end -}}
 
@@ -1632,6 +1662,15 @@ not start on a mistake; failing here keeps the running UI up.
     secretKeyRef:
       name: {{ include "kguardian.brokerAuthSecret" . }}
       key: {{ .Values.broker.auth.keys.followups | default "followups" }}
+{{- end }}
+{{- if include "kguardian.scimOn" . }}
+- name: SCIM
+  value: "true"
+- name: BROKER_SCIM_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.scim | default "scim" }}
 {{- end }}
 {{- if include "kguardian.editRolesInUi" . }}
 - name: BROKER_ROLES_TOKEN

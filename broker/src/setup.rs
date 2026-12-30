@@ -487,6 +487,37 @@ pub(crate) fn problems(conn: &mut PgConnection, now: NaiveDateTime) -> Vec<(Stri
         .collect()
 }
 
+/// The identity provider only sends what changes, so a long silence is no fault.
+fn of_people(on: Option<bool>, last: Option<NaiveDateTime>) -> Part {
+    let (state, detail) = match (on, last) {
+        (Some(true), Some(_)) => (State::Ok, ""),
+        (Some(true), None) => (
+            State::Waiting,
+            "Your identity provider has not sent anyone yet. Until it does, groups come from the \
+             sign-in.",
+        ),
+        (Some(false), _) => (
+            State::Off,
+            "Takes people and groups from your identity provider by SCIM, so that someone who \
+             leaves loses access at once. For roles in the UI only.",
+        ),
+        (None, _) => (
+            State::Unknown,
+            "The Broker was not told whether SCIM is on.",
+        ),
+    };
+    Part {
+        last_at: last,
+        ..switch(
+            "people",
+            "People from your identity provider",
+            state,
+            detail,
+            "frontend.roles.scim.enabled",
+        )
+    }
+}
+
 /// The backup job of the chart writes when it last worked (db-backup.sh).
 fn of_backup(
     on: Option<bool>,
@@ -741,6 +772,15 @@ fn feeds(conn: &mut PgConnection, parts: &Parts, now: NaiveDateTime) -> Vec<Part
         "db-backup",
         backup
             .map(|last| of_backup(parts.on("backup"), last, backup_max(), now))
+            .map_err(Into::into),
+    ));
+    let people = at(conn, "SELECT changed_at AS at FROM scim_state");
+    out.push(or_unknown(
+        "people",
+        "People from your identity provider",
+        "broker",
+        people
+            .map(|last| of_people(parts.on("people"), last))
             .map_err(Into::into),
     ));
     out

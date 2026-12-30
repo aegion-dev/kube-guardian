@@ -83,6 +83,21 @@ SQL
   [ -z "$gone" ] || echo "these API keys do not work in the present database, so they are revoked: $gone"
 fi
 
+# The same for people from the identity provider: nobody gets back what they lost
+# since. So those of the present database stay as they are, unless it never had
+# any. (A backup from before SCIM has no such tables. The Broker's migration
+# leaves them alone when they are there.)
+has_people=$(in_db "$db" -c "SELECT to_regclass('scim_former') IS NOT NULL") || undo "could not read the people"
+if [ "$has_people" = t ]; then
+  has_people=$(in_db "$db" -c "SELECT EXISTS (SELECT 1 FROM scim_users) OR EXISTS (SELECT 1 FROM scim_former)") || undo "could not read the people"
+fi
+if [ "$has_people" = t ]; then
+  # A dump that breaks off must not pass for a short one.
+  { pg_dump --no-password --no-owner --no-privileges --clean --if-exists --table='scim_*' --dbname="$db" || echo 'SELECT 1/0;'; } |
+    in_db "$new" -1 >/dev/null || undo "could not keep the people from the identity provider"
+  echo "people and groups from the identity provider are those of the present database"
+fi
+
 if ! unused; then
   drop_new
   fail "something connected to $db meanwhile. Scale the Broker to 0 first. $db is as it was."

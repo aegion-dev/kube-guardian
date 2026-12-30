@@ -91,7 +91,9 @@ say which of them were still good. Make new ones then, or, if you know that none
 `KEEP_KEYS=true` after `FILE=…`.
 
 [Roles made in the UI](/guides/roles#make-roles-in-the-ui) are those of that day again. Look at them afterwards: one that was
-removed since is back.
+removed since is back. People and groups that came
+by [SCIM](/guides/scim) are not taken from the backup but stay as they are, unless the present database has none. If
+it was new, have your identity provider send everything again.
 
 With Flux or Argo CD, pause it before you scale the Broker, or it starts the Broker again. An external database needs a user
 who may create and rename databases. Permissions you gave other users on its tables, for Grafana for example,

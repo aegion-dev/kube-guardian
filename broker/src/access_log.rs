@@ -130,6 +130,14 @@ const LOGGED: &[(&str, &str, &str)] = &[
     ("DELETE", "/api-keys/{id}", CHANGE),
     ("PUT", "/ui-roles/{name}", CHANGE),
     ("DELETE", "/ui-roles/{name}", CHANGE),
+    ("POST", "/scim/v2/Users", CHANGE),
+    ("PUT", "/scim/v2/Users/{id}", CHANGE),
+    ("PATCH", "/scim/v2/Users/{id}", CHANGE),
+    ("DELETE", "/scim/v2/Users/{id}", CHANGE),
+    ("POST", "/scim/v2/Groups", CHANGE),
+    ("PUT", "/scim/v2/Groups/{id}", CHANGE),
+    ("PATCH", "/scim/v2/Groups/{id}", CHANGE),
+    ("DELETE", "/scim/v2/Groups/{id}", CHANGE),
     (
         "PUT",
         "/workloads/{namespace}/{kind}/{name}/follow-ups",
@@ -556,7 +564,7 @@ impl AccessLog {
         // No component has these tokens, so nobody hides behind one with them.
         let personal = matches!(
             s.credential,
-            Some("audit" | "apikeys" | "followups" | "roles")
+            Some("audit" | "apikeys" | "followups" | "roles" | "scim")
         );
         let evaluator = s.component == Some(b"evaluator") && !s.admin && !personal;
         let component = evaluator

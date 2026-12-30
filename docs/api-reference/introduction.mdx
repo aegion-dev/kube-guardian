@@ -49,6 +49,7 @@ valid token without the required scope gets `403`.
 | `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
 | `followups` | frontend, when a role in the UI has `followUps` | setting [owners and due dates and commenting](/guides/follow-ups) on findings, and nothing else |
 | `roles` | frontend, when a role in the UI has `editRoles` | `/ui-roles`, the [roles made in the UI](/guides/roles#make-roles-in-the-ui), and nothing else |
+| `scim` | your identity provider, and the frontend with `frontend.roles.scim.enabled` | `/scim`, [people and groups](/guides/scim), and nothing else |
 | `admin` | operators (optional) | everything |
 
 An [API key](/guides/api-keys) is not one of these tokens. It has the `read` scope, for all namespaces or some.
@@ -158,6 +159,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_APIKEYS` | `apikeys` |
 | `BROKER_TOKEN_FOLLOWUPS` | `followups` |
 | `BROKER_TOKEN_ROLES` | `roles` |
+| `BROKER_TOKEN_SCIM` | `scim` |
 | `BROKER_TOKEN_ADMIN` | all |
 | `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
 

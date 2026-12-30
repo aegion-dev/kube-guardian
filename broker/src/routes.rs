@@ -132,6 +132,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(crate::access_log::get_access_log)
         .service(crate::ui_roles::roles_resource())
         .service(crate::ui_roles::role_resource())
+        .configure(crate::scim::configure)
         .service(crate::api_keys::own_key_resource())
         .service(crate::api_keys::keys_resource())
         .service(crate::setup::resource())

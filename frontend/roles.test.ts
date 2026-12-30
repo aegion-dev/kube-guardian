@@ -243,7 +243,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
       expect(seen.pop()?.auth, who).toBe('Bearer read-tok')
     }
     // Not the log of another cluster.
-    expect((await get('/clusters/staging/api/access-log', 'sess=ops')).status).toBe(200)
+    expect((await get('/clusters/staging/api/access-log', 'sess=ops')).status).toBe(404)
     expect(JSON.stringify(seen)).not.toContain('audit-tok')
     seen.length = 0
     expect((await get('/api/access-log')).status).toBe(401)

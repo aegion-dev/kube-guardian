@@ -5,7 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import {
   clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
-import { forPrograms, fromOwnPage, noV1, v1Clusters, v1KeyOf, v1Proxy } from './apiKeys.ts'
+import { scimRoute } from './people.ts'
+import { forPrograms, fromOwnPage, NOT_ELSEWHERE, noV1, v1Clusters, v1KeyOf, v1Proxy } from './apiKeys.ts'
 import { accessOf, applyKeyClusters, applyNamespaces, keptToNamespaces, KEY_CLUSTERS_HEADER, mayCluster, mayFollowUp, mayManageKeys, NAMESPACES_HEADER, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
@@ -228,6 +229,13 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
       const refused = refuseDisallowed({ method: req.method, url: strip(req.url) }, res)
       // Any answer but undefined ends the request here.
       if (refused !== undefined) return refused === false ? false : (req.url ?? '/')
+      if (res && NOT_ELSEWHERE.test(strip(req.url))) {
+        // The other Broker refuses these too, unless the token set for it is too strong.
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'text/plain')
+        res.end('only in the UI of that cluster')
+        return req.url ?? '/'
+      }
       const key = v1KeyOf(req)
       if (key) {
         // So that nobody there takes it for a person's name.
@@ -303,6 +311,20 @@ function rolesPlugin(): Plugin {
     },
     configurePreviewServer(server) {
       server.middlewares.use(gate)
+    },
+  }
+}
+
+/** After the roles: it has its own token instead of a session, and they leave it alone. */
+function scimPlugin(): Plugin {
+  const route = scimRoute()
+  return {
+    name: 'kguardian:scim',
+    configureServer(server) {
+      server.middlewares.use(route)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(route)
     },
   }
 }
@@ -560,7 +582,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), allowedHostsWarning(), rolesPlugin(), noSsoUserinfoPlugin(), v1Plugin(), clusterRoutesPlugin()],
+  plugins: [react(), allowedHostsWarning(), rolesPlugin(), scimPlugin(), noSsoUserinfoPlugin(), v1Plugin(), clusterRoutesPlugin()],
 
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),

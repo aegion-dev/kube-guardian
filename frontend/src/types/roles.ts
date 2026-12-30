@@ -27,11 +27,15 @@ export interface MadeRole {
   problem?: string;
 }
 
+/** What the identity provider sent by SCIM. */
+export interface SentPeople { people: number; active: number; changedAt?: string; problem?: string }
+
 export interface RoleList {
   fixed: RoleRule[];
   items: MadeRole[];
   history: MadeRole[];
   /** Rights that are set up here. */
+  people?: SentPeople;
   can: { accessLog: boolean; apiKeys: boolean; followUps: boolean };
   problem?: string;
 }
