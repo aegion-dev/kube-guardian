@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import AIAssistant from './AIAssistant';
 import { DEFAULT_VIEW_MODE, readStoredViewMode } from '../utils/assistantViewMode';
+import '../test/desktopScreen';
 
 describe('readStoredViewMode', () => {
   it('defaults to the docked side panel', () => {

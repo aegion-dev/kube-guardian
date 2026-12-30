@@ -11,6 +11,7 @@ import { vulnCapture } from '../../fixtures/vulns';
 import { AssistantDockContext, assistantDockWidth, drawerMinWidth, useAssistantDockState } from '../../hooks/useAssistantDock';
 import { UI_DIMENSIONS } from '../../constants/ui';
 import type { Exposure } from '../../types/vulns';
+import '../../test/desktopScreen';
 
 // "Ask AI" on a CVE opens the assistant beside the drawer, never on top of
 // it: the drawer's right edge moves to where the docked panel begins and
