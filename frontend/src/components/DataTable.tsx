@@ -17,7 +17,7 @@ import {
 import type { ComputeBlame, ComputeContainer } from '../types/compute';
 import { describeDrop, isDrop } from '../utils/dropCause';
 import { displaySyscallList } from '../utils/syscalls';
-import { PRIVATE_PEER_TOOLTIP, buildPeerIndex, localPodForRow, resolvePeerForView, unattributedReasonTooltip, type UnattributedReason } from '../utils/peerResolution';
+import { PRIVATE_PEER_TOOLTIP, buildPeerIndex, localPodForRow, peerAddress, resolvePeerForView, unattributedReasonTooltip, type UnattributedReason } from '../utils/peerResolution';
 import { isPrivateAddress } from '../utils/ipCidr';
 
 interface DataTableProps {
@@ -702,7 +702,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                       if (isIngress) {
                         // Local pod received from external: external → local
                         source = remoteIdentity;
-                        sourceIP = traffic.traffic_in_out_ip;
+                        sourceIP = peerAddress(traffic);
                         sourcePort = traffic.traffic_in_out_port && traffic.traffic_in_out_port !== '0' ? traffic.traffic_in_out_port : null;
                         destination = localPodIdentity;
                         destinationIP = traffic.pod_ip;
@@ -713,7 +713,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                         sourceIP = traffic.pod_ip;
                         sourcePort = traffic.pod_port && traffic.pod_port !== '0' ? traffic.pod_port : null;
                         destination = remoteIdentity;
-                        destinationIP = traffic.traffic_in_out_ip;
+                        destinationIP = peerAddress(traffic);
                         destinationPort = traffic.traffic_in_out_port && traffic.traffic_in_out_port !== '0' ? traffic.traffic_in_out_port : null;
                       }
                     } else {
@@ -727,7 +727,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
 
                       if (isIngress) {
                         source = remoteIdentity;
-                        sourceIP = traffic.traffic_in_out_ip;
+                        sourceIP = peerAddress(traffic);
                         sourcePort = traffic.traffic_in_out_port && traffic.traffic_in_out_port !== '0' ? traffic.traffic_in_out_port : null;
                         destination = selfIdentity;
                         destinationIP = traffic.pod_ip;
@@ -737,7 +737,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                         sourceIP = traffic.pod_ip;
                         sourcePort = traffic.pod_port && traffic.pod_port !== '0' ? traffic.pod_port : null;
                         destination = remoteIdentity;
-                        destinationIP = traffic.traffic_in_out_ip;
+                        destinationIP = peerAddress(traffic);
                         destinationPort = traffic.traffic_in_out_port && traffic.traffic_in_out_port !== '0' ? traffic.traffic_in_out_port : null;
                       }
                     }

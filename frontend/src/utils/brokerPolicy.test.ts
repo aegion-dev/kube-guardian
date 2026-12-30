@@ -117,6 +117,17 @@ test('why there is no policy', () => {
   expect(of(404)).toMatch(/older than 1\.21\.0/);
   expect(of(403)).toMatch(/may not read/);
   expect(of(503)).toMatch(/busy/);
+  expect(of(422, 'kguardian does not record the traffic of shop/web')).toBe('kguardian does not record the traffic of shop/web');
   expect(of(400, 'pods: at most 500')).toContain('pods: at most 500');
   expect(policyReadFailure(new Error('timeout'))).toContain('timeout');
+});
+
+test('the internet as one peer stays a network without its private parts', () => {
+  const block = { cidr: '0.0.0.0/0', except: ['10.0.0.0/8', '169.254.0.0/16'] };
+  const made = (policy: unknown): PodPolicy => ({ namespace: 'shop', podName: 'web', flows: 1, truncated: false, policy, comments: { header: [], ingress: {}, egress: {} }, yaml: '' });
+  const cnp = toCiliumPolicy(made({ spec: { endpointSelector: { matchLabels: { 'k8s:app': 'web' } }, egress: [{ toCIDRSet: [block], toPorts: [{ ports: [{ port: '443', protocol: 'TCP' }] }] }] } }), 'web');
+  const yaml = ciliumPolicyToYAML(cnp);
+  expect(yaml).toMatch(/toCIDRSet:\n {4}- cidr: "?0\.0\.0\.0\/0"?\n {6}except:\n {6}- "?10\.0\.0\.0\/8"?\n {6}- "?169\.254\.0\.0\/16"?/);
+  const np = toNetworkPolicy(made({ spec: { podSelector: { matchLabels: { app: 'web' } }, policyTypes: ['Egress'], egress: [{ to: [{ ipBlock: block }], ports: [{ port: 443, protocol: 'TCP' }] }] } }), 'web');
+  expect(policyToYAML(np)).toContain('169.254.0.0/16');
 });

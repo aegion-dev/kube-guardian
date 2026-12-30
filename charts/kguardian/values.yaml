@@ -202,6 +202,20 @@ controller:
     - kguardian
     - kube-system
 
+  # How much of a pod's traffic is recorded. See
+  # https://docs.kguardian.dev/guides/traffic-recording.
+  traffic:
+    # -- For pods that nothing else is said about. `full` records every peer by
+    # its address, `summary` those on the internet together, by port. With
+    # `in-cluster` that is recorded the same way, and policies leave the internet
+    # out. `off` records nothing.
+    mode: full
+    # -- Whose annotation `kguardian.dev/traffic` may choose another mode:
+    # `pod` is that of a pod or its namespace, `namespace` that of the namespace
+    # only, `none` neither. With `pod`, whoever may edit a pod can keep its
+    # traffic out of sight.
+    annotations: pod
+
   # -- Skip DaemonSet pods: their network namespaces are not registered with
   # the eBPF probe, so their own flows are never recorded (log shippers,
   # CNI agents, node-exporter are noise for policy generation). Host-network
@@ -942,6 +956,11 @@ broker:
       # public LoadBalancer. Finding over-cap pods reads the whole
       # pod_name index once per pass.
       maxRowsPerPod: 0
+      # -- For pods that record less with `kguardian.dev/traffic` set to
+      # `summary` or `in-cluster`: bring what they recorded before in line too.
+      # This deletes the addresses on the internet they talked to, and whoever
+      # may annotate a pod can then cause it.
+      combineOlder: false
 
   seccomp:
     # -- Seconds the Broker serves the same rendered `GET /seccomp/profiles`

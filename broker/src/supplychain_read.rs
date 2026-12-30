@@ -25,6 +25,7 @@ use crate::image_inventory::{is_valid_digest, running_sql, running_window_secs};
 use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::supplychain::{severity_rank, KIND_SBOM, KIND_VULNERABILITIES};
+use crate::traffic_mode::{INTERNET_V4, INTERNET_V6};
 use actix_web::{get, web, HttpResponse, Responder};
 use chrono::NaiveDateTime;
 use diesel::pg::PgConnection;
@@ -2285,6 +2286,9 @@ struct NetRow {
     unresolved_ips: Vec<String>,
     #[diesel(sql_type = BigInt)]
     unresolved: i64,
+    /// Pods whose traffic is not recorded.
+    #[diesel(sql_type = BigInt)]
+    unrecorded: i64,
 }
 
 /// Observed network exposure of one workload. See the endpoint docs for
@@ -2459,9 +2463,9 @@ const NETWORK_SQL: &str = "\
 WITH w AS ( \
     SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS w(ns, kind, name, idx) \
 ), pods AS ( \
-    SELECT w.idx, p.pod_name, p.pod_namespace FROM w \
+    SELECT w.idx, p.pod_name, p.pod_namespace, p.traffic_mode FROM w \
     CROSS JOIN LATERAL ( \
-        SELECT pd.pod_name, pd.pod_namespace FROM pod_details pd \
+        SELECT pd.pod_name, pd.pod_namespace, pd.traffic_mode FROM pod_details pd \
         WHERE pd.pod_namespace = w.ns \
           AND ((pd.workload_kind = w.kind AND pd.workload_name = w.name) \
             OR (w.kind = 'Pod' AND pd.pod_name = w.name)) \
@@ -2477,6 +2481,8 @@ WITH w AS ( \
 ) \
 SELECT w.idx, \
     (SELECT count(*) FROM pods WHERE pods.idx = w.idx) AS pods, \
+    (SELECT count(*) FROM pods WHERE pods.idx = w.idx \
+        AND pods.traffic_mode = 'off') AS unrecorded, \
     count(i.idx) AS flows, \
     count(i.idx) FILTER (WHERE i.ingress) AS ingress_flows, \
     count(DISTINCT i.peer_namespace || '/' || i.peer) FILTER ( \
@@ -2485,9 +2491,9 @@ SELECT w.idx, \
     count(DISTINCT i.traffic_in_out_ip) FILTER (WHERE i.ingress AND i.peer_kind = 'node') \
         AS from_nodes, \
     COALESCE((array_agg(DISTINCT i.traffic_in_out_ip) \
-        FILTER (WHERE i.ingress AND i.peer_kind IS NULL AND i.traffic_in_out_ip IS NOT NULL)) \
+        FILTER (WHERE i.ingress AND (i.peer_kind IS NULL OR i.peer_kind = 'internet') AND i.traffic_in_out_ip IS NOT NULL)) \
         [1:$6], '{}') AS unresolved_ips, \
-    count(DISTINCT i.traffic_in_out_ip) FILTER (WHERE i.ingress AND i.peer_kind IS NULL) \
+    count(DISTINCT i.traffic_in_out_ip) FILTER (WHERE i.ingress AND (i.peer_kind IS NULL OR i.peer_kind = 'internet')) \
         AS unresolved \
 FROM w LEFT JOIN flows i ON i.idx = w.idx \
 GROUP BY w.idx ORDER BY w.idx";
@@ -2535,8 +2541,11 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
     let public = r
         .unresolved_ips
         .iter()
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .filter(is_public_ip)
+        // Peers on the internet that are kept as one count as one.
+        .filter(|s| {
+            [INTERNET_V4, INTERNET_V6].contains(&s.as_str())
+                || s.trim().parse().is_ok_and(|ip: IpAddr| is_public_ip(&ip))
+        })
         .count() as i64;
     let mut via = Vec::new();
     if r.cross_namespace > 0 {
@@ -2565,7 +2574,11 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
         ingress_from_nodes: r.from_nodes,
         // No pods or no captured ingress: nothing inbound was observed, so
         // unknown (inbound UDP is not captured; egress proves nothing).
-        exposed: if r.pods == 0 || r.ingress_flows == 0 {
+        exposed: if r.pods == 0
+            || r.ingress_flows == 0
+            // Nothing seen from outside, and nobody looked.
+            || (!outside && r.unrecorded > 0)
+        {
             None
         } else {
             Some(outside)
@@ -3011,6 +3024,7 @@ mod tests {
         let n = network_from(None, 24);
         assert_eq!(n.exposed, None);
         let row = NetRow {
+            unrecorded: 0,
             idx: 1,
             pods: 0,
             flows: 0,
@@ -3022,6 +3036,7 @@ mod tests {
         };
         assert_eq!(network_from(Some(&row), 24).exposed, None, "no pods");
         let silent = NetRow {
+            unrecorded: 0,
             pods: 2,
             ..row.clone()
         };
@@ -3033,12 +3048,14 @@ mod tests {
         // Egress only (e.g. a UDP server: inbound UDP is not captured):
         // unknown, not "not exposed".
         let egress_only = NetRow {
+            unrecorded: 0,
             pods: 2,
             flows: 5,
             ..row.clone()
         };
         assert_eq!(network_from(Some(&egress_only), 24).exposed, None);
         let internal = NetRow {
+            unrecorded: 0,
             pods: 2,
             flows: 5,
             ingress_flows: 2,
@@ -3050,6 +3067,7 @@ mod tests {
         // Node-only ingress (kubelet probes, host-network agents, or a
         // NodePort: indistinguishable) is reported but is not exposure.
         let node = NetRow {
+            unrecorded: 0,
             pods: 2,
             flows: 5,
             ingress_flows: 1,
@@ -3062,6 +3080,7 @@ mod tests {
         assert_eq!(n.ingress_from_nodes, 1);
         // Node plus another namespace: exposed, and both classes listed.
         let node_and_cross = NetRow {
+            unrecorded: 0,
             pods: 2,
             flows: 5,
             ingress_flows: 3,
@@ -3074,6 +3093,7 @@ mod tests {
         assert_eq!(n.exposed_via, vec!["other_namespace", "node"]);
         // Node plus a public IP: exposed by the public peer.
         let node_and_public = NetRow {
+            unrecorded: 0,
             pods: 1,
             flows: 2,
             ingress_flows: 2,
@@ -3087,6 +3107,7 @@ mod tests {
         assert_eq!(n.ingress_from_public_ips, 1);
         assert_eq!(n.exposed_via, vec!["unattributed", "public_ip", "node"]);
         let internet = NetRow {
+            unrecorded: 0,
             pods: 2,
             flows: 3,
             ingress_flows: 2,
@@ -3099,6 +3120,7 @@ mod tests {
         assert_eq!(n.ingress_from_public_ips, 1);
         assert_eq!(n.exposed_via, vec!["unattributed", "public_ip"]);
         let cross = NetRow {
+            unrecorded: 0,
             pods: 1,
             flows: 1,
             ingress_flows: 1,

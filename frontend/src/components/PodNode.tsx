@@ -206,6 +206,8 @@ const PodNode: React.FC<PodNodeProps> = React.memo(({ data, selected }) => {
   const identityName = data.label || data.pod.pod_identity || data.pod.pod_name;
   const podCount = data.pods?.length || 1;
   const isExternal = data.isExternal ?? false;
+  // The peer of a pod that records the internet as one is a network, not an address.
+  const combined = isExternal && [data, ...(data.pods ?? [])].some((p) => ('pod' in p ? p.pod : p).pod_ip?.includes('/'));
   const isTB = data.layoutDirection === 'TB';
   const targetPosition = isTB ? Position.Top : Position.Left;
   const sourcePosition = isTB ? Position.Bottom : Position.Right;
@@ -282,7 +284,9 @@ const PodNode: React.FC<PodNodeProps> = React.memo(({ data, selected }) => {
               </div>
             )}
 
-            {podCount > 1 && (
+            {combined ? (
+              <div className="text-xs text-tertiary" title="kguardian.dev/traffic: these addresses are recorded together">many IPs</div>
+            ) : podCount > 1 && (
               <div className="text-xs text-tertiary">
                 {podCount} {isExternal ? (AGGREGATE_NAMESPACES.has(data.externalNamespace ?? '') ? 'IPs' : 'pods') : 'replicas'}
               </div>

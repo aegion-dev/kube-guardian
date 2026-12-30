@@ -1,0 +1,88 @@
+---
+title: "Choose what traffic is recorded"
+description: "Record less for pods that talk to thousands of addresses, or nothing at all"
+---
+
+kguardian records each peer of a pod once, by its address. A BitTorrent client, a crawler or a public web server
+has thousands of them, which fill the database and make a policy nobody can read. Annotate such a
+pod to record less:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        kguardian.dev/traffic: summary
+```
+
+| Value | Recorded and in the network map | In a generated policy |
+|---|---|---|
+| `full` (default) | every peer by its address | every peer |
+| `summary` | the internet as one peer, by port; every other peer by its address | the internet by port, and every other peer |
+| `in-cluster` | the same as `summary` | every peer but the internet, with a warning that names the ports left out |
+| `off` | nothing | no policy |
+
+Start with `summary`. The policy then has one rule such as "the internet on port 443" in place of a rule for
+each address. Use `in-cluster` when you want to see that a pod talks to the internet but decide about it yourself.
+
+On a namespace, the annotation is for all pods in it:
+
+```bash
+kubectl annotate namespace media kguardian.dev/traffic=summary
+```
+
+A pod's own annotation goes before that of its namespace, and that before the chart's setting for all pods:
+
+```yaml
+controller:
+  traffic:
+    mode: full
+```
+
+A change on a namespace or on a running pod counts within a minute or two, for what happens from then on. Changing the pod
+template starts new pods, which begin with the new setting. What a pod recorded before stays until it is cleaned up like
+the rest, and is part of its policy until then. To bring that in line as well, at the next hourly clean-up:
+
+```yaml
+broker:
+  traffic:
+    retention:
+      combineOlder: true
+```
+
+This deletes the addresses on the internet that those pods talked to. It is off by default, because with it an
+annotation is enough to remove them.
+
+## Who may choose
+
+Anyone who can edit a pod can set this annotation. With `off` they keep what the pod does on the network out of sight, and
+with the others which addresses it talks to. In a cluster where
+that matters, let only the namespace decide, or nobody:
+
+```yaml
+controller:
+  traffic:
+    annotations: namespace   # or none
+```
+
+The workload's page says under **Network** when not everything is recorded.
+
+## What each mode does to a policy
+
+- `summary`: a NetworkPolicy gets an `ipBlock` with `0.0.0.0/0`, without private addresses and the cloud's metadata address, and
+  a CiliumNetworkPolicy the same as `toCIDRSet`. For ports from 1024 on, the first 20 get a rule. When there are more, a warning at the top of the policy says so,
+  and you decide whether to allow them.
+- `in-cluster`: a warning at the top names the ports used with the internet, which the policy denies. Add rules for those
+  you want before you apply it.
+- `off`: there is no policy. One made from no traffic would deny everything the pod does.
+
+## Good to know
+
+- Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and so on) are always recorded one by one: one
+  may be a pod that just started, or a database in your network. If your pods have public addresses, those near them are too.
+- With less than `full`, you cannot look up afterwards which address on the internet a pod talked to.
+- [Audit policies](/concepts/audit-network-policy) check only the first address on the internet for each port with `summary` and `in-cluster`.
+- System calls, CPU and memory, the [exec guard](/concepts/exec-guard) and the [connection guard](/concepts/connection-guard) work as before.
+- Other pods still record what they exchange with this one.
+- A pod on its node's network (`hostNetwork: true`) shares its address with others there, so its annotation and that of its
+  namespace are ignored. The chart's setting counts.

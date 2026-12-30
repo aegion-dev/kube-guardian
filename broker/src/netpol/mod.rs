@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
+use crate::traffic_mode::{Mode, INTERNET_V4, NOT_INTERNET_V4, OTHER_PORTS, PEER_KIND_INTERNET};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -154,6 +155,8 @@ pub struct PodDetail {
     /// targetPort to a number for host-network backends.
     #[serde(deserialize_with = "null_default")]
     pub container_ports: Vec<ContainerPort>,
+    #[serde(skip)]
+    pub traffic_mode: Mode,
 }
 
 /// One `containers[].ports[]` entry of a pod manifest.
@@ -539,6 +542,15 @@ pub struct GeneratedPolicy {
     pub comment_set: PolicyComments,
 }
 
+/// The port a rule for this row allows, as recorded.
+fn allowed_port(r: &PodTraffic) -> &str {
+    if r.traffic_type.eq_ignore_ascii_case("EGRESS") {
+        &r.traffic_in_out_port
+    } else {
+        &r.pod_port
+    }
+}
+
 /// Generate a policy for `target` from its observed `traffic`.
 ///
 /// `pod_name` is used for logging only; names and
@@ -559,14 +571,51 @@ pub fn generate(
         labels: selector.0,
         ..target.clone()
     };
+    let all = traffic;
+    let in_cluster = target.traffic_mode == Mode::InCluster;
+    let (left_out, kept): (Vec<PodTraffic>, Vec<PodTraffic>) =
+        traffic.iter().cloned().partition(|r| {
+            in_cluster && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)
+        });
+    let traffic = &kept[..];
     let data = &Noted {
         data,
         notes: notes.is_some(),
+        both_ways: in_cluster,
     };
     let (policy, mut comments) = match kind {
         PolicyKind::Standard => standard_policy(pod_name, traffic, target, data),
         PolicyKind::Cilium => cilium_policy(pod_name, traffic, target, data),
     };
+    let summary = target.traffic_mode != Mode::InCluster;
+    let others = [("EGRESS", "traffic to"), ("INGRESS", "traffic from")].map(|(way, said)| {
+        let other = |r: &PodTraffic| {
+            summary
+                && r.peer_kind == PEER_KIND_INTERNET
+                && r.traffic_type.eq_ignore_ascii_case(way)
+                && allowed_port(r) == OTHER_PORTS
+        };
+        all.iter().any(other).then_some(said)
+    });
+    let others: Vec<&str> = others.into_iter().flatten().collect();
+    // By port, so that 443 comes before what a peer chose at random.
+    let left_out: std::collections::BTreeSet<(u32, String)> = left_out
+        .iter()
+        .map(|r| {
+            let egress = r.traffic_type.eq_ignore_ascii_case("EGRESS");
+            let way = if egress { "to" } else { "from it to" };
+            match allowed_port(r) {
+                OTHER_PORTS => (u32::MAX, format!("{way} other ports/{}", r.ip_protocol)),
+                port => (
+                    port.parse().unwrap_or(u32::MAX),
+                    format!("{way} port {port}/{}", r.ip_protocol),
+                ),
+            }
+        })
+        .collect();
+    comments
+        .header
+        .extend(crate::traffic_mode::notes(&left_out, &others));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
@@ -927,6 +976,8 @@ struct ResolvedPeer {
     /// Host-network pods backing `svc` (empty for an ordinary Service).
     backends: Vec<PodDetail>,
     unattributed: bool,
+    /// Everything outside, as one ([`crate::traffic_mode`]); `ip` is its CIDR.
+    internet: bool,
     /// It is, or may be, in a namespace the reader may not see.
     elsewhere: bool,
     /// Say what a selector is made of.
@@ -998,6 +1049,9 @@ impl ResolvedPeer {
 struct Noted<'a> {
     data: &'a dyn BrokerData,
     notes: bool,
+    /// The policy covers ingress and egress, also without rules for one: a
+    /// direction it does not cover is open, to the internet as well.
+    both_ways: bool,
 }
 
 /// Resolves rows to identities for one generation, memoising every broker
@@ -1153,6 +1207,10 @@ impl<'a> PeerResolver<'a> {
                     );
                     ResolvedPeer::unattributed(peer_ip)
                 }
+            },
+            PEER_KIND_INTERNET => ResolvedPeer {
+                internet: true,
+                ..ResolvedPeer::cidr(peer_ip)
             },
             other => {
                 // An unknown kind resolves by IP WITHOUT
@@ -1388,6 +1446,10 @@ fn process_traffic(
         if peer.is_empty() || peer == target.pod_ip || peer == row.pod_ip {
             continue;
         }
+        if row.peer_kind == PEER_KIND_INTERNET && port_str == OTHER_PORTS {
+            // No rule for all ports: see `traffic_mode::notes`.
+            continue;
+        }
         let Some(port) = parse_port(port_str) else {
             tracing::warn!("Skipping traffic record with invalid port: {port_str}");
             continue;
@@ -1576,6 +1638,12 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
             (Vec::new(), None)
         }
     };
+    if peer.internet {
+        return (
+            vec![obj([("ipBlock", internet_block(ip))])],
+            Some(INTERNET_NOTE.into()),
+        );
+    }
     if peer.unattributed {
         return ip_block_peer(Some(peer.unattributed_comment(at)));
     }
@@ -1616,6 +1684,19 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         }
     }
     ip_block_peer(None)
+}
+
+const INTERNET_NOTE: &str =
+    "addresses on the internet, which kguardian records together for this pod";
+
+/// The same for both kinds of policy: `cidr` without what is not the internet.
+fn internet_block(cidr: &str) -> Value {
+    let mut block = Map::new();
+    block.insert("cidr".into(), Value::from(cidr));
+    if cidr == INTERNET_V4 {
+        block.insert("except".into(), Value::from(NOT_INTERNET_V4.to_vec()));
+    }
+    Value::Object(block)
 }
 
 fn standard_ports(ports: &[Port]) -> Value {
@@ -1692,14 +1773,14 @@ fn standard_policy(
     let mut policy_types = Vec::new();
     let mut spec = Map::new();
     spec.insert("podSelector".into(), label_selector(&target.labels));
-    if !ingress.is_empty() {
+    if data.both_ways || !ingress.is_empty() {
         policy_types.push("Ingress");
         let rules = standard_rules(&ingress, "from", &mut comments.ingress);
         if !rules.is_empty() {
             spec.insert("ingress".into(), Value::Array(rules));
         }
     }
-    if !egress.is_empty() {
+    if data.both_ways || !egress.is_empty() {
         policy_types.push("Egress");
         let rules = standard_rules(&egress, "to", &mut comments.egress);
         if !rules.is_empty() {
@@ -1771,6 +1852,7 @@ enum CiliumPeer {
     /// The nodes.
     Entities,
     ApiServer,
+    Internet(Value),
     Cidr(String),
     None,
 }
@@ -1785,6 +1867,12 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
             (CiliumPeer::None, None)
         }
     };
+    if peer.internet {
+        return (
+            CiliumPeer::Internet(internet_block(ip)),
+            Some(INTERNET_NOTE.into()),
+        );
+    }
     if peer.unattributed {
         return cidr(Some(peer.unattributed_comment(at)));
     }
@@ -1889,6 +1977,9 @@ fn cilium_rules(
             CiliumPeer::ApiServer => {
                 m.insert(entities_f.into(), Value::from(vec![KUBE_APISERVER]));
             }
+            CiliumPeer::Internet(block) => {
+                m.insert(format!("{cidr_f}Set"), Value::Array(vec![block]));
+            }
             CiliumPeer::Entities => {
                 if let Some(&idx) = entity_rule_by_ports.get(&ports_key) {
                     for line in rule_comment_lines(rule, comment) {
@@ -1984,11 +2075,16 @@ fn cilium_policy(
             target.pod_name
         )),
     );
-    if !ingress_rules.is_empty() {
-        spec.insert("ingress".into(), Value::Array(ingress_rules));
-    }
-    if !egress_rules.is_empty() {
-        spec.insert("egress".into(), Value::Array(egress_rules));
+    for (direction, rules) in [("ingress", ingress_rules), ("egress", egress_rules)] {
+        if !rules.is_empty() {
+            spec.insert(direction.into(), Value::Array(rules));
+        } else if data.both_ways {
+            // One empty rule denies.
+            spec.insert(
+                direction.into(),
+                Value::Array(vec![Value::Object(Map::new())]),
+            );
+        }
     }
     let policy = obj([
         ("apiVersion", Value::from("cilium.io/v2")),

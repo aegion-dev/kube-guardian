@@ -19,12 +19,20 @@ export interface CiliumPortRule {
  *  generators emit are listed; the field itself is `string[]`. */
 export type CiliumEntity = 'host' | 'remote-node' | (string & {});
 
+/** A network without parts of it. */
+export interface CiliumCIDRSet {
+  cidr: string;
+  except?: string[];
+}
+
 export interface CiliumPeer {
   fromEndpoints?: EndpointSelector[];
   fromCIDR?: string[];
+  fromCIDRSet?: CiliumCIDRSet[];
   fromEntities?: CiliumEntity[];
   toEndpoints?: EndpointSelector[];
   toCIDR?: string[];
+  toCIDRSet?: CiliumCIDRSet[];
   toEntities?: CiliumEntity[];
 }
 
@@ -32,6 +40,7 @@ export interface CiliumIngressRule {
   id: string;
   fromEndpoints?: EndpointSelector[];
   fromCIDR?: string[];
+  fromCIDRSet?: CiliumCIDRSet[];
   /** Host-network peers: `[host, remote-node]` — a rule-level field, a sibling
    *  of fromEndpoints, never nested under a selector. */
   fromEntities?: CiliumEntity[];
@@ -44,6 +53,7 @@ export interface CiliumEgressRule {
   id: string;
   toEndpoints?: EndpointSelector[];
   toCIDR?: string[];
+  toCIDRSet?: CiliumCIDRSet[];
   toEntities?: CiliumEntity[];
   /** Names, each as a `matchName`. */
   toFQDNs?: string[];

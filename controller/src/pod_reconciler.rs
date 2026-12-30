@@ -297,6 +297,7 @@ mod tests {
             workload_kind: None,
             workload_name: None,
             capture_level: None,
+            traffic_mode: None,
             host_network: false,
             containers: None,
             pod_security: None,

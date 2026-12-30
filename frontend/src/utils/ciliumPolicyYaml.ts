@@ -1,4 +1,4 @@
-import type { CiliumEgressRule, CiliumIngressRule, CiliumNetworkPolicy } from '../types/ciliumPolicy';
+import type { CiliumCIDRSet, CiliumEgressRule, CiliumIngressRule, CiliumNetworkPolicy } from '../types/ciliumPolicy';
 import { ciliumRuleHasPeers, isValidFqdn, ruledForNames } from './ciliumNames';
 import { isValidCidr } from './ipCidr';
 import { quoteYamlValue, yamlComments } from './networkPolicyYaml';
@@ -45,6 +45,14 @@ export function invalidCiliumCidrs(policy: CiliumNetworkPolicy): string[] {
     });
   });
   return out;
+}
+
+function cidrSet(field: string, sets: CiliumCIDRSet[] | undefined): string[] {
+  if (!sets?.length) return [];
+  return [`    ${field}:`, ...sets.flatMap((s) => [
+    `    - cidr: ${quoteYamlValue(s.cidr)}`,
+    ...(s.except?.length ? ['      except:', ...s.except.map((e) => `      - ${quoteYamlValue(e)}`)] : []),
+  ])];
 }
 
 /** A numeric port as a plain decimal (`0080` → `80`); names as typed. */
@@ -121,6 +129,7 @@ export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
           });
         });
       }
+      yaml.push(...cidrSet('fromCIDRSet', rule.fromCIDRSet));
       if (rule.fromCIDR && rule.fromCIDR.length > 0) {
         yaml.push('    fromCIDR:');
         rule.fromCIDR.forEach((cidr) => {
@@ -166,6 +175,7 @@ export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
           });
         });
       }
+      yaml.push(...cidrSet('toCIDRSet', rule.toCIDRSet));
       if (rule.toCIDR && rule.toCIDR.length > 0) {
         yaml.push('    toCIDR:');
         rule.toCIDR.forEach((cidr) => {

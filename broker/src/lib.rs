@@ -73,6 +73,7 @@ mod setup;
 pub mod supplychain;
 mod supplychain_read;
 mod telemetry;
+mod traffic_mode;
 mod types;
 pub mod ui_roles;
 mod version_check;

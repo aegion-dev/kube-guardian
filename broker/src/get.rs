@@ -666,6 +666,8 @@ pub enum Found<T> {
     Nothing,
     /// The first namespaces that have a pod of the name.
     Several(Vec<String>),
+    /// It is there, and this cannot be made of it; why.
+    Cannot(String),
 }
 
 impl<T: serde::Serialize> Found<T> {
@@ -673,6 +675,7 @@ impl<T: serde::Serialize> Found<T> {
         match self {
             Found::One(t) => HttpResponse::Ok().json(t),
             Found::Nothing => HttpResponse::NotFound().body("No data found"),
+            Found::Cannot(why) => HttpResponse::UnprocessableEntity().body(why),
             Found::Several(ns) => HttpResponse::Conflict().body(format!(
                 "several namespaces have a pod of this name ({}): add ?namespace=",
                 ns.join(", ")
@@ -1332,9 +1335,9 @@ mod tests {
         let sql = pod_sql("10.0.0.1");
         assert!(
             sql.contains(
-                r#""pod_details"."pod_ips", "pod_details"."workload_kind", "pod_details"."workload_name", "pod_details"."capture_level", "pod_details"."host_network", "pod_details"."started_at" FROM"#
+                r#""pod_details"."pod_ips", "pod_details"."workload_kind", "pod_details"."workload_name", "pod_details"."capture_level", "pod_details"."host_network", "pod_details"."started_at", "pod_details"."traffic_mode" FROM"#
             ),
-            "workload_kind/workload_name/capture_level/host_network/started_at must be the last selected columns: {sql}"
+            "workload_kind/workload_name/capture_level/host_network/started_at/traffic_mode must be the last selected columns: {sql}"
         );
     }
 

@@ -1,0 +1,1 @@
+ALTER TABLE pod_details ADD COLUMN IF NOT EXISTS traffic_mode VARCHAR;

@@ -1,5 +1,6 @@
 use crate::ip::{canonical_ip, canonicalise_opt};
 use crate::node_identity::{About, Agent};
+use crate::traffic_mode::Mode;
 use crate::{schema, AuditClient, PodDetail, PodInputSyscalls, PodSyscalls, PodTraffic, SvcDetail};
 use actix_web::{post, web, Error, HttpResponse};
 use diesel::pg::PgConnection;
@@ -136,7 +137,7 @@ fn canonicalise_traffic_ips(batch: &mut [PodTraffic]) {
     }
 }
 
-fn create_pod_traffic_batch(
+pub(crate) fn create_pod_traffic_batch(
     conn: &mut PgConnection,
     mut batch: web::Json<Vec<PodTraffic>>,
 ) -> Result<Vec<PodTraffic>, DbError> {
@@ -169,6 +170,12 @@ fn create_pod_traffic_batch(
     // of this batch.
     let mut udp_ports = std::collections::HashMap::new();
     let subjects = subjects(conn, &batch)?;
+    let less: std::collections::HashMap<_, _> = subjects
+        .iter()
+        .filter(|(_, of)| of.mode != Mode::Full)
+        .map(|(pod, of)| (pod.clone(), of.since))
+        .collect();
+    let mut summary = crate::traffic_mode::batch(conn, &less)?;
     for event in batch.iter() {
         let of = event
             .pod_namespace
@@ -182,6 +189,11 @@ fn create_pod_traffic_batch(
                 event.pod_name
             );
             continue;
+        }
+        if let Some(summary) = summary.as_mut().filter(|_| of.mode != Mode::Full) {
+            if summary.takes(of.mode, event) {
+                continue;
+            }
         }
         if event.is_stored(conn, of)? {
             debug!(
@@ -215,15 +227,16 @@ fn create_pod_traffic_batch(
         events_to_insert.push(event.clone());
     }
 
-    if events_to_insert.is_empty() {
+    let (summary, mut first) = summary.map(|s| (s.rows, s.first)).unwrap_or_default();
+    if events_to_insert.is_empty() && summary.is_empty() {
         debug!("All events in batch were duplicates, nothing to insert");
         return Ok(events_to_insert);
     }
 
     debug!(
         "Inserting {} new network traffic events (filtered {} duplicates)",
-        events_to_insert.len(),
-        batch.len() - events_to_insert.len()
+        events_to_insert.len() + summary.len(),
+        batch.len() - events_to_insert.len() - summary.len()
     );
 
     // Stamp the peer's identity NOW, while pod_details still knows who
@@ -235,14 +248,14 @@ fn create_pod_traffic_batch(
     crate::peer::resolve_batch(conn, &mut events_to_insert)?;
 
     // Bulk insert only the new events
-    diesel::insert_into(pod_traffic)
-        .values(&events_to_insert)
-        .execute(conn)?;
+    let all: Vec<&PodTraffic> = events_to_insert.iter().chain(&summary).collect();
+    diesel::insert_into(pod_traffic).values(all).execute(conn)?;
 
     debug!(
         "Successfully inserted {} network traffic events",
-        events_to_insert.len()
+        events_to_insert.len() + summary.len()
     );
+    events_to_insert.append(&mut first);
     Ok(events_to_insert)
 }
 
@@ -271,6 +284,7 @@ struct Subject {
     /// Older rows are of an earlier pod with this name and address, and
     /// retention deletes them ([`crate::retention`]).
     since: Option<chrono::NaiveDateTime>,
+    mode: Mode,
 }
 
 /// The pods of a batch, by namespace and name. One without a record is taken for
@@ -287,20 +301,28 @@ fn subjects(
         Option<String>,
         Option<bool>,
         Option<chrono::NaiveDateTime>,
+        Option<String>,
     );
     let rows: Vec<Row> = pod_details
         .filter(pod_name.eq_any(names))
-        .select((pod_name, pod_namespace, host_network, started_at))
+        .select((
+            pod_name,
+            pod_namespace,
+            host_network,
+            started_at,
+            traffic_mode,
+        ))
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .filter_map(|(name, namespace, host, started)| {
+        .filter_map(|(name, namespace, host, started, mode)| {
             let host = host == Some(true);
             let of = Subject {
                 host_network: host,
                 since: started
                     .filter(|_| !host)
                     .map(|at| at - chrono::Duration::hours(1)),
+                mode: Mode::of(mode.as_deref()),
             };
             Some(((namespace?, name), of))
         })
@@ -657,6 +679,7 @@ pub fn upsert_pod_details(
     w.pod_ip = canonical_ip(&w.pod_ip);
     w.pod_ips = Some(canonical_pod_ips(w.pod_ips.as_ref(), &w.pod_ip));
     w.capture_level = normalise_capture_level(w.capture_level.take(), &w.pod_name);
+    w.traffic_mode = crate::traffic_mode::normalise(w.traffic_mode.take());
     w.host_network = resolve_host_network(w.host_network, w.pod_obj.as_ref());
     debug!(
         "storing the pod details {:?} into pod_details table",

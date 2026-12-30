@@ -639,7 +639,8 @@ fn spawn_pod_traffic(pool: DbPool) {
     let days = pod_traffic_retention_days();
     let max_rows = pod_traffic_max_rows_per_pod();
     let interval = pod_traffic_retention_interval();
-    if days == 0 && max_rows == 0 {
+    let combine = crate::traffic_mode::combines_older();
+    if days == 0 && max_rows == 0 && !combine {
         info!(
             "pod_traffic retention disabled (POD_TRAFFIC_RETENTION_DAYS=0, no per-pod cap); \
              table grows unbounded"
@@ -660,6 +661,10 @@ fn spawn_pod_traffic(pool: DbPool) {
         let mut cadence = crate::leader::Cadence::new("pod traffic retention", interval);
         loop {
             if crate::leader::is_leader() {
+                // First: the cap below should not count these.
+                if combine {
+                    fold_traffic(&pool).await;
+                }
                 if days > 0 {
                     cursor = run_pod_traffic_pass(&pool, days, cursor).await;
                 }
@@ -677,6 +682,22 @@ fn spawn_pod_traffic(pool: DbPool) {
             cadence.wait(&pool).await;
         }
     });
+}
+
+async fn fold_traffic(pool: &DbPool) {
+    let pool = pool.clone();
+    let done = tokio::task::spawn_blocking(move || crate::traffic_mode::fold(&mut *pool.get()?));
+    match done.await {
+        Ok(Ok((0, _))) => {}
+        Ok(Ok((gone, made))) => info!(
+            gone,
+            made, "older flows with the internet brought in line with the pods' traffic mode"
+        ),
+        Ok(Err(e)) => {
+            warn!(error = %e, "older flows of pods with a traffic mode are left as they are")
+        }
+        Err(e) => warn!(error = %e, "folding older flows panicked"),
+    }
 }
 
 /// `POD_TRAFFIC_MAX_ROWS_PER_POD` (default 0 = no cap). Garbage falls back

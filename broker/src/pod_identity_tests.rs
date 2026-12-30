@@ -46,6 +46,7 @@ fn one<T>(f: Found<T>) -> T {
         Found::One(t) => t,
         Found::Nothing => panic!("nothing found"),
         Found::Several(ns) => panic!("several: {ns:?}"),
+        Found::Cannot(why) => panic!("{why}"),
     }
 }
 

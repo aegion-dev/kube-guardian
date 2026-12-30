@@ -49,6 +49,8 @@ diesel::table! {
         // NULL = unknown (older broker wrote the row, or no startTime).
         // Positional — stays last.
         started_at -> Nullable<Timestamp>,
+        // src/traffic_mode.rs. Positional, so it stays last.
+        traffic_mode -> Nullable<Varchar>,
     }
 }
 

@@ -445,3 +445,9 @@ export function peerGroupIdentity(pod: PodInfo): string {
 export function peerSelectorLabels(pod: PodInfo): Record<string, string> | null {
   return podSelector(pod).labels;
 }
+
+/** The peer's address as a person reads it. A pod can have its peers on the
+ *  internet recorded as one, which the Broker stores as a network. */
+export function peerAddress(row: Pick<NetworkTraffic, 'peer_kind' | 'traffic_in_out_ip'>): string | null {
+  return row.peer_kind === 'internet' ? 'any address' : row.traffic_in_out_ip;
+}
