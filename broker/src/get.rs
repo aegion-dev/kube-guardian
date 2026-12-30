@@ -1335,9 +1335,9 @@ mod tests {
         let sql = pod_sql("10.0.0.1");
         assert!(
             sql.contains(
-                r#""pod_details"."pod_ips", "pod_details"."workload_kind", "pod_details"."workload_name", "pod_details"."capture_level", "pod_details"."host_network", "pod_details"."started_at" FROM"#
+                r#""pod_details"."pod_ips", "pod_details"."workload_kind", "pod_details"."workload_name", "pod_details"."capture_level", "pod_details"."host_network", "pod_details"."started_at", "pod_details"."traffic_mode" FROM"#
             ),
-            "workload_kind/workload_name/capture_level/host_network/started_at must be the last selected columns: {sql}"
+            "workload_kind/workload_name/capture_level/host_network/started_at/traffic_mode must be the last selected columns: {sql}"
         );
     }
 

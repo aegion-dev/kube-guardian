@@ -278,5 +278,6 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
 
     let made = make(PolicyKind::Standard, &[from], &target);
     assert!(!made.yaml.contains("WARNING"), "nothing was left out");
-    assert_eq!(made.policy["spec"]["policyTypes"], json!(["Ingress"]));
+    let types = &made.policy["spec"]["policyTypes"];
+    assert_eq!(types, &json!(["Ingress", "Egress"]), "no direction is open");
 }

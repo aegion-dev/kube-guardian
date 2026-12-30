@@ -572,21 +572,16 @@ pub fn generate(
         ..target.clone()
     };
     let all = traffic;
+    let in_cluster = target.traffic_mode == Mode::InCluster;
     let (left_out, kept): (Vec<PodTraffic>, Vec<PodTraffic>) =
         traffic.iter().cloned().partition(|r| {
-            target.traffic_mode == Mode::InCluster
-                && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)
+            in_cluster && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)
         });
     let traffic = &kept[..];
-    let left = |way| {
-        left_out
-            .iter()
-            .any(|r| r.traffic_type.eq_ignore_ascii_case(way))
-    };
     let data = &Noted {
         data,
         notes: notes.is_some(),
-        left_out: [left("INGRESS"), left("EGRESS")],
+        both_ways: in_cluster,
     };
     let (policy, mut comments) = match kind {
         PolicyKind::Standard => standard_policy(pod_name, traffic, target, data),
@@ -1047,9 +1042,9 @@ impl ResolvedPeer {
 struct Noted<'a> {
     data: &'a dyn BrokerData,
     notes: bool,
-    /// The directions traffic was left out of. The policy covers them, also
-    /// when nothing else was seen there.
-    left_out: [bool; 2],
+    /// The policy covers ingress and egress, also without rules for one: a
+    /// direction it does not cover is open, to the internet as well.
+    both_ways: bool,
 }
 
 /// Resolves rows to identities for one generation, memoising every broker
@@ -1771,14 +1766,14 @@ fn standard_policy(
     let mut policy_types = Vec::new();
     let mut spec = Map::new();
     spec.insert("podSelector".into(), label_selector(&target.labels));
-    if data.left_out[0] || !ingress.is_empty() {
+    if data.both_ways || !ingress.is_empty() {
         policy_types.push("Ingress");
         let rules = standard_rules(&ingress, "from", &mut comments.ingress);
         if !rules.is_empty() {
             spec.insert("ingress".into(), Value::Array(rules));
         }
     }
-    if data.left_out[1] || !egress.is_empty() {
+    if data.both_ways || !egress.is_empty() {
         policy_types.push("Egress");
         let rules = standard_rules(&egress, "to", &mut comments.egress);
         if !rules.is_empty() {
@@ -2073,14 +2068,10 @@ fn cilium_policy(
             target.pod_name
         )),
     );
-    let [left_in, left_eg] = data.left_out;
-    for (direction, rules, left_out) in [
-        ("ingress", ingress_rules, left_in),
-        ("egress", egress_rules, left_eg),
-    ] {
+    for (direction, rules) in [("ingress", ingress_rules), ("egress", egress_rules)] {
         if !rules.is_empty() {
             spec.insert(direction.into(), Value::Array(rules));
-        } else if left_out {
+        } else if data.both_ways {
             // One empty rule denies.
             spec.insert(
                 direction.into(),
