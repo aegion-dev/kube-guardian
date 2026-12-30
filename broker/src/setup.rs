@@ -487,6 +487,57 @@ pub(crate) fn problems(conn: &mut PgConnection, now: NaiveDateTime) -> Vec<(Stri
         .collect()
 }
 
+/// The backup job of the chart writes when it last worked (db-backup.sh).
+fn of_backup(
+    on: Option<bool>,
+    last: Option<NaiveDateTime>,
+    max: Duration,
+    now: NaiveDateTime,
+) -> Part {
+    let (state, detail) = match (on, last) {
+        (Some(true), Some(t)) if now - t <= max => (State::Ok, String::new()),
+        (Some(true), Some(_)) => (
+            State::Problem,
+            format!(
+                "No backup in the last {}. Look at the log of its last job.",
+                hours(max)
+            ),
+        ),
+        (Some(true), None) => (
+            State::Waiting,
+            "There is no backup yet. The next is made at the time in database.backup.schedule."
+                .into(),
+        ),
+        (Some(false), _) => (
+            State::Off,
+            "Copies the database to another volume every day. Leave it off if you back up the \
+             database another way."
+                .into(),
+        ),
+        (None, _) => (
+            State::Unknown,
+            "The Broker was not told whether kguardian backs up its database.".into(),
+        ),
+    };
+    Part {
+        id: "backup",
+        title: "Backup of the database",
+        state,
+        detail,
+        last_at: last,
+        setting: "database.backup.enabled",
+        logs: "db-backup",
+    }
+}
+
+fn backup_max() -> Duration {
+    let hours = std::env::var("DB_BACKUP_STALE_HOURS").ok();
+    let hours = hours
+        .and_then(|h| h.trim().parse().ok())
+        .filter(|h| (1..=8760).contains(h));
+    Duration::hours(hours.unwrap_or(48))
+}
+
 fn of_reports(h: crate::report::Health) -> Part {
     use crate::report::Health;
     let (state, detail, last) = match h {
@@ -682,6 +733,15 @@ fn feeds(conn: &mut PgConnection, parts: &Parts, now: NaiveDateTime) -> Vec<Part
         "Workload profiles",
         "broker",
         profiles.map_err(Into::into),
+    ));
+    let backup = at(conn, "SELECT MAX(made_at) AS at FROM db_backup");
+    out.push(or_unknown(
+        "backup",
+        "Backup of the database",
+        "db-backup",
+        backup
+            .map(|last| of_backup(parts.on("backup"), last, backup_max(), now))
+            .map_err(Into::into),
     ));
     out
 }

@@ -10,6 +10,8 @@ on:
       - '.github/workflows/charts-lint.yaml'
       - 'charts/**'
       - 'test/helm-values-compat.sh'
+      - 'test/db-backup.sh'
+      - 'broker/db/migrations/**'
 
 jobs:
   lint-test:
@@ -57,6 +59,12 @@ jobs:
       # must also run when the script itself changes.
       - name: Values-compatibility check (G4)
         run: ./test/helm-values-compat.sh
+
+      # With the image the chart uses, so with its shell and its pg_dump.
+      - name: Backup and restore of the database
+        run: |
+          image="$(sed -n '/^database:/,/^frontend:/s/^    tag: "\(.*\)".*/\1/p' charts/kguardian/values.yaml)"
+          docker run --rm -u postgres --read-only --tmpfs /tmp:exec,mode=1777 -v "$PWD:/src:ro" "postgres:$image" sh /src/test/db-backup.sh
 
       - name: Create kind cluster
         if: steps.list-changed.outputs.changed == 'true'

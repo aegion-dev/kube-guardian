@@ -142,6 +142,20 @@ fn an_old_vulnerability_database_is_a_problem() {
 }
 
 #[test]
+fn a_backup_that_stopped_is_a_problem() {
+    let now = Utc::now().naive_utc();
+    let of = |on, last| of_backup(on, last, Duration::hours(48), now);
+    assert_eq!(of(Some(true), Some(t(47))).state, State::Ok);
+    let p = of(Some(true), Some(t(49)));
+    assert_eq!(p.state, State::Problem);
+    assert!(p.detail.contains("last 2 days"), "{}", p.detail);
+    assert_eq!(of(Some(true), None).state, State::Waiting);
+    // Restored from a cluster that had it on.
+    assert_eq!(of(Some(false), Some(t(1))).state, State::Off);
+    assert_eq!(of(None, None).state, State::Unknown);
+}
+
+#[test]
 fn profiles_need_a_recent_pass() {
     let now = Utc::now().naive_utc();
     assert_eq!(of_profiles(None, 0, now).state, State::Waiting);
@@ -160,7 +174,7 @@ fn live_database_every_part_can_be_read() {
     let mut c = PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
     c.run_pending_migrations(M).unwrap();
     let r = read(&mut c, &Parts::read(None), Utc::now().naive_utc()).unwrap();
-    assert_eq!(r.parts.len(), FEEDS.len() + 4);
+    assert_eq!(r.parts.len(), FEEDS.len() + 5);
     assert!(r
         .parts
         .iter()
