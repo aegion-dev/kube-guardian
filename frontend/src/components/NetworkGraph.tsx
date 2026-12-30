@@ -231,7 +231,7 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
     return map;
   }, [services, trafficPods]);
 
-  // Map backing pod NAME → service ClusterIP. A resolved peer is matched by
+  // Map a backing pod's namespace/name → service ClusterIP. A resolved peer is matched by
   // NAME — an IP is ambiguous once it has changed hands.
   const podNameToSvcIp = useMemo(() => {
     const map = new Map<string, string>();
@@ -243,7 +243,7 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
       allPodsLookup.forEach((pod) => {
         if (!pod.workload_selector_labels || pod.pod_namespace !== svc.svc_namespace) return;
         if (Object.entries(selectorLabels).every(([k, v]) => pod.workload_selector_labels![k] === v)) {
-          map.set(pod.pod_name, svc.svc_ip!);
+          map.set(`${pod.pod_namespace}/${pod.pod_name}`, svc.svc_ip!);
         }
       });
     });

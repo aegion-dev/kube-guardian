@@ -838,7 +838,7 @@ fn seed(conn: &mut PgConnection, digest: &str, wl: &str, nodes: &[&str]) {
                 "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, \
                    is_dead, workload_kind, workload_name) \
                  VALUES ('{wl}-{n}', '10.0.0.1', '{NS}', timezone('UTC', now()), '{n}', false, \
-                   'Deployment', '{wl}') ON CONFLICT (pod_name) DO NOTHING;"
+                   'Deployment', '{wl}') ON CONFLICT (pod_namespace, pod_name) DO NOTHING;"
             ),
         );
     }

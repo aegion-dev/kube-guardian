@@ -182,12 +182,8 @@ async fn reconcile_pods(
     );
 
     // Mark pods as dead if they're in DB but not running in cluster.
-    // find_dead_pods returns the full PodDetail entries we need —
-    // pod_ip in particular, which lets the broker target the exact
-    // pod_details row (the PK). Without pod_ip the broker falls back
-    // to a name-only filter that marks every historical row with
-    // that name dead — including a live restarted instance with the
-    // same name and a new IP.
+    // The address goes with the name, so that a pod restarted under it is
+    // left alone.
     let dead = find_dead_pod_details(&db_pods, &running_pods);
     let mut marked_dead = 0;
     for db_pod in dead {
@@ -200,6 +196,7 @@ async fn reconcile_pods(
         );
         let mark_dead_req = serde_json::json!({
             "pod_name": db_pod.pod_name,
+            "pod_namespace": db_pod.pod_namespace,
             "pod_ip": db_pod.pod_ip,
         });
         if let Err(e) = api_post_call(mark_dead_req, "pod/mark_dead").await {

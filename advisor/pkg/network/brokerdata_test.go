@@ -19,10 +19,18 @@ type stubBrokerData struct {
 	allPods []api.PodDetail           // /pod/info listing (service backends)
 }
 
-func (s stubBrokerData) PodTrafficByName(string) ([]api.PodTraffic, error) { return s.traffic, nil }
-func (s stubBrokerData) PodByIP(ip string) (*api.PodDetail, error)         { return s.pods[ip], nil }
-func (s stubBrokerData) ServiceByIP(ip string) (*api.SvcDetail, error)     { return s.svcs[ip], nil }
-func (s stubBrokerData) Pods() ([]api.PodDetail, error)                    { return s.allPods, nil }
+func (s stubBrokerData) PodTraffic(string, string) ([]api.PodTraffic, error) { return s.traffic, nil }
+func (s stubBrokerData) PodByIP(ip string) (*api.PodDetail, error)           { return s.pods[ip], nil }
+func (s stubBrokerData) PodByName(namespace, name string) (*api.PodDetail, error) {
+	for _, p := range s.pods {
+		if p.Name == name && p.Namespace == namespace {
+			return p, nil
+		}
+	}
+	return nil, nil
+}
+func (s stubBrokerData) ServiceByIP(ip string) (*api.SvcDetail, error) { return s.svcs[ip], nil }
+func (s stubBrokerData) Pods() ([]api.PodDetail, error)                { return s.allPods, nil }
 
 func podDetail(name, ip string, labels map[string]string) *api.PodDetail {
 	return &api.PodDetail{
@@ -51,7 +59,7 @@ func TestPolicyService_UsesInjectedBrokerData(t *testing.T) {
 	svc.UseBrokerData(stub)
 	svc.RegisterGenerator(NewStandardPolicyGenerator())
 
-	out, err := svc.GeneratePolicy("web-1", StandardPolicy)
+	out, err := svc.GeneratePolicy("", "web-1", StandardPolicy)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -88,7 +96,7 @@ func TestRegisterGenerator_PropagatesBrokerData(t *testing.T) {
 	svc.UseBrokerData(stub)
 	svc.RegisterGenerator(NewCiliumPolicyGenerator()) // registered AFTER UseBrokerData
 
-	out, err := svc.GeneratePolicy("web-1", CiliumPolicy)
+	out, err := svc.GeneratePolicy("", "web-1", CiliumPolicy)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -97,5 +105,21 @@ func TestRegisterGenerator_PropagatesBrokerData(t *testing.T) {
 	}
 	if !strings.Contains(string(out.YAML), "app: api") {
 		t.Errorf("cilium peer not resolved from injected data; got:\n%s", out.YAML)
+	}
+}
+
+// The address of the traffic may be another pod's by now.
+func TestPolicyService_TargetIsThePodAskedFor(t *testing.T) {
+	other := podDetail("other", "10.0.0.1", map[string]string{"app": "other"})
+	web := podDetail("web-1", "10.0.0.9", map[string]string{"app": "web"})
+	stub := stubBrokerData{pods: map[string]*api.PodDetail{"10.0.0.1": other, "10.0.0.9": web}}
+	svc := &PolicyService{data: stub}
+	traffic := []api.PodTraffic{{SrcPodName: "web-1", SrcIP: "10.0.0.1", SrcNamespace: "prod"}}
+	pod, err := svc.target("", "web-1", traffic)
+	if err != nil || pod.Name != "web-1" {
+		t.Fatalf("got %v, %v", pod, err)
+	}
+	if pod, err = svc.target("staging", "web-1", traffic); err == nil {
+		t.Fatalf("a pod of another namespace: %v", pod)
 	}
 }

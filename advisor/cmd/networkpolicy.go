@@ -13,6 +13,7 @@ import (
 	log "github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 var genCmd = &cobra.Command{
@@ -148,7 +149,7 @@ var networkPolicyCmd = &cobra.Command{
 
 			podName := args[0]
 			log.Info().Msgf("Generating policy for pod %s in namespace %s", podName, targetNamespace)
-			if err := policyService.GenerateAndHandlePolicy(podName, policyServiceType); err != nil {
+			if err := policyService.GenerateAndHandlePolicy(targetNamespace, podName, policyServiceType); err != nil {
 				log.Error().Err(err).Msgf("Error generating policy for pod %s", podName)
 				os.Exit(1)
 			}
@@ -186,11 +187,11 @@ func checkDNSNames(names []string, t network.PolicyType) error {
 
 // processPods processes a list of pods and generates policies for them
 func processPods(pods []corev1.Pod, policyService *network.PolicyService, policyType network.PolicyType) {
-	podNames := make([]string, len(pods))
+	names := make([]types.NamespacedName, len(pods))
 	for i, pod := range pods {
-		podNames[i] = pod.Name
+		names[i] = types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
 	}
-	if err := policyService.BatchGenerateAndHandlePolicies(podNames, policyType); err != nil {
+	if err := policyService.BatchGenerateAndHandlePolicies(names, policyType); err != nil {
 		log.Error().Err(err).Msg("Error generating policies for pods")
 	}
 }

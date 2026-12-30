@@ -146,9 +146,9 @@ export const usePodData = (namespace: string, selectedPodId: string | null = nul
       // limit for the whole namespace.
       const identityEntries = Array.from(podsByIdentity.entries());
       const trafficTasks = identityEntries.flatMap(([, podsInGroup]) =>
-        podsInGroup.map((pod) => settled(() => apiClient.getPodTrafficByName(pod.pod_name))));
+        podsInGroup.map((pod) => settled(() => apiClient.getPodTrafficByName(pod.pod_name, pod.pod_namespace ?? undefined))));
       const syscallTasks = identityEntries.flatMap(([, podsInGroup]) =>
-        podsInGroup.map((pod) => settled(() => apiClient.getPodSyscalls(pod.pod_name))));
+        podsInGroup.map((pod) => settled(() => apiClient.getPodSyscalls(pod.pod_name, pod.pod_namespace ?? undefined))));
       const reads = await withConcurrencyLimit<SettledRead<unknown>>([...trafficTasks, ...syscallTasks], POD_READ_CONCURRENCY);
       if (!current()) return;
       const allTraffic = reads.slice(0, trafficTasks.length) as SettledRead<NetworkTraffic>[];

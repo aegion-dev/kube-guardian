@@ -181,7 +181,7 @@ func TestPolicyService_Names(t *testing.T) {
 			svcs:    map[string]*api.SvcDetail{f.Service.SvcIp: &f.Service},
 		}, k})
 		svc.UseNames(names)
-		out, err := svc.GeneratePolicy("web", kind)
+		out, err := svc.GeneratePolicy("", "web", kind)
 		if err != nil {
 			t.Fatal(err)
 		}

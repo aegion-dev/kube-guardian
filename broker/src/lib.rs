@@ -170,3 +170,5 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod openapi_tests;
+#[cfg(test)]
+mod pod_identity_tests;

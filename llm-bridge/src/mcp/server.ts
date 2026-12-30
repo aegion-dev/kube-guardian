@@ -103,7 +103,8 @@ export function createMcpServer(): Server {
         "of least-privilege NetworkPolicy / seccomp profiles from that observed baseline, plus " +
         "live compute gauges and noisy-neighbour findings (CPU starvation, throttling, memory " +
         "pressure, scheduler contention blame). " +
-        "Network pod-specific tools take only pod_name, never a namespace; cluster-wide tools accept " +
+        "Pod-specific tools take pod_name and an optional namespace, needed when pods in several " +
+        "namespaces have the name; cluster-wide tools accept " +
         "an optional namespace filter; get_pod_compute requires namespace and pod_name.",
     },
   );

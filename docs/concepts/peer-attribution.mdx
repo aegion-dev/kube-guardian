@@ -130,7 +130,7 @@ the next pass until it ages out of the window, after which it stays
 Before this change `pod_traffic` stored only the peer IP. The map, the
 Broker's `GET /pod/ip/{ip}`, the Policy Builder and both generators
 resolved IP to pod when the data was **read**, against `pod_details` as it
-stood at that moment. `pod_details` is keyed by pod name and upserted in
+stood at that moment. `pod_details` has one row for each pod and is updated in
 place, so it holds who owns an IP *now* — it has no record of who owned it
 last month.
 

@@ -123,9 +123,16 @@ func GenerateSeccompProfile(options GenerateOptions, config *Config, profileOpts
 		log.Fatal().Err(err).Msgf("failed to create output directory")
 	}
 
+	// Two namespaces can each have a pod of one name: their files get the
+	// namespace in front.
+	named := map[string]int{}
+	for _, pod := range pods {
+		named[pod.Name]++
+	}
+
 	// Generate seccompprofile for each pod in pods
 	for _, pod := range pods {
-		podSysCalls, err := api.GetPodSysCall(pod.Name)
+		podSysCalls, err := api.GetPodSysCall(pod.Namespace, pod.Name)
 		if err != nil {
 			log.Debug().Err(err).Msgf("Error retrieving %s pod syscall", pod.Name)
 			continue
@@ -141,7 +148,12 @@ func GenerateSeccompProfile(options GenerateOptions, config *Config, profileOpts
 		}
 
 		// Write profile to file
-		filename := filepath.Join(profileOpts.OutputDir, fmt.Sprintf("%s-seccomp.json", pod.Name))
+		file := pod.Name
+		if named[pod.Name] > 1 {
+			// No name has a "_", so no two pods share a file.
+			file = pod.Namespace + "_" + pod.Name
+		}
+		filename := filepath.Join(profileOpts.OutputDir, file+"-seccomp.json")
 		if err := os.WriteFile(filename, profileJSON, 0644); err != nil {
 			log.Error().Err(err).Msgf("Failed to write profile for pod %s", pod.Name)
 			continue

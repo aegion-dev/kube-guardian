@@ -226,7 +226,7 @@ The tools cover these areas (the compute tools are described in [Compute Gauges]
   </Accordion>
 </AccordionGroup>
 
-Pod-specific tools take only `pod_name` — the Broker resolves it cluster-wide, so there is no namespace argument. Cluster-wide tools take an optional `namespace` filter. Profile tools take the workload key: `namespace`, `kind` and `name`.
+Pod-specific tools take `pod_name` and an optional `namespace`. Give the namespace when pods in several namespaces have the name; without it the tool answers with the namespaces to choose from. Cluster-wide tools take an optional `namespace` filter. Profile tools take the workload key: `namespace`, `kind` and `name`.
 
 <Note>
 Every tool is a read against the Broker, plus two that compute policy locally. Nothing here writes to your cluster: an agent can hand you a `NetworkPolicy` or a `securityContext` patch, but applying it is still `kubectl apply` and your review.

@@ -492,7 +492,11 @@ fn capture_index(
     use schema::pod_details::dsl as pd;
     use schema::pod_syscalls::dsl as ps;
     let mut q = ps::pod_syscalls
-        .inner_join(pd::pod_details.on(pd::pod_name.eq(ps::pod_name)))
+        .inner_join(
+            pd::pod_details.on(pd::pod_name
+                .eq(ps::pod_name)
+                .and(pd::pod_namespace.eq(ps::pod_namespace.nullable()))),
+        )
         .filter(pd::workload_kind.is_not_null())
         .filter(pd::workload_name.is_not_null())
         .into_boxed();
@@ -603,24 +607,34 @@ impl From<&WorkloadSyscallsRow> for WorkloadMeta {
     }
 }
 
-/// The `(namespace, kind, name)` workloads that own any of `pod_names`.
+/// The `(namespace, kind, name)` workloads that own any of `pods`, each a
+/// namespace and a name.
 /// Pods with no resolved workload are skipped.
 pub fn affected_workloads(
     conn: &mut PgConnection,
-    pod_names: &BTreeSet<String>,
+    pods: &BTreeSet<(String, String)>,
 ) -> Result<BTreeSet<(String, String, String)>, DbError> {
     use schema::pod_details::dsl as pd;
-    if pod_names.is_empty() {
+    if pods.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let names: Vec<&String> = pod_names.iter().collect();
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = pd::pod_details
-        .filter(pd::pod_name.eq_any(names))
-        .select((pd::pod_namespace, pd::workload_kind, pd::workload_name))
+    type Row = (String, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<Row> = pd::pod_details
+        .filter(pd::pod_name.eq_any(pods.iter().map(|(_, name)| name)))
+        .select((
+            pd::pod_name,
+            pd::pod_namespace,
+            pd::workload_kind,
+            pd::workload_name,
+        ))
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .filter_map(|(ns, kind, name)| Some((ns?, kind?, name?)))
+        .filter_map(|(pod, ns, kind, name)| {
+            let ns = ns?;
+            pods.contains(&(ns.clone(), pod))
+                .then_some((ns, kind?, name?))
+        })
         .collect())
 }
 
@@ -648,6 +662,7 @@ pub fn recompute_workload(
         Vec::new()
     } else {
         ps::pod_syscalls
+            .filter(ps::pod_namespace.eq(namespace))
             .filter(ps::pod_name.eq_any(&pod_names))
             .select((ps::syscalls, ps::arch))
             .load(conn)?

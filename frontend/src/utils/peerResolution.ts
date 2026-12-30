@@ -133,8 +133,6 @@ export function podAddresses(pod: PodInfo): string[] {
 export interface PeerIndex {
   /** Every record (alive and dead) that holds the IP, before the guard. */
   podsByIp: Map<string, PodInfo[]>;
-  /** By pod name — the broker keys `pod_details` on the name alone. */
-  podsByName: Map<string, PodInfo>;
   /** Every record with the name, across namespaces. */
   podsAllByName: Map<string, PodInfo[]>;
   /** By `<namespace>/<name>`. */
@@ -149,7 +147,6 @@ export interface PeerIndex {
 export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, services: readonly ServiceInfo[] = [], partial = false): PeerIndex {
   const index: PeerIndex = {
     podsByIp: new Map(),
-    podsByName: new Map(),
     podsAllByName: new Map(),
     podsByNsName: new Map(),
     servicesByIp: new Map(),
@@ -163,7 +160,6 @@ export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, serv
       const list = index.podsByIp.get(ip);
       if (list) list.push(pod); else index.podsByIp.set(ip, [pod]);
     }
-    index.podsByName.set(pod.pod_name, pod);
     const named = index.podsAllByName.get(pod.pod_name);
     if (named) named.push(pod); else index.podsAllByName.set(pod.pod_name, [pod]);
     index.podsByNsName.set(`${pod.pod_namespace ?? ''}/${pod.pod_name}`, pod);
@@ -173,6 +169,13 @@ export function buildPeerIndex(pods: readonly PodInfo[] | null | undefined, serv
     if (svc.svc_name) index.servicesByNsName.set(`${svc.svc_namespace ?? ''}/${svc.svc_name}`, svc);
   }
   return index;
+}
+
+/** The pod of a name in the listing. Without its namespace, only when no other pod has the name. */
+export function indexedPod(index: PeerIndex, name: string, namespace?: string): PodInfo | undefined {
+  if (namespace) return index.podsByNsName.get(`${namespace}/${name}`);
+  const named = index.podsAllByName.get(name);
+  return named?.length === 1 ? named[0] : undefined;
 }
 
 /**

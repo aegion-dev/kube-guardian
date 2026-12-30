@@ -384,6 +384,7 @@ SELECT DISTINCT upper(trim(coalesce(t.traffic_type, ''))) AS dir, \
             THEN t.peer_name END AS peer_name, \
        CASE WHEN t.peer_kind IS NULL THEN t.traffic_in_out_ip END AS ip \
 FROM pod_traffic t JOIN pod_details pd ON pd.pod_name = t.pod_name \
+     AND pd.pod_namespace = t.pod_namespace \
 WHERE t.pod_namespace = $1 AND pd.pod_namespace = $1 \
   AND ((pd.workload_kind = $2 AND pd.workload_name = $3) \
        OR ($2 = 'Pod' AND pd.pod_name = $3 AND pd.workload_kind IS NULL)) \
@@ -7649,7 +7650,7 @@ mod live_tests {
         conn.batch_execute(&format!(
             "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
              VALUES ('checkout-1', '10.0.0.1', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'checkout') \
-             ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
+             ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
                workload_kind = 'Deployment', workload_name = 'checkout'; \
              INSERT INTO images (digest, repository, tags, digest_kind) VALUES ('{d}', 'ghcr.io/example/checkout', '{{1}}', 'repo') \
              ON CONFLICT (digest) DO NOTHING; \
@@ -8472,7 +8473,7 @@ mod live_tests {
             "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
              VALUES ('gate-podonly-1', '10.0.0.21', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'podonly'), \
                     ('gate-bare', '10.0.0.22', '{ns}', timezone('UTC', NOW()), 'n1', false, NULL, NULL) \
-             ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
+             ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
                workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name;"
         ))
         .unwrap();
@@ -8551,7 +8552,7 @@ mod live_tests {
             conn.batch_execute(&format!(
                 "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
                  VALUES ('noimg-1', '10.0.0.9', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'noimg') \
-                 ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
+                 ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
                    workload_kind = 'Deployment', workload_name = 'noimg';"
             ))
             .unwrap();
@@ -9437,7 +9438,7 @@ mod live_tests {
             "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
              VALUES ('retired-1', '10.0.0.31', '{ns}', timezone('UTC', NOW()), 'n1', true, 'Deployment', 'retired'), \
                     ('ghost-1', '10.0.0.32', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'ghost') \
-             ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = EXCLUDED.is_dead, \
+             ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = EXCLUDED.is_dead, \
                workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name; \
              INSERT INTO images (digest, repository, tags, digest_kind) VALUES ('{d}', 'ghcr.io/example/retired', '{{1}}', 'repo') \
              ON CONFLICT (digest) DO NOTHING; \
@@ -9553,7 +9554,7 @@ mod live_tests {
                ('ord-e-1', '10.0.1.5', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'e'), \
                ('ord-b-1', '10.0.1.2', '{ns}', timezone('UTC', NOW()), 'n1', true, 'Deployment', 'b'), \
                ('ord-d-1', '10.0.1.4', '{ns}', timezone('UTC', NOW()), 'n1', true, 'Deployment', 'd') \
-             ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = EXCLUDED.is_dead, \
+             ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = EXCLUDED.is_dead, \
                workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name; \
              INSERT INTO workload_syscalls (pod_namespace, workload_kind, workload_name, syscalls, arches, hash, updated_at, syscall_count) VALUES \
                ('{ns}', 'Deployment', 'b', 'exit', 'x86_64', 'b', timezone('UTC', NOW()), 1), \
@@ -9611,7 +9612,7 @@ mod live_tests {
                ('bud-1-1', '10.0.2.1', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'bud-1'), \
                ('bud-2-1', '10.0.2.2', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'bud-2'), \
                ('bud-3-1', '10.0.2.3', '{ns}', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'bud-3') \
-             ON CONFLICT (pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
+             ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET pod_namespace = EXCLUDED.pod_namespace, is_dead = false, \
                workload_kind = EXCLUDED.workload_kind, workload_name = EXCLUDED.workload_name;"
         ))
         .unwrap();

@@ -41,6 +41,12 @@ export function orderNamespaces(namespaces: string[]): string[] {
   return sorted;
 }
 
+/** Two namespaces can each have a pod of one name. */
+const ofNamespace = (namespace?: string) => (namespace ? { params: { namespace } } : undefined);
+/** A Broker before 1.21.0 ignores the namespace, and stores system calls without one. */
+const onlyOf = <T extends { pod_namespace?: string | null }>(namespace: string | undefined, rows: T[]): T[] =>
+  namespace ? rows.filter((r) => r && (r.pod_namespace === '' || r.pod_namespace === namespace)) : rows;
+
 class BrokerAPIClient {
   private client: AxiosInstance;
 
@@ -104,15 +110,15 @@ class BrokerAPIClient {
   }
 
   /**
-   * Get pod traffic by pod name. A failed read (timeout, 5xx, network) is
+   * Get the traffic of one pod. A failed read (timeout, 5xx, network) is
    * rethrown, never returned as `[]`: an empty array means the broker holds
    * no flows for the pod, and a pod whose read failed must not look flow-less
    * (the map would hide it and the Policy Builder would read it as 0 conns).
    */
-  async getPodTrafficByName(podName: string): Promise<NetworkTraffic[]> {
+  async getPodTrafficByName(podName: string, namespace?: string): Promise<NetworkTraffic[]> {
     try {
-      const response = await this.client.get(`/pod/traffic/${podName}`);
-      return response.data || [];
+      const response = await this.client.get(`/pod/traffic/${podName}`, ofNamespace(namespace));
+      return onlyOf(namespace, response.data || []);
     } catch (error) {
       console.error('Error fetching pod traffic by name:', error);
       throw error;
@@ -122,10 +128,10 @@ class BrokerAPIClient {
   /**
    * Get pod details by pod name
    */
-  async getPodDetailsByName(podName: string): Promise<PodInfo | null> {
+  async getPodDetailsByName(podName: string, namespace?: string): Promise<PodInfo | null> {
     try {
-      const response = await this.client.get(`/pod/name/${podName}`);
-      return response.data;
+      const response = await this.client.get(`/pod/name/${podName}`, ofNamespace(namespace));
+      return onlyOf(namespace, [response.data])[0] ?? null;
     } catch (error) {
       console.error('Error fetching pod details by name:', error);
       return null;
@@ -154,13 +160,13 @@ class BrokerAPIClient {
   }
 
   /**
-   * Get syscalls for a pod by pod name. Rethrows on failure, as
+   * Get the syscalls of one pod. Rethrows on failure, as
    * `getPodTrafficByName` does and for the same reason.
    */
-  async getPodSyscalls(podName: string): Promise<SyscallInfo[]> {
+  async getPodSyscalls(podName: string, namespace?: string): Promise<SyscallInfo[]> {
     try {
-      const response = await this.client.get(`/pod/syscalls/${podName}`);
-      return response.data || [];
+      const response = await this.client.get(`/pod/syscalls/${podName}`, ofNamespace(namespace));
+      return onlyOf(namespace, response.data || []);
     } catch (error) {
       console.error('Error fetching pod syscalls:', error);
       throw error;

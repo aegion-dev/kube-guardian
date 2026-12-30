@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	log "github.com/rs/zerolog/log"
@@ -258,6 +259,7 @@ func (e *BrokerAuthError) Error() string {
 var (
 	GetPodTrafficFunc = getRealPodTraffic
 	GetPodSpecFunc    = getRealPodSpec
+	GetPodByNameFunc  = getRealPodByName
 	GetSvcSpecFunc    = getRealSvcSpec
 	GetPodsFunc       = getRealPods
 )
@@ -269,9 +271,9 @@ func GetPods() ([]PodDetail, error) {
 	return GetPodsFunc()
 }
 
-// GetPodTraffic gets pod traffic information
-func GetPodTraffic(podName string) ([]PodTraffic, error) {
-	return GetPodTrafficFunc(podName)
+// GetPodTraffic gets the traffic of one pod
+func GetPodTraffic(namespace, podName string) ([]PodTraffic, error) {
+	return GetPodTrafficFunc(namespace, podName)
 }
 
 // GetPodSpec gets pod specification
@@ -279,16 +281,29 @@ func GetPodSpec(podIP string) (*PodDetail, error) {
 	return GetPodSpecFunc(podIP)
 }
 
+// GetPodByName gets the record of one pod
+func GetPodByName(namespace, podName string) (*PodDetail, error) {
+	return GetPodByNameFunc(namespace, podName)
+}
+
 // GetSvcSpec gets service specification
 func GetSvcSpec(svcIP string) (*SvcDetail, error) {
 	return GetSvcSpecFunc(svcIP)
 }
 
+// podPath is the broker path of what it has about one pod. The names are
+// escaped so that neither can change the rest of the request.
+func podPath(what, namespace, podName string) string {
+	path := "/pod/" + what + "/" + url.PathEscape(podName)
+	if namespace != "" {
+		path += "?namespace=" + url.QueryEscape(namespace)
+	}
+	return path
+}
+
 // Real implementations
-func getRealPodTraffic(podName string) ([]PodTraffic, error) {
-	// PathEscape the caller-supplied name so a value containing '/', '?', '#'
-	// or control chars can't manipulate the broker request path/query.
-	resp, err := brokerGetWith(podTrafficHTTPClient, "/pod/traffic/"+url.PathEscape(podName))
+func getRealPodTraffic(namespace, podName string) ([]PodTraffic, error) {
+	resp, err := brokerGetWith(podTrafficHTTPClient, podPath("traffic", namespace, podName))
 	if err != nil {
 		log.Error().Err(err).Msg("GetPodTraffic: Error making GET request")
 		return nil, err
@@ -330,6 +345,12 @@ func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 		return nil, err
 	}
 
+	capped := len(podTraffic) == brokerPerPodTrafficRowCeiling
+	// A broker before 1.21.0 ignores the namespace and mixes the pods of a name.
+	podTraffic = slices.DeleteFunc(podTraffic, func(t PodTraffic) bool {
+		return namespace != "" && t.SrcNamespace != namespace
+	})
+
 	// If no pod traffic is found, return err
 	if len(podTraffic) == 0 {
 		return nil, fmt.Errorf("GetPodTraffic: No pod traffic found in database")
@@ -340,7 +361,7 @@ func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 	// allow. That is the broker's doing, not a read error, but the operator
 	// has to know before enforcing the result. More rows than the ceiling
 	// came from a broker without one, whole, so there is nothing to report.
-	if len(podTraffic) == brokerPerPodTrafficRowCeiling {
+	if capped {
 		log.Warn().Msgf("GetPodTraffic: pod %s returned exactly %d traffic rows, the most a broker at %s or newer returns for one pod (the newest ones). If the pod has more, flows seen only in older rows are missing from the generated policy: review it before enforcing",
 			podName, brokerPerPodTrafficRowCeiling, brokerPerPodCeilingSince)
 	}
@@ -350,7 +371,20 @@ func getRealPodTraffic(podName string) ([]PodTraffic, error) {
 
 // Should we just get the pod spec directly from the cluster and only use the DB for the SaaS version where it contains the pod spec? Would this help with reducing unnecessary chatter?And just let the client do it?
 func getRealPodSpec(ip string) (*PodDetail, error) {
-	resp, err := brokerGet("/pod/ip/" + url.PathEscape(ip))
+	return getPod("/pod/ip/" + url.PathEscape(ip))
+}
+
+func getRealPodByName(namespace, podName string) (*PodDetail, error) {
+	pod, err := getPod(podPath("name", namespace, podName))
+	// A broker before 1.21.0 ignores the namespace.
+	if pod != nil && namespace != "" && pod.Namespace != namespace {
+		return nil, nil
+	}
+	return pod, err
+}
+
+func getPod(path string) (*PodDetail, error) {
+	resp, err := brokerGet(path)
 	if err != nil {
 		log.Error().Err(err).Msg("Error making GET request")
 		return nil, err
@@ -362,6 +396,10 @@ func getRealPodSpec(ip string) (*PodDetail, error) {
 	}()
 
 	// Check the HTTP status code.
+	if resp.StatusCode == http.StatusConflict {
+		why, _ := io.ReadAll(io.LimitReader(resp.Body, 1000))
+		return nil, errors.New(string(why))
+	}
 	if resp.StatusCode != http.StatusOK {
 		log.Debug().Msgf("received non-OK HTTP status code: %v", resp.StatusCode)
 		return nil, nil

@@ -490,7 +490,7 @@ pub(crate) const BACKFILL_DENIAL_ATTRIBUTION_SQL: &str = "WITH candidates AS (\
            AND EXISTS (\
              SELECT 1 FROM pod_details p \
              WHERE p.pod_name = d.pod_name \
-               AND (p.pod_namespace IS NULL OR p.pod_namespace = d.pod_namespace) \
+               AND p.pod_namespace = d.pod_namespace \
                AND (p.workload_kind IS NULL) = (p.workload_name IS NULL)\
            ) \
          ORDER BY d.id \
@@ -502,7 +502,7 @@ pub(crate) const BACKFILL_DENIAL_ATTRIBUTION_SQL: &str = "WITH candidates AS (\
      FROM pod_details p \
      WHERE d.id IN (SELECT id FROM candidates) \
        AND p.pod_name = d.pod_name \
-       AND (p.pod_namespace IS NULL OR p.pod_namespace = d.pod_namespace) \
+       AND p.pod_namespace = d.pod_namespace \
        AND (p.workload_kind IS NULL) = (p.workload_name IS NULL)";
 
 /// Drop heartbeat rows for nodes that stopped reporting a whole retention
@@ -1025,7 +1025,7 @@ macro_rules! pod_traffic_prune_sql {
                      SELECT 1 FROM pod_details p \
                      WHERE p.pod_name = c.pod_name \
                        AND p.is_dead = false \
-                       AND (p.pod_namespace IS NULL OR c.pod_namespace IS NULL \
+                       AND (c.pod_namespace IS NULL \
                             OR p.pod_namespace = c.pod_namespace) \
                        AND (p.started_at IS NULL \
                             OR c.time_stamp >= p.started_at - INTERVAL '1 hour')\
@@ -1124,19 +1124,19 @@ async fn run_dead_pod_pass(pool: &DbPool, days: u32) {
     );
 }
 
-/// Batched DELETE of dead pods older than the window. pod_details' PK is
-/// pod_name, so the CTE selects and deletes by pod_name.
+/// Batched DELETE of dead pods older than the window.
 fn run_dead_pod_batch(pool: &DbPool, days: u32, batch_size: i64) -> Result<usize, RetentionError> {
     let mut conn = pool.get().map_err(RetentionError::Pool)?;
     let interval = format!("{} days", days);
     let deleted = sql_query(
         "WITH expired AS (\
-             SELECT pod_name FROM pod_details \
+             SELECT pod_namespace, pod_name FROM pod_details \
              WHERE is_dead = true AND time_stamp < timezone('UTC', NOW()) - $1::interval \
-             ORDER BY pod_name \
+             ORDER BY pod_namespace, pod_name \
              LIMIT $2 \
          ) \
-         DELETE FROM pod_details WHERE pod_name IN (SELECT pod_name FROM expired)",
+         DELETE FROM pod_details \
+         WHERE (pod_namespace, pod_name) IN (SELECT pod_namespace, pod_name FROM expired)",
     )
     .bind::<diesel::sql_types::Text, _>(interval)
     .bind::<diesel::sql_types::BigInt, _>(batch_size)
@@ -1151,12 +1151,14 @@ fn run_dead_pod_batch(pool: &DbPool, days: u32, batch_size: i64) -> Result<usize
 /// not say that a pod is old. Workloads keep their own list
 /// (`workload_syscalls`).
 const ORPHAN_SYSCALLS_SQL: &str = "WITH orphans AS (\
-         SELECT s.pod_name FROM pod_syscalls s \
+         SELECT s.pod_namespace, s.pod_name FROM pod_syscalls s \
          WHERE s.time_stamp < timezone('UTC', NOW()) - $1::interval \
-           AND NOT EXISTS (SELECT 1 FROM pod_details d WHERE d.pod_name = s.pod_name) \
+           AND NOT EXISTS (SELECT 1 FROM pod_details d \
+             WHERE d.pod_namespace = s.pod_namespace AND d.pod_name = s.pod_name) \
          LIMIT $2 \
      ) \
-     DELETE FROM pod_syscalls WHERE pod_name IN (SELECT pod_name FROM orphans)";
+     DELETE FROM pod_syscalls \
+     WHERE (pod_namespace, pod_name) IN (SELECT pod_namespace, pod_name FROM orphans)";
 
 async fn run_orphan_syscalls_pass(pool: &DbPool, days: u32) {
     let batch_size = retention_batch_size();

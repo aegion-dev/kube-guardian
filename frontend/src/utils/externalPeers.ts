@@ -179,11 +179,8 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
   entries.forEach((e, key) => {
     const backing = e.podInfo;
     if (!backing) return;
-    const svcIp = podNameToSvcIp.get(backing.pod_name);
-    const candidate = svcIp ? svcByIp.get(svcIp) : undefined;
-    // podNameToSvcIp is keyed by name alone; a Service only selects pods in
-    // its own namespace.
-    const svc = candidate && (candidate.svc_namespace ?? '') === (backing.pod_namespace ?? '') ? candidate : undefined;
+    const svcIp = podNameToSvcIp.get(`${backing.pod_namespace}/${backing.pod_name}`);
+    const svc = svcIp ? svcByIp.get(svcIp) : undefined;
     if (svc) {
       byName.push([key, svc, backing]);
       const wk = workloadKey(backing);

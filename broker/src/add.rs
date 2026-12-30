@@ -158,13 +158,10 @@ fn create_pod_traffic_batch(
     let subjects = subjects(conn, &batch)?;
     for event in batch.iter() {
         let of = event
-            .pod_name
-            .as_ref()
-            .and_then(|n| subjects.get(n))
-            .filter(|(ns, _)| {
-                ns.is_none() || event.pod_namespace.is_none() || *ns == event.pod_namespace
-            })
-            .map(|(_, of)| *of)
+            .pod_namespace
+            .clone()
+            .zip(event.pod_name.clone())
+            .and_then(|pod| subjects.get(&pod).copied())
             .unwrap_or_default();
         if !seen_in_batch.insert(event.key(of)) {
             debug!(
@@ -263,13 +260,12 @@ struct Subject {
     since: Option<chrono::NaiveDateTime>,
 }
 
-/// The pods of a batch, by name, with the namespace of the record: records are
-/// kept by name alone, so it can be of a pod elsewhere. One without a record of
-/// its own is taken for a pod with an address of its own.
+/// The pods of a batch, by namespace and name. One without a record is taken for
+/// a pod with an address of its own.
 fn subjects(
     conn: &mut PgConnection,
     batch: &[PodTraffic],
-) -> Result<std::collections::HashMap<String, (Option<String>, Subject)>, DbError> {
+) -> Result<std::collections::HashMap<(String, String), Subject>, DbError> {
     use schema::pod_details::dsl::*;
     let names: std::collections::BTreeSet<&str> =
         batch.iter().filter_map(|e| e.pod_name.as_deref()).collect();
@@ -285,7 +281,7 @@ fn subjects(
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .map(|(name, namespace, host, started)| {
+        .filter_map(|(name, namespace, host, started)| {
             let host = host == Some(true);
             let of = Subject {
                 host_network: host,
@@ -293,7 +289,7 @@ fn subjects(
                     .filter(|_| !host)
                     .map(|at| at - chrono::Duration::hours(1)),
             };
-            (name, (namespace, of))
+            Some(((namespace?, name), of))
         })
         .collect())
 }
@@ -402,17 +398,19 @@ pub async fn add_pod_details(
     );
     let form = web::Json(pod);
     // Defense-in-depth: reject empty/whitespace-only pod_name before
-    // it reaches the diesel upsert. pod_name is the table PK and the
+    // it reaches the diesel upsert. pod_name is part of the table PK and the
     // CRD validator would never produce an empty value, but the
     // broker accepts external POSTs (future tool, hand-rolled curl,
     // misbehaving controller) and an empty PK row creates a sentinel
     // entry that subsequent /pod/name/ lookups can surface as a
     // fake pod. Mirrors the is_routable_svc_ip guard on /svc/spec.
-    if form.pod_name.trim().is_empty() {
+    let blank = |s: &str| s.trim().is_empty();
+    if blank(&form.pod_name) || form.pod_namespace.as_deref().is_none_or(blank) {
         tracing::warn!(
             pod_ip = %form.pod_ip,
+            pod_name = %form.pod_name,
             pod_namespace = ?form.pod_namespace,
-            "skipping pod_details upsert for empty/whitespace pod_name"
+            "skipping pod_details upsert: a pod needs a namespace and a name"
         );
         return Ok(HttpResponse::Ok().json(form.0));
     }
@@ -494,7 +492,7 @@ pub async fn add_rbac_spec(
 ///
 /// Be clear about the cost, because this is NOT a no-op on the update
 /// path. `upsert_pod_details` recomputes this column unconditionally
-/// and feeds it to `on_conflict(pod_name).do_update()`, so an old
+/// and feeds it to `on_conflict((pod_namespace, pod_name)).do_update()`, so an old
 /// controller posting without the field does not merely decline to add
 /// addresses — it REPLACES an existing `["10.0.0.5","fd00::5"]` with
 /// `["10.0.0.5"]`, destroying a second-family address a newer
@@ -639,7 +637,7 @@ pub fn upsert_pod_details(
     );
     diesel::insert_into(pod_details)
         .values(&*w)
-        .on_conflict(pod_name)
+        .on_conflict((pod_namespace, pod_name))
         .do_update()
         .set(&*w)
         .execute(conn)?;
@@ -656,7 +654,7 @@ pub fn upsert_pod_details(
 /// `pod_ip` is preferred when set because it acts as a sanity check
 /// against the row's current pod_ip.
 ///
-/// pod_details PK is pod_name (one row per pod_name), but a pod that
+/// There is one row per namespace and name, but a pod that
 /// restarts updates the SAME row with a new pod_ip via on_conflict
 /// upsert. If the reconciler holds a stale view of the row
 /// (pod_ip=old) and posts mark_dead during the race window between
@@ -668,6 +666,9 @@ pub fn upsert_pod_details(
 #[derive(Debug, serde::Deserialize)]
 pub struct MarkDeadRequest {
     pub pod_name: String,
+    /// Absent from a Controller before 1.18.0.
+    #[serde(default)]
+    pub pod_namespace: Option<String>,
     #[serde(default)]
     pub pod_ip: Option<String>,
 }
@@ -682,13 +683,22 @@ pub async fn mark_pod_dead(
     form: web::Json<MarkDeadRequest>,
 ) -> Result<HttpResponse, Error> {
     agent.check(&pool, || {
-        About::pods([(None, Some(form.pod_name.trim()))].into_iter())
+        About::pods([(form.pod_namespace.as_deref(), Some(form.pod_name.trim()))].into_iter())
     });
     debug!("Marking pod {} as dead", form.pod_name);
-    let MarkDeadRequest { pod_name, pod_ip } = form.into_inner();
+    let MarkDeadRequest {
+        pod_name,
+        pod_namespace,
+        pod_ip,
+    } = form.into_inner();
     let result = web::block(move || {
         let mut conn = pool.get()?;
-        mark_pod_as_dead(&mut conn, &pod_name, pod_ip.as_deref())
+        mark_pod_as_dead(
+            &mut conn,
+            pod_namespace.as_deref(),
+            &pod_name,
+            pod_ip.as_deref(),
+        )
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -696,20 +706,13 @@ pub async fn mark_pod_dead(
     Ok(HttpResponse::Ok().json(result))
 }
 
-/// Mark the pod_details row(s) dead. Prefer the precise (pod_ip)
-/// filter; fall back to name-only for legacy callers.
-///
-/// pod_details PK is pod_name (one row per pod_name). The precise
-/// (pod_name, pod_ip) filter acts as a sanity check — if the
-/// reconciler holds a stale view, the precise filter won't match
-/// the broker's current row, leaving the (now-restarted, live)
-/// pod alone. The legacy name-only fallback unconditionally marks
-/// the (single) row dead, which is fine for actually-gone pods but
-/// briefly mis-flags a restart during the race window between the
-/// new instance's upsert and the reconciler refresh — until the
-/// next watcher upsert restores is_dead=false.
-fn mark_pod_as_dead(
+/// Marks a pod's row dead. The address is a check that the caller and the row
+/// mean the same instance: a pod that restarted under its name has another one,
+/// and stays alive. A caller without the namespace (a Controller before 1.18.0)
+/// or without the address changes nothing when several pods fit.
+pub(crate) fn mark_pod_as_dead(
     conn: &mut PgConnection,
+    namespace: Option<&str>,
     pod: &str,
     ip: Option<&str>,
 ) -> Result<usize, DbError> {
@@ -749,33 +752,30 @@ fn mark_pod_as_dead(
         .filter(|s| !s.is_empty())
         .map(canonical_ip);
 
-    let updated = match ip.as_deref() {
-        Some(precise_ip) => {
-            // Filter by (pod_name, pod_ip). pod_name is the PK so the
-            // row is unique; adding pod_ip is a sanity check that
-            // prevents marking the wrong row dead when the reconciler
-            // and broker have racing views of the pod's current IP.
-            diesel::update(pod_details)
+    let namespace = namespace.map(str::trim).filter(|s| !s.is_empty());
+    let mut fits = pod_details.filter(pod_name.eq(pod)).into_boxed();
+    if let Some(ns) = namespace {
+        fits = fits.filter(pod_namespace.eq(ns));
+    }
+    if let Some(ip) = &ip {
+        fits = fits.filter(pod_ip.eq(ip));
+    }
+    let fits: Vec<Option<String>> = fits.select(pod_namespace).limit(2).load(conn)?;
+    let updated = match fits.as_slice() {
+        [ns] => {
+            let mut row = diesel::update(pod_details)
+                .filter(pod_namespace.eq(ns))
                 .filter(pod_name.eq(pod))
-                .filter(pod_ip.eq(precise_ip))
-                .set(is_dead.eq(true))
-                .execute(conn)?
+                .into_boxed();
+            if let Some(ip) = &ip {
+                row = row.filter(pod_ip.eq(ip));
+            }
+            row.set(is_dead.eq(true)).execute(conn)?
         }
-        None => {
-            // Legacy path. Logged at warn so operators can see when a
-            // controller hasn't been updated to send pod_ip yet. With
-            // pod_name as PK this still updates only one row — but
-            // without the pod_ip sanity check we risk marking a
-            // racing-restart's live row dead until the next watcher
-            // upsert refreshes is_dead.
-            tracing::warn!(
-                pod = %pod,
-                "mark_pod_dead called without pod_ip — falling back to name-only filter; no IP sanity check against a racing restart"
-            );
-            diesel::update(pod_details)
-                .filter(pod_name.eq(pod))
-                .set(is_dead.eq(true))
-                .execute(conn)?
+        [] => 0,
+        _ => {
+            tracing::warn!(pod = %pod, "mark_dead without a namespace fits several pods; none is marked");
+            0
         }
     };
 
@@ -861,26 +861,6 @@ pub fn upsert_svc_details(
     Ok(w.0)
 }
 
-impl PodInputSyscalls {
-    pub fn get_row(&self, conn: &mut PgConnection) -> Result<Option<PodSyscalls>, DbError> {
-        use schema::pod_syscalls::dsl::*;
-
-        debug!(
-            "pod_name: {:?}, pod_namespace: {:?}, syscalls: {:?}, arch: {:?}",
-            &self.pod_name, &self.pod_namespace, &self.syscalls, &self.arch
-        );
-
-        let row = pod_syscalls
-            .filter(pod_name.eq(&self.pod_name))
-            .filter(pod_namespace.eq(&self.pod_namespace))
-            .filter(arch.eq(&self.arch))
-            .first::<PodSyscalls>(conn)
-            .optional()?;
-
-        Ok(row)
-    }
-}
-
 #[post(
     "/pod/syscalls",
     wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
@@ -907,6 +887,23 @@ pub async fn add_pods_syscalls(
     Ok(HttpResponse::Ok().json(()))
 }
 
+/// The namespace of the pod with this name, for a Controller before 1.18.0,
+/// which leaves it out of its syscall reports. `None` when no pod has the name,
+/// or several that run do.
+fn namespace_of(conn: &mut PgConnection, name: &str) -> Result<Option<String>, DbError> {
+    use schema::pod_details::dsl::*;
+    let found: Vec<(Option<String>, bool)> = pod_details
+        .filter(pod_name.eq(name))
+        .select((pod_namespace, is_dead))
+        .order(is_dead)
+        .limit(2)
+        .load(conn)?;
+    Ok(match found.as_slice() {
+        [(ns, _)] | [(ns, false), (_, true)] => ns.clone(),
+        _ => None,
+    })
+}
+
 pub fn create_pod_syscalls(
     conn: &mut PgConnection,
     w: web::Json<Vec<PodInputSyscalls>>,
@@ -914,14 +911,14 @@ pub fn create_pod_syscalls(
     use schema::pod_syscalls::dsl::*;
 
     conn.transaction(|conn| {
-        // pod_names touched by this batch — used after the loop to
-        // recompute the affected workloads' seccomp aggregates.
-        let mut touched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // Pods touched by this batch, for the affected workloads' seccomp
+        // aggregates after the loop.
+        let mut touched = std::collections::BTreeSet::new();
         for pod_syscall in w.iter() {
             // Skip entries with empty/whitespace pod_name — same
             // defense as the /pod/spec guard (commit 66090aed) and
             // the symmetric one in mark_pod_as_dead (7eb9bf00).
-            // pod_name is the table PK; an empty value would create
+            // pod_name is part of the key; an empty value would create
             // a sentinel row that subsequent batches' "is there
             // already a syscall row for X?" lookups could collide
             // with. Skip per-entry rather than failing the whole
@@ -934,31 +931,32 @@ pub fn create_pod_syscalls(
                 );
                 continue;
             }
-            touched.insert(pod_syscall.pod_name.clone());
+            let namespace = match pod_syscall.pod_namespace.trim() {
+                "" => namespace_of(conn, &pod_syscall.pod_name)?,
+                ns => Some(ns.to_string()),
+            };
+            let Some(namespace) = namespace else {
+                debug!(pod = %pod_syscall.pod_name, "syscalls of a pod that is not known yet, or of one of several");
+                continue;
+            };
+            touched.insert((namespace.clone(), pod_syscall.pod_name.clone()));
             debug!("storing pod_syscalls entry for {:?}", pod_syscall.pod_name);
 
-            let existing_row = pod_syscall.get_row(conn)?;
-            let new_syscall_number = pod_syscall.syscalls.join(",");
-
-            if let Some(mut row) = existing_row {
-                row.syscalls = new_syscall_number;
-
-                diesel::update(pod_syscalls.filter(pod_name.eq(&row.pod_name)))
-                    .set(syscalls.eq(row.syscalls.clone()))
-                    .execute(conn)?;
-            } else {
-                let new_pod_syscall = PodSyscalls {
-                    syscalls: new_syscall_number,
+            // The Controller sends the whole list each time. The time stays that
+            // of the first report (`ORPHAN_SYSCALLS_SQL` counts from it).
+            let list = pod_syscall.syscalls.join(",");
+            diesel::insert_into(pod_syscalls)
+                .values(&PodSyscalls {
+                    syscalls: list.clone(),
                     pod_name: pod_syscall.pod_name.clone(),
-                    pod_namespace: pod_syscall.pod_namespace.clone(),
+                    pod_namespace: namespace,
                     arch: pod_syscall.arch.clone(),
                     time_stamp: pod_syscall.time_stamp,
-                };
-
-                diesel::insert_into(pod_syscalls)
-                    .values(&new_pod_syscall)
-                    .execute(conn)?;
-            }
+                })
+                .on_conflict((pod_namespace, pod_name))
+                .do_update()
+                .set((syscalls.eq(list), arch.eq(&pod_syscall.arch)))
+                .execute(conn)?;
 
             debug!(
                 "Success: pod {:?} processed in pod_syscalls table",
@@ -1611,7 +1609,7 @@ mod tests {
                          node_name, host_network, started_at) \
                      VALUES ('{name}', '10.99.7.1', 'dedup-live', false, now(), 'n1', {host}, \
                          timezone('UTC', now()) + interval '{started}') \
-                     ON CONFLICT (pod_name) DO UPDATE SET started_at = EXCLUDED.started_at"
+                     ON CONFLICT (pod_namespace, pod_name) DO UPDATE SET started_at = EXCLUDED.started_at"
                 ))
                 .execute(conn)
                 .unwrap();

@@ -221,10 +221,10 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
         Verdict::Own
     );
     say(&mut conn, "n2", &["bank/web", "bank/only-n2"]);
-    // A pod of the same name is elsewhere, and most tables know only names.
+    // A pod of the same name elsewhere is another pod.
     assert_eq!(
         judge(&data, "n1", &about(&["shop/web"])).await.0,
-        Verdict::Shared
+        Verdict::Own
     );
     // A made-up namespace, or none, does not hide whose name it is.
     for ns in [Some("nowhere"), Some("X"), Some("a\0b"), None] {
