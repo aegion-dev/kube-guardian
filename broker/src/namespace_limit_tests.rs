@@ -172,6 +172,7 @@ const TABLES: &[(&str, &str)] = &[
     ("pod_compute_latest", "namespace"),
     ("pod_compute_history", "namespace"),
     ("pod_contention_history", "victim_namespace"),
+    ("pod_contention_hourly", "victim_namespace"),
     ("workload_containers", "pod_namespace"),
     ("workload_profile_latest", "pod_namespace"),
     ("workload_profile_versions", "pod_namespace"),
@@ -386,17 +387,19 @@ fn seed(conn: &mut PgConnection) {
                 .collect(),
             );
         }
-        put(
-            "pod_contention_history",
-            vec![
-                ("victim_namespace", q.clone()),
-                ("victim_pod_uid", format!("'{name}'")),
-                ("victim_container_uid", format!("'{name}/app'")),
-                ("culprit_kind", "'pod'".into()),
-                ("culprit_ref", "'kgn-hidden/hidden-1/app'".into()),
-                ("culprit_container_uid", "'hidden/app'".into()),
-            ],
-        );
+        for table in ["pod_contention_history", "pod_contention_hourly"] {
+            put(
+                table,
+                vec![
+                    ("victim_namespace", q.clone()),
+                    ("victim_pod_uid", format!("'{name}'")),
+                    ("victim_container_uid", format!("'{name}/app'")),
+                    ("culprit_kind", "'pod'".into()),
+                    ("culprit_ref", "'kgn-hidden/hidden-1/app'".into()),
+                    ("culprit_container_uid", "'hidden/app'".into()),
+                ],
+            );
+        }
         for i in [201, 202] {
             if n == 0 && i == 202 {
                 continue;

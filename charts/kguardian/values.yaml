@@ -539,14 +539,15 @@ compute:
   history:
     # -- Days of per-pod compute and contention history the broker keeps.
     # Minute rows are downsampled to 5-minute rows after
-    # `minuteResolutionHours`, so 7 days at 3 000 containers stays under
+    # `minuteResolutionHours` (contention pairs to hourly rows), so 7 days at 3 000 containers stays under
     # ~10 M rows. `0` disables history inserts and pruning and, because every
     # compute finding is computed from history, disables all findings too;
     # only the live gauges (`pod_compute_latest`) remain. Rendered into
     # `COMPUTE_HISTORY_RETENTION_DAYS`.
     retentionDays: 7
     # -- Hours of history kept at one-minute resolution before the broker's
-    # retention pass folds it into 5-minute rows. Rendered into
+    # retention pass folds it into 5-minute rows, and contention pairs into
+    # hourly ones. Rendered into
     # `COMPUTE_HISTORY_MINUTE_HOURS`.
     minuteResolutionHours: 24
 

@@ -84,9 +84,10 @@ pub const TABLES: [&str; 6] = [
 /// `CREATE INDEX CONCURRENTLY` (`background_index::INDEXES`), whose
 /// maintenance goes through `background_index::with_table_maintenance`
 /// instead. A unit test checks every table in that list is here.
-pub const NEVER_VACUUMED: [&str; 7] = [
+pub const NEVER_VACUUMED: [&str; 8] = [
     "pod_compute_history",
     "pod_contention_history",
+    "pod_contention_hourly",
     "pod_traffic",
     "pod_syscalls",
     "image_sbom_components",

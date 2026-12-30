@@ -37,9 +37,9 @@ The controller samples every container on its node every
 `compute.sampleInterval` seconds (default 5), ships one row per container to
 the broker, and once a minute folds its samples into a history row. The
 broker keeps a bounded `latest` table (one row per live container) that the
-UI polls, and a minute-resolution history that is downsampled to 5-minute
-rows after 24 hours and pruned after `compute.history.retentionDays`
-(default 7).
+UI polls, and a minute-resolution history. After 24 hours that history is
+folded, usage into 5-minute rows and culprit pairs into hourly ones, and it is
+pruned after `compute.history.retentionDays` (default 7).
 
 ## What the gauge is measured against
 

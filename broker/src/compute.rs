@@ -875,6 +875,7 @@ mod tests {
             culprit_container_uid: culprit_uid.map(String::from),
             count: 10,
             wait_ns,
+            resolution_secs: 60,
         }
     }
 

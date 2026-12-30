@@ -313,7 +313,8 @@ history is **tiered**: minute rows are kept for 24 h
 (`COMPUTE_HISTORY_MINUTE_HOURS`, default 24), then a downsample pass in
 `retention.rs` folds each container's minute rows into one 5-minute row
 (avg of avgs, max of maxes, summed counters and buckets) and deletes the
-minute rows. Steady state at the defaults is ≈ 4.3 M minute rows + 3 000 ×
+minute rows. Culprit pairs are summed into hourly rows in a table of their own,
+`pod_contention_hourly`. Steady state at the defaults is ≈ 4.3 M minute rows + 3 000 ×
 288 × 6 days ≈ 5.2 M five-minute rows, under 10 M total, pruned by the same
 batched-delete shape as audit verdicts. Both cadences live in the same table
 with a `resolution_secs` column so the history endpoint returns whatever

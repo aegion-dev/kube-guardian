@@ -9347,6 +9347,10 @@
              },
              "wait_ns": {
               "type": "integer"
+             },
+             "resolution_secs": {
+              "type": "integer",
+              "description": "Seconds that `count` and `wait_ns` are summed over: 60, or 3600 for older rows."
              }
             }
            }

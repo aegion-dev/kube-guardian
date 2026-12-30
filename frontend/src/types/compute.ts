@@ -214,7 +214,7 @@ export interface ComputeHistoryRow {
   runq_hist: number[] | null;
 }
 
-/** Mirrors `pod_contention_history`. */
+/** Mirrors `pod_contention_history` and, for the days before, `pod_contention_hourly`. */
 export interface ContentionPair {
   id: number;
   ts: string;
@@ -228,6 +228,8 @@ export interface ContentionPair {
   culprit_container_uid: string | null;
   count: number;
   wait_ns: number;
+  /** What the two sums are over: 60, or 3600. Absent from a Broker before 1.21.0. */
+  resolution_secs?: number;
 }
 
 export interface ComputeLatestResponse {

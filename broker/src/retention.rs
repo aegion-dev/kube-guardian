@@ -47,8 +47,10 @@
 //!    counters, element-wise summed `runq_hist` — and the minute rows
 //!    deleted in the SAME transaction, one bounded range of whole
 //!    buckets per batch (see `downsample_range`).
-//! 2. **Prune**: `pod_compute_history` and `pod_contention_history` rows
-//!    older than `COMPUTE_HISTORY_RETENTION_DAYS` (default 7; 0 disables
+//!    The minute rows of `pod_contention_history` are summed into
+//!    `pod_contention_hourly`, an hour of one node at a time.
+//! 2. **Prune**: `pod_compute_history`, `pod_contention_history` and
+//!    `pod_contention_hourly` rows older than `COMPUTE_HISTORY_RETENTION_DAYS` (default 7; 0 disables
 //!    history entirely, ingest included) — same batched CTE DELETE.
 //! 3. **Dead containers and departed nodes**: `pod_compute_latest` rows
 //!    not refreshed for 10 minutes (the container is gone, or its node's
@@ -1452,8 +1454,10 @@ pub(crate) fn downsample_range(
 async fn run_compute_pass(pool: &DbPool, days: u32, minute_hours: u32) {
     if days > 0 {
         run_downsample(pool, minute_hours).await;
+        run_contention_fold(pool, minute_hours).await;
         run_compute_prune(pool, "pod_compute_history", days).await;
         run_compute_prune(pool, "pod_contention_history", days).await;
+        run_compute_prune(pool, "pod_contention_hourly", days).await;
     }
     run_stale_latest(pool).await;
     run_stale_node_latest(pool).await;
@@ -1667,8 +1671,122 @@ LEFT JOIN ( \
     GROUP BY x.container_uid, x.bucket \
 ) h ON h.container_uid = g.container_uid AND h.bucket = g.bucket";
 
+/// One node's hour per batch: on 100 nodes, 100 of them come due every hour,
+/// and a pass runs every ten minutes.
+const MAX_CONTENTION_FOLDS_PER_PASS: u32 = 200;
+
+/// Sums the minute rows of `pod_contention_history` that are older than
+/// `minute_hours` into one row for each hour, victim and culprit.
+async fn run_contention_fold(pool: &DbPool, minute_hours: u32) {
+    let (mut folded, mut written) = (0, 0);
+    for _ in 0..MAX_CONTENTION_FOLDS_PER_PASS {
+        if !crate::leader::still_leader("contention fold") {
+            break;
+        }
+        let pool = pool.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<_, RetentionError> {
+            let mut conn = pool.get().map_err(RetentionError::Pool)?;
+            let before =
+                chrono::Utc::now().naive_utc() - chrono::Duration::hours(i64::from(minute_hours));
+            fold_contention(&mut conn, before).map_err(RetentionError::Diesel)
+        })
+        .await;
+        match result {
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some((w, f)))) => {
+                written += w;
+                folded += f;
+            }
+            Ok(Err(e)) => {
+                warn!(error = %e, folded_before_failure = folded, "contention fold failed");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, folded_before_failure = folded, "contention fold task panicked");
+                return;
+            }
+        }
+    }
+    if folded > 0 {
+        info!(
+            minute_rows = folded,
+            hourly_rows = written,
+            "contention history folded"
+        );
+    }
+}
+
+#[derive(diesel::QueryableByName)]
+struct NodeHour {
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    node: String,
+    #[diesel(sql_type = diesel::sql_types::Timestamp)]
+    hour: NaiveDateTime,
+}
+
+#[derive(diesel::QueryableByName)]
+struct Folded {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    written: i64,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    folded: i64,
+}
+
+/// The oldest hour of one node that ended before `before`. Returns the rows
+/// written and the rows they replace, or `None` when there is none. A node at a
+/// time keeps the transaction to what one Controller sent.
+fn fold_contention(
+    conn: &mut diesel::PgConnection,
+    before: NaiveDateTime,
+) -> diesel::QueryResult<Option<(i64, i64)>> {
+    use diesel::sql_types::{Text, Timestamp};
+    conn.transaction(|conn| {
+        // As in `run_downsample_batch`.
+        sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind::<Text, _>("kguardian:contention_fold")
+            .execute(conn)?;
+        let Some(NodeHour { node, hour }) = sql_query(
+            "SELECT node, date_trunc('hour', ts) AS hour FROM pod_contention_history \
+             WHERE ts < date_trunc('hour', $1) ORDER BY ts LIMIT 1",
+        )
+        .bind::<Timestamp, _>(before)
+        .get_result::<NodeHour>(conn)
+        .optional()?
+        else {
+            return Ok(None);
+        };
+        let end = hour + chrono::Duration::hours(1);
+        // One statement: a row that comes in late stays for the next pass. A sum
+        // too large to store must not keep the history from ever being folded.
+        let Folded { written, folded } = sql_query(
+            "WITH gone AS ( \
+                 DELETE FROM pod_contention_history \
+                 WHERE node = $1 AND ts >= $2 AND ts < $3 RETURNING *), \
+             new AS ( \
+                 INSERT INTO pod_contention_hourly (ts, node, victim_container_uid, \
+                     victim_pod_uid, victim_namespace, culprit_cgroup_id, culprit_kind, \
+                     culprit_ref, culprit_container_uid, count, wait_ns) \
+                 SELECT $2, $1, victim_container_uid, min(victim_pod_uid), \
+                     min(victim_namespace), culprit_cgroup_id, culprit_kind, culprit_ref, \
+                     culprit_container_uid, \
+                     least(greatest(sum(count), 0), 9223372036854775807)::bigint, \
+                     least(greatest(sum(wait_ns), 0), 9223372036854775807)::bigint \
+                 FROM gone \
+                 GROUP BY victim_container_uid, culprit_cgroup_id, culprit_kind, culprit_ref, \
+                     culprit_container_uid RETURNING 1) \
+             SELECT (SELECT count(*) FROM new) AS written, \
+                    (SELECT count(*) FROM gone) AS folded",
+        )
+        .bind::<Text, _>(&node)
+        .bind::<Timestamp, _>(hour)
+        .bind::<Timestamp, _>(end)
+        .get_result(conn)?;
+        Ok(Some((written, folded)))
+    })
+}
+
 /// Batched prune of one compute history table by `ts`. The table name
-/// is a `&'static str` chosen by the caller from two literals, never
+/// is a `&'static str` chosen by the caller from three literals, never
 /// user input; the interval is bound.
 async fn run_compute_prune(pool: &DbPool, table: &'static str, days: u32) {
     let batch_size = retention_batch_size();
@@ -4181,6 +4299,98 @@ mod tests {
              DELETE FROM pod_details WHERE pod_namespace = 'kgtest-orphans';",
         )
         .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_database_contention_minutes_become_hours_and_no_wait_is_lost() {
+        use diesel::connection::SimpleConnection;
+        #[derive(diesel::QueryableByName, Debug, PartialEq)]
+        struct Sums {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            rows: i64,
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            count: i64,
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            wait: i64,
+        }
+        let sums = |conn: &mut PgConnection, from: &str| -> (i64, i64, i64) {
+            let s: Sums = sql_query(format!(
+                "SELECT count(*) AS rows, coalesce(sum(count), 0)::bigint AS count, \
+                 coalesce(sum(wait_ns), 0)::bigint AS wait FROM {from}"
+            ))
+            .get_result(conn)
+            .unwrap();
+            (s.rows, s.count, s.wait)
+        };
+        let mut conn = live_conn();
+        // Two nodes, three hours from midnight, a pair a minute and one whose
+        // culprit has no container.
+        conn.batch_execute(
+            "TRUNCATE pod_contention_history, pod_contention_hourly; \
+             INSERT INTO pod_contention_history (ts, node, victim_container_uid, victim_pod_uid, \
+               victim_namespace, culprit_cgroup_id, culprit_kind, culprit_ref, \
+               culprit_container_uid, count, wait_ns) \
+             SELECT '2026-12-01'::timestamp + make_interval(mins => m), n, 'v/app', 'v', 'ns', k, \
+               'pod', 'x/y/' || k, CASE k WHEN 1 THEN 'c/app' END, 2, m * 10 + k \
+             FROM generate_series(0, 179) m, unnest(ARRAY['n1', 'n2']) n, generate_series(1, 2) k",
+        )
+        .unwrap();
+        let before = sums(&mut conn, "pod_contention_history");
+        assert_eq!(before.0, 180 * 4);
+        // In the third hour: only the two that are over are folded.
+        let now = "2026-12-01T02:30:00".parse().unwrap();
+        let mut batches = Vec::new();
+        while let Some(b) = fold_contention(&mut conn, now).unwrap() {
+            batches.push(b);
+        }
+        assert_eq!(batches, [(2, 120); 4], "a node's hour at a time");
+        let minutes = sums(&mut conn, "pod_contention_history");
+        let hours = sums(&mut conn, "pod_contention_hourly");
+        assert_eq!((minutes.0, hours.0), (240, 8));
+        assert_eq!(minutes.1 + hours.1, before.1);
+        assert_eq!(minutes.2 + hours.2, before.2);
+        let first = sums(
+            &mut conn,
+            "pod_contention_hourly WHERE node = 'n1' AND ts = '2026-12-01' \
+             AND culprit_ref = 'x/y/1' AND culprit_container_uid = 'c/app'",
+        );
+        assert_eq!(first, (1, 120, (0..60).map(|m| m * 10 + 1).sum::<i64>()));
+        // A window from within a folded hour has that hour, and its sum does
+        // not outrank a minute in which more was waited.
+        let from = "2026-12-01T00:30:00".parse().unwrap();
+        let read = crate::compute_api::contention_pairs(&mut conn, None, Some("n1".into()), from);
+        let read: Vec<_> = read
+            .unwrap()
+            .iter()
+            .map(|r| (r.resolution_secs, r.wait_ns))
+            .collect();
+        assert_eq!(read.len(), 50);
+        assert_eq!(read[0], (60, 179 * 10 + 2));
+        let all = crate::compute_api::contention_pairs(&mut conn, Some("ns".into()), None, from);
+        let hours = all
+            .unwrap()
+            .iter()
+            .filter(|r| r.resolution_secs == 3600)
+            .count();
+        assert_eq!(hours, 0, "60 minutes waited more than any hour's average");
+        conn.batch_execute("DELETE FROM pod_contention_history")
+            .unwrap();
+        let all = crate::compute_api::contention_pairs(&mut conn, Some("ns".into()), None, from);
+        assert_eq!(all.unwrap().len(), 8);
+        // No sum is too large.
+        conn.batch_execute(
+            "INSERT INTO pod_contention_history (ts, node, victim_container_uid, victim_pod_uid, \
+               victim_namespace, culprit_cgroup_id, culprit_kind, culprit_ref, count, wait_ns) \
+             SELECT '2026-12-01'::timestamp + make_interval(mins => m), 'n3', 'v/app', 'v', 'ns', \
+               1, 'pod', 'x/y/1', 1, 9223372036854775807 FROM generate_series(0, 1) m",
+        )
+        .unwrap();
+        assert_eq!(fold_contention(&mut conn, now).unwrap(), Some((1, 2)));
+        let most = sums(&mut conn, "pod_contention_hourly WHERE node = 'n3'");
+        assert_eq!(most, (1, 2, i64::MAX));
+        conn.batch_execute("TRUNCATE pod_contention_history, pod_contention_hourly")
+            .unwrap();
     }
 
     /// The fold sums each (container, bucket)'s histograms element-wise and
