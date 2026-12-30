@@ -69,7 +69,7 @@ func init() {
 
 	// Add broker override flags
 	rootCmd.PersistentFlags().StringVar(&brokerNamespace, "broker-namespace", "", "Namespace where the kguardian broker is installed (default \"kguardian\")")
-	rootCmd.PersistentFlags().StringVar(&brokerService, "broker-service", "", "Name of the kguardian broker service (default \"broker\")")
+	rootCmd.PersistentFlags().StringVar(&brokerService, "broker-service", "", "Name of the kguardian broker service (default \"kguardian-broker\", then \"broker\")")
 	rootCmd.PersistentFlags().StringVar(&brokerTokenFile, "broker-token-file", "", "File holding the broker read token, for a broker with auth enabled (default: $KGUARDIAN_BROKER_TOKEN, then $BROKER_AUTH_TOKEN)")
 
 	// Add version flag to rootCmd
