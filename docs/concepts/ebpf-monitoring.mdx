@@ -36,9 +36,9 @@ A socket whose port the kernel picked is a client's, and what arrives there is
 an answer. So a program that lets the kernel pick a port and then tells others
 to send to it, as some voice and video servers do, shows only its own sends.
 
-The Controller reports at most 100 new flows per pod and second for such ports,
-because the sender's address in a UDP packet can be made up. A real peer over
-that limit is reported when it sends again.
+The Controller reports at most 100 new inbound UDP flows per pod and second,
+because the sender's address in a UDP packet can be made up. One over that limit
+is reported with its next packet, whoever sends it.
 
 <Note>
 Controllers before 1.18 did not see UDP arrive. They recorded a server's

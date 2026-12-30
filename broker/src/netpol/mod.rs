@@ -580,11 +580,8 @@ pub fn generate(
             && r.peer_kind == PEER_KIND_INTERNET
             && r.traffic_type.eq_ignore_ascii_case("INGRESS")
     };
-    let crowded: std::collections::BTreeSet<&str> = all
-        .iter()
-        .filter(|r| crowd(r))
-        .map(|r| allowed_port(r))
-        .collect();
+    let crowded: std::collections::BTreeSet<&str> =
+        all.iter().filter(|r| crowd(r)).map(allowed_port).collect();
     let (left_out, kept): (Vec<PodTraffic>, Vec<PodTraffic>) =
         traffic.iter().cloned().partition(|r| {
             in_cluster && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)

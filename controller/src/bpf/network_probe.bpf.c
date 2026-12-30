@@ -256,6 +256,7 @@ struct
 #define UDP_TOUCH_NS 1000000000ULL           // how often `last` is written
 #define UDP_WE_SPOKE_FIRST 1
 #define UDP_PEER_SPOKE_FIRST 2
+#define UDP_PEER_UNREPORTED 3 // the same, and nobody was told of it yet
 
 struct udp_flow_key {
     __u64 inum;                  // 0
@@ -270,7 +271,7 @@ _Static_assert(sizeof(struct udp_flow_key) == 32,
 
 struct udp_flow {
     __u64 last;
-    __u64 first; // UDP_WE_SPOKE_FIRST or UDP_PEER_SPOKE_FIRST; 0 for none
+    __u64 first; // one of the above; 0 for none
 };
 
 struct
@@ -316,11 +317,10 @@ static __always_inline bool addr_is_private(const __u8 *a)
            (a[12] == 192 && a[13] == 168) || (a[12] == 100 && (a[13] & 0xc0) == 64);
 }
 
-// New UDP flows of sockets with a chosen port, reported per pod and second. The
-// sender's address of a UDP packet can be made up, so anybody who reaches the
-// pod could otherwise have as many flows stored as they like, theirs and the
-// answers to them. What is over the limit is not marked as seen: a real peer is
-// reported with its next packet.
+// New inbound UDP flows reported per pod and second. The sender's address of a
+// UDP packet can be made up, so anybody who reaches the pod could otherwise
+// have as many flows stored as they like. What is over the limit is reported
+// with the next packet in either direction.
 #define UDP_NEW_PER_SEC 100
 
 struct udp_budget {
@@ -370,13 +370,54 @@ static __always_inline void udp_expect_answer(struct udp_flow_key *key, __u64 no
     udp_set_first(&any, now, UDP_WE_SPOKE_FIRST);
 }
 
+// Tells userspace of a UDP flow that `peer` opened, unless it was told or that
+// is more than a pod may have.
+static __always_inline void report_udp_ingress(struct udp_flow_key *flow, const __u8 *local,
+                                               __u64 first, __u64 now)
+{
+    struct conn_key conn = {
+        .inum = flow->inum,
+        .generation = flow->generation,
+        .dport = flow->lport,
+        .protocol = 2,  // UDP
+        .direction = 2, // Ingress
+    };
+    __builtin_memcpy(conn.saddr, local, IPV6_ADDR_LEN);
+    __builtin_memcpy(conn.daddr, flow->peer, IPV6_ADDR_LEN);
+    __u64 state = UDP_PEER_SPOKE_FIRST;
+    if (!connection_already_seen(&conn))
+    {
+        struct network_event_data *event = NULL;
+        if (within_udp_budget(flow->inum, now))
+            event = bpf_ringbuf_reserve(&network_events, sizeof(*event), 0);
+        if (event)
+        {
+            event->inum = flow->inum;
+            __builtin_memcpy(event->saddr, local, IPV6_ADDR_LEN);
+            __builtin_memcpy(event->daddr, flow->peer, IPV6_ADDR_LEN);
+            event->sport = flow->lport;
+            event->dport = flow->pport;
+            event->kind = 4; // UDP ingress
+            event->_pad = 0; // ring-buffer memory is not zeroed on reserve
+            bpf_ringbuf_submit(event, 0);
+            mark_connection_seen(&conn);
+        }
+        else
+            state = UDP_PEER_UNREPORTED;
+    }
+    if (first != state)
+        udp_set_first(flow, now, state);
+}
+
 // Notes a send on a socket whose port the program chose. True when it answers
 // a peer that spoke first: then it is no connection of this pod's.
-static __always_inline bool udp_note_send(struct udp_flow_key *key)
+static __always_inline bool udp_note_send(struct udp_flow_key *key, const __u8 *local)
 {
     __u64 now = bpf_ktime_get_ns();
     __u64 first = udp_first(key, now);
-    if (first == UDP_PEER_SPOKE_FIRST)
+    if (first == UDP_PEER_UNREPORTED)
+        report_udp_ingress(key, local, first, now);
+    if (first >= UDP_PEER_SPOKE_FIRST)
         return true;
     if (!first)
         udp_set_first(key, now, UDP_WE_SPOKE_FIRST);
@@ -387,7 +428,7 @@ static __always_inline bool udp_note_send(struct udp_flow_key *key)
 // Whether what arrives answers something this pod sent.
 static __always_inline bool udp_is_answer(struct udp_flow_key *key, __u64 first, __u64 now)
 {
-    if (first == UDP_PEER_SPOKE_FIRST || key->lport == key->pport || !addr_is_private(key->peer))
+    if (first >= UDP_PEER_SPOKE_FIRST || key->lport == key->pport || !addr_is_private(key->peer))
         return first == UDP_WE_SPOKE_FIRST;
     struct udp_flow_key any_key = *key;
     __builtin_memset(any_key.peer, 0, IPV6_ADDR_LEN);
@@ -469,8 +510,7 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
     if (should_filter_udp_egress(saddr, daddr))
         return 0;
 
-    bool chosen = port_was_chosen(sk);
-    if (chosen)
+    if (port_was_chosen(sk))
     {
         struct udp_flow_key flow = {
             .inum = inum,
@@ -479,7 +519,7 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
             .pport = dport,
         };
         __builtin_memcpy(flow.peer, daddr, IPV6_ADDR_LEN);
-        if (udp_note_send(&flow))
+        if (udp_note_send(&flow, saddr))
             return 0; // An answer
     }
 
@@ -497,8 +537,6 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
 
     if (connection_already_seen(&conn))
         return 0; // Already published for this flow class
-    if (chosen && !within_udp_budget(inum, bpf_ktime_get_ns()))
-        return 0;
 
     // Reserve space in ring buffer
     struct network_event_data *event;
@@ -602,46 +640,8 @@ int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
     };
     __builtin_memcpy(key.peer, peer, IPV6_ADDR_LEN);
     __u64 first = udp_first(&key, now);
-    if (udp_is_answer(&key, first, now))
-        return 0;
-
-    struct conn_key conn = {
-        .inum = inum,
-        .generation = generation,
-        .dport = lport,
-        .protocol = 2,  // UDP
-        .direction = 2, // Ingress
-    };
-    __builtin_memcpy(conn.saddr, local, IPV6_ADDR_LEN);
-    __builtin_memcpy(conn.daddr, peer, IPV6_ADDR_LEN);
-    if (connection_already_seen(&conn))
-    {
-        if (!first)
-            udp_set_first(&key, now, UDP_PEER_SPOKE_FIRST);
-        return 0;
-    }
-    // Only once it is reported does it count as the peer's flow. Otherwise what
-    // the pod sends there would be left out as an answer to something that
-    // nobody was told of.
-    if (!within_udp_budget(inum, now))
-        return 0;
-
-    struct network_event_data *event;
-    event = bpf_ringbuf_reserve(&network_events, sizeof(*event), 0);
-    if (!event)
-        return 0; // Buffer full: nothing marked yet, so the next packet retries
-    event->inum = inum;
-    __builtin_memcpy(event->saddr, local, IPV6_ADDR_LEN);
-    __builtin_memcpy(event->daddr, peer, IPV6_ADDR_LEN);
-    event->sport = lport;
-    event->dport = pport;
-    event->kind = 4; // UDP ingress
-    event->_pad = 0; // ring-buffer memory is not zeroed on reserve
-    bpf_ringbuf_submit(event, 0);
-    mark_connection_seen(&conn);
-    if (!first)
-        udp_set_first(&key, now, UDP_PEER_SPOKE_FIRST);
-
+    if (!udp_is_answer(&key, first, now))
+        report_udp_ingress(&key, local, first, now);
     return 0;
 }
 

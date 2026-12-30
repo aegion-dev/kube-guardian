@@ -149,11 +149,13 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     let limited = seen();
     if now() == start {
         assert_eq!(limited, ["out 10.99.0.1:6000"]);
-        // Nobody was told that it called, so this is not left out.
+        // What it sends back is an answer all the same, and by then there is
+        // room to tell of the call.
+        send(&late, &client);
+        assert!(now() != start || seen().is_empty());
         std::thread::sleep(Duration::from_millis(1_100));
         send(&late, &client);
-        let to = client.local_addr().unwrap();
-        assert_eq!(seen(), [format!("out {to}")]);
+        assert_eq!(seen(), ["in 10.99.0.2 on 6000"]);
         return;
     }
     std::thread::sleep(Duration::from_millis(1_100));
