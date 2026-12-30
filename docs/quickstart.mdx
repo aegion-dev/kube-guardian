@@ -1,51 +1,30 @@
 ---
 title: "Quickstart Guide"
-description: "Get kguardian up and running in your Kubernetes cluster in 5 minutes"
+description: "Install kguardian, open the UI, and generate a first network policy and seccomp profile"
 icon: "rocket"
 ---
 
-This guide will help you install kguardian and generate your first security policy.
+This guide installs kguardian with its defaults, runs a small test workload, and generates a network policy and a seccomp profile for it.
 
 ## Prerequisites
 
-Before you begin, ensure you have:
+- Kubernetes 1.19 or later, with Linux nodes and kernel **6.2 or later**. `kubectl get nodes -o wide` shows the kernel of each node.
+- **containerd** as the container runtime. Docker and CRI-O are not supported. The same command shows the runtime. k3s keeps its socket elsewhere, so [set two values](/installation#prerequisites) there.
+- Helm 3 and `kubectl`, with permission to create a DaemonSet and ClusterRoles.
+- A network plugin that enforces network policies, such as Cilium or Calico, if you want the policy from step 5 to have an effect.
 
-<AccordionGroup>
-  <Accordion icon="kubernetes" title="Kubernetes Cluster">
-    - Kubernetes v1.19 or later
-    - Linux nodes with kernel 6.2+
-    - `kubectl` configured and connected to your cluster
-  </Accordion>
+If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/), label the namespace before you install. Otherwise the Controller's pods are refused with a `violates PodSecurity` error, because they are privileged:
 
-  <Accordion icon="helm" title="Helm (Recommended)">
-    - Helm v3.0 or later
-    - Or use raw manifests if you prefer
-  </Accordion>
-
-  <Accordion icon="circle-check" title="Cluster Permissions">
-    - Admin access to install the controller (DaemonSet, RBAC, etc.)
-    - Permission to create resources in your target namespaces
-  </Accordion>
-
-  <Accordion icon="shield-halved" title="Pod Security Admission (if enforced)">
-    The kguardian controller needs the `privileged` Pod Security Admission level because it loads eBPF programs. If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/), label the install namespace before running `helm install`:
-
-    ```bash
-    kubectl create namespace kguardian
-    kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
-    ```
-
-    If you skip this on a PSA-enforced cluster, the controller pods will fail to admit with a `violates PodSecurity "restricted:..."` error.
-  </Accordion>
-</AccordionGroup>
+```bash
+kubectl create namespace kguardian
+kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
+```
 
 <Warning>
-**Kernel Version Check:** kguardian supports Linux kernel 6.2 and newer. Run `uname -r` on your nodes to verify.
+**Before you install.** The Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev; `telemetry.enabled=false` stops that. [What it can reach](/installation#before-you-install) has the full list.
 </Warning>
 
 ## Step 1: Install kguardian
-
-A single Helm install deploys the full stack: the Controller DaemonSet (eBPF observation), Broker, database, frontend, and evaluator.
 
 ```bash
 helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
@@ -54,297 +33,249 @@ helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
   --wait
 ```
 
-For specific versions, custom Helm values, Kind-based local development, and external PostgreSQL setups, see the [Installation Guide](/installation) — that page is the canonical install reference.
+This installs the Controller on every node, the Broker with its database, the Evaluator and the UI. For other setups, such as your own PostgreSQL, see the [Installation Guide](/installation).
 
-### Verify Installation
-
-Check that all components are running:
+Check that everything runs:
 
 ```bash
 kubectl get pods -n kguardian
-
-# Expected output (one controller pod per node; broker + db + frontend +
-# evaluator as Deployments; the evaluator is on by default and can be
-# disabled with evaluator.enabled=false; llm-bridge appears
-# only when the corresponding chart values enable it):
-# NAME                                   READY   STATUS    RESTARTS   AGE
-# kguardian-controller-xxxxx             1/1     Running   0          2m
-# kguardian-broker-xxxxxxxxxx-xxxxx      1/1     Running   0          2m
-# kguardian-db-xxxxxxxxxx-xxxxx          1/1     Running   0          2m
-# kguardian-evaluator-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
-# kguardian-frontend-xxxxxxxxxx-xxxxx    1/1     Running   0          2m
 ```
 
-<Check>
-All pods should show `Running` status. If not, see [Troubleshooting](/advanced/troubleshooting).
-</Check>
+```
+NAME                                   READY   STATUS    RESTARTS   AGE
+kguardian-broker-xxxxxxxxxx-xxxxx      1/1     Running   0          2m
+kguardian-controller-xxxxx             1/1     Running   0          2m
+kguardian-db-xxxxxxxxxx-xxxxx          1/1     Running   0          2m
+kguardian-evaluator-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
+kguardian-frontend-xxxxxxxxxx-xxxxx    1/1     Running   0          2m
+```
 
-## Step 2: Install the CLI Plugin
+There is one Controller pod per node. If a pod is not running, see [Troubleshooting](/advanced/troubleshooting).
 
-The kguardian CLI is a kubectl plugin for generating policies.
-
-<Tabs>
-  <Tab title="Quick Install Script (Recommended)">
-    ```bash
-    # Download and install the latest release
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
-
-    # Verify installation
-    kubectl kguardian --version
-    ```
-  </Tab>
-
-  <Tab title="Manual Download">
-    ```bash
-    # Download the binary for your platform
-    # CLI releases are tagged advisor/vX.Y.Z; assets are named advisor-<os>-<arch>
-    VERSION="advisor/v1.6.1"
-    OS="linux"  # or darwin, windows
-    ARCH="amd64"  # or arm64
-
-    curl -LO "https://github.com/kguardian-dev/kguardian/releases/download/${VERSION}/advisor-${OS}-${ARCH}"
-
-    # Make it executable and move to PATH
-    chmod +x advisor-${OS}-${ARCH}
-    sudo mv advisor-${OS}-${ARCH} /usr/local/bin/kubectl-kguardian
-
-    # Verify installation
-    kubectl kguardian --version
-    ```
-  </Tab>
-</Tabs>
-
-## Step 3: Let Your Workloads Run
-
-kguardian learns from actual runtime behavior, so let your applications run normally for **5-15 minutes** to collect meaningful data.
-
-<Steps>
-  <Step title="Deploy Test Workload (Optional)">
-    If you don't have existing workloads, deploy a small test app:
-
-    ```bash
-    kubectl create deployment nginx --image=nginx:latest
-    kubectl expose deployment nginx --port=80
-    kubectl run curl-pod --image=curlimages/curl --command -- sleep 3600
-
-    # Generate some traffic
-    kubectl exec curl-pod -- curl nginx
-    ```
-  </Step>
-
-  <Step title="Monitor Data Collection">
-    Check that the broker is receiving data:
-
-    ```bash
-    # Port-forward to the broker
-    kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-
-    # Check for traffic data (replace 'nginx' with your pod name)
-    curl http://localhost:9090/pod/traffic/nginx
-    ```
-
-    <Tip>
-    The longer you let workloads run, the more traffic and syscall variety the controller will capture, and the closer the generated policy will be to your real runtime profile.
-    </Tip>
-  </Step>
-</Steps>
-
-## Step 4: Generate Your First Network Policy
-
-Now generate a network policy based on observed traffic. `--dry-run=true` is the **default** — the CLI writes YAML to `--output-dir` and does **not** apply anything to the cluster:
+## Step 2: Open the UI
 
 ```bash
-# Generate policy for a specific pod (dry-run is on by default)
-kubectl kguardian gen networkpolicy nginx -n default \
-  --output-dir ./policies
-
-# View the generated policy
-cat ./policies/default-nginx-standard-networkpolicy.yaml
+kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
 ```
 
-To apply directly during generation instead of writing files for review, pass `--dry-run=false`. See [`gen networkpolicy`](/cli/gen-networkpolicy) for the full flag reference.
+Open http://localhost:5173 and leave the command running in its own terminal. **Network Map** shows the pods of a namespace and their connections. **Health** under **Tools** says which parts of kguardian are on and whether they deliver.
 
-<CodeGroup>
-```yaml Example Output
+## Step 3: Install the CLI plugin
+
+```bash
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
+
+kubectl kguardian --version
+```
+
+The script downloads the latest release and puts it into `/usr/local/bin`. To download a binary yourself and verify it, or to build it, see [Install the CLI plugin](/installation#install-the-cli-plugin).
+
+## Step 4: Run something and let kguardian watch
+
+kguardian only knows what happens while it runs. Start a web server and a pod that calls it:
+
+```bash
+kubectl create deployment nginx --image=nginx -n default
+kubectl expose deployment nginx --port=80 -n default
+kubectl run curl-pod --image=curlimages/curl -n default --command -- sleep 3600
+
+# Wait until both run
+kubectl rollout status deploy/nginx -n default
+kubectl wait --for=condition=Ready pod/curl-pod -n default --timeout=120s
+```
+
+Send a few requests. The pauses give the Controller time to learn about the new pods:
+
+```bash
+for i in 1 2 3 4 5; do
+  kubectl exec -n default curl-pod -- curl -s -o /dev/null -w '%{http_code}\n' http://nginx
+  sleep 10
+done
+```
+
+The commands below need the exact name of the pod, not that of the Deployment:
+
+```bash
+POD=$(kubectl get pod -n default -l app=nginx -o jsonpath='{.items[0].metadata.name}')
+echo "$POD"
+```
+
+The two pods now appear on the map, in the namespace `default`. To look at the raw data instead, ask the Broker:
+
+```bash
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
+curl http://localhost:9090/pod/traffic/$POD
+```
+
+For a workload of your own, wait until it has done all it normally does, including backups and scheduled jobs. What it did not do in that time is missing from the policy.
+
+## Step 5: Generate a network policy
+
+```bash
+kubectl kguardian gen networkpolicy "$POD" -n default --output-dir ./policies
+
+cat ./policies/default-$POD-standard-networkpolicy.yaml
+```
+
+The file looks like this, with the name of your pod:
+
+```yaml
+# default/nginx-5d8f7c9b6d-x2k4q is selected by the selector of its workload Deployment/nginx, so this policy applies to every pod carrying those labels.
+# Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:
+# traffic that only another of those pods makes is denied until that pod's policy allows it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: nginx
-  namespace: default
   labels:
-    kguardian.dev/managed-by: kguardian
-    kguardian.dev/version: v1.0.0
+    app.kubernetes.io/component: standard-policy
+    app.kubernetes.io/name: nginx-5d8f7c9b6d-x2k4q
+    app.kubernetes.io/part-of: kguardian
+  name: nginx-5d8f7c9b6d-x2k4q-standard-policy
+  namespace: default
 spec:
+  ingress:
+  # peer default/curl-pod has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: default
+      podSelector:
+        matchLabels:
+          run: curl-pod
+    ports:
+    - port: 80
+      protocol: TCP
   podSelector:
     matchLabels:
       app: nginx
   policyTypes:
-    - Ingress
-    - Egress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              run: curl-pod
-          namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: default
-      ports:
-        - protocol: TCP
-          port: 80
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
+  - Ingress
 ```
-</CodeGroup>
 
-<Check>
-**Success!** kguardian automatically discovered that your nginx pod receives traffic from the curl-pod on port 80 and makes DNS queries.
-</Check>
+It lets `curl-pod` reach nginx on port 80 and nobody else.
 
-### Apply the Policy
+There is no `egress` section, because nginx opened no connection of its own. A direction with no observed traffic is left out and stays unrestricted. Apply a default-deny policy for the namespace as well; [the guide](/guides/generating-network-policies) shows one.
 
-The default `--dry-run=true` only writes the YAML file. To put the policy on the cluster, either re-run the CLI with `--dry-run=false`, or `kubectl apply` the saved file:
+### Apply it
+
+The CLI only writes files. Applying from the CLI is not implemented, and `--dry-run=false` changes nothing. Read the file, then apply it:
 
 ```bash
-# Option A: let the CLI apply directly
-kubectl kguardian gen networkpolicy nginx -n default \
-  --output-dir ./policies --dry-run=false
-
-# Option B: apply the saved YAML yourself
-kubectl apply --dry-run=client -f ./policies/default-nginx-standard-networkpolicy.yaml  # validate
-kubectl apply -f ./policies/default-nginx-standard-networkpolicy.yaml                   # apply
-
-# Verify it's created
-kubectl get networkpolicies -n default
+kubectl apply -f ./policies/default-$POD-standard-networkpolicy.yaml
 ```
 
-## Step 5: Generate a Seccomp Profile
-
-Generate a seccomp profile to restrict syscalls:
+Check that the allowed connection still works, and that another pod is refused:
 
 ```bash
-# Generate seccomp profile for nginx
-kubectl kguardian gen seccomp nginx -n default \
-  --output-dir ./seccomp
-
-# View the generated profile
-cat ./seccomp/nginx-seccomp.json
+kubectl exec -n default curl-pod -- curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://nginx
+kubectl run other --rm -it --restart=Never --image=curlimages/curl -n default --command -- curl -s -m 5 http://nginx
 ```
 
-<CodeGroup>
-```json Example Seccomp Profile
+The second one times out if your network plugin enforces policies.
+
+For a workload that matters, try the policy as an [`AuditNetworkPolicy`](/concepts/audit-network-policy) first. kguardian then reports what it would deny and nothing is dropped.
+
+## Step 6: Generate a seccomp profile
+
+```bash
+kubectl kguardian gen seccomp "$POD" -n default \
+  --default-action SCMP_ACT_LOG --output-dir ./seccomp
+
+cat ./seccomp/$POD-seccomp.json
+```
+
+The file has one rule with every syscall that was seen. Shortened, it looks like this:
+
+```json
 {
-  "defaultAction": "SCMP_ACT_ERRNO",
-  "architectures": ["SCMP_ARCH_X86_64"],
-  "syscalls": [
-    {
-      "names": ["read", "write", "open", "close", "stat"],
-      "action": "SCMP_ACT_ALLOW"
-    },
-    {
-      "names": ["socket", "connect", "accept", "bind", "listen"],
-      "action": "SCMP_ACT_ALLOW"
-    },
-    {
-      "names": ["mmap", "munmap", "brk", "mprotect"],
-      "action": "SCMP_ACT_ALLOW"
-    }
-  ]
+    "defaultAction": "SCMP_ACT_LOG",
+    "architectures": [
+        "SCMP_ARCH_X86_64"
+    ],
+    "syscalls": [
+        {
+            "names": [
+                "accept4",
+                "epoll_wait",
+                "openat",
+                "read",
+                "write"
+            ],
+            "action": "SCMP_ACT_ALLOW"
+        }
+    ]
 }
 ```
-</CodeGroup>
 
-### Apply the Seccomp Profile
+With `SCMP_ACT_LOG`, a syscall that is not on the list is logged and still works. Without that flag the CLI writes `SCMP_ACT_ERRNO`, which refuses it. Start with the first, and change to the second when nothing is logged any more.
 
-kguardian generates the profile JSON. With the chart's default `seccomp.distribute: false`, **getting the profile into each node's `/var/lib/kubelet/seccomp/` directory is your responsibility**. Turn `seccomp.distribute` on and the Controller writes the file on every node for each `SeccompProfile` CR you apply: see [Distributing Seccomp Profiles](/guides/distributing-seccomp-profiles).
+### Get it onto the nodes
 
-Distribution options without `seccomp.distribute`:
+The kubelet reads profiles from its own directory on each node, `/var/lib/kubelet/seccomp` in most clusters. There are two ways to put one there:
 
-- **[Security Profiles Operator (SPO)](https://github.com/kubernetes-sigs/security-profiles-operator)** — Wrap the generated JSON in a `SeccompProfile` CRD; SPO's DaemonSet writes it to the kubelet seccomp directory on every node. See the SPO docs for the CRD schema and DaemonSet behavior.
-- **A custom hostPath DaemonSet** — Mount `/var/lib/kubelet/seccomp/` and copy the profile in. Suitable if you do not want a separate operator.
-- **Image-baked profiles** — Bake the profile into a config map or container image and ship it with your existing deployment pipeline.
+- **Let kguardian do it.** Install the chart with `seccomp.distribute=true`, export the workload's `SeccompProfile` from the UI, and apply it. The Controller then writes the file on every node. [Distributing Seccomp Profiles](/guides/distributing-seccomp-profiles) goes through it, up to enforcing.
+- **Do it yourself**, for example with the [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator) or a DaemonSet of your own. `seccomp.distribute` is off by default.
 
-Once the profile file lives at `/var/lib/kubelet/seccomp/nginx-profile.json` on every node that may run the pod, reference it from your workload:
+A pod then names the file, relative to that directory:
 
 ```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: nginx
 spec:
   securityContext:
     seccompProfile:
       type: Localhost
-      localhostProfile: nginx-profile.json
-  containers:
-  - name: nginx
-    image: nginx:latest
+      # where the Controller puts the SeccompProfile "nginx" of the namespace "default"
+      localhostProfile: kguardian/default/nginx.json
 ```
 
-<Info>
-Automated seccomp profile distribution from kguardian is on the roadmap. Until then, pair kguardian with SPO or a DaemonSet of your own.
-</Info>
+## Clean up
 
-## Next Steps
+```bash
+kubectl delete networkpolicy "$POD-standard-policy" -n default
+kubectl delete deployment,service nginx -n default
+kubectl delete pod curl-pod -n default
+```
 
-<CardGroup cols={2}>
-  <Card title="Architecture" icon="sitemap" href="/architecture">
-    See how the Controller, Broker, and UI fit together
-  </Card>
-  <Card title="Generate Cilium Policies" icon="network-wired" href="/guides/generating-network-policies">
-    Create enhanced L7-aware policies
-  </Card>
-  <Card title="Batch Generation" icon="layer-group" href="/cli/gen-networkpolicy">
-    Generate policies for all pods at once
-  </Card>
-  <Card title="Policy Gallery" icon="images" href="/policy-gallery">
-    Worked examples for nginx, Postgres, kube-dns, Prometheus, Istio, Go
-  </Card>
-</CardGroup>
-
-## Common Issues
+## If something does not work
 
 <AccordionGroup>
-  <Accordion icon="triangle-exclamation" title="No traffic data found">
-    **Solution:** Ensure your pods have been running and generating traffic for at least 5 minutes. Check broker logs:
+  <Accordion icon="triangle-exclamation" title="no traffic data found for pod">
+    - Check the name. It is the pod's, not the Deployment's.
+    - Send a request to the pod and try again after a minute.
+    - Pods of a DaemonSet and pods in `kube-system` and `kguardian` are not recorded by default.
+    - Look at the Controller's log on that node and at the Broker's:
+
     ```bash
+    kubectl logs -n kguardian daemonset/kguardian-controller
     kubectl logs -n kguardian deployment/kguardian-broker
     ```
   </Accordion>
 
-  <Accordion icon="triangle-exclamation" title="Controller pods not starting">
-    **Solution:** Verify kernel version (6.2+) and that nodes support eBPF:
+  <Accordion icon="triangle-exclamation" title="The Controller's pods do not start">
+    Check the kernel (6.2 or later) and the runtime (containerd), and whether Pod Security Admission refused the pod:
+
     ```bash
-    kubectl describe pod -n kguardian kguardian-controller-xxxxx
+    kubectl get nodes -o wide
+    kubectl describe daemonset -n kguardian kguardian-controller
     ```
   </Accordion>
 
-  <Accordion icon="triangle-exclamation" title="CLI can't connect to broker">
-    **Solution:** The CLI auto-discovers the broker via port-forwarding. Ensure you have permissions:
+  <Accordion icon="triangle-exclamation" title="The CLI cannot connect to the Broker">
+    The CLI opens a port-forward to the Broker itself. You need permission for that:
+
     ```bash
     kubectl auth can-i create pods/portforward -n kguardian
     ```
+
+    If kguardian runs in another namespace, name it with `--broker-namespace`. If Broker authentication is on, the CLI needs the [read token](/cli/overview#global-flags).
   </Accordion>
 </AccordionGroup>
 
-For more troubleshooting, see the [Troubleshooting Guide](/advanced/troubleshooting).
+More is in [Troubleshooting](/advanced/troubleshooting).
 
----
+## Next steps
 
-<Card
-  title="Learn more about kguardian's architecture"
-  icon="sitemap"
-  href="/architecture"
-  horizontal
->
-  Understand how the components work together →
-</Card>
+- [Generate policies](/guides/generating-network-policies) for a whole namespace, or for Cilium
+- [What you can turn on](/): vulnerabilities, runtime detections, guards, alerts, roles
+- [Turn on Broker authentication](/api-reference/introduction#authentication), which many of those need
+- [Policy Gallery](/policy-gallery) with worked examples
+- [Architecture](/architecture)

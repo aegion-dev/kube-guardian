@@ -1,236 +1,85 @@
 ---
-title: "Planned Features & Roadmap"
-description: "Upcoming features and improvements for kguardian"
+title: "What Is Planned"
+description: "What kguardian does not do yet, and ideas that are not decided"
 icon: "flag-checkered"
 ---
 
-## Release Roadmap
+This page lists what is missing. For what works today, see the [overview](/). Nothing here has a date, and the order is not a priority. Each release says what it added on the [releases page](https://github.com/kguardian-dev/kguardian/releases).
 
 <Note>
-The project shifted to **component-based releases** via
-[release-please](https://github.com/kguardian-dev/kguardian/blob/main/RELEASES.md)
-— each component (controller, broker, frontend, advisor, evaluator,
-llm-bridge, supplychain, supplychain-matcher, cataloger, chart) versions
-independently as features land. The release-cohort sections below are kept as a feature-set
-narrative; for the current versions of each component, see
-[`.release-please-manifest.json`](https://github.com/kguardian-dev/kguardian/blob/main/.release-please-manifest.json).
+The parts of kguardian are released separately, each with its own version. [RELEASES.md](https://github.com/kguardian-dev/kguardian/blob/main/RELEASES.md) explains how, and [`.release-please-manifest.json`](https://github.com/kguardian-dev/kguardian/blob/main/.release-please-manifest.json) has the current ones.
 </Note>
 
-<Steps>
-  <Step title="Initial release">
-    **Status:** ✅ Shipped
+## Planned
 
-    - Kubernetes NetworkPolicy generation
-    - Cilium NetworkPolicy support
-    - Seccomp profile generation
-    - eBPF-based observability (network + syscalls)
-    - Web UI with network graph visualization
-    - kubectl plugin CLI
-    - PostgreSQL storage backend
-  </Step>
+### Network policies
 
-  <Step title="Observability + retention pass">
-    **Status:** ✅ Shipped
+| Not there yet | What there is today |
+|---|---|
+| Choosing a time range for the traffic a policy is made from | A policy uses all traffic the Broker still has for the pod, up to the newest 20,000 rows |
+| Comparing two network policies | [`profile diff`](/cli/profile) compares two revisions of what was observed, and the UI compares a `SeccompProfile` with the deployed one |
+| Rules for HTTP and gRPC in Cilium policies | Rules for addresses, ports and [DNS names](/guides/generating-network-policies#names-instead-of-addresses) |
+| Generating a `CiliumClusterwideNetworkPolicy` | One `CiliumNetworkPolicy` for each pod |
 
-    - Prometheus metrics export at `/metrics` (broker exposes
-      `broker_db_schema_ready`, `broker_db_reachable`,
-      `broker_audit_enabled`, `broker_audit_inflight_available`,
-      `broker_db_pool_idle`, `broker_db_pool_max`,
-      `broker_uptime_seconds`) plus chart-side ServiceMonitor wiring.
-    - `audit_verdicts` data-retention loop with batched DELETE
-      (configurable via `AUDIT_VERDICTS_RETENTION_DAYS`,
-      `AUDIT_VERDICTS_RETENTION_INTERVAL_SECS`,
-      `AUDIT_VERDICTS_RETENTION_BATCH_SIZE`).
-    - UI workload filter and command palette (jump to a view, namespace
-      or workload).
+### Profiles
 
-    **Still in development:**
-    - Time-range filtering for policy generation
-    - Policy diff/comparison tool. What ships today is a diff of a
-      workload's observed profile revisions
-      ([`kubectl kguardian profile diff`](/cli/profile)), not a diff of
-      two policies.
+| Not there yet | What there is today |
+|---|---|
+| AppArmor profiles | [File changes](/concepts/file-changes) reports writes to watched files. Reads are not recorded, and a profile would need them |
+| Keeping earlier versions of a policy and going back to one | The Broker keeps [revisions of the observed profile](/concepts/application-security-profile). Policies are files in your Git |
 
-    **Still planned:**
-    - L7 policy hints for Cilium (HTTP, gRPC)
-    - CiliumClusterwideNetworkPolicy generation
-    - Multi-cluster support (federated broker)
-  </Step>
+[AppArmor, SELinux and other resources](/roadmap/future-resources) has more on AppArmor.
 
-  <Step title="Audit mode + AI assistant">
-    **Status:** ✅ Shipped
+### Workflow
 
-    - `AuditNetworkPolicy` + `AuditClusterNetworkPolicy` CRDs.
-    - Evaluator component matching observed flows against audit
-      policies (selectors + ports + named-port + ipBlock + CIDR).
-    - Broker → evaluator forwarder with a bounded
-      `AUDIT_INFLIGHT_PERMITS` semaphore.
-    - Frontend "Would-Deny" view consuming
-      [`GET /audit/verdicts`](/api-reference/endpoints/audit-verdicts).
-    - `kubectl kguardian audit promote` and `audit promote-cluster` CLI
-      helpers for promoting an audit policy to an enforced
-      `networking.k8s.io/v1.NetworkPolicy`.
-    - LLM Bridge — AI assistant tab in the UI brokers cluster
-      questions through the broker's read endpoints (in-process
-      tool calls; originally paired with a separate MCP server,
-      since retired and folded into the bridge).
-    - [MCP endpoint](/guides/mcp-endpoint) — the same in-process
-      tools served to external MCP clients over HTTP from the
-      bridge, off by default.
+- Examples for Argo CD and Flux.
+- Unit tests for policies. Until then, an [`AuditNetworkPolicy`](/concepts/audit-network-policy) tests a policy against live traffic.
+- A canvas for drawing custom rules. The Policy Builder changes a generated policy rule by rule in a form; its YAML can be copied or downloaded and not edited there.
 
-    **Still planned (was tied to this cohort):**
-    - AppArmor profile generation
-    - File access observation
-    - Capability restrictions
-    - Integration with Security Profiles Operator
-    - Auto-apply via AppArmorProfile CRD
-    - GitOps integration examples (ArgoCD, Flux)
-  </Step>
+### Security of kguardian itself
 
-  <Step title="SELinux profiles">
-    **Status:** 💭 Concept
+- OAuth2 and mTLS between the parts. Today they use [a bearer token per scope](/api-reference/introduction#authentication), if you turn that on.
+- SAML. The UI can sit [behind oauth2-proxy](/installation#gate-the-ui-behind-sso) and any OIDC provider it supports, with [roles](/guides/roles) and [SCIM](/guides/scim).
+- Encryption of the bundled PostgreSQL's data. Use an encrypted storage class, or an external database that encrypts.
 
-    **Major Feature: SELinux Policies**
-    - Type enforcement rules
-    - File context generation
-    - Process domain transitions
-    - udica integration
+### Size
 
-    **Additional:**
-    - Historical policy versioning
-    - Policy rollback mechanism
-  </Step>
+- Lower CPU use of the Controller, and support for larger clusters.
+- TimescaleDB for data that grows over time.
 
-  <Step title="Pod Security Standards">
-    **Status:** 🚧 Partially shipped
+## Under discussion
 
-    **Shipped:**
-    - Pod Security Standards level per workload, with the failing checks.
-      The Broker evaluates 9 of the 18 upstream controls from the
-      `securityContext` the Controller reports. The other 9 (`hostProcess`,
-      hostPath volumes, host ports, host probes, AppArmor, SELinux,
-      `procMount`, sysctls, volume types) are reported as unevaluated, so
-      a level is an upper bound unless a baseline check fails.
-    - A recommended `securityContext` patch for the failing checks:
-      `kubectl kguardian profile export <namespace>/<kind>/<name> --format pss`.
-      kguardian never applies it.
-    - The same analysis in [`kubectl kguardian profile get`](/cli/profile),
-      in the UI's workload view, and in the assistant's
-      `get_workload_security_profile` tool.
+Not decided, and some may never be built:
 
-    **Still under consideration:**
-    - Namespace label recommendations (`pod-security.kubernetes.io/*`)
-    - Migration assistant from PSPs
-    - Violation alerts
+- Labels for Pod Security Admission recommended per namespace. Today each workload has its level, and the [`securityContext` patch](/cli/profile) for it.
+- [SELinux policies](/roadmap/future-resources#selinux-policies).
+- Help with moving from PodSecurityPolicy.
+- Quotas for namespaces, a connection to the Vertical Pod Autoscaler, and costs. Today there are [suggested CPU and memory requests](/guides/resource-requests) per container.
+- Least-privilege RBAC roles written from use. Today the [profile](/cli/profile) says what a ServiceAccount may do and what is dangerous about it, with `evaluator.rbacInventory.enabled`.
+- `AuthorizationPolicy` for Istio and Linkerd.
+- Rules for Falco, and policies for OPA Gatekeeper. Today there are [admission policies](/concepts/admission-policies) that the API server checks itself, and [image policies](/concepts/image-trust-policy#generating-policies) for Kyverno and policy-controller.
+- More for the network layers of cloud providers: security groups with the AWS VPC CNI, GKE Dataplane V2 and Azure network policies. Today kguardian [reads the settings](/guides/managed-clusters) of EKS, GKE and AKS clusters.
 
-    **Additional:**
-    - Resource quota recommendations
-    - VPA integration for sizing
-    - Cost optimization insights
-  </Step>
-</Steps>
+## Was planned, now there
 
----
+These were on this page before:
 
-## Feature Requests
+| Feature | Where |
+|---|---|
+| Several clusters | [Several clusters in one UI](/guides/several-clusters) |
+| Alerts | [Alerts](/guides/alerts) |
+| Pod Security Standards | All 18 controls are checked. One is reported as unevaluated when the Controller did not send what it needs, as an older one does not. [profile](/cli/profile) |
+| Suggested CPU and memory requests | [CPU and memory requests](/guides/resource-requests) |
+| Admission policies | [Admission policies](/concepts/admission-policies) |
+| Findings about RBAC | [profile](/cli/profile) |
+| Separating teams by namespace | [Roles](/guides/roles). It limits who sees what; the data stays in one database per cluster |
+| Audit trail | [Access log](/cli/access-log), which can go to a [SIEM](/guides/siem) |
+| SBOMs of your images | [images sbom](/cli/images) |
+| Export for the Security Profiles Operator | The Policy Builder can write its `SeccompProfile` |
 
-Ideas under discussion include service-mesh AuthorizationPolicies (Istio/Linkerd), Falco rule generation, OPA/Gatekeeper admission policies, and an RBAC least-privilege analyzer. Want one of these — or something else? Open or upvote an issue on [GitHub](https://github.com/kguardian-dev/kguardian/issues).
+## Have a say
 
----
-
-## Long-Term Vision
-
-### Automated Security Lifecycle
-
-Our vision is a fully automated security lifecycle:
-
-```mermaid
-graph LR
-    A[Deploy App] --> B[Observe Behavior]
-    B --> C[Generate Policies]
-    C --> D[Test in Staging]
-    D --> E[Auto-Apply]
-    E --> F[Continuous Monitoring]
-    F --> G{Drift Detected?}
-    G -->|Yes| H[Alert + Suggest Update]
-    G -->|No| F
-    H --> B
-```
-
-### Multi-Cloud Support
-
-- **AWS EKS** - Native integration with VPC CNI and Security Groups
-- **GCP GKE** - GKE dataplane v2 (Cilium) optimizations
-- **Azure AKS** - Azure Network Policies integration
-- **On-Premises** - Optimized for Calico and Cilium
-
-### Enterprise Features
-
-For commercial licensees:
-
-- **SAML/SSO Integration** - Enterprise authentication. The chart can already put the UI's Gateway API route behind an existing oauth2-proxy and OIDC provider through Envoy Gateway ext-auth ([`frontend.sso`](/installation#gate-the-ui-behind-sso)). SAML is not implemented.
-- **Multi-Tenancy** - Isolated namespaces and data segregation
-- **Advanced Analytics** - ML-based anomaly detection
-- **Premium Support** - SLA-backed support and consulting
-
----
-
-## Technology Improvements
-
-### Performance
-
-- **Scalability:** Support for 10,000+ pods
-- **Efficiency:** Reduce controller CPU overhead to `<0.5%`
-- **Storage:** TimescaleDB for time-series optimization
-
-### Developer Experience
-
-- **GitOps Templates** - Pre-built CI/CD integrations
-- **Policy Testing Framework** - Unit tests for policies
-- **Visual Policy Builder** - The UI's Policy Builder ships: pick a workload, then change its generated `NetworkPolicy`, `CiliumNetworkPolicy` or seccomp profile rule by rule in a visual editor (add and remove rules, peers and ports). The YAML is a read-only view of the result, to copy or download; it cannot be edited as text. A drag-and-drop canvas for custom rules is not built.
-
-### Security
-
-- **Broker Authentication** - Scoped bearer tokens ship today, opt-in through `broker.auth.enabled`: one token each for `read`, `ingest`, `supplychain`, `catalog` and `admin`, checked per route. OAuth2 and mTLS are not implemented.
-- **Encrypted Storage** - At-rest encryption for PostgreSQL
-- **Audit Logging** - Comprehensive audit trail
-- **SBOMs** - Shipped for kguardian's own release images: each platform manifest carries a CycloneDX SBOM attestation ([Verifying Releases](/verifying-releases)). For the images your workloads run there are two opt-in sources, both off by default: the supplychain component reads Trivy Operator `SbomReport`s (`supplychain.enabled`, sent to the Broker only with `supplychain.brokerIngest.enabled`), and the node catalog catalogs running containers with Syft (`nodeCatalog.enabled`). [`kubectl kguardian images sbom`](/cli/images) reads what the Broker holds.
-
----
-
-## How to Influence the Roadmap
-
-<Steps>
-  <Step title="Vote on GitHub Issues">
-    Star or react to issues you care about: [github.com/kguardian-dev/kguardian/issues](https://github.com/kguardian-dev/kguardian/issues)
-  </Step>
-
-  <Step title="Join Discussions">
-    Share your use cases and requirements: [github.com/kguardian-dev/kguardian/discussions](https://github.com/kguardian-dev/kguardian/discussions)
-  </Step>
-
-  <Step title="Contribute Code">
-    Pick up an issue and submit a PR. We love community contributions!
-  </Step>
-
-  <Step title="Commercial Licensing">
-    Enterprise customers get priority feature requests. Contact us for licensing options.
-  </Step>
-</Steps>
-
----
-
-<CardGroup cols={2}>
-  <Card title="Future Resources" icon="map" href="/roadmap/future-resources">
-    See detailed plans for AppArmor, SELinux, and more
-  </Card>
-  <Card title="Contributing Guide" icon="code-pull-request" href="https://github.com/kguardian-dev/kguardian#contributing">
-    Help build the future of kguardian
-  </Card>
-  <Card title="GitHub Roadmap" icon="github" href="https://github.com/kguardian-dev/kguardian/milestones">
-    View milestones and progress
-  </Card>
-  <Card title="Release Notes" icon="tag" href="https://github.com/kguardian-dev/kguardian/releases">
-    See what's been shipped
-  </Card>
-</CardGroup>
+- React to or open an [issue](https://github.com/kguardian-dev/kguardian/issues). Say what you would use it for.
+- Talk about it in [Discussions](https://github.com/kguardian-dev/kguardian/discussions).
+- Build it. The [contributing guide](https://github.com/kguardian-dev/kguardian/blob/main/CONTRIBUTING.md) says how to start.
+- Customers with a commercial license get priority for feature requests.
