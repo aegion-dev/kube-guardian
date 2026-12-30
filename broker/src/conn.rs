@@ -85,8 +85,11 @@ pub fn database_url() -> Result<Option<String>, String> {
 fn with_password(url: &str, password: &str) -> Result<String, String> {
     let mut parsed =
         url::Url::parse(url).map_err(|e| format!("DATABASE_URL is not a valid URL: {e}"))?;
+    // `set_password` encodes everything but "%", so a password such as
+    // "100%25x" would be decoded into another one.
+    let password = password.replace('%', "%25");
     parsed
-        .set_password(Some(password))
+        .set_password(Some(&password))
         .map_err(|()| "DATABASE_URL has no host, so it cannot carry a password".to_string())?;
     Ok(parsed.into())
 }
@@ -263,6 +266,18 @@ mod tests {
             database_url().unwrap().as_deref(),
             Some("postgres://u:from-file@db:5432/k?sslmode=require")
         );
+    }
+
+    #[test]
+    fn a_percent_sign_in_the_password_stays_one() {
+        for password in ["100%25x", "50%zz", "%"] {
+            let url = with_password("postgres://u@db:5432/k", password).unwrap();
+            let parsed = url::Url::parse(&url).unwrap();
+            let decoded = percent_encoding::percent_decode_str(parsed.password().unwrap())
+                .decode_utf8()
+                .unwrap();
+            assert_eq!(decoded, password, "{url}");
+        }
     }
 
     #[test]
