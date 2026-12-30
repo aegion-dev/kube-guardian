@@ -267,6 +267,8 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
   const waits: Waits = (w, check) => (asked?.items ?? []).some((i) => i.state === 'requested' && i.checks.includes(check)
     && (w.namespace ? i.namespace === w.namespace && (i.name === null || (i.name === w.name && i.kind === w.kind)) : i.node === '*' || i.node === w.name));
 
+  const waiting = (asked?.items ?? []).filter((i) => i.state === 'requested' && rights.approve(i.namespace)).length;
+
   const active = report?.frameworks.find((f) => f.id === framework) ?? report?.frameworks[0];
   const reference = safeHttpUrl(active?.reference);
   const download = async (f: ComplianceFramework) => {
@@ -305,6 +307,12 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
           </div>
           {active && w && w.total > 0 && <Button size="sm" variant="secondary" leftIcon={Download} disabled={exporting} onClick={() => void download(active)}>{exporting ? 'Exporting' : 'Export CSV'}</Button>}
         </div>
+        {waiting > 0 && (
+          <p className="text-xs text-secondary">
+            {waiting === 1 ? '1 request for an exception waits' : `${waiting} requests for an exception wait`} for a decision.{' '}
+            <button type="button" className="text-accent-fg hover:underline" onClick={() => document.getElementById('exceptions')?.scrollIntoView({ block: 'start' })}>Show</button>
+          </p>
+        )}
         {exportError && <p role="alert" className="text-xs text-severity-critical">Nothing was exported: {exportError}</p>}
         {Boolean(error) && report && <p role="alert" className="text-xs text-severity-critical">Could not refresh: {vulnErrorMessage(error)}</p>}
         {!report && (error ? <VulnErrorState error={error} unsupportedTitle="Compliance report not available" onRetry={() => void load()} /> : <SectionSkeleton rows={6} />)}

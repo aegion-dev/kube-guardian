@@ -25,8 +25,8 @@ trap 'kubectl delete namespace "$NS" --wait=false >/dev/null; rm -r "$CHART"' EX
 
 deploy
 first="$(tokens)"
-[ "$(wc -l <<<"$first")" = 11 ] || fail "want 11 tokens, got: $first"
-[ "$(cut -d' ' -f2 <<<"$first" | sort -u | wc -l)" = 11 ] || fail "two scopes have the same token"
+[ "$(wc -l <<<"$first")" = 12 ] || fail "want 12 tokens, got: $first"
+[ "$(cut -d' ' -f2 <<<"$first" | sort -u | wc -l)" = 12 ] || fail "two scopes have the same token"
 
 deploy
 [ "$(tokens)" = "$first" ] || fail "an upgrade changed the tokens"
@@ -35,7 +35,7 @@ kubectl -n "$NS" patch secret "$NAME" --type=json -p '[{"op":"remove","path":"/d
 deploy
 second="$(tokens)"
 [ "$(grep -v scim <<<"$second")" = "$(grep -v scim <<<"$first")" ] || fail "adding a token changed the others"
-[ "$(wc -l <<<"$second")" = 11 ] || fail "the missing token was not added"
+[ "$(wc -l <<<"$second")" = 12 ] || fail "the missing token was not added"
 
 kubectl -n "$NS" patch secret "$NAME" -p '{"stringData":{"admin":"mine"}}' >/dev/null
 deploy

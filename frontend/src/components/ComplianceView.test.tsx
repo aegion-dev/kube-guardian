@@ -169,6 +169,7 @@ describe('Compliance', () => {
     cleanup();
     show([answer('GET /compliance', report({ workloads: { total: 0, evaluated: 0, truncated: false } }))], { exceptions: asks([asked()]), rights });
     await screen.findByText('No running workloads');
+    expect(screen.getByText(/1 request for an exception waits for a decision/)).toBeTruthy();
     expect(await screen.findByRole('button', { name: /^Review: shop\/web/ })).toBeTruthy();
   });
 

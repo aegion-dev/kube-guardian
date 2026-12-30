@@ -47,7 +47,7 @@ export function ExceptionsPanel({ reported, asked, problem, titles, rights, api,
   const accepts = new Map(reported.map((e) => [e.id, e.accepted]));
   const one = (i: RiskAcceptance) => <Asked key={i.id} item={i} accepts={accepts.get(i.id)} rules={asked!.rules} titles={titles} rights={rights} api={api} refreshTick={refreshTick} onChange={() => { setRefused(''); onChange(); }} onRefused={(why) => { setRefused(`${scopeOf(i)}: ${why}`); onChange(); }} />;
   return (
-    <section aria-label="Exceptions" className="rounded-surface border border-hubble-border bg-hubble-card px-4 py-3 space-y-4">
+    <section id="exceptions" aria-label="Exceptions" className="rounded-surface border border-hubble-border bg-hubble-card px-4 py-3 space-y-4">
       <h3 className="text-sm font-medium text-primary">Exceptions</h3>
       {refused && <p role="alert" className="text-xs text-severity-critical">{refused}</p>}
       {problem && <p role="alert" className="text-xs text-severity-critical">{asked ? 'Could not refresh those asked for here' : 'Those asked for here could not be read'}: {problem}</p>}
