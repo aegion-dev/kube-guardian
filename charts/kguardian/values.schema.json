@@ -39,7 +39,7 @@
             "format": { "enum": ["slack", "teams", "pagerduty", "webhook"] },
             "minTier": { "enum": ["P0", "P1"] },
             "uiUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
-            "unroutedOnly": { "type": "boolean" },
+            "sendResolved": {"type": ["boolean", "null"]}, "unroutedOnly": { "type": "boolean" },
             "routes": {
               "type": "array",
               "maxItems": 100,
@@ -58,7 +58,7 @@
                   "urlKey": { "type": "string", "minLength": 1 },
                   "tokenKey": { "type": "string", "minLength": 1 },
                   "format": { "enum": ["slack", "teams", "pagerduty", "webhook", "email"] },
-                  "minTier": { "enum": ["P0", "P1"] }
+                  "sendResolved": {"type": "boolean"}, "minTier": { "enum": ["P0", "P1"] }
                 }
               }
             }

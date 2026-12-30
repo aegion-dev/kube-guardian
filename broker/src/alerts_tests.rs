@@ -57,6 +57,7 @@ fn alert(name: &str, title: &str) -> Alert {
         title: title.into(),
         detail: "why".into(),
         queued_at: Utc::now().naive_utc(),
+        gone_at: None,
     }
 }
 
@@ -876,4 +877,241 @@ fn live_database_one_destination_does_not_wait_for_another() {
     for d in &names {
         assert_eq!(get(c, d, at(153)).unwrap().total, 1, "{d}");
     }
+}
+
+#[test]
+fn only_who_wants_to_is_told_what_is_gone() {
+    let who = |vars: &[(&str, &str)]| -> Vec<bool> {
+        usable(vars).unwrap().0.iter().map(|c| c.resolved).collect()
+    };
+    assert_eq!(who(&[U]), [false]);
+    assert_eq!(who(&[U, ("ALERT_SEND_RESOLVED", "true")]), [true]);
+    assert!(usable(&[U, ("ALERT_SEND_RESOLVED", "yes")]).is_err());
+    // PagerDuty, even while its key is missing: what it was told is kept.
+    let routes = r#"[{"name":"a","format":"pagerduty"},{"name":"b","format":"pagerduty","sendResolved":false},
+        {"name":"c","sendResolved":true}]"#;
+    assert_eq!(who(&[("ALERT_ROUTES", routes)]), [true, false, true]);
+}
+
+#[test]
+fn every_format_says_that_it_is_gone() {
+    let open = alert("web", "t");
+    let mut a = open.clone();
+    a.gone_at = Some(a.queued_at);
+    let one = std::slice::from_ref(&a);
+    let text = |v: Value| v.to_string();
+    assert!(text(slack_body(one, 1, None)).contains("1 security finding is gone"));
+    assert!(text(teams_body(one, 2, None)).contains("2 security findings are gone"));
+    let (gone, new) = (
+        email(one, 1, None),
+        email(std::slice::from_ref(&open), 1, None),
+    );
+    assert!(gone.subject.contains("is gone") && gone.id != new.id);
+    let w = webhook_body(one, 1, None, Utc::now());
+    assert_eq!(w["alerts"][0]["status"], "resolved");
+    assert!(w["alerts"][0]["resolvedAt"].is_string());
+    let w = webhook_body(std::slice::from_ref(&open), 1, None, Utc::now());
+    assert_eq!(
+        (&w["alerts"][0]["status"], &w["alerts"][0]["resolvedAt"]),
+        (&json!("new"), &Value::Null)
+    );
+    // The same incident as the one it opened, and nothing else in it.
+    let p = pagerduty_body(&a, "k3y", Some("https://kg.example.com"));
+    assert_eq!(
+        p,
+        json!({"routing_key": "k3y", "event_action": "resolve",
+        "dedup_key": pagerduty_body(&open, "k3y", None)["dedup_key"]})
+    );
+}
+
+/// In a transaction that is never committed, beside the other live tests.
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_says_what_is_gone_once_it_is_sure() {
+    use diesel_migrations::MigrationHarness;
+    const M: diesel_migrations::EmbeddedMigrations =
+        diesel_migrations::embed_migrations!("./db/migrations");
+    let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+    let mut c = PgConnection::establish(&url).unwrap();
+    c.run_pending_migrations(M).unwrap();
+    c.begin_test_transaction().unwrap();
+    let c = &mut c;
+    c.batch_execute(&format!(
+        "DELETE FROM alert_findings; DELETE FROM alert_workloads; DELETE FROM alert_state; DELETE FROM alert_told; \
+         INSERT INTO alert_state VALUES (1, timezone('UTC', now()) - interval '1 hour', timezone('UTC', now())); \
+         INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
+         VALUES ('alerts-web-1', '10.99.0.1', '{NS}', timezone('UTC', now()), 'n1', false, 'Deployment', 'web')"
+    ))
+    .unwrap();
+    latest(c, "web");
+    let mut to = routes();
+    to.retain(|c| c.name != "shop team");
+    to[0].resolved = true;
+    assert!(to[1].resolved);
+    let web = key("Deployment", "web");
+    let make =
+        |s: &'static str| mk_finding("rbac", "rbac.x".into(), s, None, "t".into(), "d".into());
+    let (p0, p1) = (make("critical"), make("high"));
+    let t0 = Utc::now();
+    let at = |m: i64| t0 + ChronoDuration::minutes(m);
+    // One visit. `known`: whether the check ran.
+    let visit = |c: &mut PgConnection, f: Option<&Finding>, known: bool, t: DateTime<Utc>| {
+        let list: Vec<_> = f.into_iter().map(|f| (f, 1)).collect();
+        record_with(c, &web, &found(&list), &to, t).unwrap();
+        let look = match (f, known) {
+            (Some(f), _) => Look::There(destinations(&to, NS, &f.id, f.tier)),
+            (None, true) => Look::Gone,
+            (None, false) => Look::Unknown,
+        };
+        note_gone(c, &web, |_| look.clone(), t.naive_utc()).unwrap();
+    };
+    let tell = |c: &mut PgConnection, d: &str, format, t| -> usize {
+        let Some(b) = take(c, &to, d, 20, t).unwrap() else {
+            return 0;
+        };
+        mark_sent(c, d, format, &b).unwrap();
+        b.total
+    };
+    let both = |c: &mut PgConnection, t| {
+        (
+            tell(c, DEFAULT, Format::Slack, t),
+            tell(c, "on call", Format::PagerDuty, t),
+        )
+    };
+    let gone = |c: &mut PgConnection, d: &str, f| take_gone(c, d, f, at(0).naive_utc()).unwrap();
+    let say = |c: &mut PgConnection, d: &str, f, g: &[Alert]| say_gone(c, d, f, g, at(0)).unwrap();
+
+    visit(c, Some(&p1), true, at(0));
+    assert_eq!(both(c, at(1)), (1, 0));
+    visit(c, Some(&p0), true, at(2));
+    assert_eq!(both(c, at(3)), (1, 1));
+    // Not seen, but nobody looked; then an hour that is interrupted by that.
+    visit(c, None, false, at(10));
+    visit(c, None, true, at(20));
+    visit(c, None, false, at(60));
+    visit(c, None, true, at(90));
+    assert!(gone(c, DEFAULT, Format::Slack).is_empty());
+    visit(c, None, true, at(140));
+    assert!(gone(c, DEFAULT, Format::Slack).is_empty());
+    visit(c, None, true, at(150));
+    // Two severities are one finding, at its worst, and one alert each in PagerDuty.
+    let g = gone(c, DEFAULT, Format::Slack);
+    assert_eq!(
+        (g.len(), g[0].severity.as_str(), g[0].gone_at.is_some()),
+        (1, "critical", true)
+    );
+    assert!(say(c, DEFAULT, Format::Slack, &g));
+    mark_gone(c, DEFAULT, Format::Slack, &g).unwrap();
+    assert!(gone(c, DEFAULT, Format::Slack).is_empty());
+    // Known before the Broker started, so not known now.
+    let later = take_gone(c, "on call", Format::PagerDuty, at(150).naive_utc()).unwrap();
+    assert!(later.is_empty());
+    // PagerDuty was not reached. It comes back: the open alert there is right
+    // again, and whoever heard that it is gone hears of it anew.
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert_eq!(g.len(), 1);
+    visit(c, Some(&p0), true, at(160));
+    assert!(!say(c, "on call", Format::PagerDuty, &g));
+    assert!(gone(c, "on call", Format::PagerDuty).is_empty());
+    assert_eq!(both(c, at(161)), (1, 0));
+    // It comes back while the message is on its way.
+    visit(c, None, true, at(200));
+    visit(c, None, true, at(261));
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert!(say(c, "on call", Format::PagerDuty, &g));
+    visit(c, Some(&p0), true, at(262));
+    mark_gone(c, "on call", Format::PagerDuty, &g).unwrap();
+    assert_eq!(both(c, at(264)), (0, 1));
+    // The Broker dies after it sent one, with a visit that knows nothing between.
+    visit(c, None, true, at(270));
+    visit(c, None, true, at(331));
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert!(say(c, "on call", Format::PagerDuty, &g));
+    visit(c, None, false, at(332));
+    visit(c, Some(&p0), true, at(333));
+    assert_eq!(both(c, at(334)), (0, 1));
+    // PagerDuty may not have heard, and it comes back less bad: not for a
+    // destination that only wants the worst, and what is open there is resolved
+    // once it is gone.
+    visit(c, None, true, at(335));
+    visit(c, None, true, at(396));
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert!(say(c, "on call", Format::PagerDuty, &g));
+    visit(c, Some(&p1), true, at(397));
+    assert_eq!(tell(c, "on call", Format::PagerDuty, at(398)), 0);
+    visit(c, None, true, at(399));
+    visit(c, None, true, at(460));
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert_eq!((g.len(), g[0].severity.as_str()), (1, "critical"));
+    visit(c, Some(&p0), true, at(461));
+    both(c, at(462));
+    // Alerts were off for over a day: nothing from before is believed.
+    visit(c, None, true, at(470));
+    visit(c, None, true, at(531));
+    c.batch_execute("UPDATE alert_state SET last_pass = last_pass - interval '2 days'")
+        .unwrap();
+    assert_eq!(both(c, at(532)), (0, 0));
+    assert!(gone(c, "on call", Format::PagerDuty).is_empty());
+    c.batch_execute("UPDATE alert_state SET learning_until = learning_until - interval '1 day'")
+        .unwrap();
+    visit(c, Some(&p0), true, at(533));
+
+    // Its workload is deleted. What had happened is not said to be over.
+    c.batch_execute(
+        "INSERT INTO alert_told SELECT cluster_id, pod_namespace, workload_kind, workload_name, 'runtime.malware/app', \
+             destination, severity, 'runtime', tier, title, detail, queued_at FROM alert_told WHERE destination = 'on call'; \
+         UPDATE pod_details SET is_dead = true WHERE pod_name = 'alerts-web-1'; \
+         INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead) \
+         VALUES ('alerts-other-1', '10.99.0.2', 'alerts-other', timezone('UTC', now()), 'n2', false)",
+    )
+    .unwrap();
+    let week = 8 * 24 * 60;
+    let pass = |c: &mut PgConnection, m: i64| {
+        c.batch_execute(&format!(
+            "UPDATE alert_state SET last_pass = '{}'",
+            at(m).naive_utc()
+        ))
+        .unwrap();
+        take(c, &to, DEFAULT, 20, at(m)).unwrap();
+        note_deleted(c, "on call", at(m)).unwrap();
+        gone(c, "on call", Format::PagerDuty).len()
+    };
+    // Its node is silent: it may well run.
+    assert_eq!((pass(c, 540), pass(c, 540 + week)), (0, 0));
+    // Or it went silent just now, and not all of its pods are taken for dead yet.
+    c.batch_execute("UPDATE pod_details SET node_name = 'n1' WHERE pod_name = 'alerts-other-1'")
+        .unwrap();
+    assert_eq!((pass(c, 541), pass(c, 541 + week)), (0, 0));
+    c.batch_execute(
+        "UPDATE pod_details SET time_stamp = time_stamp + interval '16 minutes' \
+         WHERE pod_name = 'alerts-other-1'",
+    )
+    .unwrap();
+    assert_eq!(pass(c, 541 + week), 0);
+    // The profile still has it.
+    assert_eq!(pass(c, 542 + 2 * week), 0);
+    visit(c, None, false, at(543 + 2 * week));
+    assert_eq!(pass(c, 544 + 2 * week), 1);
+    let g = gone(c, "on call", Format::PagerDuty);
+    assert_eq!(g[0].finding_id, "rbac.x");
+    assert!(say(c, "on call", Format::PagerDuty, &g));
+    mark_gone(c, "on call", Format::PagerDuty, &g).unwrap();
+    assert_eq!(pass(c, 545 + 2 * week), 0);
+    visit(c, Some(&p0), true, at(546 + 2 * week));
+    assert_eq!(tell(c, "on call", Format::PagerDuty, at(547 + 2 * week)), 1);
+    // Turned off: forgotten.
+    to_off(c, at(548 + 2 * week));
+}
+
+fn to_off(c: &mut PgConnection, t: DateTime<Utc>) {
+    take(c, &one(false), DEFAULT, 20, t).unwrap();
+    #[derive(QueryableByName)]
+    struct N {
+        #[diesel(sql_type = BigInt)]
+        n: i64,
+    }
+    let n: N = sql_query("SELECT count(*) AS n FROM alert_told")
+        .get_result(c)
+        .unwrap();
+    assert_eq!(n.n, 0);
 }

@@ -46,16 +46,28 @@ const BODY_LIMIT: usize = 64 * 1024;
 /// this long.
 const KEEP_DAYS: i32 = 90;
 
-const COLUMNS: &str = "f.id, f.pod_namespace AS namespace, f.workload_kind AS kind, \
+/// None of the pods of the workload in `f` ran in the last week.
+macro_rules! workload_gone_sql {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM pod_details p WHERE NOT p.is_dead AND p.pod_namespace = f.pod_namespace \
+        AND p.workload_kind = f.workload_kind AND p.workload_name = f.workload_name) \
+    AND NOT EXISTS (SELECT 1 FROM workload_containers c WHERE c.pod_namespace = f.pod_namespace \
+        AND c.workload_kind = f.workload_kind AND c.workload_name = f.workload_name \
+        AND c.last_seen > timezone('UTC', NOW()) - INTERVAL '7 days')"
+    };
+}
+pub(crate) use workload_gone_sql;
+
+const COLUMNS: &str = concat!(
+    "f.id, f.pod_namespace AS namespace, f.workload_kind AS kind, \
     f.workload_name AS name, f.finding_id, f.title, f.severity, f.tier, f.dimension, f.owner, \
     f.due, f.ticket_url, f.gone_since, f.gone_checked, f.done_at, f.created_at, f.updated_at, \
     (SELECT COUNT(*) FROM follow_up_entries e WHERE e.follow_up_id = f.id AND e.kind = 'comment') \
         AS comments, \
-    NOT EXISTS (SELECT 1 FROM pod_details p WHERE NOT p.is_dead AND p.pod_namespace = f.pod_namespace \
-        AND p.workload_kind = f.workload_kind AND p.workload_name = f.workload_name) \
-    AND NOT EXISTS (SELECT 1 FROM workload_containers c WHERE c.pod_namespace = f.pod_namespace \
-        AND c.workload_kind = f.workload_kind AND c.workload_name = f.workload_name \
-        AND c.last_seen > timezone('UTC', NOW()) - INTERVAL '7 days') AS workload_gone";
+    ",
+    workload_gone_sql!(),
+    " AS workload_gone"
+);
 
 #[derive(Debug, QueryableByName, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +180,7 @@ fn odd(c: char) -> bool {
 
 /// Two images of one container at once (a rollout) each have their own id for
 /// a while; to people it is one finding.
-fn bare(id: &str) -> &str {
+pub(crate) fn bare(id: &str) -> &str {
     id.split("@sha256:").next().unwrap_or(id)
 }
 
@@ -494,7 +506,7 @@ fn changes(old: &FollowUp, new: &Wanted) -> Vec<String> {
 
 /// Whether the check behind a finding that `p` does not have is known to have
 /// run on what runs now. Anything it does not know is not.
-fn checked(p: &Profile, id: &str) -> bool {
+pub(crate) fn checked(p: &Profile, id: &str) -> bool {
     if p.workload.pods.live == 0 {
         return false;
     }

@@ -23,6 +23,18 @@
 //! Never for a Job no CronJob owns or a bare pod: every run is a new
 //! workload of its own, so each would repeat the last one's alerts.
 //!
+//! # When it is gone
+//!
+//! A destination that wants to know (`sendResolved`, and PagerDuty unless told
+//! otherwise) is told once the check behind the finding ran without finding
+//! it, twice and an hour apart. Missing data is not that, and what happened at
+//! some time (a program ran, an image tag moved) is never gone
+//! ([`crate::follow_ups::checked`]). `alert_told` holds what each was told.
+//! If it comes back after that, those destinations are told again; that a
+//! message is on its way is stored before it is sent, so also when nobody knows
+//! whether it arrived. The findings of a deleted workload are gone a week after
+//! a node that still reports saw the last of its pods end.
+//!
 //! # Turning it on
 //!
 //! What a cluster already has is not news. For [`LEARNING_MINUTES`] after
@@ -39,6 +51,7 @@
 //! - `ALERT_WEBHOOK_TOKEN`: optional, sent as `Authorization: Bearer`, except
 //!   to Teams. For PagerDuty it is the integration key, and required.
 //! - `ALERT_MIN_TIER`: `P0` or `P1` (default).
+//! - `ALERT_SEND_RESOLVED`: `true` or `false`, whether to say what is gone.
 //! - `ALERT_UI_URL`: optional base URL of the UI, for links.
 //! - `ALERT_MAIN`: `true` when the destination above is meant to be there, so
 //!   that a missing address is a mistake.
@@ -71,6 +84,13 @@ const LEARNING_MINUTES: i64 = 60;
 /// Alerts off for longer than this start learning again.
 const RELEARN_AFTER_HOURS: i64 = 24;
 const RESOLVED_HOLD_HOURS: i64 = 24;
+/// How long a finding stays away before anyone is told that it is gone.
+const GONE_AFTER_MINUTES: i64 = 60;
+/// How long a workload has no pods before it counts as deleted: it may be
+/// scaled down, or a CronJob between two runs.
+const DELETED_AFTER_DAYS: i64 = 7;
+/// What was said of a workload nobody has a profile of any more is kept this long.
+const FORGET_AFTER_DAYS: i64 = 90;
 /// Shortest time between two alerts for one finding growing.
 const GROWTH_EVERY_MINUTES: i64 = 60;
 /// Things remembered per finding, oldest forgotten first.
@@ -106,6 +126,9 @@ static SENT: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 /// Destinations with a mistake in their settings.
 static OFF: AtomicU64 = AtomicU64::new(0);
+/// What was known to be gone before this is asked again: it may have come back
+/// while no Broker looked.
+static STARTED: OnceLock<NaiveDateTime> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -143,6 +166,7 @@ struct Route {
     namespaces: Option<Vec<String>>,
     format: Option<String>,
     min_tier: Option<String>,
+    send_resolved: Option<bool>,
     /// For `email`: who gets it.
     #[serde(default)]
     to: Vec<String>,
@@ -164,6 +188,8 @@ struct Config {
     namespaces: Option<Vec<String>>,
     /// Only what nothing else takes.
     unrouted_only: bool,
+    /// Also told what is gone.
+    resolved: bool,
     ui_url: Option<String>,
 }
 
@@ -213,6 +239,7 @@ impl Config {
             p0_only,
             namespaces: None,
             unrouted_only: false,
+            resolved: false,
             ui_url: None,
         })
     }
@@ -227,6 +254,7 @@ impl Config {
             p0_only: min_tier == Some("P0"),
             namespaces: None,
             unrouted_only: false,
+            resolved: false,
             ui_url: None,
         }
     }
@@ -290,7 +318,11 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
         .map(|u| u.trim_end_matches('/').to_string());
     let (mut all, mut wrong) = (Vec::new(), Vec::new());
-    let mut add = |c: Result<Config, String>, off: Config, namespaces, unrouted_only| {
+    // From the settings, not from what they made: one that is off for now keeps
+    // what it was told.
+    let tells =
+        |set: Option<bool>, format: Option<&str>| set.unwrap_or(format == Some("pagerduty"));
+    let mut add = |c: Result<Config, String>, off: Config, namespaces, unrouted_only, resolved| {
         let c = c.unwrap_or_else(|e| {
             wrong.push(e);
             off
@@ -298,6 +330,7 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
         all.push(Config {
             namespaces,
             unrouted_only,
+            resolved,
             ui_url: ui.clone(),
             ..c
         });
@@ -306,11 +339,16 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
     let url = get("ALERT_WEBHOOK_URL");
     if url.is_some() || flag("ALERT_MAIN")? {
         let tier = get("ALERT_MIN_TIER");
+        let format = get("ALERT_FORMAT");
+        let resolved = match get("ALERT_SEND_RESOLVED") {
+            None => None,
+            Some(_) => Some(flag("ALERT_SEND_RESOLVED")?),
+        };
         let c = Config::new(
             DEFAULT,
             url,
             get("ALERT_WEBHOOK_TOKEN"),
-            get("ALERT_FORMAT").as_deref(),
+            format.as_deref(),
             tier.as_deref(),
         );
         add(
@@ -318,6 +356,7 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
             Config::off(DEFAULT, tier.as_deref()),
             None,
             unrouted_only,
+            tells(resolved, format.as_deref()),
         );
     }
     let routes: Vec<Route> = match get("ALERT_ROUTES") {
@@ -354,7 +393,8 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
             )
         };
         let off = Config::off(&r.name, r.min_tier.as_deref());
-        add(c, off, r.namespaces, false);
+        let resolved = tells(r.send_resolved, r.format.as_deref());
+        add(c, off, r.namespaces, false, resolved);
     }
     Ok((all, wrong))
 }
@@ -622,6 +662,10 @@ fn learning_until(
     sql_query("DELETE FROM alert_findings").execute(conn)?;
     sql_query("DELETE FROM alert_workloads").execute(conn)?;
     sql_query(
+        "UPDATE alert_told SET gone_since = NULL, gone_at = NULL WHERE gone_since IS NOT NULL",
+    )
+    .execute(conn)?;
+    sql_query(
         "INSERT INTO alert_workloads (cluster_id, pod_namespace, workload_kind, workload_name, silent) \
          SELECT cluster_id, pod_namespace, workload_kind, workload_name, true \
          FROM workload_profile_latest ON CONFLICT DO NOTHING",
@@ -657,7 +701,26 @@ pub fn record(conn: &mut PgConnection, key: &Key, p: &Profile) {
         .filter(|f| eligible(&f.id, f.tier, false))
         .map(|f| covers(f, p))
         .collect();
-    if let Err(e) = record_with(conn, key, &found, all, Utc::now()) {
+    let now = Utc::now();
+    let look = |id: &str| {
+        use crate::follow_ups::{bare, checked};
+        // Two images of one container at once have an id each.
+        if let Some(f) = p.findings.iter().find(|f| f.id == id) {
+            Look::There(destinations(all, &key.namespace, &f.id, f.tier))
+        } else if p.findings.iter().any(|f| bare(&f.id) == bare(id)) {
+            // That one alerts by itself.
+            Look::There(Vec::new())
+        } else if checked(p, id) {
+            Look::Gone
+        } else {
+            Look::Unknown
+        }
+    };
+    let done = conn.transaction(|conn| {
+        record_with(conn, key, &found, all, now)?;
+        note_gone(conn, key, look, now.naive_utc())
+    });
+    if let Err(e) = done {
         warn!(namespace = %key.namespace, kind = %key.kind, name = %key.name, error = %e,
             "could not record findings for alerts");
     }
@@ -817,6 +880,85 @@ fn record_with(
     })
 }
 
+/// What a visit says about a finding someone was told of.
+#[derive(Debug, Clone, PartialEq)]
+enum Look {
+    /// And who wants it as it is now.
+    There(Vec<String>),
+    /// Its check ran, and the profile does not have it, whatever its severity.
+    Gone,
+    Unknown,
+}
+
+/// Which of the findings someone was told of are gone, and which are back.
+fn note_gone(
+    conn: &mut PgConnection,
+    key: &Key,
+    look: impl Fn(&str) -> Look,
+    now: NaiveDateTime,
+) -> QueryResult<()> {
+    #[derive(QueryableByName)]
+    struct Id {
+        #[diesel(sql_type = Text)]
+        finding_id: String,
+    }
+    const WHERE: &str = "cluster_id = $1 AND pod_namespace = $2 AND workload_kind = $3 \
+        AND workload_name = $4 AND finding_id = $5";
+    let told: Vec<Id> = sql_query(
+        "SELECT DISTINCT finding_id FROM alert_told WHERE cluster_id = $1 AND pod_namespace = $2 \
+         AND workload_kind = $3 AND workload_name = $4",
+    )
+    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+    .bind::<Text, _>(&key.namespace)
+    .bind::<Text, _>(&key.kind)
+    .bind::<Text, _>(&key.name)
+    .load(conn)?;
+    for Id { finding_id } in told {
+        let look = look(&finding_id);
+        if let Look::There(to) = &look {
+            // Whoever heard, or may have heard, that it is gone is told anew.
+            // The row stays: if they did not hear, what they have is still open.
+            sql_query(format!(
+                "WITH back AS (UPDATE alert_told SET saying_at = NULL WHERE {WHERE} AND saying_at IS NOT NULL \
+                     RETURNING destination) \
+                 UPDATE alert_findings SET \
+                     waiting = ARRAY(SELECT unnest(waiting) UNION SELECT destination FROM back \
+                         WHERE resolved_at IS NOT NULL OR destination = ANY($7)), \
+                     pending = pending OR resolved_at IS NULL, \
+                     queued_at = CASE WHEN resolved_at IS NULL THEN $6 ELSE queued_at END, \
+                     routed_at = CASE WHEN resolved_at IS NULL THEN $6 ELSE routed_at END \
+                 WHERE {WHERE} AND EXISTS (SELECT 1 FROM back \
+                     WHERE resolved_at IS NOT NULL OR destination = ANY($7))"
+            ))
+            .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+            .bind::<Text, _>(&key.namespace)
+            .bind::<Text, _>(&key.kind)
+            .bind::<Text, _>(&key.name)
+            .bind::<Text, _>(&finding_id)
+            .bind::<Timestamp, _>(now)
+            .bind::<Array<Text>, _>(to)
+            .execute(conn)?;
+        }
+        // There, or nobody knows: the hour starts over. gone_at moves with
+        // every visit until it was said.
+        sql_query(format!(
+            "UPDATE alert_told SET gone_since = CASE WHEN $6 THEN COALESCE(gone_since, $7) END, \
+                 gone_at = CASE WHEN $6 AND gone_since <= $8 THEN $7 END \
+             WHERE {WHERE} AND ($6 OR gone_since IS NOT NULL)"
+        ))
+        .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+        .bind::<Text, _>(&key.namespace)
+        .bind::<Text, _>(&key.kind)
+        .bind::<Text, _>(&key.name)
+        .bind::<Text, _>(&finding_id)
+        .bind::<Bool, _>(look == Look::Gone)
+        .bind::<Timestamp, _>(now)
+        .bind::<Timestamp, _>(now - ChronoDuration::minutes(GONE_AFTER_MINUTES))
+        .execute(conn)?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------
 // Messages
 // ---------------------------------------------------------------------
@@ -843,6 +985,19 @@ struct Alert {
     detail: String,
     #[diesel(sql_type = Timestamp)]
     queued_at: NaiveDateTime,
+    /// Set when this says that it is gone. One message is all of one kind.
+    #[diesel(sql_type = Nullable<Timestamp>)]
+    gone_at: Option<NaiveDateTime>,
+}
+
+/// What a message says before its list.
+fn headline(alerts: &[Alert], total: usize) -> String {
+    match (alerts.iter().any(|a| a.gone_at.is_some()), total) {
+        (false, 1) => "1 new security finding".into(),
+        (false, n) => format!("{n} new security findings"),
+        (true, 1) => "1 security finding is gone".into(),
+        (true, n) => format!("{n} security findings are gone"),
+    }
 }
 
 /// The first `max` characters, never splitting one.
@@ -891,10 +1046,7 @@ fn escape_markup(s: &str) -> String {
 }
 
 fn slack_body(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
-    let mut text = format!(
-        "*kguardian: {total} new security finding{}*",
-        if total == 1 { "" } else { "s" }
-    );
+    let mut text = format!("*kguardian: {}*", headline(alerts, total));
     for a in alerts {
         let who = slack_escape(&format!("{}/{}", a.ns, a.name));
         let who = match ui {
@@ -933,7 +1085,7 @@ fn teams_card(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
     let line = |t: String| json!({ "type": "TextBlock", "text": t, "wrap": true });
     let mut body = vec![json!({
         "type": "TextBlock", "weight": "bolder", "size": "medium", "wrap": true,
-        "text": format!("kguardian: {total} new security finding{}", if total == 1 { "" } else { "s" }),
+        "text": format!("kguardian: {}", headline(alerts, total)),
     })];
     for a in alerts {
         let mut who = json!({ "type": "TextRun", "text": format!("{}/{}", a.ns, a.name) });
@@ -963,10 +1115,7 @@ fn teams_card(alerts: &[Alert], total: usize, ui: Option<&str>) -> Value {
 
 fn email(alerts: &[Alert], total: usize, ui: Option<&str>) -> crate::mail::Mail {
     use crate::mail::{html_escape, page, tame};
-    let head = format!(
-        "{total} new security finding{}",
-        if total == 1 { "" } else { "s" }
-    );
+    let head = headline(alerts, total);
     let (mut text, mut html) = (format!("{head}\n"), format!("<h3>{head}</h3><ul>"));
     for a in alerts {
         let tier = a.tier.as_deref().unwrap_or("Drift");
@@ -993,7 +1142,7 @@ fn email(alerts: &[Alert], total: usize, ui: Option<&str>) -> crate::mail::Mail 
     }
     let id = alerts.iter().map(|a| {
         let who = [&a.ns, &a.kind, &a.name, &a.finding_id];
-        format!("{who:?}{}", a.queued_at)
+        format!("{who:?}{}{:?}", a.queued_at, a.gone_at)
     });
     crate::mail::Mail {
         id: format!("{total}{}", id.collect::<String>()),
@@ -1013,14 +1162,21 @@ fn pagerduty_body(a: &Alert, key: &str, ui: Option<&str>) -> Value {
         "medium" => "warning",
         _ => "info",
     };
+    // At most 255 characters, and names alone can be longer.
+    // With the severity: a worse one should call someone again, which a
+    // repeat of an acknowledged incident does not.
+    let dedup_key = hash(&format!(
+        "{DEFAULT_CLUSTER_ID}/{who}/{}/{}",
+        a.finding_id, a.severity
+    ));
+    if a.gone_at.is_some() {
+        return json!({ "routing_key": key, "event_action": "resolve", "dedup_key": dedup_key });
+    }
     let links = ui.map(|ui| json!([{ "href": link(ui, a), "text": "Open in kguardian" }]));
     json!({
         "routing_key": key,
         "event_action": "trigger",
-        // At most 255 characters, and names alone can be longer.
-        // With the severity: a worse one should call someone again, which a
-        // repeat of an acknowledged incident does not.
-        "dedup_key": hash(&format!("{DEFAULT_CLUSTER_ID}/{who}/{}/{}", a.finding_id, a.severity)),
+        "dedup_key": dedup_key,
         "client": "kguardian",
         "links": links.unwrap_or_else(|| json!([])),
         "payload": {
@@ -1056,7 +1212,9 @@ fn webhook_body(alerts: &[Alert], total: usize, ui: Option<&str>, now: DateTime<
             "id": a.finding_id, "dimension": a.dimension,
             "severity": a.severity, "tier": a.tier,
             "title": a.title, "detail": a.detail,
+            "status": if a.gone_at.is_some() { "resolved" } else { "new" },
             "detectedAt": a.queued_at.and_utc(),
+            "resolvedAt": a.gone_at.map(|t| t.and_utc()),
             "url": ui.map(|ui| link(ui, a)),
         })).collect::<Vec<_>>(),
     })
@@ -1075,6 +1233,75 @@ struct Batch {
     /// Newest `queued_at` waiting.
     upto: NaiveDateTime,
 }
+
+/// Of what `to` was told, the findings of deleted workloads are gone. A silent
+/// node looks the same as one without pods, so somebody must have seen them end:
+/// every dead pod is on a node that reported others for a while after it. (Those
+/// of a silent node are taken for dead one by one, as far apart as the
+/// controller reported them last: up to ten minutes.)
+fn note_deleted(conn: &mut PgConnection, to: &str, now: DateTime<Utc>) -> QueryResult<()> {
+    const PODS: &str = "SELECT 1 FROM pod_details d WHERE d.pod_namespace = f.pod_namespace \
+        AND d.workload_kind = f.workload_kind AND d.workload_name = f.workload_name";
+    const SEEN: &str = "EXISTS (SELECT 1 FROM up WHERE up.node_name = d.node_name \
+        AND up.at >= d.time_stamp + interval '15 minutes')";
+    let now = now.naive_utc();
+    let week = now - ChronoDuration::days(DELETED_AFTER_DAYS);
+    conn.transaction(|conn| {
+        let learning = now < learning_until(conn, now, false)?;
+        sql_query(format!(
+            "UPDATE alert_told f SET dead_since = NULL WHERE destination = $1 \
+             AND dead_since IS NOT NULL AND EXISTS ({PODS} AND NOT d.is_dead)"
+        ))
+        .bind::<Text, _>(to)
+        .execute(conn)?;
+        sql_query(format!(
+            "WITH up AS MATERIALIZED (SELECT node_name, max(time_stamp) AS at FROM pod_details \
+                 WHERE NOT is_dead GROUP BY 1) \
+             UPDATE alert_told f SET dead_since = $2 WHERE destination = $1 AND dead_since IS NULL \
+                 AND EXISTS ({PODS}) AND NOT EXISTS ({PODS} AND (NOT d.is_dead OR NOT {SEEN}))"
+        ))
+        .bind::<Text, _>(to)
+        .bind::<Timestamp, _>(now)
+        .execute(conn)?;
+        // Nobody saw them end, and nobody will.
+        sql_query(
+            "DELETE FROM alert_told f WHERE destination = $1 AND queued_at < $2 \
+             AND NOT EXISTS (SELECT 1 FROM workload_profile_latest l WHERE l.cluster_id = f.cluster_id \
+                 AND l.pod_namespace = f.pod_namespace AND l.workload_kind = f.workload_kind \
+                 AND l.workload_name = f.workload_name)",
+        )
+        .bind::<Text, _>(to)
+        .bind::<Timestamp, _>(now - ChronoDuration::days(FORGET_AFTER_DAYS))
+        .execute(conn)?;
+        if learning {
+            // Nobody knows yet what the profiles still have.
+            return Ok(());
+        }
+        // What had happened there can no longer be looked at, and is not over.
+        sql_query(
+            "DELETE FROM alert_told WHERE destination = $1 AND dimension IN ('runtime', 'drift') \
+             AND dead_since <= $2",
+        )
+        .bind::<Text, _>(to)
+        .bind::<Timestamp, _>(week)
+        .execute(conn)?;
+        sql_query(format!(
+            "UPDATE alert_told f SET gone_since = COALESCE(gone_since, $2), gone_at = $2 \
+             WHERE destination = $1 AND dead_since <= $3 AND {} AND {NOT_THERE}",
+            crate::follow_ups::workload_gone_sql!()
+        ))
+        .bind::<Text, _>(to)
+        .bind::<Timestamp, _>(now)
+        .bind::<Timestamp, _>(week)
+        .execute(conn)?;
+        Ok(())
+    })
+}
+
+/// The last visit did not find what is in `f`, a row of `alert_told`.
+const NOT_THERE: &str = "NOT EXISTS (SELECT 1 FROM alert_findings a WHERE a.cluster_id = f.cluster_id \
+    AND a.pod_namespace = f.pod_namespace AND a.workload_kind = f.workload_kind \
+    AND a.workload_name = f.workload_name AND a.finding_id = f.finding_id AND a.resolved_at IS NULL)";
 
 /// Housekeeping, then what is waiting, worst first.
 fn take(
@@ -1143,6 +1370,12 @@ fn take(
         if removed > 0 {
             warn!(findings = removed, "alerts were waiting for a destination that is no longer configured");
         }
+        // Nobody to tell any more.
+        sql_query("DELETE FROM alert_told WHERE NOT destination = ANY($1)")
+            .bind::<Array<Text>, _>(
+                all.iter().filter(|c| c.resolved).map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            )
+            .execute(conn)?;
         if dropped > 0 {
             warn!(
                 dropped,
@@ -1168,7 +1401,7 @@ fn take(
         };
         let alerts = sql_query(
             "SELECT pod_namespace AS ns, workload_kind AS kind, workload_name AS name, finding_id, \
-                dimension, severity, tier, title, detail, queued_at \
+                dimension, severity, tier, title, detail, queued_at, NULL::timestamp AS gone_at \
              FROM alert_findings WHERE pending AND $2 = ANY(waiting) \
              ORDER BY COALESCE(tier, 'P2'), queued_at, pod_namespace, workload_name, finding_id \
              LIMIT $1",
@@ -1185,6 +1418,118 @@ fn take(
     })
 }
 
+/// What `to` was told and is gone, worst first, if it was so after `since`.
+/// PagerDuty has an alert for every severity; for the others a finding is one,
+/// at its worst.
+fn take_gone(
+    conn: &mut PgConnection,
+    to: &str,
+    format: Format,
+    since: NaiveDateTime,
+) -> QueryResult<Vec<Alert>> {
+    let mut all: Vec<Alert> = sql_query(format!(
+        "SELECT pod_namespace AS ns, workload_kind AS kind, workload_name AS name, finding_id, \
+            dimension, severity, tier, title, detail, queued_at, gone_at \
+         FROM alert_told f WHERE destination = $1 AND gone_at > $3 AND {NOT_THERE} \
+         ORDER BY COALESCE(tier, 'P2'), gone_at, pod_namespace, workload_kind, workload_name, finding_id \
+         LIMIT $2"
+    ))
+    .bind::<Text, _>(to)
+    .bind::<BigInt, _>((WEBHOOK_ALERTS * MAX_MESSAGES) as i64)
+    .bind::<Timestamp, _>(since)
+    .load(conn)?;
+    if format != Format::PagerDuty {
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|a| {
+            let who = [&a.ns, &a.kind, &a.name, &a.finding_id];
+            seen.insert(who.map(String::clone))
+        });
+    }
+    Ok(all)
+}
+
+macro_rules! of_told {
+    ($sql:expr, $to:expr, $format:expr, $a:expr $(,)?) => {
+        sql_query(concat!(
+            $sql,
+            " destination = $1 AND cluster_id = $2 AND pod_namespace = $3 AND workload_kind = $4 \
+              AND workload_name = $5 AND finding_id = $6 AND ($7 IS NULL OR severity = $7)"
+        ))
+        .bind::<Text, _>($to)
+        .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+        .bind::<Text, _>(&$a.ns)
+        .bind::<Text, _>(&$a.kind)
+        .bind::<Text, _>(&$a.name)
+        .bind::<Text, _>(&$a.finding_id)
+        .bind::<Nullable<Text>, _>(($format == Format::PagerDuty).then_some(&$a.severity))
+    };
+}
+
+/// `to` is about to hear that `gone` are gone. False when one is not any more:
+/// then not.
+fn say_gone(
+    conn: &mut PgConnection,
+    to: &str,
+    format: Format,
+    gone: &[Alert],
+    now: DateTime<Utc>,
+) -> QueryResult<bool> {
+    conn.transaction(|conn| {
+        sql_query("SELECT 1 FROM alert_state WHERE id = 1 FOR UPDATE").execute(conn)?;
+        for a in gone {
+            let n = of_told!(
+                "UPDATE alert_told SET saying_at = $8 WHERE gone_at IS NOT NULL AND",
+                to,
+                format,
+                a,
+            )
+            .bind::<Timestamp, _>(now.naive_utc())
+            .execute(conn)?;
+            if n == 0 {
+                return Err(diesel::result::Error::RollbackTransaction);
+            }
+        }
+        Ok(true)
+    })
+    .or_else(|e| match e {
+        diesel::result::Error::RollbackTransaction => Ok(false),
+        e => Err(e),
+    })
+}
+
+/// `to` knows that `gone` are gone. If one comes back, that is news to it.
+fn mark_gone(conn: &mut PgConnection, to: &str, format: Format, gone: &[Alert]) -> QueryResult<()> {
+    conn.transaction(|conn| {
+        sql_query("SELECT 1 FROM alert_state WHERE id = 1 FOR UPDATE").execute(conn)?;
+        for a in gone {
+            let n = of_told!(
+                "DELETE FROM alert_told WHERE saying_at IS NOT NULL AND",
+                to,
+                format,
+                a,
+            )
+            .execute(conn)?;
+            if n == 0 {
+                // It came back meanwhile, and note_gone saw to it.
+                continue;
+            }
+            sql_query(
+                "UPDATE alert_findings SET waiting = array_append(array_remove(waiting, $1), $1) \
+                 WHERE cluster_id = $2 AND pod_namespace = $3 AND workload_kind = $4 \
+                 AND workload_name = $5 AND finding_id = $6 AND resolved_at IS NOT NULL",
+            )
+            .bind::<Text, _>(to)
+            .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+            .bind::<Text, _>(&a.ns)
+            .bind::<Text, _>(&a.kind)
+            .bind::<Text, _>(&a.name)
+            .bind::<Text, _>(&a.finding_id)
+            .execute(conn)?;
+        }
+        Ok(())
+    })
+}
+
 /// Clear what a message covered: everything waiting for a chat, which names
 /// the first few and counts the rest; exactly what it listed for the others.
 /// `pending` goes with the last destination.
@@ -1192,6 +1537,12 @@ fn mark_sent(conn: &mut PgConnection, to: &str, format: Format, b: &Batch) -> Qu
     const CLEAR: &str =
         "UPDATE alert_findings SET waiting = array_remove(waiting, $1), delivered = true, \
          pending = pending AND cardinality(array_remove(waiting, $1)) > 0 WHERE $1 = ANY(waiting)";
+    const TOLD: &str = "cluster_id, pod_namespace, workload_kind, workload_name, finding_id, \
+        destination, severity, dimension, tier, title, detail, queued_at";
+    const AGAIN: &str = "ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name, \
+            finding_id, destination, severity) \
+        DO UPDATE SET tier = EXCLUDED.tier, title = EXCLUDED.title, detail = EXCLUDED.detail, \
+            queued_at = EXCLUDED.queued_at, gone_since = NULL, gone_at = NULL";
     conn.transaction(|conn| {
         // As everything that writes these rows: two at once would each hold
         // some the other wants.
@@ -1200,7 +1551,10 @@ fn mark_sent(conn: &mut PgConnection, to: &str, format: Format, b: &Batch) -> Qu
             // Not what had gone before the message was put together: that is
             // not in it, and still to be told if it comes back.
             sql_query(format!(
-                "{CLEAR} AND queued_at <= $2 AND (pending OR resolved_at >= $3)"
+                "WITH sent AS ({CLEAR} AND queued_at <= $2 AND (pending OR resolved_at >= $3) RETURNING *) \
+                 INSERT INTO alert_told ({TOLD}) SELECT cluster_id, pod_namespace, workload_kind, \
+                     workload_name, finding_id, $1, severity, dimension, tier, title, detail, queued_at \
+                 FROM sent {AGAIN}"
             ))
             .bind::<Text, _>(to)
             .bind::<Timestamp, _>(b.upto)
@@ -1219,6 +1573,23 @@ fn mark_sent(conn: &mut PgConnection, to: &str, format: Format, b: &Batch) -> Qu
             .bind::<Text, _>(&a.kind)
             .bind::<Text, _>(&a.name)
             .bind::<Text, _>(&a.finding_id)
+            .bind::<Timestamp, _>(a.queued_at)
+            .execute(conn)?;
+            // As it was sent, whatever became of it meanwhile.
+            sql_query(format!(
+                "INSERT INTO alert_told ({TOLD}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) {AGAIN}"
+            ))
+            .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+            .bind::<Text, _>(&a.ns)
+            .bind::<Text, _>(&a.kind)
+            .bind::<Text, _>(&a.name)
+            .bind::<Text, _>(&a.finding_id)
+            .bind::<Text, _>(to)
+            .bind::<Text, _>(&a.severity)
+            .bind::<Text, _>(&a.dimension)
+            .bind::<Nullable<Text>, _>(&a.tier)
+            .bind::<Text, _>(&a.title)
+            .bind::<Text, _>(&a.detail)
             .bind::<Timestamp, _>(a.queued_at)
             .execute(conn)?;
         }
@@ -1316,6 +1687,45 @@ async fn deliver(
         SENT.fetch_add(n as u64, Ordering::Relaxed);
         delivered += n;
     }
+    if !cfg.resolved {
+        return Ok(delivered);
+    }
+    let to = cfg.name.clone();
+    let recent = Utc::now().naive_utc() - ChronoDuration::minutes(GONE_AFTER_MINUTES);
+    let since = STARTED.get().map_or(recent, |s| recent.max(*s));
+    let gone = db(pool, move |c| {
+        note_deleted(c, &to, Utc::now())?;
+        take_gone(c, &to, format, since)
+    })
+    .await?;
+    // A chat hears of all of them at once.
+    let size = if format.is_chat() {
+        gone.len().max(1)
+    } else {
+        limit
+    };
+    let left = gone.len();
+    for (i, part) in gone.chunks(size).take(messages).enumerate() {
+        let now = Utc::now();
+        let batch = Batch {
+            at: now.naive_utc(),
+            alerts: part[..part.len().min(limit)].to_vec(),
+            total: left - i * size,
+            upto: now.naive_utc(),
+        };
+        let (to, these) = (cfg.name.clone(), part.to_vec());
+        if !db(pool, move |c| say_gone(c, &to, format, &these, now)).await? {
+            // One is back. The next pass has the others.
+            break;
+        }
+        if let Err(e) = send(http, cfg, &batch).await {
+            FAILED.fetch_add(1, Ordering::Relaxed);
+            return Err(e.into());
+        }
+        let (to, these) = (cfg.name.clone(), part.to_vec());
+        db(pool, move |c| mark_gone(c, &to, format, &these)).await?;
+        delivered += batch.alerts.len();
+    }
     Ok(delivered)
 }
 
@@ -1325,6 +1735,7 @@ pub fn spawn(pool: DbPool) {
         info!("alerts are off (no destination configured)");
         return;
     }
+    STARTED.get_or_init(|| Utc::now().naive_utc());
     let http = match client() {
         Ok(c) => c,
         Err(e) => {
