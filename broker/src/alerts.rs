@@ -113,6 +113,8 @@ const MAX_TEAMS_BYTES: usize = 20_000;
 /// The destination that is no route.
 const DEFAULT: &str = "default";
 const MAX_TITLE: usize = 200;
+/// No finding's id.
+const TEST_ID: &str = "test";
 const MAX_DETAIL: usize = 1000;
 
 /// What a finding that can alert is about.
@@ -1036,8 +1038,34 @@ struct Alert {
     gone_at: Option<NaiveDateTime>,
 }
 
+impl Alert {
+    /// What `/broker test-alert` sends.
+    fn test(now: NaiveDateTime) -> Self {
+        Alert {
+            ns: "kguardian".into(),
+            kind: "Test".into(),
+            name: "test-alert".into(),
+            finding_id: TEST_ID.into(),
+            dimension: "test".into(),
+            severity: "low".into(),
+            tier: Some("Test".into()),
+            title: "Somebody is checking that alerts arrive here. Nothing was found.".into(),
+            detail: "Sent by hand with /broker test-alert.".into(),
+            queued_at: now,
+            gone_at: None,
+        }
+    }
+
+    fn is_test(&self) -> bool {
+        self.finding_id == TEST_ID
+    }
+}
+
 /// What a message says before its list.
 fn headline(alerts: &[Alert], total: usize) -> String {
+    if alerts.iter().any(Alert::is_test) {
+        return "test message".into();
+    }
     match (alerts.iter().any(|a| a.gone_at.is_some()), total) {
         (false, 1) => "1 new security finding".into(),
         (false, n) => format!("{n} new security findings"),
@@ -1256,9 +1284,13 @@ fn webhook_body(alerts: &[Alert], total: usize, ui: Option<&str>, now: DateTime<
             "clusterId": DEFAULT_CLUSTER_ID,
             "namespace": a.ns, "kind": a.kind, "name": a.name,
             "id": a.finding_id, "dimension": a.dimension,
-            "severity": a.severity, "tier": a.tier,
+            "severity": a.severity, "tier": a.tier.as_ref().filter(|_| !a.is_test()),
             "title": a.title, "detail": a.detail,
-            "status": if a.gone_at.is_some() { "resolved" } else { "new" },
+            "status": match a.gone_at {
+                _ if a.is_test() => "test",
+                Some(_) => "resolved",
+                None => "new",
+            },
             "detectedAt": a.queued_at.and_utc(),
             "resolvedAt": a.gone_at.map(|t| t.and_utc()),
             "url": ui.map(|ui| link(ui, a)),
@@ -1657,17 +1689,32 @@ pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
-/// POST one message. The error never contains the URL.
-async fn send(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<(), String> {
+const ANSWERED: &str = "the receiver answered";
+
+/// Down to the cause, such as a refused connection or a certificate. Never the
+/// URL, which can be a credential.
+fn why(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut out = e.to_string();
+    let mut next = std::error::Error::source(&e);
+    while let Some(s) = next {
+        let s_text = s.to_string();
+        if !out.contains(&s_text) {
+            out.push_str(&format!(": {s_text}"));
+        }
+        next = s.source();
+    }
+    out
+}
+
+/// POST one message. `Ok`: who did not get a mail, and why. The error never
+/// contains the URL.
+async fn send(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<Vec<String>, String> {
     let ui = cfg.ui_url.as_deref();
     let token = cfg.token.as_deref();
     let body = match (cfg.format, b.alerts.first()) {
         (Format::Email, _) => {
-            let missed = crate::mail::send(&cfg.to, email(&b.alerts, b.total, ui)).await?;
-            if !missed.is_empty() {
-                warn!(to = %cfg.name, ?missed, "alerts were mailed, but not to everyone");
-            }
-            return Ok(());
+            return crate::mail::send(&cfg.to, email(&b.alerts, b.total, ui)).await;
         }
         (Format::Slack, _) => slack_body(&b.alerts, b.total, ui),
         (Format::Teams, _) => teams_body(&b.alerts, b.total, ui),
@@ -1681,15 +1728,11 @@ async fn send(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<(), Str
     if let Some(t) = token.filter(|_| !matches!(cfg.format, Format::PagerDuty | Format::Teams)) {
         req = req.bearer_auth(t);
     }
-    let status = req
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?
-        .status();
+    let status = req.send().await.map_err(why)?.status();
     if status.is_success() {
-        Ok(())
+        Ok(Vec::new())
     } else {
-        Err(format!("the receiver answered {}", status.as_u16()))
+        Err(format!("{ANSWERED} {}", status.as_u16()))
     }
 }
 
@@ -1699,6 +1742,17 @@ async fn db<T: Send + 'static>(
 ) -> Result<T, DbError> {
     let pool = pool.clone();
     tokio::task::spawn_blocking(move || -> Result<T, DbError> { Ok(f(&mut *pool.get()?)?) }).await?
+}
+
+/// [`send`], counted and logged.
+async fn post(http: &reqwest::Client, cfg: &Config, b: &Batch) -> Result<(), DbError> {
+    let missed = send(http, cfg, b).await.inspect_err(|_| {
+        FAILED.fetch_add(1, Ordering::Relaxed);
+    })?;
+    if !missed.is_empty() {
+        warn!(to = %cfg.name, ?missed, "alerts were mailed, but not to everyone");
+    }
+    Ok(())
 }
 
 /// Send what is waiting. `Ok(n)`: findings delivered.
@@ -1721,10 +1775,7 @@ async fn deliver(
         let Some(batch) = db(pool, move |c| take(c, &all, &to, limit, Utc::now())).await? else {
             break;
         };
-        if let Err(e) = send(http, cfg, &batch).await {
-            FAILED.fetch_add(1, Ordering::Relaxed);
-            return Err(e.into());
-        }
+        post(http, cfg, &batch).await?;
         let n = if format.is_chat() {
             batch.total
         } else {
@@ -1766,15 +1817,109 @@ async fn deliver(
             // One is back. The next pass has the others.
             break;
         }
-        if let Err(e) = send(http, cfg, &batch).await {
-            FAILED.fetch_add(1, Ordering::Relaxed);
-            return Err(e.into());
-        }
+        post(http, cfg, &batch).await?;
         let (to, these) = (cfg.name.clone(), part.to_vec());
         db(pool, move |c| mark_gone(c, &to, format, &these)).await?;
         delivered += batch.alerts.len();
     }
     Ok(delivered)
+}
+
+/// `/broker test-alert [name...]`: a message to every destination, or to those
+/// named, with the settings the alerts are sent with. Says how each went; false
+/// when one did not take it.
+pub async fn test_alert(names: &[String]) -> bool {
+    let sent = match (parse(|k| std::env::var(k).ok()), client()) {
+        (Ok((all, wrong)), Ok(http)) => {
+            send_tests(&http, &all, &wrong, names, |line| println!("{line}")).await
+        }
+        (Err(e), _) => Err(e),
+        (_, Err(e)) => Err(format!("HTTP client build failed: {e}")),
+    };
+    sent.unwrap_or_else(|e| {
+        println!("{e}");
+        false
+    })
+}
+
+/// `say` gets a line for each as soon as it is known: one that does not answer
+/// takes a while.
+async fn send_tests(
+    http: &reqwest::Client,
+    all: &[Config],
+    wrong: &[String],
+    names: &[String],
+    mut say: impl FnMut(String),
+) -> Result<bool, String> {
+    if all.is_empty() {
+        return Err("alerts are off: no destination is set up (broker.alerts)".into());
+    }
+    if let Some(n) = names.iter().find(|n| !all.iter().any(|c| c.name == **n)) {
+        let known: Vec<_> = all.iter().map(|c| c.name.as_str()).collect();
+        return Err(format!(
+            "there is no destination {n:?}; there is: {}",
+            known.join(", ")
+        ));
+    }
+    let mut fine = true;
+    for c in all {
+        if !names.is_empty() && !names.contains(&c.name) {
+            continue;
+        }
+        let how = if c.on() {
+            test_one(http, c).await
+        } else {
+            // As the log has it, which starts with the name.
+            let before = format!("{}: ", c.name);
+            let why = wrong.iter().find_map(|w| w.strip_prefix(&before));
+            Err(why.unwrap_or("it is off").to_string())
+        };
+        fine &= how.is_ok();
+        say(format!("{}: {}", c.name, how.unwrap_or_else(|e| e)));
+    }
+    Ok(fine)
+}
+
+async fn test_one(http: &reqwest::Client, c: &Config) -> Result<String, String> {
+    // No link: there is no such workload to open.
+    let c = Config {
+        ui_url: None,
+        ..c.clone()
+    };
+    let now = Utc::now().naive_utc();
+    let message = |gone_at| Batch {
+        at: now,
+        alerts: vec![Alert {
+            gone_at,
+            ..Alert::test(now)
+        }],
+        total: 1,
+        upto: now,
+    };
+    let sent = send(http, &c, &message(None)).await;
+    if c.format != Format::PagerDuty || sent.as_ref().is_err_and(|e| e.starts_with(ANSWERED)) {
+        let missed = sent?;
+        return if missed.is_empty() {
+            Ok("accepted. Look whether it is there".into())
+        } else {
+            Err(format!(
+                "accepted, but not for everyone: {}",
+                missed.join("; ")
+            ))
+        };
+    }
+    // Also without an answer: it may have arrived all the same.
+    let closed = send(http, &c, &message(Some(now))).await;
+    match (sent, closed) {
+        (Ok(_), Ok(_)) => Ok("accepted, and resolved again. Look whether it is there".into()),
+        (Ok(_), Err(e)) => Err(format!(
+            "the test alert was opened but not resolved, so close it by hand: {e}"
+        )),
+        (Err(e), Ok(_)) => Err(format!("{e}. If the test alert did arrive, it is resolved")),
+        (Err(e), Err(_)) => Err(format!(
+            "{e}. If the test alert did arrive, close it by hand"
+        )),
+    }
 }
 
 pub fn spawn(pool: DbPool) {
