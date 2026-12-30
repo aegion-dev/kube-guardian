@@ -35,3 +35,9 @@ test('ordinary external peer keeps the amber spine', () => {
   expect(container.querySelector('.border-l-hubble-warning')).not.toBeNull();
   expect(container.querySelector('.border-l-hubble-info')).toBeNull();
 });
+
+test('the internet recorded as one is not counted as one address', () => {
+  const { container } = renderNode([pod('internet', { pod_ip: '0.0.0.0/0' }), pod('203.0.113.7')]);
+  expect(container.textContent).toContain('many IPs');
+  expect(container.textContent).not.toContain('2 pods');
+});

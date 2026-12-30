@@ -9,7 +9,8 @@
 use crate::pod_watcher::is_host_network;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Namespace, Pod};
-use kube::runtime::{metadata_watcher, watcher, WatchStreamExt};
+use kube::core::PartialObjectMeta;
+use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client, ResourceExt};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -155,9 +156,8 @@ pub async fn follow_namespaces(client: Client) {
     let read = Arc::new(tokio::sync::Notify::new());
     let done = Arc::clone(&read);
     tokio::spawn(async move {
-        let api: Api<Namespace> = Api::all(client);
-        let mut events =
-            std::pin::pin!(metadata_watcher(api, watcher::Config::default()).default_backoff());
+        let api: Api<PartialObjectMeta<Namespace>> = Api::all(client);
+        let mut events = std::pin::pin!(watcher(api, watcher::Config::default()).default_backoff());
         let mut listed = std::collections::HashSet::new();
         while let Some(event) = events.next().await {
             match event {

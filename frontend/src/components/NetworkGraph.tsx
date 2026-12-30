@@ -460,7 +460,8 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
 
           const port = traffic.traffic_in_out_port;
           if (port && port !== '0') {
-            entry.ports.set(port, (entry.ports.get(port) ?? 0) + 1);
+            const key = `${port}/${traffic.ip_protocol?.toUpperCase() || 'TCP'}`;
+            entry.ports.set(key, (entry.ports.get(key) ?? 0) + 1);
           }
 
           if (traffic.ip_protocol) {
@@ -490,20 +491,9 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
       // Build semantic label from port/protocol data
       let label: string;
       if (ports.size > 0) {
-        // Find the top port (highest traffic count)
-        let topPort = '';
-        let topCount = 0;
-        ports.forEach((c, p) => {
-          if (c > topCount) {
-            topPort = p;
-            topCount = c;
-          }
-        });
-
-        // Use well-known name if available, otherwise port/protocol
-        const proto = protocols.size === 1 ? [...protocols][0] : 'TCP';
-        const serviceName = wellKnownPorts[topPort];
-        label = serviceName ?? `${topPort}/${proto}`;
+        // The port with the most rows; of those with the same, the lowest.
+        const [[top]] = [...ports].sort(([a, m], [b, n]) => n - m || parseInt(a, 10) - parseInt(b, 10));
+        label = wellKnownPorts[top.split('/')[0]] ?? top;
 
         // Show additional port count if multiple ports
         if (ports.size > 1) {
