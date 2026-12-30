@@ -53,7 +53,7 @@
                 "properties": {
                   "to": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$" } },
                   "name": { "type": "string", "minLength": 1, "maxLength": 100, "not": { "const": "default" } },
-                  "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } },
+                  "dimensions": {"type": "array", "minItems": 1, "items": {"enum": ["images", "podSecurity", "rbac", "network", "syscalls", "runtime", "drift"]}}, "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } },
                   "existingSecret": { "type": "string", "minLength": 1 },
                   "urlKey": { "type": "string", "minLength": 1 },
                   "tokenKey": { "type": "string", "minLength": 1 },

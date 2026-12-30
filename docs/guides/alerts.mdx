@@ -36,7 +36,7 @@ The Broker needs outbound access to the receiver. If you restrict egress from it
 
 ## Send each team its own
 
-`routes` adds destinations. Each has its own Secret, and can be limited to some namespaces, to P0 findings, or both:
+`routes` adds destinations. Each has its own Secret, and can be limited to some namespaces, to some kinds of findings and to P0:
 
 ```yaml
 broker:
@@ -52,13 +52,28 @@ broker:
         existingSecret: kguardian-alerts-pagerduty
         format: pagerduty
         minTier: P0
+        dimensions: [runtime, podSecurity]
 ```
 
 A finding goes to every destination it fits. Set `unroutedOnly: true` to send the main one only what no route takes, or leave its `existingSecret` out if you don't want one.
 
+`dimensions` takes what a finding is about:
+
+| Dimension | Findings |
+|---|---|
+| `images` | Vulnerabilities, and signatures that do not verify |
+| `runtime` | Malware, miners and attack tools a container ran, programs and connections that were blocked, and serious changes to watched files |
+| `podSecurity` | Security context and host access, plain-text secrets in the workload, its ConfigMaps or its images, known malware in a container's files |
+| `rbac` | What the ServiceAccount may do |
+| `network` | Attack paths |
+| `syscalls` | Denied system calls |
+| `drift` | Files that ran but were not in the image, a moved tag, a weaker security context |
+
+For everything a container ran, take both `runtime` and `drift`. With `minTier: P0`, `drift`, `rbac` and `syscalls` never send anything: none of their findings is a P0.
+
 `namespaces` takes full names, not patterns. Destinations can share one Secret if each has its own `urlKey` and `tokenKey`.
 
-One destination that is down does not hold up the others. A new destination gets what is new from then on. If you rename or remove a route, alerts still waiting for it are dropped.
+One destination that is down does not hold up the others. A new destination gets what is new from then on. If you rename or remove a route, alerts still waiting for it are dropped. If you limit one further, those waiting for it may still be sent to it, or be dropped.
 
 When something is wrong with one destination, such as a missing Secret or an address without `https://`, only that one is off. What is for it waits for up to a day. The Broker logs `an alert destination is off: bad configuration` with its name, and `kguardian_alert_destinations_off` on `/metrics` is above 0. The Broker reads Secrets when it starts, so restart it after you change one.
 

@@ -1053,8 +1053,8 @@ broker:
     # -- Send only what no route below takes to the destination above.
     unroutedOnly: false
     # -- More destinations, such as one per team. Each has a `name`, an
-    # `existingSecret` (keys as above), and optionally `namespaces` (all of
-    # them when left out), `format`, `minTier`, `sendResolved`, `urlKey` and
+    # `existingSecret` (keys as above), and optionally `namespaces` and
+    # `dimensions` (all when left out; see the guide), `format`, `minTier`, `sendResolved`, `urlKey` and
     # `tokenKey`. With
     # `format: email` it has `to` instead of a Secret, and needs email below. A
     # finding goes to every one it fits. With routes, existingSecret above can
@@ -1068,6 +1068,7 @@ broker:
     #   existingSecret: kguardian-alerts-pagerduty
     #   format: pagerduty
     #   minTier: P0
+    #   dimensions: [runtime, podSecurity]
     # - name: security
     #   format: email
     #   to: [security@example.com]

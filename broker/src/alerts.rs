@@ -115,6 +115,17 @@ const DEFAULT: &str = "default";
 const MAX_TITLE: usize = 200;
 const MAX_DETAIL: usize = 1000;
 
+/// What a finding that can alert is about.
+const DIMENSIONS: [&str; 7] = [
+    "images",
+    "podSecurity",
+    "rbac",
+    "network",
+    "syscalls",
+    "runtime",
+    "drift",
+];
+
 /// Drift types that mean something other than an ordinary rollout.
 const DRIFT_ALERTS: [&str; 3] = [
     "drift.unshippedExecutable",
@@ -164,6 +175,8 @@ struct Route {
     name: String,
     /// All of them when it is left out.
     namespaces: Option<Vec<String>>,
+    /// Of [`DIMENSIONS`]; all of them when it is left out.
+    dimensions: Option<Vec<String>>,
     format: Option<String>,
     min_tier: Option<String>,
     send_resolved: Option<bool>,
@@ -186,6 +199,8 @@ struct Config {
     p0_only: bool,
     /// `None` for all.
     namespaces: Option<Vec<String>>,
+    /// `None` for all.
+    dimensions: Option<Vec<String>>,
     /// Only what nothing else takes.
     unrouted_only: bool,
     /// Also told what is gone.
@@ -238,6 +253,7 @@ impl Config {
             token,
             p0_only,
             namespaces: None,
+            dimensions: None,
             unrouted_only: false,
             resolved: false,
             ui_url: None,
@@ -253,6 +269,7 @@ impl Config {
             token: None,
             p0_only: min_tier == Some("P0"),
             namespaces: None,
+            dimensions: None,
             unrouted_only: false,
             resolved: false,
             ui_url: None,
@@ -291,12 +308,13 @@ impl Config {
     }
 
     /// Whether a finding in `ns` is for it, other destinations aside.
-    fn wants(&self, ns: &str, id: &str, tier: Option<&str>) -> bool {
+    fn wants(&self, ns: &str, dimension: &str, id: &str, tier: Option<&str>) -> bool {
+        let only = |list: &Option<Vec<String>>, v: &str| {
+            list.as_ref().is_none_or(|all| all.iter().any(|x| x == v))
+        };
         eligible(id, tier, self.p0_only)
-            && self
-                .namespaces
-                .as_ref()
-                .is_none_or(|all| all.iter().any(|n| n == ns))
+            && only(&self.namespaces, ns)
+            && only(&self.dimensions, dimension)
     }
 }
 
@@ -322,13 +340,19 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
     // what it was told.
     let tells =
         |set: Option<bool>, format: Option<&str>| set.unwrap_or(format == Some("pagerduty"));
-    let mut add = |c: Result<Config, String>, off: Config, namespaces, unrouted_only, resolved| {
+    let mut add = |c: Result<Config, String>,
+                   off: Config,
+                   namespaces,
+                   dimensions,
+                   unrouted_only,
+                   resolved| {
         let c = c.unwrap_or_else(|e| {
             wrong.push(e);
             off
         });
         all.push(Config {
             namespaces,
+            dimensions,
             unrouted_only,
             resolved,
             ui_url: ui.clone(),
@@ -354,6 +378,7 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
         add(
             c,
             Config::off(DEFAULT, tier.as_deref()),
+            None,
             None,
             unrouted_only,
             tells(resolved, format.as_deref()),
@@ -381,6 +406,15 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
                 ));
             }
         }
+        if let Some(d) = &r.dimensions {
+            if d.is_empty() || !d.iter().all(|d| DIMENSIONS.contains(&d.as_str())) {
+                return Err(format!(
+                    "ALERT_ROUTES: the dimensions of {} must be some of {}; leave the list out for all",
+                    r.name,
+                    DIMENSIONS.join(", ")
+                ));
+            }
+        }
         let c = if r.format.as_deref() == Some("email") {
             Config::mail(&r.name, &r.to, r.min_tier.as_deref(), &mail)
         } else {
@@ -394,7 +428,7 @@ fn parse(get: impl Fn(&str) -> Option<String>) -> Result<(Vec<Config>, Vec<Strin
         };
         let off = Config::off(&r.name, r.min_tier.as_deref());
         let resolved = tells(r.send_resolved, r.format.as_deref());
-        add(c, off, r.namespaces, false, resolved);
+        add(c, off, r.namespaces, r.dimensions, false, resolved);
     }
     Ok((all, wrong))
 }
@@ -420,12 +454,18 @@ fn config() -> &'static [Config] {
 }
 
 /// The names of those a finding in `ns` is for.
-fn destinations(all: &[Config], ns: &str, id: &str, tier: Option<&str>) -> Vec<String> {
+fn destinations(
+    all: &[Config],
+    ns: &str,
+    dimension: &str,
+    id: &str,
+    tier: Option<&str>,
+) -> Vec<String> {
     let routed = all
         .iter()
-        .any(|c| c.name != DEFAULT && c.on() && c.wants(ns, id, tier));
+        .any(|c| c.name != DEFAULT && c.on() && c.wants(ns, dimension, id, tier));
     all.iter()
-        .filter(|c| c.wants(ns, id, tier) && !(c.unrouted_only && routed))
+        .filter(|c| c.wants(ns, dimension, id, tier) && !(c.unrouted_only && routed))
         .map(|c| c.name.clone())
         .collect()
 }
@@ -706,7 +746,13 @@ pub fn record(conn: &mut PgConnection, key: &Key, p: &Profile) {
         use crate::follow_ups::{bare, checked};
         // Two images of one container at once have an id each.
         if let Some(f) = p.findings.iter().find(|f| f.id == id) {
-            Look::There(destinations(all, &key.namespace, &f.id, f.tier))
+            Look::There(destinations(
+                all,
+                &key.namespace,
+                f.dimension,
+                &f.id,
+                f.tier,
+            ))
         } else if p.findings.iter().any(|f| bare(&f.id) == bare(id)) {
             // That one alerts by itself.
             Look::There(Vec::new())
@@ -777,7 +823,7 @@ fn record_with(
             present.push(f.id.clone());
             let prev = known.get(&f.id);
             let facts = hashed(conn, &found.facts)?;
-            let to = destinations(all, &key.namespace, &f.id, f.tier);
+            let to = destinations(all, &key.namespace, f.dimension, &f.id, f.tier);
             let verdict = if learning || silent || to.is_empty() {
                 News::No
             } else {
@@ -1334,12 +1380,14 @@ fn take(
             #[diesel(sql_type = Text)]
             ns: String,
             #[diesel(sql_type = Text)]
+            dimension: String,
+            #[diesel(sql_type = Text)]
             finding_id: String,
             #[diesel(sql_type = Nullable<Text>)]
             tier: Option<String>,
         }
         let unrouted: Vec<Unrouted> = sql_query(
-            "SELECT ctid::text AS place, pod_namespace AS ns, finding_id, tier FROM alert_findings \
+            "SELECT ctid::text AS place, pod_namespace AS ns, dimension, finding_id, tier FROM alert_findings \
              WHERE pending AND routed_at IS DISTINCT FROM queued_at",
         )
         .load(conn)?;
@@ -1352,7 +1400,7 @@ fn take(
                  WHERE pending AND ctid = $1::tid AND finding_id = $3 AND pod_namespace = $4",
             )
             .bind::<Text, _>(&u.place)
-            .bind::<Array<Text>, _>(destinations(all, &u.ns, &u.finding_id, u.tier.as_deref()))
+            .bind::<Array<Text>, _>(destinations(all, &u.ns, &u.dimension, &u.finding_id, u.tier.as_deref()))
             .bind::<Text, _>(&u.finding_id)
             .bind::<Text, _>(&u.ns)
             .execute(conn)?;
@@ -1750,7 +1798,7 @@ pub fn spawn(pool: DbPool) {
         if cfg.url.as_ref().is_some_and(|u| u.scheme() == "http") {
             warn!(destination = %cfg.name, "this alert destination is plain http: findings are sent unencrypted");
         }
-        info!(destination = %cfg.name, format = ?cfg.format, p0_only = cfg.p0_only, namespaces = ?cfg.namespaces, "alerts are on");
+        info!(destination = %cfg.name, format = ?cfg.format, p0_only = cfg.p0_only, namespaces = ?cfg.namespaces, dimensions = ?cfg.dimensions, "alerts are on");
         actix_web::rt::spawn(run(pool.clone(), http.clone(), all, cfg));
     }
 }

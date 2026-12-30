@@ -342,7 +342,7 @@ spec:
             {{- end }}
             {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
             {{- end }}
-            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier" "sendResolved" "to") }}
+            {{- $list = append $list (pick $r "name" "namespaces" "dimensions" "format" "minTier" "sendResolved" "to") }}
             {{- end }}
             - name: ALERT_ROUTES
               value: {{ $list | toJson | quote }}
