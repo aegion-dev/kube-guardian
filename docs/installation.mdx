@@ -1,14 +1,12 @@
 ---
 title: "Installation Guide"
-description: "Comprehensive installation instructions for all kguardian components"
+description: "Requirements, what kguardian can reach, chart values, the CLI, upgrade and uninstall"
 icon: "download"
 ---
 
-This guide covers all installation methods for kguardian, from quick setups to production deployments.
+This page covers the Helm chart, the values people change most, and the CLI plugin. For a first look with a test workload, use the [Quickstart](/quickstart).
 
 ## Prerequisites
-
-Before installing kguardian, verify your environment meets these requirements:
 
 <AccordionGroup>
   <Accordion icon="server" title="Kubernetes Cluster">
@@ -16,7 +14,9 @@ Before installing kguardian, verify your environment meets these requirements:
     - Kubernetes version: **1.19+**
     - Node OS: **Linux**
     - Kernel version: **6.2+**
-    - Container runtime: **containerd** (required — Docker and CRI-O are not supported)
+    - Container runtime: **containerd**. Docker and CRI-O are not supported. On k3s, set `controller.containerdSockPath` to `/run/k3s/containerd/containerd.sock` and `controller.containerdBundlePath` to `/run/k3s/containerd/io.containerd.runtime.v2.task`
+
+    [Admission policies](/concepts/admission-policies) need Kubernetes 1.30 or later. They are optional.
 
     **Verify kernel version:**
     ```bash
@@ -24,7 +24,7 @@ Before installing kguardian, verify your environment meets these requirements:
     ```
   </Accordion>
 
-  <Accordion icon="helm" title="Helm (Recommended)">
+  <Accordion icon="helm" title="Helm">
     - Helm **3.0+**
 
     **Install Helm:**
@@ -48,15 +48,47 @@ Before installing kguardian, verify your environment meets these requirements:
 **Kernel Compatibility:** kguardian supports Linux kernel 6.2 and newer on every node that runs the Controller. Its eBPF programs are CO-RE (Compile Once, Run Everywhere), so the kernel must also be built with BTF. Older kernels are not supported.
 </Warning>
 
+## Before you install
+
+The Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev; `telemetry.enabled=false` stops that.
+
+[Architecture](/architecture#security-considerations) lists what the Controller mounts and what the database holds. [Turning on Broker authentication](/api-reference/introduction#authentication) takes one Secret, and many optional features need it. [Gate the UI behind SSO](#gate-the-ui-behind-sso) puts a login in front of the UI.
+
+If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/), the namespace needs the `privileged` level, or the Controller's pods are refused:
+
+```bash
+kubectl create namespace kguardian
+kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
+```
+
+### Requests that leave the cluster
+
+Only the first is made by default. The others start when you turn on the feature:
+
+| Goes to | For | Value |
+|---|---|---|
+| `version.kguardian.dev`, once a day | [Update notice and usage count](/telemetry) | `telemetry.enabled` |
+| `grype.anchore.io`, or your mirror | The vulnerability database | `supplychain.grype.enabled`, `supplychain.grype.db.url` |
+| `database.clamav.net`, or your mirror | Malware signatures | `nodeCatalog.malware.enabled` |
+| The registries of your running images | Attached SBOMs, the image's platforms, signatures. Without credentials | `supplychain.sources.registry.enabled`, `supplychain.registryLookup.enabled`, `supplychain.signatureDiscovery.enabled` |
+| `tuf-repo-cdn.sigstore.dev` | Sigstore's trusted keys, unless you set `supplychain.signatureDiscovery.trustedRoot` | `supplychain.signatureDiscovery.enabled` |
+| AWS, Google Cloud or Azure | The settings of this one cluster | `evaluator.managedCluster.provider` |
+| Slack, Teams, PagerDuty or your webhook | [Alerts](/guides/alerts) | `broker.alerts.enabled` |
+| Your mail server | [Reports](/guides/reports) and alerts by mail | `broker.email.host` |
+| Your Jira | [Tickets for findings](/guides/follow-ups) | `broker.jira.url` |
+| Your SIEM | [The access log](/guides/siem) | `broker.accessLog.forward.enabled` |
+| The Brokers of your other clusters | [Several clusters in one UI](/guides/several-clusters) | `frontend.clusters` |
+| Your LLM provider or gateway | [The assistant](#ai-assistant). It sends what the tools return | `ai.enabled`, `ai.baseUrl` |
+
+Images are pulled from `ghcr.io` and Docker Hub unless you point the `image` values at a mirror.
+
 ---
 
 ## Installation Methods
 
 <Tabs>
-  <Tab title="Helm (Recommended)">
+  <Tab title="Helm">
     ### Install from OCI Registry
-
-    The simplest and recommended method for production deployments.
 
     ```bash
     # 1. Install kguardian from OCI registry (latest chart version)
@@ -70,16 +102,22 @@ Before installing kguardian, verify your environment meets these requirements:
     ```
 
     <Check>
-    All pods — controller (one per node), broker, db, frontend, and evaluator — should be in `Running` state within 2-3 minutes.
+    `--wait` returns when all pods are ready: one Controller per node, the Broker, its database, the UI and the Evaluator.
     </Check>
+
+    To open the UI, forward its port and go to http://localhost:5173:
+
+    ```bash
+    kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
+    ```
 
     ### Install Specific Version
 
-    You can pin a particular chart version:
+    The chart's versions are the releases named `chart/v…` on the [releases page](https://github.com/kguardian-dev/kguardian/releases):
 
     ```bash
     helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
-      --version 1.14.0 \
+      --version <version> \
       --namespace kguardian \
       --create-namespace \
       --wait
@@ -106,7 +144,7 @@ Before installing kguardian, verify your environment meets these requirements:
   <Tab title="Kind (Local Development)">
     ### Install in Kind Cluster
 
-    Perfect for local testing and development.
+    For working on kguardian itself.
 
     ```bash
     # 1. Install Task (build tool)
@@ -253,7 +291,7 @@ check its `max_connections` against the formula before raising `replicaCount`;
 
 ### Use External PostgreSQL
 
-For production-grade deployments — managed services like AWS RDS / Cloud SQL / a CloudNativePG cluster you already run — disable the bundled Postgres and point the broker at the external instance:
+To use a database you already run, such as AWS RDS, Cloud SQL or CloudNativePG, turn the bundled one off and point the Broker at yours:
 
 ```yaml
 database:
@@ -547,10 +585,10 @@ With none of these set, or with an ingress rule whose host is empty (a catch-all
 
 ## Install the CLI Plugin
 
-After deploying the controller, install the CLI to generate policies.
+The CLI is a `kubectl` plugin. It runs on your machine and opens a port-forward to the Broker when it needs one.
 
 <Tabs>
-  <Tab title="Quick Install Script (Recommended)">
+  <Tab title="Install script">
     ```bash
     # One-line installer
     sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
@@ -569,8 +607,9 @@ After deploying the controller, install the CLI to generate policies.
   <Tab title="Manual Download">
     ```bash
     # 1. Download binary from GitHub Releases
-    # CLI releases are tagged advisor/vX.Y.Z; assets are named advisor-<os>-<arch>
-    VERSION="advisor/v1.6.1"
+    # The CLI's releases are tagged advisor/vX.Y.Z. Pick one from
+    # https://github.com/kguardian-dev/kguardian/releases
+    VERSION="advisor/v<version>"
     OS="linux"  # or darwin, windows
     ARCH="amd64"  # or arm64
 
@@ -610,7 +649,7 @@ After deploying the controller, install the CLI to generate policies.
 
 ## Verification
 
-After installation, verify all components are working:
+**Health** under **Tools** in the UI shows which parts are on and whether they deliver; see [Check that kguardian works](/guides/health). From the command line:
 
 ### 1. Check Pod Status
 
@@ -654,44 +693,47 @@ curl http://localhost:9090/health
 
 ### 4. Test CLI Connection
 
-```bash
-# Print the command help (the CLI port-forwards to the broker automatically)
-kubectl kguardian gen networkpolicy --help
+The CLI needs traffic to write a policy from, so start a pod and send it a few requests. The pauses give the Controller time to learn about it:
 
-# Try generating a policy for a test pod
-kubectl run test-nginx --image=nginx
-sleep 30  # Let controller observe it
-kubectl kguardian gen networkpolicy test-nginx -n default --dry-run
+```bash
+kubectl run test-nginx --image=nginx --port=80 --expose -n default
+kubectl wait --for=condition=Ready pod/test-nginx -n default --timeout=120s
+
+kubectl run test-client --image=curlimages/curl -n default --restart=Never \
+  --command -- sh -c 'for i in 1 2 3 4 5; do sleep 10; curl -s -o /dev/null http://test-nginx; done'
+sleep 90
+
+kubectl kguardian gen networkpolicy test-nginx -n default --output-dir ./policies
+cat ./policies/default-test-nginx-standard-networkpolicy.yaml
+
+kubectl delete pod test-nginx test-client -n default
+kubectl delete service test-nginx -n default
 ```
 
-<Check>
-If all checks pass, kguardian is ready to use!
-</Check>
+`no traffic data found for pod` means that no connection was recorded yet. The Controller's log says whether it runs on that node.
 
 ---
 
 ## Upgrade
 
-To upgrade kguardian to a newer version:
+1. Read [UPGRADING.md](https://github.com/kguardian-dev/kguardian/blob/main/charts/kguardian/UPGRADING.md) for every version you skip. It says which values changed and what to do about it.
+2. Make a backup. [Back up and upgrade](/guides/backup-and-upgrade) has the steps, and how to go back.
+3. Upgrade to a version from the [releases page](https://github.com/kguardian-dev/kguardian/releases):
 
-```bash
-# 1. Check available versions (optional)
-# You can view releases at https://github.com/kguardian-dev/kguardian/releases
+   ```bash
+   helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+     --version <version> \
+     --namespace kguardian \
+     --values values.yaml \
+     --wait
+   ```
 
-# 2. Upgrade to a specific pinned version (preserves your values.yaml)
-helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
-  --version 1.14.0 \
-  --namespace kguardian \
-  --values values.yaml \
-  --wait
+   Leave out `--values` if you installed without a values file. Do not use `--reuse-values`: it keeps the defaults of the old chart.
+4. Check which images run now, and open **Health** in the UI:
 
-# 3. Verify new version
-kubectl get pods -n kguardian -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
-```
-
-<Warning>
-Always review the [Release Notes](https://github.com/kguardian-dev/kguardian/releases) before upgrading, especially for breaking changes in major versions.
-</Warning>
+   ```bash
+   kubectl get pods -n kguardian -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
+   ```
 
 <Note>
 **Upgrading the Broker past 1.19.4 with a bloated `pod_compute_latest`.** The first Broker after 1.19.4 truncates `pod_compute_latest` in a migration that gives up on its table lock after 5 seconds. If the table is already tens of GB, the old Broker's queries on it can outlast that on every attempt, and the new Broker pod crash-loops while the old one keeps serving. Before upgrading, run the truncate yourself from `psql`, retrying until it succeeds (the table is a live cache and refills within one sample interval):
@@ -712,36 +754,43 @@ Or scale the old Broker to zero for the moment the new one migrates. Either way,
 
 ## Uninstall
 
-To completely remove kguardian:
-
 ```bash
-# 1. Uninstall Helm release
+# 1. The release
 helm uninstall kguardian --namespace kguardian
 
-# 2. Delete namespace (removes all resources)
+# 2. The namespace, with whatever is left in it: backups, and the Secrets you made
 kubectl delete namespace kguardian
 
-# 3. Remove CLI plugin
+# 3. The CLI plugin
 sudo rm /usr/local/bin/kubectl-kguardian
 ```
 
-<Info>
-This will **not** remove generated policies that were already applied to your namespaces. Clean those up separately if needed.
-</Info>
+Deleting the namespace deletes the volume with the [backups](/guides/backup-and-upgrade). Copy them first if you want to keep them.
+
+These stay:
+
+- **The custom resource definitions**, and with them every `AuditNetworkPolicy`, `SeccompProfile`, `ImageTrustPolicy` and `ApplicationSecurityProfile` you made. List them, and delete them if you do not need those resources any more:
+
+  ```bash
+  kubectl get crd -o name | grep 'kguardian\.dev$'
+  ```
+
+- **Policies you generated and applied.** They are yours, and still in force.
+- **Seccomp profiles on the nodes**, if you used `seccomp.distribute`. Workloads that name one still need it. To remove a file, delete its `SeccompProfile` while the Controller still runs.
 
 ---
 
 <CardGroup cols={2}>
   <Card title="Quick Start" icon="rocket" href="/quickstart">
-    Jump right into generating policies
+    Install it and generate a first policy
   </Card>
   <Card title="Connect an MCP Client" icon="plug" href="/guides/mcp-endpoint">
     Point Claude Code or another MCP client at your cluster
   </Card>
   <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
-    Fix common installation issues
+    When a pod does not start or the CLI finds nothing
   </Card>
   <Card title="Architecture" icon="sitemap" href="/architecture">
-    Understand how components work
+    The components and how data flows between them
   </Card>
 </CardGroup>

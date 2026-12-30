@@ -36,7 +36,9 @@ _Least-privilege Kubernetes security policies, generated from what your pods act
 
 kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes `NetworkPolicy`, `CiliumNetworkPolicy`, and seccomp profiles from what it sees — no hand-authored rules.
 
-It's built for platform and security teams who want policy-as-code without writing rules by hand: the Controller (an eBPF DaemonSet) captures every TCP/UDP connection and syscall on each node, the Broker stores the per-pod baseline in PostgreSQL, and the `kubectl kguardian` plugin turns that baseline into least-privilege policy YAML for any pod, namespace, or the whole cluster.
+The Controller, an eBPF DaemonSet, records the TCP and UDP connections and the syscalls of the pods on each node. The Broker keeps them in PostgreSQL, per pod and workload. DaemonSet pods and the namespaces `kube-system` and `kguardian` are left out by default. From that baseline the UI and the `kubectl kguardian` plugin write policies you review and apply yourself.
+
+The same baseline gives you findings per workload and a compliance report. If you turn it on, kguardian also tells you which vulnerable packages a container really uses, reports what a container did that its image or your policies did not foresee, and can refuse some of it. [Features](#-features) says what is on and what is off.
 
 ## 📸 In action
 
@@ -44,35 +46,54 @@ It's built for platform and security teams who want policy-as-code without writi
   <tr>
     <td width="50%" align="center">
       <a href="docs/images/readme/network-map.png"><img src="docs/images/readme/network-map.png" alt="Network Map: every observed flow in a namespace, with trusted, egress, and denied edges" /></a>
-      <br /><sub><b>Network Map</b> — every flow eBPF saw, in one graph: trusted, egress, and would-deny edges for a live namespace (here, Flux).</sub>
+      <br /><sub><b>Network Map</b>: the observed flows of one namespace (here, Flux), with trusted, egress and would-deny edges.</sub>
     </td>
     <td width="50%" align="center">
       <a href="docs/images/readme/policy-builder.png"><img src="docs/images/readme/policy-builder.png" alt="Policy Builder: a least-privilege NetworkPolicy generated from observed traffic" /></a>
-      <br /><sub><b>Policy Builder</b> — a least-privilege <code>NetworkPolicy</code> or <code>CiliumNetworkPolicy</code> written from what the workload actually did.</sub>
+      <br /><sub><b>Policy Builder</b>: a <code>NetworkPolicy</code> or <code>CiliumNetworkPolicy</code> written from what the workload did.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <a href="docs/images/readme/seccomp-profiles.png"><img src="docs/images/readme/seccomp-profiles.png" alt="Workloads, seccomp columns: an enforcing SeccompProfile CR with node readiness and drift" /></a>
-      <br /><sub><b>Workloads · Seccomp</b> — per-workload syscall allow-lists with node readiness and drift against the deployed <code>SeccompProfile</code>, audit mode by default.</sub>
+      <br /><sub><b>Workloads, seccomp columns</b>: the syscall allow-list of each workload, with node readiness and drift against the deployed <code>SeccompProfile</code>.</sub>
     </td>
     <td width="50%" align="center">
       <a href="docs/images/readme/seccomp-export.png"><img src="docs/images/readme/seccomp-export.png" alt="Export a SeccompProfile CR: diff against the deployed CR and the manifest to commit" /></a>
-      <br /><sub><b>Policy as code</b> — export the <code>SeccompProfile</code> CR, see the diff against what is deployed, commit it. kguardian never applies anything itself.</sub>
+      <br /><sub><b>Export</b>: the <code>SeccompProfile</code> CR and its diff against the deployed one. You commit and apply it; kguardian does not.</sub>
     </td>
   </tr>
 </table>
 
 ## ✨ Features
 
-- **Network Policy generation** — least-privilege Kubernetes `NetworkPolicy` and Cilium `CiliumNetworkPolicy` resources from observed pod-to-pod traffic. Each flow's peer is identified when it is captured, not when a policy is generated, so a recycled pod IP never allow-lists the wrong workload ([how peers are attributed](https://docs.kguardian.dev/concepts/peer-attribution)).
-- **Seccomp profile generation** — per-workload syscall allowlists derived from runtime traces, exported as a `SeccompProfile` CR you commit; the controller places the file on every node only once you apply it. Capture is tiered (`full` by default, cheap thanks to in-BPF dedup; `high`/`medium`/`low`/`custom` for monitoring-only clusters), and only a `full` capture yields a profile safe to enforce.
-- **Live compute gauges and noisy-neighbour detection** — every pod on the map carries a live CPU/memory gauge from cgroup v2, and the broker raises a finding when a pod is starved (`noisy-neighbor`, `cpu-contended`, `memory-pressure`) or under-provisioned by its own limits (`cpu-throttled`, `memory-limit-thrash`). With the optional eBPF scheduler probe it names the pod, system unit or kernel thread that was on the CPU while the victim waited — and it never blames a neighbour for a pod's own CFS throttling ([how it works](https://docs.kguardian.dev/concepts/compute-contention)).
-- **Policy auditing before enforcement** — the `AuditNetworkPolicy` CRD is byte-identical to an upstream `NetworkPolicy`, but instead of dropping packets the evaluator reports every flow the policy *would* deny. Ship policies with confidence instead of blackholing production.
-- **Flexible targeting** — generate per-pod, per-namespace, or cluster-wide.
-- **Review-first by design** — the CLI writes YAML to `--output-dir` and never applies anything to the cluster; you review and `kubectl apply` the files yourself.
-- **GitOps-friendly output** — plain YAML/JSON files ready for review or a GitOps pipeline.
-- **Optional AI assistant** — query traffic and syscall data in natural language via the LLM Bridge, in the web UI or from your own MCP client.
+### On after `helm install`
+
+- **Network policies.** A Kubernetes `NetworkPolicy` or a `CiliumNetworkPolicy` per pod, namespace or cluster, from the connections that were seen. The other end of a connection is identified when it is recorded, so a pod that later gets the same IP is not mistaken for it ([how](https://docs.kguardian.dev/concepts/peer-attribution)). A direction in which nothing was seen is left out of the policy and stays open; add a default-deny policy for the namespace.
+- **Audit before you enforce.** An `AuditNetworkPolicy` takes the same spec as a `NetworkPolicy`. The Evaluator reports the flows it would deny and drops nothing ([how](https://docs.kguardian.dev/concepts/audit-network-policy)).
+- **Seccomp profiles.** The syscalls of each workload as seccomp JSON or as a `SeccompProfile` CR. Every syscall is captured by default, which a profile you want to enforce needs. With `seccomp.distribute` the Controller also puts the profiles you apply on every node ([how](https://docs.kguardian.dev/guides/distributing-seccomp-profiles)).
+- **Findings per workload.** Pod Security Standards checks, network peers, syscalls, images and compute on one page, in the UI or with [`kubectl kguardian profile`](https://docs.kguardian.dev/cli/profile). What kguardian could not see is shown as `unknown`, not as a pass.
+- **Compliance report.** The same checks grouped by the controls of CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST. It is evidence for an assessment, not a certification, and several controls stay `unknown` until their source is on ([details](https://docs.kguardian.dev/cli/compliance)).
+- **CPU and memory.** Live gauges, findings for throttled and starved pods, and suggested requests from what containers used ([gauges](https://docs.kguardian.dev/guides/compute-gauges), [requests](https://docs.kguardian.dev/guides/resource-requests)). Naming the neighbour that took the CPU needs `compute.contention.enabled`.
+
+### Off until you turn it on
+
+| What it does | Where to start |
+| --- | --- |
+| Vulnerabilities and SBOMs of running images, from Trivy Operator or kguardian's own Grype matcher, ranked by whether the package is in use and the workload exposed | [vulns](https://docs.kguardian.dev/cli/vulns), [node catalog](https://docs.kguardian.dev/reference/node-catalog) |
+| Who signed the running images, and which of them an `ImageTrustPolicy` would deny | [ImageTrustPolicy](https://docs.kguardian.dev/concepts/image-trust-policy) |
+| Ways into a workload from outside the cluster, and what an attacker would gain there | [Outside access](https://docs.kguardian.dev/guides/outside-access), [attack paths](https://docs.kguardian.dev/concepts/attack-paths) |
+| Reports of changed programs, logins and certificates, of known malware, and of the DNS names behind addresses | [File changes](https://docs.kguardian.dev/concepts/file-changes), [malware](https://docs.kguardian.dev/concepts/malware), [DNS names](https://docs.kguardian.dev/concepts/dns-names) |
+| Guards that report, or with `block` refuse, programs the image did not ship and connections your audit policies do not allow | [Exec guard](https://docs.kguardian.dev/concepts/exec-guard), [connection guard](https://docs.kguardian.dev/concepts/connection-guard) |
+| A warning, or with `Deny` a refusal, when someone applies a workload with unsafe settings or a known bad image | [Admission policies](https://docs.kguardian.dev/concepts/admission-policies) |
+| How kubelets and the control plane are configured, on your own nodes or on EKS, GKE and AKS, and the vulnerable packages of the nodes | [nodes](https://docs.kguardian.dev/cli/nodes), [managed clusters](https://docs.kguardian.dev/guides/managed-clusters) |
+| Alerts to Slack, Teams, PagerDuty, a webhook or mail, and reports by mail | [Alerts](https://docs.kguardian.dev/guides/alerts), [reports](https://docs.kguardian.dev/guides/reports) |
+| Owners, due dates and comments on findings, and Jira tickets for them | [Follow-ups](https://docs.kguardian.dev/guides/follow-ups) |
+| Roles by group and namespace, SCIM, read-only API keys, an access log and its export to a SIEM | [Roles](https://docs.kguardian.dev/guides/roles), [SCIM](https://docs.kguardian.dev/guides/scim), [API keys](https://docs.kguardian.dev/guides/api-keys), [SIEM](https://docs.kguardian.dev/guides/siem) |
+| Several clusters in one UI, each with its own Broker and data | [Several clusters](https://docs.kguardian.dev/guides/several-clusters) |
+| An assistant that answers from this data, in the UI or through your own MCP client | [AI Assistant](#-ai-assistant) |
+
+Nothing is refused unless you turn on one of three things: the exec guard or the connection guard in `block`, or admission policies with `Deny`. Many of the opt-in features need [Broker authentication](https://docs.kguardian.dev/api-reference/introduction#authentication) first; each page says what it needs and what it misses.
 
 Example policies for common workloads (nginx, Postgres, kube-dns, Prometheus, Istio sidecar, a Go microservice) live in the [Policy Gallery](docs/policy-gallery/). For a comparison with Inspektor Gadget and Security Profiles Operator, see the [docs site](https://docs.kguardian.dev/#comparison-with-other-tools).
 
@@ -88,6 +109,7 @@ graph LR
     E[Evaluator<br/>Go]
     UI[Web UI<br/>React]
     CLI[kubectl kguardian<br/>Go]
+    S[Supplychain, optional<br/>Go]
 
     C -->|traffic + syscalls| B
     B --> DB
@@ -95,26 +117,32 @@ graph LR
     E -->|would-deny verdicts| B
     UI --> B
     CLI -->|generate policies| B
+    S -.->|vulnerabilities, SBOMs, signatures| B
 
     style C fill:#4E3AD9,color:#fff
     style B fill:#6D5CE6,color:#fff
     style E fill:#6D5CE6,color:#fff
     style UI fill:#6D5CE6,color:#fff
     style CLI fill:#3B2BA8,color:#fff
+    style S fill:#6D5CE6,color:#fff
 ```
 
 | Component | Language | Runs as | Purpose |
 | --- | --- | --- | --- |
-| **Controller** | Rust + eBPF (C) | DaemonSet | Captures every TCP/UDP connection and syscall on each node |
-| **Broker** | Rust (Actix) | Deployment + PostgreSQL | Stores per-pod behavioral baselines and serves the API |
-| **Evaluator** | Go | Deployment | Evaluates live flows against `AuditNetworkPolicy` CRDs and reports would-deny verdicts — without dropping a packet |
-| **CLI** (`kubectl kguardian`) | Go | kubectl plugin | Generates NetworkPolicies and seccomp profiles from the observed baseline |
-| **Web UI** | React + TypeScript | Deployment | Visualizes traffic, policies, and pod behavior |
-| **LLM Bridge** | TypeScript | Optional Deployment | Natural-language assistant over cluster traffic — runs all tools and policy/seccomp generation in-process, and optionally serves them to external MCP clients ([llm-bridge/README.md](llm-bridge/README.md)) |
+| **Controller** | Rust + eBPF (C) | DaemonSet | Records connections and syscalls on each node. Also holds the opt-in guards, file, DNS and node checks |
+| **Broker** | Rust (Actix) | Deployment + PostgreSQL | Stores what was observed, works out findings and serves the API |
+| **Evaluator** | Go | Deployment | Checks live flows against `AuditNetworkPolicy` CRDs and reports would-deny verdicts. The opt-in inventories (RBAC, network policies, outside access, cloud provider) run here too |
+| **CLI** (`kubectl kguardian`) | Go | kubectl plugin | Writes network policies and seccomp profiles to files, and reads findings, compliance, images and vulnerabilities |
+| **Web UI** | React + TypeScript | Deployment | Network map, findings, workload pages, images, compliance and the Policy Builder |
+| **LLM Bridge** | TypeScript | Optional Deployment | The assistant. Runs its tools in-process and can serve them to external MCP clients ([llm-bridge/README.md](llm-bridge/README.md)) |
+| **Supplychain** | Go | Optional Deployment | Reads Trivy Operator reports and image signatures. With `supplychain.grype.enabled` a second container matches SBOMs against the Grype database ([supplychain/README.md](supplychain/README.md)) |
+| **Cataloger** | Go | Optional sidecar of the Controller | Lists the packages of running containers on the node ([cataloger/README.md](cataloger/README.md)) |
 
 ## 🚀 Quick Start
 
-**Prerequisites:** Kubernetes v1.19+, `kubectl` v1.19+, and Linux kernel **6.2+** on every node that runs the Controller DaemonSet (see [Compatibility](#-compatibility)).
+**Prerequisites:** Kubernetes v1.19+, `kubectl` v1.19+, containerd as the container runtime, and Linux kernel **6.2+** on every node that runs the Controller DaemonSet (see [Compatibility](#-compatibility)).
+
+**Before you install:** the Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev ([Telemetry](#-telemetry)).
 
 Install the in-cluster components with Helm, then the `kubectl` plugin:
 
@@ -124,10 +152,16 @@ helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
 ```
 
+Open the UI at http://localhost:5173:
+
+```bash
+kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
+```
+
 Give the Controller some time to observe real traffic, then generate policies:
 
 ```bash
-# Least-privilege NetworkPolicy for one pod (dry-run, saved to ./policies)
+# NetworkPolicy for one pod, saved to ./policies
 kubectl kguardian gen networkpolicy my-pod -n default --output-dir ./policies
 
 # Cilium policies for every pod in a namespace
@@ -154,14 +188,14 @@ kubectl kguardian gen <networkpolicy|seccomp> [pod-name] [flags]
 | `-A, --all-namespaces` | both | All pods in all namespaces |
 | `--output-dir` | both | Directory for generated files (`network-policies` / `seccomp-profiles`) |
 | `-t, --type` | networkpolicy | `kubernetes` (default) or `cilium` |
-| `--dry-run` | networkpolicy | `true` (default). Applying directly is not implemented yet — the CLI always writes files only |
+| `--dry-run` | networkpolicy | `true` (default). Applying from the CLI is not implemented: it only writes files, whatever you set |
 | `--default-action` | seccomp | Action for unlisted syscalls: `SCMP_ACT_ERRNO` (default), `SCMP_ACT_LOG`, `SCMP_ACT_KILL` |
 
-Full command reference, including audit workflows and advanced flags, is in the [CLI docs](https://docs.kguardian.dev/cli).
+The plugin also reads what the Broker knows: `profile`, `compliance`, `images`, `vulns`, `nodes`, `compute findings` and `access-log`. All commands are in the [CLI docs](https://docs.kguardian.dev/cli/overview).
 
 ## 🤖 AI Assistant
 
-kguardian ships an optional natural-language assistant: ask questions like *"what has this pod talked to in the last hour?"* or *"generate a seccomp profile for the payments namespace"* from the Web UI. It's a single service, the LLM Bridge (SSE streaming), that reads the broker's data directly and generates policies and seccomp profiles in-process — bring your own API key for OpenAI, Anthropic, Gemini, or GitHub Copilot.
+kguardian ships an optional natural-language assistant: ask questions like *"what has this pod talked to in the last hour?"* or *"generate a seccomp profile for the payments namespace"* from the Web UI. It's a single service, the LLM Bridge (SSE streaming), that reads the broker's data directly and generates policies and seccomp profiles in-process. You bring an API key for OpenAI, Anthropic, Gemini, or GitHub Copilot.
 
 ```yaml
 ai:
@@ -226,7 +260,11 @@ This is one measured data point, not a synthetic sweep — treat it as an order-
 
 ## 📡 Telemetry
 
-The broker performs a daily anonymous version check-in that powers the UI's update notice and is the project's only usage signal. Exactly six fields are sent — a random install UUID, broker/chart/Kubernetes versions, node count, and CPU architecture; no cluster names, IPs, or workload data, ever. It's on by default, announced at install time, documented field-by-field in the [telemetry docs](https://docs.kguardian.dev/telemetry), and disabled with `--set telemetry.enabled=false`.
+Once a day the Broker asks version.kguardian.dev for the latest versions. That powers the UI's update notice and is the project's only usage signal. It is on by default.
+
+It sends 13 fields: a random install UUID; the Broker, chart and Kubernetes versions; node count and CPU architecture; cloud provider, distribution, CNI, IP family and node OS, each from a fixed list; a size bucket for the number of pods; and which optional features are on. No names, addresses or workload data. Turn it off with `--set telemetry.enabled=false`.
+
+The [telemetry docs](https://docs.kguardian.dev/telemetry) describe each field.
 
 ## 🤝 Contributing
 
