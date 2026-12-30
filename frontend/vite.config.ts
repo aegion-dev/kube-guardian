@@ -5,8 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import {
   clusterList, clusterPrefix, clustersFromEnv, LOCAL_CLUSTER, onlyData, onlySentHeaders, type RemoteCluster,
 } from './clusters.ts'
-import { fromOwnPage, noV1, v1Proxy } from './apiKeys.ts'
-import { accessOf, applyNamespaces, keptToNamespaces, mayCluster, mayFollowUp, mayManageKeys, readsAccessLog, roleGate } from './roles.ts'
+import { forPrograms, fromOwnPage, noV1, v1Clusters, v1KeyOf, v1Proxy } from './apiKeys.ts'
+import { accessOf, applyKeyClusters, applyNamespaces, keptToNamespaces, KEY_CLUSTERS_HEADER, mayCluster, mayFollowUp, mayManageKeys, NAMESPACES_HEADER, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -159,6 +159,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
   const auditHeader = auditAuthHeader(env)
   const keysHeader = keysAuthHeader(env)
   const followUpsHeader = followUpsAuthHeader(env)
+  const others = clustersFromEnv(env).map((c) => c.id)
   return {
     target: env.VITE_API_URL || 'http://localhost:9090',
     changeOrigin: true,
@@ -168,6 +169,8 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
       // The path is still the browser's here.
       const url = req.url?.replace(/^\/api/, '')
       applyNamespaces(req, LOCAL_CLUSTER, url)
+      delete req.headers[KEY_CLUSTERS_HEADER]
+      if (mayManageKeys(req, url)) applyKeyClusters(req, others)
       // The only writes from the UI.
       if (mayManageKeys(req, url) || (mayFollowUp(req, url) && plainPath(url))) {
         if (req.method === 'GET' || fromOwnPage(req.headers)) return undefined
@@ -225,8 +228,16 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
       const refused = refuseDisallowed({ method: req.method, url: strip(req.url) }, res)
       // Any answer but undefined ends the request here.
       if (refused !== undefined) return refused === false ? false : (req.url ?? '/')
-      applyUser(req.headers, env)
-      applyNamespaces(req, c.id)
+      const key = v1KeyOf(req)
+      if (key) {
+        // So that nobody there takes it for a person's name.
+        req.headers[USER_HEADER] = `API key ${key.name}`
+        delete req.headers[NAMESPACES_HEADER]
+        if (key.namespaces) req.headers[NAMESPACES_HEADER] = key.namespaces.join(',')
+      } else {
+        applyUser(req.headers, env)
+        applyNamespaces(req, c.id)
+      }
       onlySentHeaders(req.headers, c.token)
       return undefined
     },
@@ -241,6 +252,11 @@ function clusterProxy(c: RemoteCluster, env: NodeJS.ProcessEnv): ProxyOptions {
       })
       proxy.on('proxyRes', (proxyRes, req, res) => {
         refuseUnlimited(proxyRes, req, res)
+        if (v1KeyOf(req) && !res.writableEnded) {
+          // The key is fine: it is this server's own token that is not.
+          if (proxyRes.statusCode === 401) proxyRes.statusCode = 502
+          forPrograms(proxyRes, res)
+        }
         onlyData(proxyRes.headers)
         // Node throws on a status it cannot send, which ends the server.
         const status = proxyRes.statusCode ?? 0
@@ -500,13 +516,16 @@ function noSsoUserinfoPlugin(): Plugin {
 }
 
 function v1Plugin(): Plugin {
+  const clusters = v1Clusters(process.env, clusterList(clustersFromEnv()), brokerProxyDecision)
   return {
     name: 'kguardian:v1',
     configureServer(server) {
       server.middlewares.use(noV1())
+      server.middlewares.use(clusters)
     },
     configurePreviewServer(server) {
       server.middlewares.use(noV1())
+      server.middlewares.use(clusters)
       // Nothing here speaks another protocol. Node leaves such a connection
       // open for good when a listener does nothing with it, and vite's does not.
       server.httpServer.on('upgrade', (_req, socket) => { socket.destroy() })

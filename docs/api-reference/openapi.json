@@ -11793,6 +11793,98 @@
     }
    }
   },
+  "/api-key": {
+   "get": {
+    "tags": [
+     "Administration"
+    ],
+    "summary": "Show the API key in use",
+    "description": "What the key that asks may read. With one of kguardian's own tokens `name` is null. The UI's server asks it before it passes a request on to another cluster, and names that request, for the access log.",
+    "operationId": "getApiKey",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "namespaces": {
+           "type": [
+            "array",
+            "null"
+           ],
+           "items": {
+            "type": "string"
+           },
+           "description": "null: all of them."
+          },
+          "clusters": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           },
+           "description": "Other clusters it is also for."
+          },
+          "expiresAt": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    },
+    "parameters": [
+     {
+      "name": "cluster",
+      "in": "query",
+      "description": "403 unless the key is for this other cluster.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "path",
+      "in": "query",
+      "description": "The path asked for there. For the access log only.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "namespace",
+      "in": "query",
+      "description": "The namespace asked for there. For the access log only.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
   "/api-keys": {
    "get": {
     "tags": [
@@ -11876,6 +11968,13 @@
            "type": "string"
           },
           "description": "All unless given."
+         },
+         "clusters": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "description": "Other clusters it is also for, by their id in `frontend.clusters`. None unless given."
          }
         }
        }
@@ -12004,6 +12103,16 @@
        "type": "string"
       },
       "description": "`null` for all."
+     },
+     "clusters": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "string"
+      },
+      "description": "Other clusters it is also for. null: none."
      },
      "createdBy": {
       "type": "string"

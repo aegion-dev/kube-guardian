@@ -18,6 +18,8 @@ type APIKey struct {
 	Hint string `json:"hint"`
 	// Namespaces it is limited to; null for all.
 	Namespaces []string `json:"namespaces"`
+	// Clusters it is also for, besides its own.
+	Clusters   []string `json:"clusters,omitempty"`
 	CreatedBy  string   `json:"createdBy"`
 	CreatedAt  string   `json:"createdAt"`
 	ExpiresAt  string   `json:"expiresAt"`
@@ -38,6 +40,7 @@ type NewAPIKey struct {
 	Name          string   `json:"name"`
 	ExpiresInDays int      `json:"expiresInDays"`
 	Namespaces    []string `json:"namespaces,omitempty"`
+	Clusters      []string `json:"clusters,omitempty"`
 }
 
 // GetAPIKeys lists all keys, the newest first.

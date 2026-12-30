@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{info, warn};
 
+use crate::api_keys::is_cluster;
 use crate::auth::AuthConfig;
 use crate::read_budget::{cost_kib, ReadBudget};
 
@@ -192,6 +193,8 @@ const LOGGED: &[(&str, &str, &str)] = &[
 /// token: what every page and kguardian's own components fetch on a timer.
 #[cfg(test)]
 const NOT_LOGGED: &[&str] = &[
+    // For an API key everything is.
+    "/api-key",
     "/pod/traffic",
     "/pod/traffic/{name}",
     "/pod/info",
@@ -516,16 +519,28 @@ impl AccessLog {
         let (target, user) = match s.credential {
             None => (String::new(), String::new()),
             Some(_) => {
+                let query = web::Query::<HashMap<String, String>>::from_query(s.query)
+                    .map(web::Query::into_inner)
+                    .unwrap_or_default();
+                // A key on its way to another cluster: what it asks for there.
+                let there = query
+                    .get("cluster")
+                    .filter(|_| s.route == "/api-key" && s.credential == Some(API_KEY))
+                    .map(|c| {
+                        let c = if is_cluster(c) { c } else { "(invalid)" };
+                        let path = query.get("path").map_or("", String::as_str);
+                        format!("/clusters/{c}{path}")
+                    });
+                let path = there.as_deref().unwrap_or(s.path);
                 // Only a read uses it; elsewhere it could be anything.
-                let ns = web::Query::<HashMap<String, String>>::from_query(s.query)
-                    .ok()
-                    .and_then(|q| q.get("namespace").cloned())
+                let ns = query
+                    .get("namespace")
                     .map(|n| n.trim().to_string()) // as the handlers do
                     .filter(|n| s.method == Method::GET && !n.is_empty());
                 let target = match ns {
-                    Some(n) if is_namespace(&n) => format!("{}?namespace={n}", s.path),
-                    Some(_) => format!("{}?namespace=(invalid)", s.path),
-                    None => s.path.to_string(),
+                    Some(n) if is_namespace(&n) => format!("{path}?namespace={n}"),
+                    Some(_) => format!("{path}?namespace=(invalid)"),
+                    None => path.to_string(),
                 };
                 let user = String::from_utf8_lossy(s.user.unwrap_or_default());
                 (tidy(&target, MAX_TARGET), tidy(&user, MAX_USER))

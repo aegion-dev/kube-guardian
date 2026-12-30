@@ -130,7 +130,7 @@ describe('identities', () => {
 
 /** The real server, with its real proxies, in both forms it runs in. */
 describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kind) => {
-  const seen: { path: string; method?: string; sent?: string[]; user?: string; cookie?: string; namespaces?: string; auth?: string }[] = []
+  const seen: { path: string; method?: string; sent?: string[]; user?: string; cookie?: string; namespaces?: string; auth?: string; keyClusters?: string }[] = []
   const people: Record<string, unknown> = {
     'sess=audit': { user: '5', email: 'audit@example.com', groups: ['audit'] },
     'sess=ops': { user: '1', email: 'ops@example.com', groups: ['ops'] },
@@ -141,6 +141,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     'sess=both': { user: '9', email: 'both@example.com', groups: ['pay', 'shop'] },
     'sess=wide': { user: '10', email: 'wide@example.com', groups: ['pay', 'ops'] },
     'sess=keys': { user: '6', email: 'keys@example.com', groups: ['keys'] },
+    'sess=chief': { user: '6', email: 'chief@example.com', groups: ['keys', 'ops'] },
     'sess=none': { user: '3', email: 'none@example.com' },
   }
   let proxyDown = false
@@ -155,7 +156,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
   }
   const broker: http.RequestListener = (req, res) => {
-    seen.push({ path: req.url!, method: req.method, sent: Object.keys(req.headers).sort(), user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, auth: req.headers.authorization, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined })
+    seen.push({ path: req.url!, method: req.method, sent: Object.keys(req.headers).sort(), user: req.headers['x-kguardian-user'] as string | undefined, cookie: req.headers.cookie, auth: req.headers.authorization, namespaces: req.headers['x-kguardian-namespaces'] as string | undefined, keyClusters: req.headers['x-kguardian-key-clusters'] as string | undefined })
     const limit = req.headers['x-kguardian-namespaces']
     if (limit && !req.url!.includes('old')) res.setHeader('x-kguardian-namespaces-applied', req.url!.includes('other') ? 'other' : limit)
     if (req.url!.includes('missing')) res.statusCode = 404
@@ -259,6 +260,13 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
       expect((await get(`/api${p}`, 'sess=keys', { ...page, authorization: 'Bearer mine' }, m)).status, `${m} ${p}`).toBe(200)
       expect(seen.pop()).toMatchObject({ method: m, path: p, auth: 'Bearer keys-tok', user: 'keys@example.com' })
     }
+    // For which other clusters is the server's word, not the page's.
+    await get('/api/api-keys', 'sess=keys', { ...page, 'x-kguardian-key-clusters': 'staging' }, 'POST')
+    expect(seen.pop()?.keyClusters).toBe('')
+    await get('/api/api-keys', 'sess=chief', page, 'POST')
+    expect(seen.pop()?.keyClusters).toBe('staging')
+    await get('/api/workloads', 'sess=ops', { 'x-kguardian-key-clusters': 'x' })
+    expect(seen.pop()?.keyClusters).toBeUndefined()
     // Anything else they write stays here, and what they read has the ordinary token.
     for (const [m, p] of [['DELETE', '/api-keys'], ['POST', '/api-keys/12'], ['PUT', '/api-keys/12'], ['DELETE', '/api-keys/x'], ['POST', '/pod/spec'], ['POST', '//api-keys'], ['POST', '/api-keys/']]) {
       expect((await get(`/api${p}`, 'sess=keys', page, m)).status, `${m} ${p}`).toBeGreaterThanOrEqual(400)

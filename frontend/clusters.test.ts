@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createServer } from 'vite'
 import { clusterList, clustersFromEnv } from './clusters'
-import { clusterProxies, clusterRoutes } from './vite.config'
+import { noV1, v1Clusters, v1Proxy } from './apiKeys'
+import { brokerProxyDecision, clusterProxies, clusterRoutes } from './vite.config'
 
 const env = (list: unknown, more: Record<string, string> = {}) => ({ CLUSTERS: JSON.stringify(list), ...more }) as NodeJS.ProcessEnv
 const one = { id: 'staging', name: 'Staging', url: 'https://b.example/kg/' }
@@ -55,8 +56,12 @@ describe('the cluster list', () => {
 async function ui(e: NodeJS.ProcessEnv) {
   const server = await createServer({
     configFile: false, logLevel: 'silent',
-    plugins: [{ name: 'clusters', configureServer: (s) => void s.middlewares.use(clusterRoutes(e)) }],
-    server: { port: 0, strictPort: false, proxy: clusterProxies(e) },
+    plugins: [{ name: 'clusters', configureServer: (s) => {
+      s.middlewares.use(noV1(e))
+      s.middlewares.use(v1Clusters(e, clusterList(clustersFromEnv(e), e), brokerProxyDecision))
+      s.middlewares.use(clusterRoutes(e))
+    } }],
+    server: { port: 0, strictPort: false, proxy: { ...clusterProxies(e), ...v1Proxy(e, brokerProxyDecision) } },
   })
   await server.listen()
   return { server, at: (p: string) => new URL(p, server.resolvedUrls!.local[0]) }
@@ -181,5 +186,87 @@ it('keeps the clusters and the browser session apart on the wire', async () => {
   } finally {
     await server.close()
     await Promise.all([a, b].map(({ s }) => new Promise((r) => s.close(r))))
+  }
+})
+
+it('lets an API key read the clusters it is for, with their own token and its namespaces', async () => {
+  const KEYS: Record<string, unknown> = {
+    both: { name: 'report', namespaces: null, clusters: ['staging', 'removed'] },
+    shop: { name: 'shop', namespaces: ['shop', 'pay'], clusters: ['staging'] },
+    home: { name: 'home', namespaces: null, clusters: [] },
+  }
+  const key = (who: string) => `Bearer kgk_${Buffer.from(who).toString('hex').padEnd(64, '0')}`
+  const home: string[] = []
+  let ask = (who: string | undefined, res: http.ServerResponse) => {
+    if (!who) return void res.writeHead(401).end('no')
+    res.setHeader('Content-Type', 'application/json').end(JSON.stringify(KEYS[who]))
+  }
+  const local = http.createServer((req, res) => {
+    home.push(`${req.url}`)
+    const who = Object.keys(KEYS).find((k) => key(k) === req.headers.authorization)
+    if (req.url!.startsWith('/api-key')) return ask(who, res)
+    res.setHeader('Content-Type', 'application/json').end('{"at":"home"}')
+  })
+  const seen: { url?: string; headers: http.IncomingHttpHeaders }[] = []
+  const other = http.createServer((req, res) => {
+    seen.push({ url: req.url, headers: req.headers })
+    if (req.url === '/broken') return void res.writeHead(500).end('relation "secrets" does not exist')
+    if (req.url === '/refused') return void res.writeHead(401).end('no token')
+    const ns = req.headers['x-kguardian-namespaces']
+    if (ns) res.setHeader('x-kguardian-namespaces-applied', ns)
+    res.setHeader('Content-Type', 'application/json').end('{"at":"staging"}')
+  })
+  const e = env([{ id: 'staging', name: 'Staging', url: `http://127.0.0.1:${await listen(other)}`, allowHttp: true }, { id: 'lab', url: `http://127.0.0.1:1`, allowHttp: true }],
+    { API_KEYS: 'true', VITE_API_URL: `http://127.0.0.1:${await listen(local)}`, CLUSTER_0_TOKEN: 'token-s', CLUSTER_NAME: 'Production', SSO_USER_HEADER: 'x-auth-request-email' })
+  const { server, at } = await ui(e)
+  const get = (p: string, who = 'both', o: RequestInit = {}) => fetch(at(p), { ...o, headers: { authorization: key(who), 'x-auth-request-email': 'boss', 'x-kguardian-namespaces': 'all', 'x-kguardian-user': 'boss' } })
+  try {
+    expect(await (await get('/v1/clusters')).json()).toEqual({ items: [{ id: 'primary', name: 'Production' }, { id: 'staging', name: 'Staging' }] })
+    expect(await (await get('/v1/clusters/', 'home')).json()).toEqual({ items: [{ id: 'primary', name: 'Production' }] })
+
+    const got = await get('/v1/clusters/staging/workloads?limit=1')
+    expect(await got.json()).toEqual({ at: 'staging' })
+    expect(got.headers.get('cache-control')).toBe('no-store')
+    expect(home.at(-1)).toBe('/api-key?cluster=staging&path=%2Fworkloads')
+    expect(seen.at(-1)).toMatchObject({ url: '/workloads?limit=1', headers: { authorization: 'Bearer token-s', 'x-kguardian-user': 'API key report' } })
+    expect(seen.at(-1)!.headers['x-kguardian-namespaces']).toBeUndefined()
+    expect((await get('/v1/clusters/staging/workloads?namespace=shop', 'shop')).status).toBe(200)
+    expect(seen.at(-1)!.headers['x-kguardian-namespaces']).toBe('shop,pay')
+    expect(home.at(-1)).toBe('/api-key?cluster=staging&path=%2Fworkloads&namespace=shop')
+    // This cluster by its own id is the same as without.
+    expect(await (await get('/v1/clusters/primary/workloads', 'home')).json()).toEqual({ at: 'home' })
+    expect(home.at(-1)).toBe('/workloads')
+    // What went wrong there, without its words, and not as if the key were wrong.
+    const broken = await get('/v1/clusters/staging/broken')
+    expect([broken.status, await broken.text()]).toEqual([500, 'the Broker could not answer this'])
+    expect((await get('/v1/clusters/staging/refused')).status).toBe(502)
+    expect(JSON.stringify(seen)).not.toMatch(/kgk_|boss/)
+
+    seen.length = 0
+    for (const [p, who, status] of [
+      ['/v1/clusters/staging/workloads', 'home', 403], ['/v1/clusters/lab/workloads', 'both', 403], ['/v1/clusters/removed/workloads', 'both', 403],
+      ['/v1/clusters/nope/workloads', 'both', 403], ['/v1/clusters/%73taging/workloads', 'home', 403], ['/v1/clusters/staging/workloads', 'nobody', 401],
+      ['/v1/clusters', 'nobody', 401], ['/v1/clusters/staging/a%2fb', 'both', 400], ['/v1/clusters/staging/metrics', 'both', 404],
+      ['/v1/clusters/staging/access-log', 'both', 404], ['/v1/clusters/staging/api-keys', 'both', 404], ['/v1/clusters/staging/api-key', 'both', 404],
+      // A key opens /v1 only, not what the browser uses.
+    ] as const) expect((await get(p, who)).status, `${who} ${p}`).toBe(status)
+    for (const method of ['POST', 'PUT', 'DELETE']) expect((await get('/v1/clusters/staging/api-keys', 'both', { method })).status, method).toBeGreaterThanOrEqual(404)
+    expect((await get('/v1/clusters', 'both', { method: 'POST' })).status).toBe(405)
+    expect((await fetch(at('/v1/clusters/staging/workloads'))).status).toBe(401)
+    for (const [status, said] of [[429, 429], [503, 503], [404, 502], [500, 502], [302, 502], [403, 403]]) {
+      ask = (_who, res) => void res.writeHead(status, { 'Retry-After': '7', Location: '/x' }).end('its own words')
+      const r = await get('/v1/clusters/staging/workloads')
+      expect([r.status, r.headers.get('retry-after') ?? '7']).toEqual([said, '7'])
+      expect(await r.text()).not.toContain('its own words')
+    }
+    for (const odd of ['null', '{}', '[]', '{"name":null,"namespaces":null,"clusters":[]}', '{"name":"x","namespaces":"shop","clusters":["staging"]}', '<html>']) {
+      ask = (_who, res) => void res.end(odd)
+      expect((await get('/v1/clusters/staging/workloads')).status, odd).toBe(502)
+    }
+    expect(seen).toEqual([])
+  } finally {
+    await server.close()
+    local.close()
+    other.close()
   }
 })

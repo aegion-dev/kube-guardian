@@ -7,7 +7,7 @@ icon: "key"
 ## Synopsis
 
 ```bash
-kubectl kguardian api-keys create NAME [--expires-in-days 90] [--only-namespace NAME ...]
+kubectl kguardian api-keys create NAME [--expires-in-days 90] [--only-namespace NAME ...] [--also-cluster ID ...]
 kubectl kguardian api-keys list [-o table|json|yaml]
 kubectl kguardian api-keys revoke ID
 ```
@@ -32,3 +32,4 @@ It is the only time the key is shown.
 |---|---|---|
 | `--expires-in-days` | `90` | How long the key is valid, at most 366 days |
 | `--only-namespace` | all | Limit it to this namespace; repeat for more |
+| `--also-cluster` | none | Let it read this [other cluster](/guides/api-keys#other-clusters) too, by its id in `frontend.clusters`; repeat for more |

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { KeyRound } from 'lucide-react';
+import { limitIn, useAccess } from '../contexts/AccessContext';
+import { useCluster } from '../contexts/ClusterContext';
+import { LOCAL_CLUSTER } from '../services/cluster';
 import { apiKeysApi, type ApiKeysApi } from '../services/apiKeysApi';
 import type { ApiKey, ApiKeyList } from '../types/apiKeys';
 import { SectionSkeleton } from './Profile/parts';
@@ -32,6 +35,11 @@ interface Props {
 
 /** Keys that let programs outside the cluster read this one. Only for a role that includes it. */
 export function ApiKeysView({ refreshTick, api = apiKeysApi, onOpenLog }: Props) {
+  const { clusters } = useCluster();
+  const access = useAccess();
+  // Those this person sees whole: the Broker refuses the rest.
+  const others = clusters.filter((c) => c.id !== LOCAL_CLUSTER && limitIn(access, c.id) === null);
+  const [also, setAlso] = useState<string[]>([]);
   const [data, setData] = useState<ApiKeyList | null>(null);
   const [now, setNow] = useState(0);
   const [error, setError] = useState('');
@@ -79,10 +87,11 @@ export function ApiKeysView({ refreshTick, api = apiKeysApi, onOpenLog }: Props)
     e.preventDefault();
     const namespaces = only.split(/[\s,]+/).filter(Boolean);
     void change(async () => {
-      const r = await api.make({ name: name.trim(), expiresInDays: days, ...(namespaces.length ? { namespaces } : {}) });
+      const r = await api.make({ name: name.trim(), expiresInDays: days, ...(namespaces.length ? { namespaces } : {}), ...(also.length ? { clusters: also } : {}) });
       setMade({ name: r.item.name, key: r.key, namespace: r.item.namespaces?.[0] });
       setName('');
       setOnly('');
+      setAlso([]);
     });
   };
 
@@ -94,7 +103,7 @@ export function ApiKeysView({ refreshTick, api = apiKeysApi, onOpenLog }: Props)
         <div className="max-w-3xl">
           <h2 className="text-base font-semibold text-primary">API keys</h2>
           <p className="text-xs text-tertiary mt-0.5">
-            For programs outside the cluster, such as a dashboard or a ticket system. A key reads this cluster's data under <code className="font-mono text-[11px]">/v1</code> on this address. It cannot change anything, open this UI or use the assistant.
+            For programs outside the cluster, such as a dashboard or a ticket system. A key reads this cluster's data{others.length > 0 && ', and that of others you choose,'} under <code className="font-mono text-[11px]">/v1</code> on this address. It cannot change anything, open this UI or use the assistant.
             {' '}What is read with a key is in the {onOpenLog ? <button type="button" onClick={onOpenLog} className="underline hover:text-primary">access log</button> : 'access log'} under its name.
           </p>
         </div>
@@ -131,6 +140,19 @@ export function ApiKeysView({ refreshTick, api = apiKeysApi, onOpenLog }: Props)
             <label className="flex flex-col gap-1 text-[11px] text-tertiary w-full sm:w-64">Only these namespaces
               <input value={only} onChange={(e) => setOnly(e.target.value)} placeholder="all of them" className={CONTROL} />
             </label>
+            {others.length > 0 && (
+              <fieldset className="w-full text-xs text-secondary">
+                <legend className="mb-1 text-[11px] text-tertiary">Also for these clusters{only.trim() && ', with the same namespaces'}</legend>
+                <span className="flex flex-wrap gap-x-4 gap-y-1">
+                  {others.map((c) => (
+                    <label key={c.id} className="inline-flex items-center gap-1.5">
+                      <input type="checkbox" checked={also.includes(c.id)} onChange={(e) => setAlso((a) => (e.target.checked ? [...a, c.id] : a.filter((x) => x !== c.id)))} />
+                      {c.name}
+                    </label>
+                  ))}
+                </span>
+              </fieldset>
+            )}
             <Button type="submit" variant="primary" size="sm" disabled={busy || !name.trim()}>{busy ? 'Working…' : 'Create key'}</Button>
           </form>
         )}
@@ -151,7 +173,9 @@ export function ApiKeysView({ refreshTick, api = apiKeysApi, onOpenLog }: Props)
                         <p className={`${s.usable ? 'text-primary' : 'text-tertiary'} [overflow-wrap:anywhere]`}>{k.name}</p>
                         <p className="text-[11px] text-tertiary [overflow-wrap:anywhere]"><span className="font-mono">{k.hint}…</span> by {k.createdBy || 'the CLI'}, {day(k.createdAt)}</p>
                       </td>
-                      <td className={`${TD} min-w-[9rem] [overflow-wrap:anywhere]`}>{k.namespaces ? k.namespaces.join(', ') : 'All namespaces'}</td>
+                      <td className={`${TD} min-w-[9rem] [overflow-wrap:anywhere]`}>{k.namespaces ? k.namespaces.join(', ') : 'All namespaces'}
+                        {k.clusters && k.clusters.length > 0 && <p className="text-[11px] text-tertiary">Also in {k.clusters.map((id) => clusters.find((c) => c.id === id)?.name ?? `${id} (not set up, or not for your role)`).join(', ')}</p>}
+                      </td>
                       <td className={`${TD} whitespace-nowrap`}>{k.lastUsedAt ? <time dateTime={k.lastUsedAt}>{new Date(k.lastUsedAt).toLocaleString()}</time> : 'Never'}</td>
                       <td className={`${TD} ${s.tone} min-w-[8rem]`}>{s.text}</td>
                       <td className={`${TD} whitespace-nowrap text-right`}>

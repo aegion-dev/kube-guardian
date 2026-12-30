@@ -762,3 +762,40 @@ fn an_hour_is_over_when_it_is() {
     assert!(!over(HOURLY + 500_000, at(500_000 * 3600 + 3599)));
     assert!(over(HOURLY + 500_000, at(500_001 * 3600)));
 }
+
+#[test]
+fn a_key_on_its_way_to_another_cluster_is_noted_with_what_it_asks_there() {
+    for (query, credential, target) in [
+        (
+            "cluster=staging&path=%2Fworkloads&namespace=shop",
+            API_KEY,
+            "/clusters/staging/workloads?namespace=shop",
+        ),
+        (
+            "cluster=staging&path=%2Fimages",
+            API_KEY,
+            "/clusters/staging/images",
+        ),
+        (
+            "cluster=No%2F..&path=%2Fimages",
+            API_KEY,
+            "/clusters/(invalid)/images",
+        ),
+        ("", API_KEY, "/api-key"),
+        // Nobody else says where a request went.
+        ("cluster=staging&path=%2Fimages", "read", "/api-key"),
+    ] {
+        for status in [200, 403] {
+            let l = on();
+            let mut s = seen("/api-key", status, Some(credential));
+            s.query = query;
+            l.note(s);
+            let all = entries(&l);
+            if credential == API_KEY {
+                assert_eq!(all[0].0.target, target, "{query} {status}");
+            } else {
+                assert!(all.iter().all(|e| e.0.target == target), "{query}");
+            }
+        }
+    }
+}

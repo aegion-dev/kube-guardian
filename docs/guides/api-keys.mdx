@@ -100,6 +100,32 @@ export KGUARDIAN_BROKER_TOKEN="$KGUARDIAN_API_KEY"
 kubectl kguardian compliance
 ```
 
+## Other clusters
+
+With [several clusters](/guides/several-clusters) in one UI, a key can be for some of the others too. Choose them when
+you make it, in the UI or with `--also-cluster staging`. In the UI you can only choose clusters
+your role shows whole. A key you made before stays with its own cluster.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/clusters
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/clusters/staging/workloads
+```
+
+The first lists the clusters the key is for. Everything else under `/v1` is under `/v1/clusters/<id>` as well,
+except what is about kguardian's own access. If the key is limited to some namespaces, the same names count in every
+cluster.
+
+The UI's server asks the Broker of its own cluster about the key each time, so revoking it there ends it everywhere.
+Each request is in both access logs: in the first cluster under the key's name as `/clusters/staging/workloads`, refused or not, in
+the other as the user `API key <name>`, as far as that one logs what people read. The limit of 600 requests a minute is
+for all clusters together.
+
+A key keeps the ids of its clusters. Before you give the id of a removed cluster to another one, revoke the keys that
+have it. kguardian does not check an id you pass to `--also-cluster`; the list of keys shows those that are not set up.
+
+`403` also means that the key is not for that cluster, or that there is none with that id. `502` means that the other
+cluster could not be reached, or refused kguardian's own token.
+
 ## Good to know
 
 - A key is not tied to the person who made it. It keeps working after they leave: the list says who
@@ -110,6 +136,5 @@ kubectl kguardian compliance
   wrong or revoked key by name: that is a refusal without a valid token.
 - The log has the frontend pod's address for these requests, not the program's. Your gateway's log has
   that.
-- A key is for one cluster. With [several clusters](/guides/several-clusters), each has its own.
 - Do not put a key into a web page. Whoever opens the page has it.
 - Every key begins with `kgk_`, so secret scanners can be told to look for that.
