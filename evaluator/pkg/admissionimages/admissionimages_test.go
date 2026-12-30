@@ -111,7 +111,7 @@ func TestBuildWithCIScans(t *testing.T) {
 func TestPass(t *testing.T) {
 	status, body, asked := 200, `{"items":[{"digest":"sha256:b","refs":[],"scanned":true}],"truncated":false}`, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = r.Header.Get("Authorization") + " " + r.URL.String()
+		asked = r.Header.Get("X-Kguardian-Component") + " " + r.Header.Get("Authorization") + " " + r.URL.String()
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
 	}))
@@ -131,7 +131,7 @@ func TestPass(t *testing.T) {
 	if n, err := r.Pass(context.Background()); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}
-	if asked != "Bearer t /admission/images?ci_scans=true" {
+	if asked != "evaluator Bearer t /admission/images?ci_scans=true" {
 		t.Error(asked)
 	}
 	if cm := get(); cm.Data["sha256.b"] != "ok" || cm.Labels["a"] != "b" {

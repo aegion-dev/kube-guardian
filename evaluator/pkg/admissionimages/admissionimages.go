@@ -150,6 +150,7 @@ func (r *Runner) fetch(ctx context.Context) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("X-Kguardian-Component", "evaluator")
 	if r.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+r.Token)
 	}

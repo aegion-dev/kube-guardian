@@ -77,7 +77,12 @@ async fn update_serviceinfo(svc: Service) -> Result<(), Error> {
     );
 
     if svc_ips.is_empty() {
-        warn!("Service {} has no usable cluster IP", svc_name);
+        // A headless Service has none by design: its clients use the pods' addresses.
+        if spec.and_then(|s| s.cluster_ip.as_deref()) == Some("None") {
+            debug!("Service {} is headless", svc_name);
+        } else {
+            warn!("Service {} has no usable cluster IP", svc_name);
+        }
         return Ok(());
     }
 
