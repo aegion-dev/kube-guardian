@@ -396,7 +396,6 @@ func TestBrokerReads_OverLimitIsExplicit(t *testing.T) {
 		read func() error
 	}{
 		{"GetPodSpec", object, func() error { _, err := getRealPodSpec("10.0.0.1"); return err }},
-		{"GetPods", array, func() error { _, err := getRealPods(); return err }},
 		{"GetSvcSpec", object, func() error { _, err := getRealSvcSpec("10.96.0.1"); return err }},
 		{"GetPodSysCall", array, func() error { _, err := GetPodSysCall("web-1"); return err }},
 		{"GetComputeFindings", object, func() error { _, _, err := getRealComputeFindings("", ""); return err }},
@@ -414,6 +413,43 @@ func TestBrokerReads_OverLimitIsExplicit(t *testing.T) {
 				t.Errorf("error must name the limit: %v", err)
 			}
 		})
+	}
+}
+
+// A list too long to read must not leave the generator without any pod: it
+// would then write every peer as a bare address.
+func TestGetPods_TooLongFallsBackToRunningPods(t *testing.T) {
+	serveBroker(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("include_dead") == "false" {
+			_, _ = w.Write([]byte(`[{"pod_name":"web-1"}]`))
+			return
+		}
+		chunk := []byte(strings.Repeat("a", 1<<20))
+		_, _ = w.Write([]byte(`[{"pad":"`))
+		for i := 0; i <= maxPodListBytes>>20; i++ {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`"}]`))
+	})
+	logs := captureLog(t)
+	pods, err := getRealPods()
+	if err != nil || len(pods) != 1 || pods[0].Name != "web-1" {
+		t.Fatalf("want the running pods, got %v, %v", pods, err)
+	}
+	if !strings.Contains(logs.String(), "using only the pods that run now") {
+		t.Errorf("the shorter list must be said: %s", logs)
+	}
+}
+
+// Four times the limit of the other reads.
+func TestGetPods_ReadsALongList(t *testing.T) {
+	body := []byte(`[{"pod_name":"web-1","pad":"` + strings.Repeat("a", 4*maxBrokerResponseBytes) + `"}]`)
+	serveBroker(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) })
+	pods, err := getRealPods()
+	if err != nil || len(pods) != 1 {
+		t.Fatalf("got %d pods, %v", len(pods), err)
 	}
 }
 
