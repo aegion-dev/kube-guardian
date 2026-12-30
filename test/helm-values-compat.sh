@@ -13,10 +13,16 @@ set -euo pipefail
 CHART="$(cd "$(dirname "$0")/../charts/kguardian" && pwd)"
 fail=0
 
+# Images that know every setting. The tags in values.yaml are raised only when a
+# release is cut, and the chart refuses a setting that its image would ignore
+# (kguardian.oldImagesGuard). A tag in a case's own arguments wins.
+NEW=99.0.0
+IMAGES=(--set "controller.image.tag=$NEW,broker.image.tag=$NEW,frontend.image.tag=$NEW,llmBridge.image.tag=$NEW,evaluator.image.tag=$NEW,supplychain.image.tag=$NEW,nodeCatalog.worker.image.tag=$NEW")
+
 # render <name> <helm-args...> — template the chart, capture output or fail.
 render() {
   local name="$1"; shift
-  if ! OUT="$(helm template compat "$CHART" "$@" 2>/dev/null)"; then
+  if ! OUT="$(helm template compat "$CHART" "${IMAGES[@]}" "$@" 2>/dev/null)"; then
     echo "FAIL [$name]: chart did not render with: $*"
     fail=1
     return 1
@@ -48,7 +54,7 @@ assert_deploys() {
 assert_render_fails() {
   local name="$1" needle="$2"; shift 2
   local err
-  if err="$(helm template compat "$CHART" "$@" 2>&1)"; then
+  if err="$(helm template compat "$CHART" "${IMAGES[@]}" "$@" 2>&1)"; then
     echo "FAIL [$name]: chart rendered, but should have refused with: $*"
     fail=1
     return
@@ -416,11 +422,13 @@ render "allowed-models-old-frontend" "${MODELS[@]}" "${NEW_BRIDGE[@]}" "${OLD_FR
 # The chart's own default tag, read from values.yaml so that this case follows
 # the default instead of blocking the PR that moves it: refused while the
 # default is still a release that ignores the list, rendered once it is not.
+KEPT=("${IMAGES[@]}"); IMAGES=()
 if at_or_below "$(default_tag llmBridge)" 1.13.2; then
   assert_render_fails "allowed-models-default-tag" "llmBridge.image.tag is $(default_tag llmBridge)" "${MODELS[@]}"
 else
   render "allowed-models-default-tag" "${MODELS[@]}" && assert_has "allowed-models-default-tag" "name: ALLOWED_MODELS"
 fi
+IMAGES=("${KEPT[@]}")
 
 # NOTES. They print the list, what the chart checked about the image and what
 # it could not, and how to see the list in force. Unset, the block is not
@@ -752,11 +760,13 @@ render "chat-auth-digests" "${CHAT[@]}" "${OLD_BRIDGE[@]}" "${OLD_FRONTEND[@]}" 
 # the defaults instead of blocking the PR that moves them: refused while
 # either default is still a release that ignores the token, rendered once
 # neither is.
+KEPT=("${IMAGES[@]}"); IMAGES=()
 if at_or_below "$(default_tag llmBridge)" 1.13.2 || at_or_below "$(default_tag frontend)" 1.21.1; then
   assert_render_fails "chat-auth-default-tags" "ai.chat.auth.existingSecret is set, but" "${CHAT[@]}"
 else
   render "chat-auth-default-tags" "${CHAT[@]}" && assert_has "chat-auth-default-tags" "name: CHAT_AUTH_TOKEN"
 fi
+IMAGES=("${KEPT[@]}")
 
 # 8n. NOTES. They name the Secret, say what the chart checked about the two
 # images and what it could not, and how to see the route take the token.
@@ -2370,6 +2380,41 @@ else
   echo "FAIL [broker-auth-notes-on]: dry-run install failed"; fail=1
 fi
 
+# 20. `helm upgrade --reuse-values` from the last release: the new templates get
+# the whole values.yaml of the old chart and none of the new one's. A setting
+# that is read without a fallback then comes out as "<no value>". The cases
+# above take out one block each and missed that.
+REUSE="$(mktemp -d)"
+cp -r "$CHART" "$REUSE/chart"
+cp "$CHART/../../test/fixtures/values-1.29.2.yaml" "$REUSE/chart/values.yaml"
+reuse() {
+  local name="$1"; shift
+  if ! OUT="$(helm template compat "$REUSE/chart" "$@" 2>&1)"; then
+    echo "FAIL [reuse-$name]: the values of 1.29.2 did not render: $(grep '^Error' <<<"$OUT" | head -c 300)"
+    fail=1
+    return 1
+  fi
+  assert_absent "reuse-$name" '<no value>'
+  assert_absent "reuse-$name" '<nil>'
+}
+SCOPED="broker.auth.enabled=true,broker.auth.mode=scoped,broker.auth.existingSecret=a"
+reuse defaults && assert_deploys reuse-defaults 4
+reuse auth --set "$SCOPED"
+reuse ai --set ai.enabled=true,ai.provider=openai,ai.secret=k
+reuse sso --set frontend.sso.enabled=true,frontend.sso.httpRouteName=ui,frontend.sso.oauth2Proxy.existingSecret=s --set 'frontend.sso.hostnames={ui.example.com}'
+reuse everything --set "$SCOPED,supplychain.enabled=true,nodeCatalog.enabled=true,ai.enabled=true,ai.provider=openai,ai.secret=k,broker.networkPolicy.enabled=true,broker.replicaCount=3,database.persistence.enabled=true"
+reuse external-db --set database.enabled=false,database.external.host=db.example.com
+# Its images know none of the new settings, and say nothing about them.
+for on in controller.execGuard.mode=block controller.connectionGuard.mode=block controller.fileChanges.enabled=true \
+  controller.dnsNames.enabled=true controller.nodeChecks.enabled=true evaluator.rbacInventory.enabled=true \
+  broker.accessLog.enabled=true broker.ciScans.enabled=true broker.alerts.enabled=true,broker.alerts.existingSecret=a; do
+  if err="$(helm template compat "$REUSE/chart" --set "$SCOPED,$on" 2>&1)" || ! grep -q "do nothing with it" <<<"$err"; then
+    echo "FAIL [reuse-old-images]: $on must be refused with the images of 1.29.2"
+    fail=1
+  fi
+done
+rm -r "$REUSE"
+
 # Admission policies: nothing by default, and a value that cannot work is
 # refused. test/admission-policies.sh judges workloads with them.
 AP=(--kube-version 1.34 --set admissionPolicies.enabled=true)
@@ -2426,7 +2471,7 @@ render alerts-resolved "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=main,b
   assert_has alerts-resolved 'name: ALERT_SEND_RESOLVED'
   assert_has alerts-resolved 'sendResolved\\":false'
 }
-assert_render_fails alerts-old-broker-resolved "sendResolved" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.sendResolved=true
+assert_render_fails alerts-old-broker-resolved "broker.alerts" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.sendResolved=true
 render alerts-null-routes "${AR[@]}" --set broker.alerts.existingSecret=main,broker.alerts.routes=null
 assert_render_fails alerts-shared-secret "shares the key" "${AR_ONE[@]}" --set broker.alerts.existingSecret=pd
 render alerts-shared-keys "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=pd-key' && assert_has alerts-shared-keys 'key: pd-key'

@@ -15,6 +15,7 @@ bad() { echo "FAIL $*"; fail=1; }
 
 render() { # <action>
   helm template kg charts/kguardian -n kguardian --kube-version "$VERSION" \
+    --set evaluator.image.tag=99.0.0,broker.image.tag=99.0.0 \
     --set admissionPolicies.images.enabled=true --set admissionPolicies.images.action="$1" \
     --set 'admissionPolicies.images.checks={exploitedVulnerabilities,urgentVulnerabilities,imageSecrets,unscanned}' \
     --set 'admissionPolicies.excludedNamespaces={kg-images-off}' -s templates/admission-images.yaml

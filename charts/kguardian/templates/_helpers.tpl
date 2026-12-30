@@ -575,7 +575,7 @@ Search for secrets in ConfigMaps by the evaluator: "true" or "". Same uses.
 The provider the evaluator asks about this cluster: eks, gke, aks or "".
 */}}
 {{- define "kguardian.managedClusterProvider" -}}
-{{- if .Values.evaluator.enabled -}}{{- (.Values.evaluator.managedCluster | default dict).provider -}}{{- end -}}
+{{- if .Values.evaluator.enabled -}}{{- (.Values.evaluator.managedCluster | default dict).provider | default "" -}}{{- end -}}
 {{- end -}}
 
 {{/*
@@ -1080,6 +1080,57 @@ Usage: include "kguardian.requireImageNewerThan" (dict "image" .Values.llmBridge
 {{- define "kguardian.requireImageNewerThan" -}}
 {{- if eq (include "kguardian.imageAge" (dict "image" .image "max" .max)) "old" -}}
 {{- fail (printf "%s is set, but %s.tag is %s, and %s v%s and older %s. Needed: %s image newer than v%s. Set %s.tag to a newer release, or unset %s. (A tag that is not a version, and an image pinned with %s.sha, are not checked.)" .value .key (toString .image.tag) .name .max .effect .name .max .key .value .key) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard: features that came after broker 1.20.1, controller 1.17.2, frontend
+1.21.1, evaluator 0.5.2, supplychain 0.2.2 and cataloger 0.1.4. Older images do
+not know their settings and say nothing: with an old Controller, a guard in
+`block` would refuse nothing. That happens after an upgrade that keeps the old
+tags (--reuse-values, a copied values file, pinned tags).
+Features with a guard of their own above are not repeated here.
+*/}}
+{{- define "kguardian.oldImagesGuard" -}}
+{{- $v := .Values -}}
+{{- $c := $v.controller -}}
+{{- $nc := $v.nodeCatalog | default dict -}}
+{{- $images := dict
+  "broker" (dict "image" $v.broker.image "key" "broker.image" "max" "1.20.1")
+  "controller" (dict "image" $c.image "key" "controller.image" "max" "1.17.2")
+  "frontend" (dict "image" $v.frontend.image "key" "frontend.image" "max" "1.21.1")
+  "evaluator" (dict "image" $v.evaluator.image "key" "evaluator.image" "max" "0.5.2")
+  "supplychain" (dict "image" $v.supplychain.image "key" "supplychain.image" "max" "0.2.2")
+  "cataloger" (dict "image" (($nc.worker | default dict).image | default dict) "key" "nodeCatalog.worker.image" "max" "0.1.4")
+-}}
+{{- $needs := list
+  (list "controller.execGuard.mode" (ne (($c.execGuard | default dict).mode | default "off" | toString) "off") (list "controller" "broker"))
+  (list "controller.connectionGuard.mode" (ne (include "kguardian.connectionGuardMode" .) "off") (list "controller" "evaluator" "broker"))
+  (list "controller.dnsNames.enabled" ($c.dnsNames | default dict).enabled (list "controller" "broker"))
+  (list "controller.fileChanges.enabled" ($c.fileChanges | default dict).enabled (list "controller" "broker"))
+  (list "controller.nodeChecks.enabled" ($c.nodeChecks | default dict).enabled (list "controller" "broker"))
+  (list "nodeCatalog.nodePackages" (and $nc.enabled $nc.nodePackages) (list "controller" "cataloger" "supplychain" "broker"))
+  (list "nodeCatalog.malware.enabled" (include "kguardian.malwareEnabled" .) (list "controller" "cataloger" "supplychain" "broker"))
+  (list "broker.alerts.enabled" ($v.broker.alerts | default dict).enabled (list "broker"))
+  (list "broker.ciScans.enabled" ($v.broker.ciScans | default dict).enabled (list "broker"))
+  (list "broker.accessLog.enabled" ($v.broker.accessLog | default dict).enabled (list "broker"))
+  (list "broker.auth.nodeIdentity.enabled" (include "kguardian.nodeIdentityEnabled" .) (list "broker" "controller"))
+  (list "frontend.clusters" $v.frontend.clusters (list "frontend"))
+  (list "evaluator.rbacInventory.enabled" (include "kguardian.rbacInventoryEnabled" .) (list "evaluator" "broker"))
+  (list "evaluator.networkPolicyInventory.enabled" (include "kguardian.netpolInventoryEnabled" .) (list "evaluator" "broker"))
+  (list "evaluator.outsideAccess.enabled" (include "kguardian.outsideAccessEnabled" .) (list "evaluator" "broker"))
+  (list "evaluator.configMapSecrets.enabled" (include "kguardian.configMapSecretsEnabled" .) (list "evaluator" "broker"))
+  (list "evaluator.managedCluster.provider" (include "kguardian.managedClusterProvider" .) (list "evaluator" "broker"))
+  (list "admissionPolicies.images.enabled" (include "kguardian.admissionImagesEnabled" .) (list "evaluator" "broker"))
+-}}
+{{- range $needs -}}
+{{- $value := index . 0 -}}
+{{- if index . 1 -}}
+{{- range index . 2 -}}
+{{- $i := get $images . -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" $i.image "key" $i.key "name" . "max" $i.max "value" $value "effect" "do nothing with it") -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

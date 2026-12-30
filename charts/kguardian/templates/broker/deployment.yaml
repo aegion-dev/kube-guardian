@@ -8,6 +8,7 @@
 {{- include "kguardian.nodeIdentityGuard" . }}
 {{- include "kguardian.ciScansAuthGuard" . }}
 {{- include "kguardian.accessLogGuard" . }}
+{{- include "kguardian.oldImagesGuard" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -314,9 +315,6 @@ spec:
             {{- include "kguardian.alertSecretEnv" (dict "prefix" "ALERT_WEBHOOK" "secret" $alertSecret "to" $alerts) | nindent 12 }}
             - name: ALERT_MAIN
               value: "true"
-            {{- end }}
-            {{- if or $routes (has $alerts.format (list "teams" "pagerduty")) (kindIs "bool" $alerts.sendResolved) }}
-            {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.alerts.routes, sendResolved, or the format teams or pagerduty," "effect" "do not know it") }}
             {{- end }}
             {{- if $routes }}
             {{- $list := list }}
