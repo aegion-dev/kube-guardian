@@ -12,12 +12,7 @@ import { CR_ARCHITECTURES, CR_DEFAULT_ACTIONS, CR_RULE_ACTIONS } from '../types/
 // manifest `kubectl apply` rejects.
 
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getPodDetailsByIP: vi.fn(async () => null),
-    getPodDetailsByName: vi.fn(async () => null),
-    getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT),
-  };
+  const apiClient = { getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({

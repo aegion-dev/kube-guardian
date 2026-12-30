@@ -1117,13 +1117,8 @@ function App() {
             workloads={pods.filter((p) => !p.isExternal)}
             initialPod={policyBuilderInitialPod}
             initialPolicyType={policyBuilderInitialType}
-            // The listings App already holds, so generation does not re-download
-            // the inventory; `loading` so the picker never reads "No workloads"
-            // while the namespace is still on its way.
-            podsLookup={allPodsLookup}
-            // Absent, not `[]`, while no Service listing has been read: the
-            // generators then look Services up by IP instead of reading "none".
-            services={servicesListing ?? undefined}
+            // So the picker never reads "No workloads" while the namespace is still
+            // on its way.
             loading={podsSettling}
             error={error}
           />

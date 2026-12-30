@@ -209,6 +209,7 @@ const NOT_LOGGED: &[&str] = &[
     "/ui-roles",
     "/pod/traffic",
     "/pod/traffic/{name}",
+    "/pod/policy/{name}",
     "/pod/info",
     "/pod/namespaces",
     "/pod/list/{node}",

@@ -9,7 +9,7 @@
 //!
 //! | artifact | generator |
 //! |---|---|
-//! | `networkpolicy` | [`crate::netpol`] (Rust port of the advisor reference, held to the shared goldens) |
+//! | `networkpolicy` | [`crate::netpol`] (the shared generator, held to its goldens) |
 //! | `ciliumnetworkpolicy` | same, Cilium kind |
 //! | `seccompprofile` | [`crate::seccomp::bundle_export`] (the `/seccomp/profiles/{..}/export` path) |
 //! | `securitycontext` | the profile's PSS recommendation ([`crate::pod_security`]) |
@@ -39,9 +39,9 @@
 //! newest live pod with its labels replaced by the workload's selector
 //! labels (`pod_details.workload_selector_labels`), so the policy selects
 //! every replica rather than one ReplicaSet's `pod-template-hash`. When the
-//! selector is unknown, per-instance labels are dropped from the pod's
-//! labels instead (see [`INSTANCE_LABELS`]).
+//! selector is unknown, the policy selects by the pod's own labels and says so.
 
+use crate::get::Found;
 use crate::netpol::{
     self, BrokerData, PodDetail as NpPod, PodTraffic as NpTraffic, PolicyKind, SvcDetail as NpSvc,
 };
@@ -73,17 +73,6 @@ pub const ARTIFACTS: [&str; 7] = [
 
 /// Flow rows fed to the network generator (newest first).
 pub const EXPORT_TRAFFIC_ROWS: i64 = 20_000;
-
-/// Labels that name one pod or one revision, never the workload.
-pub const INSTANCE_LABELS: [&str; 7] = [
-    "pod-template-hash",
-    "controller-revision-hash",
-    "statefulset.kubernetes.io/pod-name",
-    "apps.kubernetes.io/pod-index",
-    "controller-uid",
-    "batch.kubernetes.io/controller-uid",
-    "pod-template-generation",
-];
 
 pub const ANNOTATION_PREFIX: &str = "kguardian.dev/";
 
@@ -336,6 +325,8 @@ fn np_pod(p: crate::PodDetail) -> NpPod {
             .unwrap_or_default(),
         node_name: p.node_name,
         workload_name: p.workload_name.unwrap_or_default(),
+        workload_kind: p.workload_kind.unwrap_or_default(),
+        workload_selector_labels: p.workload_selector_labels.unwrap_or_default(),
         host_network: p.host_network,
         is_dead: p.is_dead,
         started_at: p.started_at.map(fmt_ts).unwrap_or_default(),
@@ -348,16 +339,27 @@ fn np_pod(p: crate::PodDetail) -> NpPod {
     out
 }
 
-/// `BrokerData` over the broker's tables: the same lookups the advisor
-/// makes over HTTP (`/pod/ip`, `/svc/ip`, `/pod/info`), done in-process
-/// and memoised per request. Errors are logged and read as "not found",
-/// the reference behaviour.
+/// `BrokerData` over the broker's tables: the lookups of
+/// (`/pod/ip`, `/svc/ip`, `/pod/info`), done in-process
+/// and memoised per request. Errors are logged and read as "not found".
 struct DbData<'a> {
     conn: RefCell<&'a mut PgConnection>,
     by_ip: RefCell<HashMap<String, Option<NpPod>>>,
     holders: RefCell<HashMap<String, Vec<NpPod>>>,
     svc: RefCell<HashMap<String, Option<NpSvc>>>,
     only: &'a crate::namespace_limit::Only,
+}
+
+impl<'a> DbData<'a> {
+    fn new(conn: &'a mut PgConnection, only: &'a crate::namespace_limit::Only) -> Self {
+        DbData {
+            conn: RefCell::new(conn),
+            by_ip: RefCell::default(),
+            holders: RefCell::default(),
+            svc: RefCell::default(),
+            only,
+        }
+    }
 }
 
 fn logged<T>(r: Result<T, DbError>, what: &str) -> Option<T> {
@@ -412,6 +414,7 @@ impl BrokerData for DbData<'_> {
                 .as_ref()
                 .map(NpSvc::ports_from_service_spec)
                 .unwrap_or_default(),
+            spec_unknown: s.service_spec.is_none(),
         });
         self.svc.borrow_mut().insert(ip.to_string(), v.clone());
         v
@@ -485,14 +488,51 @@ impl BrokerData for DbData<'_> {
     }
 }
 
-/// The generator inputs for a workload: its newest live pod as the target
-/// (selector labels substituted) and the newest flow rows of all its pods.
-fn network_inputs(
+/// What a policy is generated from.
+pub(crate) struct PolicyInputs {
+    target: NpPod,
+    traffic: Vec<NpTraffic>,
+    /// The pods the traffic is of.
+    pods: Vec<String>,
+}
+
+/// The newest flow rows of these pods.
+fn flows_of(
     conn: &mut PgConnection,
-    key: &Key,
-) -> Result<Option<(NpPod, Vec<NpTraffic>)>, DbError> {
-    use crate::schema::pod_details::dsl as pd;
+    namespace: &str,
+    names: &[String],
+) -> Result<Vec<NpTraffic>, DbError> {
     use crate::schema::pod_traffic::dsl as pt;
+    let rows: Vec<crate::PodTraffic> = pt::pod_traffic
+        .filter(pt::pod_namespace.eq(namespace))
+        .filter(pt::pod_name.eq_any(names))
+        .order((pt::time_stamp.desc(), pt::uuid.desc()))
+        .limit(EXPORT_TRAFFIC_ROWS)
+        .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| NpTraffic {
+            pod_ip: r.pod_ip.unwrap_or_default(),
+            pod_port: r.pod_port.unwrap_or_default(),
+            traffic_type: r.traffic_type.unwrap_or_default(),
+            traffic_in_out_ip: r.traffic_in_out_ip.unwrap_or_default(),
+            traffic_in_out_port: r.traffic_in_out_port.unwrap_or_default(),
+            ip_protocol: r.ip_protocol.unwrap_or_default(),
+            time_stamp: fmt_ts(r.time_stamp),
+            peer_kind: r.peer_kind.unwrap_or_default(),
+            peer_namespace: r.peer_namespace.unwrap_or_default(),
+            peer_name: r.peer_name.unwrap_or_default(),
+            peer_uid: r.peer_uid.unwrap_or_default(),
+            peer_workload_kind: r.peer_workload_kind.unwrap_or_default(),
+            peer_workload_name: r.peer_workload_name.unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// The generator inputs for a workload: its newest live pod as the target and
+/// the newest flow rows of all its pods.
+fn network_inputs(conn: &mut PgConnection, key: &Key) -> Result<Option<PolicyInputs>, DbError> {
+    use crate::schema::pod_details::dsl as pd;
     let pods: Vec<crate::PodDetail> = if key.kind == "Pod" {
         pd::pod_details
             .filter(pd::pod_namespace.eq(&key.namespace))
@@ -510,51 +550,154 @@ fn network_inputs(
     let Some(first) = pods.iter().find(|p| !p.is_dead).or(pods.first()).cloned() else {
         return Ok(None);
     };
-    let names: Vec<String> = pods.iter().map(|p| p.pod_name.clone()).collect();
-    let selector: Option<BTreeMap<String, String>> = first
-        .workload_selector_labels
-        .as_ref()
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .filter(|m| !m.is_empty());
-    let mut target = np_pod(first);
-    target.labels = match selector {
-        Some(s) => s,
-        None => target
-            .labels
-            .into_iter()
-            .filter(|(k, _)| !INSTANCE_LABELS.contains(&k.as_str()))
-            .collect(),
+    let pods: Vec<String> = pods.into_iter().map(|p| p.pod_name).collect();
+    Ok(Some(PolicyInputs {
+        target: np_pod(first),
+        traffic: flows_of(conn, &key.namespace, &pods)?,
+        pods,
+    }))
+}
+
+// ---------------------------------------------------------------------
+// GET /pod/policy/{name}
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct PolicyQuery {
+    pub namespace: Option<String>,
+    /// `kubernetes` (default) | `cilium`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// Other pods of the namespace whose traffic the policy allows as well,
+    /// comma-separated.
+    pub pods: Option<String>,
+}
+
+/// The most [`PolicyQuery::pods`].
+const POLICY_PODS_MAX: usize = 500;
+
+/// The policy for one pod, as every client shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodPolicy {
+    pub namespace: String,
+    pub pod_name: String,
+    pub workload_kind: Option<String>,
+    pub workload_name: Option<String>,
+    /// How many flows it was made from. Without any it denies everything.
+    pub flows: usize,
+    /// There are more flows than were read; the newest are in it.
+    pub truncated: bool,
+    pub policy: Value,
+    /// By rule, for a client that changes the policy before it writes YAML.
+    pub comments: netpol::PolicyComments,
+    /// The policy with its comments.
+    pub yaml: String,
+}
+
+#[get(
+    "/pod/policy/{name}",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn get_pod_policy(
+    pool: web::Data<DbPool>,
+    budget: web::Data<ReadBudget>,
+    name: web::Path<String>,
+    query: web::Query<PolicyQuery>,
+    only: crate::namespace_limit::Only,
+) -> actix_web::Result<HttpResponse> {
+    let q = query.into_inner();
+    let kind = match q.kind.as_deref().map(str::trim) {
+        None | Some("") | Some("kubernetes") => PolicyKind::Standard,
+        Some("cilium") => PolicyKind::Cilium,
+        Some(k) => {
+            return Ok(HttpResponse::BadRequest()
+                .body(format!("invalid type {k:?}; expected kubernetes or cilium")))
+        }
     };
-    let rows: Vec<crate::PodTraffic> = pt::pod_traffic
-        .filter(pt::pod_namespace.eq(&key.namespace))
-        .filter(pt::pod_name.eq_any(&names))
-        .order((pt::time_stamp.desc(), pt::uuid.desc()))
-        .limit(EXPORT_TRAFFIC_ROWS)
-        .load(conn)?;
-    let traffic = rows
-        .into_iter()
-        .map(|r| NpTraffic {
-            pod_ip: r.pod_ip.unwrap_or_default(),
-            pod_port: r.pod_port.unwrap_or_default(),
-            traffic_type: r.traffic_type.unwrap_or_default(),
-            traffic_in_out_ip: r.traffic_in_out_ip.unwrap_or_default(),
-            traffic_in_out_port: r.traffic_in_out_port.unwrap_or_default(),
-            ip_protocol: r.ip_protocol.unwrap_or_default(),
-            time_stamp: fmt_ts(r.time_stamp),
-            peer_kind: r.peer_kind.unwrap_or_default(),
-            peer_namespace: r.peer_namespace.unwrap_or_default(),
-            peer_name: r.peer_name.unwrap_or_default(),
-            peer_uid: r.peer_uid.unwrap_or_default(),
-            peer_workload_kind: r.peer_workload_kind.unwrap_or_default(),
-            peer_workload_name: r.peer_workload_name.unwrap_or_default(),
-        })
+    let others: Vec<String> = q
+        .pods
+        .iter()
+        .flat_map(|p| p.split(','))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
         .collect();
-    Ok(Some((target, traffic)))
+    if others.len() > POLICY_PODS_MAX {
+        return Ok(HttpResponse::BadRequest().body(format!("pods: at most {POLICY_PODS_MAX}")));
+    }
+    let _permit = match budget
+        .acquire(cost_kib(EXPORT_TRAFFIC_ROWS, TRAFFIC_ROW_COST_BYTES))
+        .await
+    {
+        Ok(p) => p,
+        Err(shed) => return Ok(shed.into_response()),
+    };
+    let found = web::block(move || {
+        let mut conn = pool.get()?;
+        pod_policy(
+            &mut conn,
+            &name,
+            q.namespace.as_deref(),
+            kind,
+            &others,
+            &only,
+        )
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    Ok(found.answer())
+}
+
+fn pod_policy(
+    conn: &mut PgConnection,
+    name: &str,
+    namespace: Option<&str>,
+    kind: PolicyKind,
+    others: &[String],
+    only: &crate::namespace_limit::Only,
+) -> Result<Found<PodPolicy>, DbError> {
+    let pod = match crate::get::pod_name(conn, name, namespace, only)? {
+        Found::One(p) => p,
+        Found::Nothing => return Ok(Found::Nothing),
+        Found::Several(ns) => return Ok(Found::Several(ns)),
+    };
+    let (workload_kind, workload_name) = (pod.workload_kind.clone(), pod.workload_name.clone());
+    let mut target = np_pod(pod);
+    let mut pods = vec![target.pod_name.clone()];
+    if !others.is_empty() {
+        use crate::schema::pod_details::dsl as pd;
+        // The policy names its pods, so only the ones on record count.
+        let found: Vec<(String, Option<bool>, bool)> = pd::pod_details
+            .filter(pd::pod_namespace.eq(&target.pod_namespace))
+            .filter(pd::pod_name.eq_any(others))
+            .order(pd::pod_name)
+            .select((pd::pod_name, pd::host_network, pd::is_dead))
+            .load(conn)?;
+        for (name, host_network, is_dead) in found {
+            // While a rollout turns hostNetwork on, no policy selects the pods
+            // that have it: the warning is due from the first of them.
+            if host_network == Some(true) && !is_dead {
+                target.host_network = Some(true);
+            }
+            if !pods.contains(&name) {
+                pods.push(name);
+            }
+        }
+    }
+    let traffic = flows_of(conn, &target.pod_namespace, &pods)?;
+    let data = DbData::new(conn, only);
+    let made = netpol::generate(kind, name, &traffic, &target, &data, Some(&pods))?;
+    Ok(Found::One(PodPolicy {
+        namespace: target.pod_namespace,
+        pod_name: target.pod_name,
+        workload_kind,
+        workload_name,
+        flows: traffic.len(),
+        truncated: traffic.len() as i64 >= EXPORT_TRAFFIC_ROWS,
+        policy: made.policy,
+        comments: made.comment_set,
+        yaml: made.yaml,
+    }))
 }
 
 /// Why network evidence is too thin to enforce, or `None`.
@@ -614,7 +757,7 @@ fn network_doc(
     key: &Key,
     p: &Profile,
     plan: &Plan,
-    inputs: Option<&(NpPod, Vec<NpTraffic>)>,
+    inputs: Option<&PolicyInputs>,
     data: &dyn BrokerData,
 ) -> Document {
     let mode = if plan.enforce { "enforce" } else { "audit" };
@@ -633,14 +776,21 @@ fn network_doc(
             );
         }
     }
-    let Some((target, traffic)) = inputs else {
+    let Some(from) = inputs else {
         return unavailable(
             artifact,
             mode,
             "no pod of this workload is known to the broker",
         );
     };
-    let gen = match netpol::generate(kind, &key.name, traffic, target, data) {
+    let gen = match netpol::generate(
+        kind,
+        &key.name,
+        &from.traffic,
+        &from.target,
+        data,
+        Some(&from.pods),
+    ) {
         Ok(g) => g,
         Err(e) => return unavailable(artifact, mode, &format!("generation failed: {e}")),
     };
@@ -1186,13 +1336,7 @@ pub fn build_documents(
                 } else {
                     PolicyKind::Cilium
                 };
-                let data = DbData {
-                    conn: RefCell::new(&mut *conn),
-                    by_ip: RefCell::default(),
-                    holders: RefCell::default(),
-                    svc: RefCell::default(),
-                    only: &plan.only,
-                };
+                let data = DbData::new(conn, &plan.only);
                 network_doc(a, kind, key, p, plan, inputs.as_ref(), &data)
             }
             "seccompprofile" => seccomp_doc(conn, key, p, plan)?,
@@ -2191,6 +2335,46 @@ mod live_tests {
             .map(|doc| serde_norway::from_str(doc).unwrap())
             .collect();
         assert_eq!(stream.len(), 2, "AuditNetworkPolicy + SeccompProfile");
+
+        // The same policy for one of its pods, as the UI, the assistant and the
+        // plugin get it.
+        type Only = crate::namespace_limit::Only;
+        let (all, none) = (Only::default(), Only::these(&["elsewhere"]));
+        let of = |conn: &mut PgConnection, kind, only: &Only| {
+            pod_policy(
+                conn,
+                "kgx-api-1",
+                Some(NS),
+                kind,
+                &["kgx-api-1".into()],
+                only,
+            )
+            .unwrap()
+        };
+        let Found::One(made) = of(&mut conn, PolicyKind::Standard, &all) else {
+            panic!("no policy");
+        };
+        assert_eq!(made.policy["spec"], body["spec"]);
+        assert_eq!(made.workload_name.as_deref(), Some("api"));
+        assert!(made.flows > 0 && !made.truncated);
+        assert!(made.yaml.contains("# Its rules come from"), "{}", made.yaml);
+        let asked = ["kgx-api-1", "nobody\nkind: Evil"].map(String::from);
+        let Found::One(same) = pod_policy(
+            &mut conn,
+            "kgx-api-1",
+            None,
+            PolicyKind::Standard,
+            &asked,
+            &all,
+        )
+        .unwrap() else {
+            panic!("no policy");
+        };
+        assert_eq!(same.yaml, made.yaml, "a pod nobody has seen is left out");
+        assert!(matches!(
+            of(&mut conn, PolicyKind::Cilium, &none),
+            Found::Nothing
+        ));
 
         // Enforce: the seccomp capture is partial (medium) -> refused; the
         // network has 3 days of flows -> a real NetworkPolicy and a CNP whose

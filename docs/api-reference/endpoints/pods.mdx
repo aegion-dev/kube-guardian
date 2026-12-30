@@ -213,6 +213,33 @@ A 404 with body `"No data found"` is returned when no row matches —
 including when every candidate is excluded by `at`. Treat that as an
 unattributed peer, not an error.
 
+## GET /pod/policy/&#123;name&#125;
+
+The network policy for a pod, made from its recorded traffic. The UI, the CLI and the assistant
+show this one.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/pod/policy/web-7d9f8b6c5-x2x4q?namespace=shop&type=cilium'
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `namespace` | none | The pod's namespace. Needed when pods in several namespaces have this name: without it the answer is a 409 that lists them. |
+| `type` | `kubernetes` | `kubernetes` for a NetworkPolicy, `cilium` for a CiliumNetworkPolicy. |
+| `pods` | none | Other pods of the same namespace whose traffic is allowed too, comma-separated, at most 500. The policy still selects by the labels of the pod in the path. Names the Broker has no record of are ignored. |
+
+| Field | Description |
+|-------|-------------|
+| `namespace`, `podName`, `workloadKind`, `workloadName` | What the policy is for. |
+| `flows` | How many recorded connections it was made from. With 0 it denies everything. |
+| `truncated` | `true` when there are more connections than one policy reads. The newest are in it. |
+| `policy` | The policy as an object. |
+| `comments` | The comments, as lines above the document (`header`) and above each rule (`ingress` and `egress`, by the rule's place in the list), for a client that changes the policy before it writes YAML. |
+| `yaml` | The policy with its comments, ready to save. |
+
+A 404 means the Broker has no record of the pod.
+
 ## GET /pod/list/&#123;node&#125;
 
 Return all live pods recorded for the named node. The controller's

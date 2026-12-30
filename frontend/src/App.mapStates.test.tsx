@@ -22,8 +22,8 @@ vi.mock('./components/DataTable', () => ({ default: () => <div /> }));
 vi.mock('./components/ImagesView', () => ({ default: () => <div data-testid="images" /> }));
 vi.mock('./components/WorkloadsView', () => ({ default: () => <div data-testid="workloads" /> }));
 vi.mock('./components/PolicyBuilderModal', () => ({
-  PolicyBuilderModal: (p: { loading?: boolean; podsLookup?: unknown[]; services?: unknown[]; error?: string | null }) => (
-    <div data-testid="policy-builder" data-loading={String(p.loading)} data-lookup={String(p.podsLookup !== undefined && p.services !== undefined)} data-services={String(p.services !== undefined)} data-error={p.error ?? ''} />
+  PolicyBuilderModal: (p: { loading?: boolean; error?: string | null }) => (
+    <div data-testid="policy-builder" data-loading={String(p.loading)} data-error={p.error ?? ''} />
   ),
 }));
 vi.mock('./hooks/usePodData', () => ({
@@ -139,8 +139,6 @@ test('opening the Policy Builder from the Images view turns pod data on: its pic
   await waitFor(() => expect(screen.getByTestId('policy-builder')).not.toBeNull());
   expect(lastOpts().enabled).toBe(true);
   expect(lastOpts().compute).toBe(false); // still no gauges to draw
-  // The builder gets the listings App holds (no second inventory download).
-  expect(screen.getByTestId('policy-builder').dataset.lookup).toBe('true');
 });
 
 // TOOL-15's picker half: while the namespace is still loading the picker
@@ -302,7 +300,7 @@ test('a failed pod listing reaches the Policy Builder, so its picker does not sa
 
 // A failed Service read used to blank the whole map with the pod listing's
 // error state. It is a warning over a map that still loads.
-test('a failed Service listing is a warning over the map, and the Policy Builder is told the listing is unknown', async () => {
+test('a failed Service listing is a warning over the map', async () => {
   podDataState.pods = workloads();
   podDataState.servicesError = 'Service Unavailable';
   podDataState.servicesListing = null;
@@ -310,9 +308,6 @@ test('a failed Service listing is a warning over the map, and the Policy Builder
   await waitFor(() => expect(screen.getByTestId('map')).not.toBeNull());
   expect(screen.getByText(/Service attribution is unavailable/).textContent).toMatch(/Refresh to retry/);
   expect(screen.queryByText(/could not be loaded/)).toBeNull();
-  fireEvent.click(screen.getAllByText('Policy Builder')[0].closest('button')!);
-  // Not `[]` ("no Services"): absent, so the generators look Services up by IP.
-  await waitFor(() => expect(screen.getByTestId('policy-builder').dataset.services).toBe('false'));
 });
 
 test('reads the Broker shed are explained on the map, not only as badges on each card', async () => {

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { allowsDns, isValidFqdn, namesByCidr, namesFor, otherDns, peersKey, ruledForNames, sawAllNames, withNames, type NamesByCidr } from './ciliumNames';
-import { ciliumPolicyToYAML, invalidCiliumCidrs } from './ciliumPolicyGenerator';
+import { ciliumPolicyToYAML, invalidCiliumCidrs } from './ciliumPolicyYaml';
 import type { CiliumEgressRule, CiliumNetworkPolicy } from '../types/ciliumPolicy';
 import type { WorkloadProfile } from '../types/profile';
 

@@ -105,6 +105,11 @@ sheds_when_budget_exhausted!(
     api::get_pod_traffic_name,
     "/pod/traffic/some-pod"
 );
+sheds_when_budget_exhausted!(
+    pod_policy_sheds,
+    api::get_pod_policy,
+    "/pod/policy/some-pod"
+);
 sheds_when_budget_exhausted!(pod_info_sheds, api::get_pod_details, "/pod/info");
 sheds_when_budget_exhausted!(images_sheds, api::get_images, "/images?limit=500");
 sheds_when_budget_exhausted!(

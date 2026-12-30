@@ -135,6 +135,17 @@ have. PostgreSQL fills the space again but doesn't give it back to the disk. To
 get it back, run `VACUUM FULL pod_contention_history` once at a quiet moment;
 the table is locked while it runs.
 
+### Network policies come from the Broker
+
+The UI, `kubectl kguardian` and the assistant used to have a generator each. They
+now show the policy the Broker makes, so all three give the same one. The UI, the
+assistant and the plugin of this release need this release's Broker for that: if you
+pin image tags, raise the Broker first. An older plugin keeps working.
+
+In the UI a policy for a pod without labels used to select `app: <pod name>`, a
+label the pod does not have. It now selects the whole namespace and warns about it, as
+the other two did.
+
 ### Every image is cataloged once more
 
 This concerns `nodeCatalog.enabled`. Images are now also searched for secrets,

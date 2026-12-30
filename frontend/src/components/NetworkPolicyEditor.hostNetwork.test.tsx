@@ -16,60 +16,37 @@ const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): 
   pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
   pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
-const nodeExporter = podRecord({
-  pod_name: 'node-exporter-abc12', pod_ip: '10.0.0.20', pod_namespace: 'monitoring', node_name: 'worker-1',
-  workload_kind: 'DaemonSet', workload_name: 'node-exporter',
-  workload_selector_labels: { app: 'node-exporter' }, host_network: true,
-});
-const prometheus = podRecord({
-  pod_name: 'prometheus-0', pod_ip: '10.0.0.9', pod_namespace: 'monitoring',
-  workload_selector_labels: { app: 'prometheus' }, host_network: false,
-});
-const sonarr = podRecord({
-  pod_name: 'sonarr-0', pod_ip: '10.0.0.30', pod_namespace: 'downloads',
-  workload_selector_labels: { app: 'sonarr' }, host_network: false,
-});
-const byIp: Record<string, PodInfo> = { '10.0.0.20': nodeExporter, '10.0.0.9': prometheus, '10.0.0.30': sonarr };
-const byName: Record<string, PodInfo> = { [nodeExporter.pod_name]: nodeExporter, [prometheus.pod_name]: prometheus, [sonarr.pod_name]: sonarr };
-
+const getPodPolicy = vi.hoisted(() => vi.fn());
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getPodDetailsByIP: vi.fn(async (ip: string) => byIp[ip] ?? null),
-    getPodDetailsByName: vi.fn(async (name: string) => byName[name] ?? null),
-    getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT),
-  };
+  const apiClient = { getPodPolicy, getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({
   seccompApi: new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }),
 }));
 
+import { answers } from './podPolicy.fixture';
 import NetworkPolicyEditor from './NetworkPolicyEditor';
 
-const target = (pod: PodInfo, traffic: unknown[]): PodNodeData =>
-  ({ id: pod.pod_name, label: pod.pod_name, pod, pods: [pod], traffic, isExpanded: false }) as PodNodeData;
-
 const web = podRecord({ pod_name: 'web', pod_ip: '10.0.0.1', pod_namespace: 'prod', workload_selector_labels: { app: 'web' } });
-const hostnetEgress = target(web, [
-  { traffic_type: 'EGRESS', traffic_in_out_ip: '10.0.0.20', traffic_in_out_port: '9100', ip_protocol: 'TCP' },
-]);
-const crossNamespace = target(web, [
-  { traffic_type: 'EGRESS', traffic_in_out_ip: '10.0.0.30', traffic_in_out_port: '8989', ip_protocol: 'TCP' },
-]);
-const hostnetTarget = target(
-  podRecord({ pod_name: 'node-exporter-abc12', pod_ip: '10.0.0.20', pod_namespace: 'monitoring', node_name: 'worker-1',
-    workload_name: 'node-exporter', workload_selector_labels: { app: 'node-exporter' }, host_network: true }),
-  [{ traffic_type: 'INGRESS', pod_port: '9100', traffic_in_out_ip: '10.0.0.9', ip_protocol: 'TCP' }],
-);
+const target = { id: 'web', label: 'web', pod: web, pods: [web], traffic: [], isExpanded: false } as PodNodeData;
 
 const NOTE = 'host-network peer monitoring/node-exporter on node worker-1 — podSelector cannot match host traffic';
 const CILIUM_NOTE = 'host-network peer monitoring/node-exporter on node worker-1 — endpointSelector cannot match host traffic';
 
+/** A peer with the node's address: the Broker answers by policy type. */
+const hostnetEgress = async (name: string, ns: string | undefined, type: 'kubernetes' | 'cilium') =>
+  answers({
+    egress: [type === 'cilium'
+      ? { entities: ['host', 'remote-node'], ports: ['9100/TCP'], note: CILIUM_NOTE }
+      : { cidr: '10.0.0.20/32', ports: ['9100/TCP'], note: NOTE }],
+  })(name, ns, type);
+
 afterEach(cleanup);
 
 test('standard visual editor: host-network peer shows as an ipBlock with its note, no label editor', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={hostnetEgress} />);
+  getPodPolicy.mockImplementation(hostnetEgress);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target} />);
   // YAML view first (the default) — the comment line is in the document.
   const pre = await screen.findByText((_, el) => el?.tagName === 'PRE' && !!el.textContent?.includes(`# ${NOTE}`));
   expect(pre.textContent).toContain('cidr: 10.0.0.20/32');
@@ -85,7 +62,8 @@ test('standard visual editor: host-network peer shows as an ipBlock with its not
 });
 
 test('cilium visual editor: host-network peer renders read-only entities chips', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={hostnetEgress} />);
+  getPodPolicy.mockImplementation(hostnetEgress);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target} />);
   fireEvent.click(await screen.findByRole('radio', { name: /CiliumNetworkPolicy/ }));
   const pre = await screen.findByText((_, el) => el?.tagName === 'PRE' && !!el.textContent?.includes('toEntities:'));
   expect(pre.textContent).toContain('- host\n    - remote-node');
@@ -99,7 +77,8 @@ test('cilium visual editor: host-network peer renders read-only entities chips',
 });
 
 test('cilium visual editor: cross-namespace peer shows a namespace chip beside its labels', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={crossNamespace} />);
+  getPodPolicy.mockImplementation(answers({ egress: [{ labels: { app: 'sonarr' }, namespace: 'downloads', ports: ['8989/TCP'] }] }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target} />);
   fireEvent.click(await screen.findByRole('radio', { name: /CiliumNetworkPolicy/ }));
   const pre = await screen.findByText((_, el) => el?.tagName === 'PRE' && !!el.textContent?.includes('toEndpoints:'));
   // The writer quotes the key (it contains ':' and '.'); still the exact Cilium label.
@@ -110,7 +89,15 @@ test('cilium visual editor: cross-namespace peer shows a namespace chip beside i
 });
 
 test('host-network target: WARNING banner shown in both YAML and visual views', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={hostnetTarget} />);
+  getPodPolicy.mockImplementation(answers({
+    header: [
+      'WARNING: monitoring/node-exporter runs with hostNetwork: true. A podSelector cannot select',
+      'host-network pods; this policy will have no effect. Use a CiliumClusterwideNetworkPolicy',
+      'with a nodeSelector (host firewall) instead.',
+    ],
+    ingress: [{ labels: { app: 'prometheus' }, ports: ['9100/TCP'] }],
+  }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={target} />);
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain('WARNING: monitoring/node-exporter runs with hostNetwork: true.');
   expect(alert.textContent).toContain('CiliumClusterwideNetworkPolicy');

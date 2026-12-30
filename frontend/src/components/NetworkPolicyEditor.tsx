@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, X, ChevronDown, ChevronRight, AlertCircle, RefreshCw } from 'lucide-react';
-import { useListingsArePartial } from '../contexts/AccessContext';
-import type { PodInfo, PodNodeData, ServiceInfo } from '../types';
+import type { PodNodeData } from '../types';
 import type { SeccompAction } from '../types/seccompProfile';
 import { EntitiesPeer, HostNetworkWarningBanner, RuleComments } from './HostNetworkNotes';
 import { CILIUM_NAMESPACE_LABEL } from '../types/ciliumPolicy';
@@ -15,16 +14,15 @@ import {
   denyAllAdvisory,
   describeDenied,
   incompleteSyscallsAdvisory,
-  incompleteTrafficAdvisory,
+  truncatedTrafficAdvisory,
   syscallsReadFailedAdvisory,
   type DeniedDirection,
   type DenyAllCause,
 } from '../utils/cniPolicySupport';
 import { ipBlockScope } from '../utils/ipBlockScope';
 import { isValidCidr } from '../utils/ipCidr';
-import { isValidPolicyPort, ruleHasPeers } from '../utils/networkPolicyGenerator';
-import { ciliumRuleHasPeers, isValidCiliumPort } from '../utils/ciliumPolicyGenerator';
-import type { IdentitySources } from '../utils/trafficIdentity';
+import { isValidPolicyPort, ruleHasPeers } from '../utils/networkPolicyYaml';
+import { ciliumRuleHasPeers, isValidCiliumPort } from '../utils/ciliumPolicyYaml';
 import { PartialCaptureWarning } from './Seccomp/PartialCaptureWarning';
 import { useWorkloadCapture } from '../hooks/useWorkloadCapture';
 import { SECCOMP_ACTIONS, ARCHITECTURES, SECCOMP_ACTION_DESCRIPTIONS } from '../types/seccompProfile';
@@ -57,10 +55,6 @@ interface NetworkPolicyEditorProps {
   allPods?: PodNodeData[];
   /** Tab to open on. Defaults to the network policy. */
   initialPolicyType?: PolicyType;
-  /** The app's pod and Service listings; generation reuses them instead of
-   *  downloading `/pod/info` again. */
-  podsLookup?: PodInfo[];
-  services?: ServiceInfo[];
 }
 
 /** On a rule with no peers. An empty peer list matches every peer, so the
@@ -124,11 +118,9 @@ const withCurrent = <T extends string>(allowed: readonly T[], current: T): T[] =
   allowed.includes(current) ? [...allowed] : [...allowed, current];
 const NOT_IN_CR = ' (not accepted by the kguardian CR)';
 
-const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClose, pod, initialPolicyType, podsLookup, services }) => {
+const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClose, pod, initialPolicyType }) => {
   const env = useClusterEnvironment();
   const { cni } = env;
-  const partial = useListingsArePartial();
-  const sources = useMemo<IdentitySources>(() => ({ pods: podsLookup, services, partial }), [podsLookup, services, partial]);
 
   // Default to the kind this cluster can actually enforce, rather than
   // always opening on 'network' and warning afterwards. An explicit
@@ -170,6 +162,9 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
   const {
     policy,
     setPolicy,
+    made: networkMade,
+    error: networkError,
+    retry: retryNetwork,
     isLoading: isNetworkPolicyLoading,
     isIngressExpanded,
     setIsIngressExpanded,
@@ -191,12 +186,15 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
     addLabelToPeer,
     removeLabelFromPeer,
     togglePodSelector,
-  } = useNetworkPolicyEditor({ pod, isOpen: isOpen && policyType === 'network', sources });
+  } = useNetworkPolicyEditor({ pod, isOpen: isOpen && policyType === 'network' });
 
   // Cilium policy management
   const {
     ciliumPolicy,
     setCiliumPolicy,
+    made: ciliumMade,
+    error: ciliumError,
+    retry: retryCilium,
     isLoading: isCiliumPolicyLoading,
     isIngressExpanded: isCiliumIngressExpanded,
     setIsIngressExpanded: setIsCiliumIngressExpanded,
@@ -231,7 +229,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
     applyNames,
     setTrustDns,
     setEgressNames,
-  } = useCiliumPolicyEditor({ pod, isOpen: isOpen && policyType === 'cilium', sources });
+  } = useCiliumPolicyEditor({ pod, isOpen: isOpen && policyType === 'cilium' });
 
   // Seccomp profile management
   const {
@@ -316,10 +314,11 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
         ? (['Ingress', 'Egress'] as const).filter((d) => ciliumPolicy.spec.defaultDeny[d === 'Ingress' ? 'ingress' : 'egress'])
         : [];
   const denyAll = deniedDirections.length > 0;
-  const denyAllCause: DenyAllCause = pod?.trafficError ? 'read-failed' : (pod?.traffic?.length ?? 0) === 0 ? 'no-traffic' : 'no-rules';
+  const made = policyType === 'network' ? networkMade : policyType === 'cilium' ? ciliumMade : null;
+  const readError = policyType === 'network' ? networkError : policyType === 'cilium' ? ciliumError : null;
+  const denyAllCause: DenyAllCause = made?.flows ? 'no-rules' : 'no-traffic';
   const denyAllNotice = denyAll ? denyAllAdvisory(denyAllCause, deniedDirections) : null;
-  // Rules exist but a member pod's read failed: peers may be missing.
-  const incompleteNotice = !denyAll && pod?.trafficError && policyType !== 'seccomp' ? incompleteTrafficAdvisory() : null;
+  const incompleteNotice = !denyAll && made?.truncated ? truncatedTrafficAdvisory() : null;
   // The same for a profile: some syscall reads failed, or every one did and nothing came back.
   const noSyscalls = !(pod?.syscalls ?? []).some((s) => s.syscalls.trim() !== '');
   const syscallsNotice =
@@ -352,6 +351,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
             copiedToClipboard={copiedToClipboard}
             onCopy={handleCopy}
             onDownload={handleDownload}
+            nothingToExport={isLoading}
             onClose={onClose}
             podName={pod.pod.pod_name}
             podNamespace={pod.pod.pod_namespace}
@@ -362,6 +362,14 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
           />
 
           {advisory && <PolicyAdvisoryNotice advisory={advisory} />}
+          {readError && (
+            <div role="alert" className="mx-6 mt-4 flex items-center justify-between gap-3 rounded-lg border border-hubble-error/40 bg-hubble-error/10 p-3 text-xs text-hubble-error">
+              <span>No policy to show. {readError}</span>
+              <button onClick={policyType === 'network' ? retryNetwork : retryCilium} className="shrink-0 underline hover:no-underline">
+                Try again
+              </button>
+            </div>
+          )}
           {!isLoading && denyAllNotice && <PolicyAdvisoryNotice advisory={denyAllNotice} />}
           {!isLoading && incompleteNotice && <PolicyAdvisoryNotice advisory={incompleteNotice} />}
           {!isLoading && syscallsNotice && <PolicyAdvisoryNotice advisory={syscallsNotice} />}
@@ -381,7 +389,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
 
           {/* Content */}
           <div className="flex-1 overflow-hidden flex">
-            {isLoading ? (
+            {readError ? null : isLoading ? (
               /* Loading State */
               <div className="flex-1 flex items-center justify-center">
                 <div className="text-center">
@@ -2378,7 +2386,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
           <div className="border-t border-hubble-border px-6 py-4">
             <div className="flex items-center justify-between">
               <p className="text-xs text-tertiary">
-                {policyType === 'seccomp'
+                {isLoading ? '' : policyType === 'seccomp'
                   ? syscallsNotice
                     ? noSyscalls
                       ? 'The syscall read for this workload failed and the profile allows no syscalls: enforcing it denies every syscall.'
@@ -2390,14 +2398,12 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                       : 'Generated from observed syscalls, exported as a kguardian.dev SeccompProfile CR. Commit it, apply it, and reference the node path in your pod template — kguardian never applies it for you.'
                   : denyAll
                     ? `${
-                      denyAllCause === 'read-failed'
-                        ? 'The traffic read for this workload failed and the policy has no rules'
-                        : denyAllCause === 'no-traffic'
-                          ? 'No traffic was observed for this workload and the policy has no rules'
-                          : `This policy has no rules but still covers ${describeDenied(deniedDirections).replace(/^all /, '')}`
+                      denyAllCause === 'no-traffic'
+                        ? 'No traffic was observed for this workload and the policy has no rules'
+                        : `This policy has no rules but still covers ${describeDenied(deniedDirections).replace(/^all /, '')}`
                     }: applying it denies ${describeDenied(deniedDirections)}.`
                     : incompleteNotice
-                      ? "This policy was generated from incomplete network traffic: a member pod's read failed, so peers may be missing."
+                      ? 'This policy was generated from the newest part of the observed traffic: peers seen only before that are missing.'
                       : networkFormat === 'audit'
                         ? 'Generated from observed traffic, exported as a kguardian.dev AuditNetworkPolicy: same spec, nothing is dropped; the evaluator reports what it would deny. Promote with kubectl kguardian audit promote when it is quiet.'
                         : 'This policy was generated from observed network traffic. Review and customize before applying.'}
@@ -2411,7 +2417,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                 </button>
                 <button
                   onClick={handleDownload}
-                  className="px-4 py-2 text-sm bg-hubble-accent text-white rounded-lg hover:bg-hubble-accent-hover transition-colors whitespace-nowrap"
+                  disabled={isLoading}
+                  className="px-4 py-2 text-sm bg-hubble-accent text-white rounded-lg hover:bg-hubble-accent-hover transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {/* One label for every format. The footer note above already
                       says which resource is about to be written, and a button

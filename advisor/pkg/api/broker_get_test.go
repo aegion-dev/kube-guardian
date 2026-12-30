@@ -8,10 +8,7 @@ import (
 	"testing"
 )
 
-// TestBrokerGet_AuthRejectionIsAnError pins the fix for the silent-demotion
-// bug: getRealPodSpec reads any non-200 as "no such pod" and returns nil, nil,
-// so a 401 from a broker with auth enabled used to turn every peer into an
-// unknown IP. A 401/403 must surface as an error from every caller instead.
+// A 401 or 403 is an error that says what to do, never "no such pod".
 func TestBrokerGet_AuthRejectionIsAnError(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +19,7 @@ func TestBrokerGet_AuthRejectionIsAnError(t *testing.T) {
 		BrokerBaseURL = srv.URL
 		BrokerAuthToken = ""
 
-		detail, err := getRealPodSpec("10.0.0.1")
+		detail, err := getRealPodPolicy("", "web-1", "kubernetes")
 		var authErr *BrokerAuthError
 		if !errors.As(err, &authErr) || authErr.Status != status {
 			t.Errorf("status %d: want *BrokerAuthError, got detail=%v err=%v", status, detail, err)

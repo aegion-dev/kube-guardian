@@ -1,13 +1,12 @@
-//! Parity with the advisor reference (every scenario of
-//! advisor/pkg/network/fixture_golden_test.go, compared against the shared
-//! goldens as parsed YAML + ordered `#` lines) and direct semantic checks of
+//! Every golden of test/fixtures/generators/networkpolicy, compared as parsed
+//! YAML and ordered `#` lines, and direct checks of
 //! the Kubernetes / Cilium meaning of the output.
 
 use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-// ---- stub broker (advisor brokerdata_test.go stubBrokerData) ---------------
+// ---- stub broker -----------------------------------------------------------
 
 #[derive(Default, Clone)]
 struct Stub {
@@ -89,7 +88,7 @@ fn v4_pod(
 }
 
 /// A fixture Service with one TCP port whose targetPort is omitted (so it
-/// defaults to the port) — fixtureSvcPorts in the advisor. A Service with no
+/// defaults to the port). A Service with no
 /// ports cannot map an observed port and its rule gains a comment.
 fn svc(name: &str, ns: &str, ip: &str, selector: &[(&str, &str)], port: i64) -> SvcDetail {
     svc_ports(
@@ -118,6 +117,7 @@ fn svc_ports(
         svc_namespace: ns.into(),
         selector: labels(selector),
         ports,
+        spec_unknown: false,
     }
 }
 
@@ -169,7 +169,7 @@ fn stored(mut t: PodTraffic, kind: &str, ns: &str, name: &str, uid: &str) -> Pod
     t
 }
 
-// ---- scenarios (one per fixture_golden_test.go input) ----------------------
+// ---- scenarios, one per golden ---------------------------------------------
 
 struct Scenario {
     stub: Stub,
@@ -202,7 +202,6 @@ fn endpoint_resolved() -> Scenario {
         "10.96.0.10".into(),
         svc("db", "prod", "10.96.0.10", &[("app", "db")], 5432),
     );
-    // brokerdata_test.go podDetail(): namespace "prod".
     stub.pods.insert(
         "10.0.0.7".into(),
         pod("frontend-1", "prod", "10.0.0.7", &[("app", "frontend")]),
@@ -584,9 +583,8 @@ fn stored_peer_identity() -> Scenario {
 }
 
 /// service_target_port: egress to Services observed on the Service port
-/// (pre-DNAT) must allow the backend targetPort — see the advisor's
-/// serviceTargetPortFixture for the case list. Also carries malformed ports
-/// (" 80", "0x50", "1e2", "+80", "80.0") that every generator skips.
+/// (pre-DNAT) must allow the backend targetPort. Also carries malformed ports
+/// (" 80", "0x50", "1e2", "+80", "80.0") that the generator skips.
 fn service_target_port() -> Scenario {
     use PortValue::{Name, Number};
     let mut stub = Stub::default();
@@ -732,7 +730,15 @@ fn service_target_port() -> Scenario {
 }
 
 fn run(kind: PolicyKind, s: &Scenario) -> GeneratedPolicy {
-    generate(kind, &s.target.pod_name, &s.traffic, &s.target, &s.stub).expect("generate")
+    generate(
+        kind,
+        &s.target.pod_name,
+        &s.traffic,
+        &s.target,
+        &s.stub,
+        None,
+    )
+    .expect("generate")
 }
 
 // ---- parity -----------------------------------------------------------------
@@ -863,7 +869,7 @@ fn every_golden_file_has_a_scenario() {
 }
 
 #[test]
-fn parity_with_advisor_goldens() {
+fn every_golden_matches() {
     let mut failures = Vec::new();
     for (name, kind, scenario) in GOLDENS {
         let path = golden_dir().join(format!("{name}.golden.yaml"));
@@ -1291,7 +1297,7 @@ fn output_is_independent_of_row_order() {
             .collect();
         orders.push(s.traffic.iter().rev().cloned().collect());
         for t in orders {
-            let got = generate(*kind, &s.target.pod_name, &t, &s.target, &s.stub).unwrap();
+            let got = generate(*kind, &s.target.pod_name, &t, &s.target, &s.stub, None).unwrap();
             assert_eq!(got.yaml, base.yaml, "{name}: order-dependent output");
         }
     }
@@ -1516,4 +1522,227 @@ fn yaml11_boolean_words_are_quoted_and_real_booleans_are_not() {
         );
     }
     assert_eq!(parse_yaml(&y), v);
+}
+
+// ---- selectors, and what the comments say of them ------------------------------
+
+/// `selector_labels.json`: the same cases the UI, the assistant and the plugin
+/// were held to, for the pod as the target and as a peer.
+#[test]
+fn selectors_and_their_notes_match_the_shared_cases() {
+    let raw = std::fs::read_to_string(golden_dir().join("selector_labels.json")).unwrap();
+    let f: Value = serde_json::from_str(&raw).unwrap();
+    let text = |v: &Value, at: &str| v.pointer(at).unwrap().as_str().unwrap().to_string();
+    let lines = |v: &Value| -> Vec<String> {
+        let all = v.as_array().map(Vec::as_slice).unwrap_or_default();
+        all.iter().map(|l| l.as_str().unwrap().into()).collect()
+    };
+    let pod_of = |v: &Value| {
+        let mut p: PodDetail = serde_json::from_value(v.clone()).unwrap();
+        p.apply_pod_obj(&v["pod_obj"]);
+        p
+    };
+    let mut keys: Vec<String> = lines(&f["revision_label_keys"]);
+    keys.sort();
+    assert_eq!(keys, REVISION_LABEL_KEYS);
+    let own: [String; 1] = ["it".into()];
+    for c in f["cases"].as_array().unwrap() {
+        let pod = pod_of(&c["pod"]);
+        for (kind, prefix, target_at, peer_at) in [
+            (
+                PolicyKind::Standard,
+                "",
+                "/spec/podSelector/matchLabels",
+                "/spec/ingress/0/from/0/podSelector/matchLabels",
+            ),
+            (
+                PolicyKind::Cilium,
+                "k8s:",
+                "/spec/endpointSelector/matchLabels",
+                "/spec/ingress/0/fromEndpoints/0/matchLabels",
+            ),
+        ] {
+            let what = format!("{} {kind:?}", c["name"]);
+            let labels = |p: &GeneratedPolicy, at: &str| p.policy.pointer(at).cloned();
+            let prefixed = |v: &Value| {
+                v.as_object().filter(|m| !m.is_empty()).map(|m| {
+                    let m = m.iter().map(|(k, v)| (format!("{prefix}{k}"), v.clone()));
+                    Value::Object(m.collect())
+                })
+            };
+            let out = egress(
+                &pod.pod_ip,
+                &text(&f, "/target_scenario/egress_ip"),
+                &text(&f, "/target_scenario/egress_port"),
+            );
+            for traffic in [vec![out], vec![egress(&pod.pod_ip, &pod.pod_ip, "80")]] {
+                let made =
+                    generate(kind, "x", &traffic, &pod, &Stub::default(), Some(&own)).unwrap();
+                assert_eq!(labels(&made, target_at), prefixed(&c["selector"]), "{what}");
+                assert_eq!(
+                    comment_lines(&made.yaml),
+                    lines(&c["target_comments"]),
+                    "{what}"
+                );
+            }
+            let peers = &f["peer_scenario"];
+            let target = pod_of(&peers["target"]);
+            let row = at(
+                ingress(&target.pod_ip, &text(peers, "/ingress_port"), &pod.pod_ip),
+                &text(peers, "/time_stamp"),
+            );
+            let mut rows = vec![row.clone()];
+            if lines(&peers["stored_cases"]).contains(&text(c, "/name")) {
+                let away = PodTraffic {
+                    traffic_in_out_ip: text(peers, "/stored_row_ip"),
+                    ..row
+                };
+                rows.push(stored(away, "pod", &pod.pod_namespace, &pod.pod_name, ""));
+            }
+            let stub = Stub {
+                all_pods: vec![pod.clone(), target.clone()],
+                ..Default::default()
+            };
+            for row in rows {
+                let made = generate(kind, "x", &[row], &target, &stub, Some(&own)).unwrap();
+                let mut want = lines(&peers["target_comments"]);
+                want.extend(lines(&c["peer_comments"]));
+                assert_eq!(comment_lines(&made.yaml), want, "{what} as a peer");
+                let mut got = labels(&made, peer_at);
+                if let Some(m) = got.as_mut().and_then(Value::as_object_mut) {
+                    m.remove(CILIUM_NAMESPACE_LABEL);
+                }
+                assert_eq!(got, prefixed(&c["peer_selector"]), "{what} as a peer");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_policy_from_several_pods_says_which() {
+    let mut target = pod("web-1", "shop", "10.0.0.1", &[("app", "web")]);
+    let names: Vec<String> = (1..=5).map(|i| format!("web-{i}")).collect();
+    let traffic = [
+        egress("10.0.0.1", "203.0.113.1", "443"),
+        egress("10.0.0.2", "203.0.113.2", "443"),
+        egress("10.0.0.2", "10.0.0.2", "9000"),
+    ];
+    let made = |t: &PodDetail| {
+        generate(
+            PolicyKind::Standard,
+            "x",
+            &traffic,
+            t,
+            &Stub::default(),
+            Some(&names),
+        )
+        .unwrap()
+    };
+    let own = made(&target);
+    assert_eq!(
+        rules(&own, "egress").len(),
+        2,
+        "not what a pod sends itself"
+    );
+    assert_eq!(
+        own.comments.last().unwrap(),
+        "Its rules come from the traffic observed on 5 pods: web-1, web-2, web-3 and 2 more, not on this pod alone."
+    );
+    target.workload_selector_labels = serde_json::json!({"app": "web"});
+    assert_eq!(
+        made(&target).comments[1],
+        "Its rules come from the traffic observed on 5 pods: web-1, web-2, web-3 and 2 more."
+    );
+}
+
+/// The API server's Service has no selector. Cilium has a name for it.
+#[test]
+fn a_service_without_a_selector_is_not_mistaken_for_an_address_outside() {
+    let mut s = svc("kubernetes", "default", "10.96.0.1", &[], 443);
+    s.ports[0].target_port = Some(PortValue::Number(6443));
+    let mut stub = Stub::default();
+    stub.svcs.insert("10.96.0.1".into(), s.clone());
+    let target = pod("web-1", "shop", "10.0.0.1", &[("app", "web")]);
+    let row = egress("10.0.0.1", "10.96.0.1", "443");
+    let rows = [
+        row.clone(),
+        stored(row.clone(), "service", "default", "kubernetes", ""),
+    ];
+    for row in rows {
+        let made = |kind, stub: &Stub| {
+            generate(kind, "x", std::slice::from_ref(&row), &target, stub, None).unwrap()
+        };
+        let cilium = made(PolicyKind::Cilium, &stub);
+        assert_eq!(
+            rules(&cilium, "egress")[0]["toEntities"],
+            serde_json::json!(["kube-apiserver"])
+        );
+        assert_eq!(
+            rules(&cilium, "egress")[0]["toPorts"][0]["ports"][0]["port"],
+            "6443"
+        );
+        assert_eq!(
+            cilium.comments,
+            ["Service default/kubernetes has no selector — kube-apiserver entity covers its endpoints"]
+        );
+        let standard = made(PolicyKind::Standard, &stub);
+        assert_eq!(
+            standard.comments,
+            ["Service default/kubernetes has no selector — ipBlock 10.96.0.1 is its ClusterIP and will not match after DNAT"]
+        );
+        // One whose spec was never stored may well have a selector.
+        let mut unknown = stub.clone();
+        let entry = unknown.svcs.get_mut("10.96.0.1").unwrap();
+        entry.spec_unknown = true;
+        let c = made(PolicyKind::Cilium, &unknown);
+        assert!(c.yaml.contains("toCIDR"), "{}", c.yaml);
+    }
+}
+
+/// The assistant and the plugin put DNS names into this policy in their tests.
+#[test]
+fn the_policy_names_are_put_into_is_the_brokers() {
+    let raw = std::fs::read_to_string(golden_dir().join("cilium_names.json")).unwrap();
+    let f: Value = serde_json::from_str(&raw).unwrap();
+    let spec = &f["service"]["service_spec"];
+    let mut service: SvcDetail = serde_json::from_value(f["service"].clone()).unwrap();
+    service.selector = SvcDetail::selector_from_service_spec(spec);
+    service.ports = SvcDetail::ports_from_service_spec(spec);
+    let mut stub = Stub::default();
+    stub.svcs.insert(service.svc_ip.clone(), service);
+    let traffic: Vec<PodTraffic> = serde_json::from_value(f["traffic"].clone()).unwrap();
+    let target = pod("web", "prod", "10.0.0.1", &[("app", "web")]);
+    let made = generate(PolicyKind::Cilium, "web", &traffic, &target, &stub, None).unwrap();
+    let mut want = f["generated"]["policy"].clone();
+    want["status"] = serde_json::json!({});
+    assert_eq!(made.policy, want);
+    assert_eq!(
+        serde_json::to_value(&made.comment_set).unwrap(),
+        f["generated"]["comments"]
+    );
+}
+
+#[test]
+fn a_name_with_a_line_break_stays_inside_its_comment() {
+    let target = pod("web", "prod", "10.0.0.1", &[("app", "web")]);
+    let names = ["web".into(), "x\nkind: Evil\u{85}a: b\u{2028}c: d".into()];
+    let made = generate(
+        PolicyKind::Standard,
+        "web",
+        &[],
+        &target,
+        &Stub::default(),
+        Some(&names),
+    )
+    .unwrap();
+    assert!(
+        made.yaml.contains("x kind: Evil a: b c: d"),
+        "{}",
+        made.yaml
+    );
+    assert!(made
+        .comment_set
+        .header
+        .iter()
+        .all(|l| !l.contains(breaks_line)));
 }

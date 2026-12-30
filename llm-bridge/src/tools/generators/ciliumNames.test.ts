@@ -4,15 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import {
-  generateCiliumPolicyWithComments, makePeerResolver, policyToYAML, type BrokerServiceRecord, type GeneratedPolicy, type TrafficRow,
-} from "./networkpolicy.js";
+import { policyToYAML, type GeneratedPolicy } from "./networkpolicy.js";
 import { knownNamesOf, normaliseName, offerNames, useNames, withNames } from "./ciliumNames.js";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../test/fixtures/generators/networkpolicy");
 const f = JSON.parse(fs.readFileSync(path.join(dir, "cilium_names.json"), "utf8")) as {
-  service: BrokerServiceRecord & { svc_ip: string };
-  traffic: TrafficRow[];
+  // What the broker makes of the fixture's traffic; its own tests hold it to that.
+  generated: GeneratedPolicy;
   network: Record<string, unknown> & { dnsNames: Record<string, unknown> };
   chosen: string[];
   used: string[];
@@ -20,15 +18,20 @@ const f = JSON.parse(fs.readFileSync(path.join(dir, "cilium_names.json"), "utf8"
 };
 const known = knownNamesOf(f.network);
 
-const generate = (traffic = f.traffic, service: BrokerServiceRecord = f.service): Promise<GeneratedPolicy> =>
-  generateCiliumPolicyWithComments(
-    { name: "web", namespace: "prod", ip: "10.0.0.1", labels: { app: "web" } }, traffic,
-    makePeerResolver({ serviceByIP: async (ip) => (ip === f.service.svc_ip ? service : null), podByIP: async () => null, pods: async () => [] }),
-  );
+const generate = (change?: (egress: Rule[]) => void): GeneratedPolicy => {
+  const g = structuredClone(f.generated);
+  change?.((g.policy.spec as { egress: Rule[] }).egress);
+  return g;
+};
+interface Rule { toEndpoints?: { matchLabels: Record<string, string> }[] }
+/** The rule for the DNS server gets other labels. */
+const labelled = (labels: Record<string, string>) => generate((egress) => {
+  for (const r of egress) for (const e of r.toEndpoints ?? []) e.matchLabels = labels;
+});
 const comments = (yaml: string): string[] => yaml.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("#"));
 
-test("writes the advisor's policy with names", async () => {
-  const g = await generate();
+test("writes the advisor's policy with names", () => {
+  const g = generate();
   const { offers, dns } = offerNames(g, known);
   assert.equal(dns, true);
   assert.deepEqual(offers.map((o) => o.name), f.offered);
@@ -40,11 +43,11 @@ test("writes the advisor's policy with names", async () => {
   assert.deepEqual(comments(yaml), comments(golden));
 });
 
-test("only the cluster's own DNS server decides where a name leads", async () => {
+test("only the cluster's own DNS server decides where a name leads", () => {
   const other = [
-    await generate(f.traffic, { ...f.service, svc_namespace: "shop" }),
-    await generate(f.traffic, { ...f.service, service_spec: { spec: { ...f.service.service_spec?.spec, selector: { app: "dns" } } } }),
-    await generate(f.traffic.slice(2)),
+    labelled({ "k8s:k8s-app": "kube-dns", "k8s:io.kubernetes.pod.namespace": "shop" }),
+    labelled({ "k8s:app": "dns", "k8s:io.kubernetes.pod.namespace": "kube-system" }),
+    generate((egress) => { egress.splice(0, egress.length, ...egress.filter((r) => !r.toEndpoints)); }),
   ];
   for (const g of other) {
     assert.equal(offerNames(g, known).dns, false);
@@ -55,8 +58,8 @@ test("only the cluster's own DNS server decides where a name leads", async () =>
   }
 });
 
-test("names are offered, not used, until someone picks them", async () => {
-  const g = await generate();
+test("names are offered, not used, until someone picks them", () => {
+  const g = generate();
   const offered = withNames(g, f.network, []);
   assert.deepEqual(offered.policy, g.policy);
   assert.match(offered.comments.header[0], /api\.example\.com \(led to 203\.0\.113\.8, as did other names\), .*db\.example\.com \(led to 203\.0\.113\.9\), /);
@@ -65,8 +68,8 @@ test("names are offered, not used, until someone picks them", async () => {
   assert.match(withNames(g, null, ["db.example.com"]).comments.header[0], /^WARNING: kguardian could not read/);
 });
 
-test("says which names were not used, and what was missed", async () => {
-  const g = await generate();
+test("says which names were not used, and what was missed", () => {
+  const g = generate();
   const missed = { ...f.network, dnsNames: { ...f.network.dnsNames, namesComplete: false } };
   const header = withNames(g, missed, ["db.example.com", "other.example.com", "x\ny: evil"]).comments.header;
   assert.deepEqual(header.filter((l) => l.startsWith("WARNING")).slice(1), [
@@ -76,8 +79,8 @@ test("says which names were not used, and what was missed", async () => {
   ]);
 });
 
-test("a name left out is said, as it is denied", async () => {
-  const got = useNames(await generate(), known, ["cdn.example.com"]);
+test("a name left out is said, as it is denied", () => {
+  const got = useNames(generate(), known, ["cdn.example.com"]);
   assert.match(policyToYAML(got.policy, got.comments), /# WARNING: other names led to these addresses too, and a pod that looks up only those is denied: api\.example\.com\.\n/);
 });
 
@@ -86,8 +89,8 @@ test("a name that YAML 1.1 reads as a number is quoted", () => {
   assert.equal(yaml, 'names:\n  - "1_000"\n  - "0b1"\n  - "1__0.5"\n  - 10.0.0.1\n  - a.example.com\n');
 });
 
-test("a Broker without names offers none", async () => {
-  const g = await generate();
+test("a Broker without names offers none", () => {
+  const g = generate();
   assert.deepEqual(withNames(g, { peers: [{ peer: { ip: "203.0.113.9" }, names: ["db.example.com"] }] }, []), g);
   assert.deepEqual(withNames(g, {}, []), g);
 });

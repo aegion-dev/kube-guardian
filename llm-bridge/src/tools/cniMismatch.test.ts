@@ -11,13 +11,22 @@ import { resetClusterCniCache } from "./backendClient.js";
 // The CNI-mismatch annotation (issue #1413): generate_network_policy
 // with policy_type=cilium on a non-Cilium cluster prepends a WARNING
 // comment; kubernetes output and unknown-CNI output stay untouched
-// (the parity/G2 fixtures pin the untouched case byte-for-byte).
+// (the text is then the broker's, byte for byte).
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const contractDir = path.resolve(here, "../../../test/fixtures/contract");
 const fixtures = JSON.parse(
   fs.readFileSync(path.join(contractDir, "backend_fixtures.json"), "utf8"),
 ) as Record<string, unknown>;
+
+/** The broker's policy for any pod. */
+const made = (url: string) => {
+  const kind = url.includes("type=cilium") ? "CiliumNetworkPolicy" : "NetworkPolicy";
+  return {
+    namespace: "prod", podName: "web-1", workloadKind: null, workloadName: null, flows: 1,
+    policy: { kind }, comments: { header: [], ingress: {}, egress: {} }, yaml: `kind: ${kind}\n`,
+  };
+};
 
 let server: http.Server;
 let cniResponse: { status: number; body?: unknown } = { status: 404 };
@@ -35,7 +44,7 @@ before(async () => {
       }
       return;
     }
-    const body = fixtures[urlPath];
+    const body = urlPath === "/pod/policy/web-1" ? made(req.url ?? "") : fixtures[urlPath];
     if (body === undefined) {
       res.writeHead(404);
       res.end();

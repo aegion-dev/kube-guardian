@@ -15,15 +15,12 @@ import {
   trimCveList, trimExposure, trimImageVulns, trimSbomPage,
 } from "./vulns.js";
 import { notChecked, parseTrustVerdict, trimImageTrust, trimSigners } from "./signing.js";
-import {
-  generateNetworkPolicyWithComments, generateCiliumPolicyWithComments, policyToYAML, makePeerResolver,
-  type PeerResolver, type PodInfo, type SelectorNoteOptions, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
-} from "./generators/networkpolicy.js";
+import { policyToYAML, type GeneratedPolicy } from "./generators/networkpolicy.js";
 import { withNames } from "./generators/ciliumNames.js";
 
 // In-process tool execution — this IS the assistant now. Each of the original
 // 12 tools is a broker fetch + the exact compaction the former mcp-server
-// applied, or in-process policy/seccomp generation. The G1 parity test replays
+// applied, or in-process seccomp generation. The G1 parity test replays
 // the shared backend fixtures through executeInProcessTool and asserts broker
 // tools match the former Go server's outputs. The compute tools
 // (get_pod_compute, get_compute_findings, get_resource_recommendations, get_node_contention) post-date the
@@ -33,10 +30,15 @@ import { withNames } from "./generators/ciliumNames.js";
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const enc = encodeURIComponent;
 
-// A policy handed to a user says what its selectors are built from
-// (networkpolicy.ts, Selector labels): the peer resolver and the generators
-// are both asked for those notes.
-const SELECTOR_NOTES: SelectorNoteOptions = { selectorNotes: true };
+/** `GET /pod/policy/{name}`. */
+interface PodPolicy extends GeneratedPolicy {
+  namespace: string;
+  podName: string;
+  workloadKind: string | null;
+  workloadName: string | null;
+  flows: number;
+  yaml: string;
+}
 
 /** The (namespace, kind, name) workload key every profile tool needs. */
 function workloadArgs(a: Record<string, unknown>, tool: string): { namespace: string; kind: string; name: string } {
@@ -47,34 +49,9 @@ function workloadArgs(a: Record<string, unknown>, tool: string): { namespace: st
   return { namespace, kind, name };
 }
 
-// Resolve a traffic row's peer to a policy identity the way the advisor
-// does (networkpolicy.ts makePeerResolver, CONTRACT v4): the identity the
-// broker stored on the row at ingest when present; otherwise service
-// selector first, then the pod candidates holding the IP under the
-// start-time guard (started_at later than the row ⇒ not the peer), else
-// null → external CIDR. Broker lookups that 404/error resolve to null. The
-// /pod/info listing is fetched once per generation.
-function makeBrokerPeerResolver(): PeerResolver {
-  const getOrNull = async <T,>(path: string): Promise<T | null> => {
-    try {
-      return (await brokerGetJSON(path)) as T;
-    } catch {
-      return null; // 404 / error ⇒ not known
-    }
-  };
-  return makePeerResolver({
-    serviceByIP: (ip) => getOrNull<BrokerServiceRecord>(`/svc/ip/${enc(ip)}`),
-    podByIP: (ip) => getOrNull<BrokerPodListEntry>(`/pod/ip/${enc(ip)}`),
-    pods: async () => {
-      const v = await brokerGetJSON("/pod/info");
-      return Array.isArray(v) ? (v as BrokerPodListEntry[]) : [];
-    },
-  }, SELECTOR_NOTES);
-}
-
 /** The network dimension of the pod's workload, which has the names it looked up; null when it cannot be read. */
-async function networkOf(pod: PodInfo): Promise<unknown> {
-  const [kind, name] = pod.workloadKind && pod.workload ? [pod.workloadKind, pod.workload] : ["Pod", pod.name];
+async function networkOf(pod: PodPolicy): Promise<unknown> {
+  const [kind, name] = pod.workloadKind && pod.workloadName ? [pod.workloadKind, pod.workloadName] : ["Pod", pod.podName];
   try {
     const profile = (await brokerGetJSON(`${workloadPath(pod.namespace, kind, name)}/profile`)) as { dimensions?: { network?: unknown } } | null;
     return profile?.dimensions?.network ?? null;
@@ -130,43 +107,29 @@ const handlers: Record<string, Handler> = {
       policy: s(a.policy), namespace: s(a.namespace), verdict: s(a.verdict), direction: s(a.direction),
       limit: typeof a.limit === "number" ? a.limit : undefined, cluster_scoped: a.cluster_scoped === true,
     })}`),
-  // Network policy is generated in-process from the pod's observed traffic and
-  // broker-resolved peer identities — no advisor hop. Byte-semantically
-  // identical to the advisor (G2 netpol fixtures lock all paths).
+  // The broker generates the policy, for the UI and the CLI as well.
   generate_network_policy: async (a) => {
     const podName = s(a.pod_name);
-    const traffic = (await ofPod("traffic", a)) as TrafficRow[] & { pod_ip?: string }[];
-    if (!Array.isArray(traffic) || traffic.length === 0) {
-      throw new Error(`no traffic data found for pod ${podName}`);
-    }
-    const podIP = (traffic[0] as { pod_ip?: string }).pod_ip ?? "";
-    // Whoever has the address now may be another pod: one of the host network,
-    // or one that got the address later.
-    const namespace = s(a.namespace) || s((traffic[0] as { pod_namespace?: unknown }).pod_namespace);
-    const isIt = (p: BrokerPodListEntry | null) => p?.pod_name === podName && (!namespace || p.pod_namespace === namespace);
-    let detail = (await brokerGetJSON(`/pod/ip/${enc(podIP)}`).catch(() => null)) as BrokerPodListEntry | null;
-    if (!isIt(detail)) detail = (await ofPod("name", { pod_name: podName, namespace })) as BrokerPodListEntry;
-    if (!detail || !isIt(detail)) throw new Error(`no record of pod ${podName}`);
-    const pod: PodInfo = {
-      name: detail.pod_name ?? podName,
-      namespace: detail.pod_namespace ?? "",
-      ip: detail.pod_ip ?? podIP,
-      labels: detail.pod_obj?.metadata?.labels ?? {},
-      workloadSelectorLabels: detail.workload_selector_labels,
-      workloadKind: detail.workload_kind,
-      hostNetwork: detail.host_network ?? null,
-      workload: detail.workload_name,
-    };
     const type = s(a.policy_type) || "kubernetes";
     const dnsNames = s(a.dns_names).split(",").map((n) => n.trim()).filter((n) => n !== "").slice(0, 100);
     if (dnsNames.length > 0 && type !== "cilium") {
       throw new Error("dns_names needs policy_type 'cilium': a Kubernetes NetworkPolicy cannot have DNS names");
     }
-    const brokerPeerResolver = makeBrokerPeerResolver();
-    const { policy, comments } = type === "cilium"
-      ? withNames(await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES), await networkOf(pod), dnsNames)
-      : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES);
-    const yaml = policyToYAML(policy, comments);
+    const ns = s(a.namespace);
+    const made = (await brokerGetJSON(
+      `/pod/policy/${enc(podName)}?type=${enc(type)}${ns ? `&namespace=${enc(ns)}` : ""}`,
+    ).catch((e: unknown) => {
+      if (e instanceof BrokerHTTPError && e.status === 404) {
+        throw new Error(`no record of pod ${podName}, or its cluster's broker is older than 1.21.0 and has no policies to give`);
+      }
+      throw e;
+    })) as PodPolicy;
+    if (made.flows === 0) throw new Error(`no traffic data found for pod ${podName}`);
+    let yaml = made.yaml;
+    if (type === "cilium") {
+      const named = withNames(made, await networkOf(made), dnsNames);
+      if (named !== made) yaml = policyToYAML(named.policy, named.comments);
+    }
     // Align with the cluster CNI (issue #1413): never refuse and never
     // silently switch kinds — annotate, so the model (or a scripted
     // caller) sees the mismatch in the result and can self-correct.

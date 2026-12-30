@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { toAuditNetworkPolicy } from './auditNetworkPolicy';
-import { policyToYAML, quoteYamlValue } from './networkPolicyGenerator';
+import { policyToYAML, quoteYamlValue } from './networkPolicyYaml';
 import type { NetworkPolicy } from '../types/networkPolicy';
 
 const base: NetworkPolicy = {

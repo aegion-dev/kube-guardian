@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { PodInfo, ServiceInfo } from '../types';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { PodInfo } from '../types';
 import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
 
 // A workload with no observed traffic used to produce a policy with only a
@@ -18,39 +18,33 @@ const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): 
   pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
   pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
-const kubeApi: ServiceInfo = {
-  svc_ip: '10.96.0.1', svc_name: 'kubernetes', svc_namespace: 'default',
-  service_spec: { spec: { clusterIP: '10.96.0.1', type: 'ClusterIP' } },
-};
-
+const getPodPolicy = vi.hoisted(() => vi.fn());
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn(async (ip: string) => (ip === '10.96.0.1' ? kubeApi : null)),
-    getPodDetailsByIP: vi.fn(async () => null),
-    getPodDetailsByName: vi.fn(async () => null),
-    getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT),
-  };
+  const apiClient = { getPodPolicy, getClusterEnvironment: vi.fn(async () => UNKNOWN_CLUSTER_ENVIRONMENT) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({
   seccompApi: new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }),
 }));
 
+import { answers } from './podPolicy.fixture';
 import NetworkPolicyEditor, { type PolicyWorkload } from './NetworkPolicyEditor';
 
 const coredns = podRecord({ pod_name: 'coredns-64d5bdd46-5vj6l', pod_ip: '10.0.0.53', pod_namespace: 'kube-system',
   pod_identity: 'kube-dns', workload_selector_labels: { 'k8s-app': 'kube-dns' } });
-const workload = (traffic: unknown[], extra: Partial<PolicyWorkload> = {}): PolicyWorkload =>
-  ({ id: 'kube-dns', label: 'kube-dns', pod: coredns, pods: [coredns], traffic, isExpanded: false, ...extra }) as PolicyWorkload;
+const workload = (extra: Partial<PolicyWorkload> = {}): PolicyWorkload =>
+  ({ id: 'kube-dns', label: 'kube-dns', pod: coredns, pods: [coredns], traffic: [], isExpanded: false, ...extra }) as PolicyWorkload;
+const one = { cidr: '52.1.2.3/32', ports: ['443/TCP'] };
 
 const yamlText = () => document.querySelector('pre')?.textContent ?? '';
 const waitForYaml = (needle: string) =>
   screen.findByText((_, el) => el?.tagName === 'PRE' && !!el.textContent?.includes(needle));
 
+beforeEach(() => { getPodPolicy.mockReset().mockImplementation(answers({})); });
 afterEach(cleanup);
 
 test('no traffic: explicit deny-all YAML, a non-dismissible error saying so, honest footer and Save label', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([])} initialPolicyType="network" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('kind: NetworkPolicy');
   expect(yamlText()).toContain('  policyTypes:\n  - Ingress\n  - Egress');
   expect(yamlText()).not.toContain('ingress:');
@@ -66,18 +60,38 @@ test('no traffic: explicit deny-all YAML, a non-dismissible error saying so, hon
   expect(screen.getByRole('button', { name: 'Save Deny-All Policy' })).toBeTruthy();
 });
 
-test('a failed traffic read is named as the cause, not presented as zero traffic', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([], { trafficError: true })} initialPolicyType="network" />);
+test('without an answer there is no policy: it says why, and asks again when told to', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  getPodPolicy.mockRejectedValueOnce(Object.assign(new Error('x'), { response: { status: 404 } }));
+  const { rerender } = render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('older than 1.21.0');
+  expect(document.querySelector('pre')).toBeNull();
+  expect(screen.queryByText(/^Generating/)).toBeNull();
+  for (const name of ['Save Policy', 'Copy', 'Download']) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+  }
+  // A refresh of the pod list is no reason to ask again.
+  rerender(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
+  expect(getPodPolicy).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
   await waitForYaml('kind: NetworkPolicy');
-  const alert = screen.getByRole('alert');
-  expect(alert.textContent).toContain('Traffic read failed, so this policy allows nothing');
-  expect(alert.textContent).toContain('not evidence');
-  expect(screen.getByText(/The traffic read for this workload failed and the policy has no rules/)).toBeTruthy();
-  expect(within(alert).queryByRole('button', { name: 'Dismiss policy notice' })).toBeNull();
+  expect(screen.queryByText(/No policy to show/)).toBeNull();
+});
+
+test('a slow answer for one pod is never shown for the next', async () => {
+  let late: (made: unknown) => void = () => {};
+  getPodPolicy.mockImplementationOnce(() => new Promise((r) => { late = r; }));
+  const { rerender } = render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
+  getPodPolicy.mockImplementation(answers({ egress: [one] }));
+  rerender(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload({ id: 'other' })} initialPolicyType="network" />);
+  await waitForYaml('cidr: 52.1.2.3/32');
+  await act(async () => late(await answers({})('x', 'y', 'kubernetes')));
+  expect(yamlText()).toContain('cidr: 52.1.2.3/32');
 });
 
 test('the audit format keeps the deny-all warning and its Save label', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([])} initialPolicyType="network" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('kind: NetworkPolicy');
   fireEvent.click(screen.getByRole('radio', { name: /AuditNetworkPolicy/ }));
   expect(screen.getByRole('alert').textContent).toContain('allows nothing');
@@ -86,7 +100,7 @@ test('the audit format keeps the deny-all warning and its Save label', async () 
 });
 
 test('the Cilium format: enableDefaultDeny both true, same warning', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([])} initialPolicyType="cilium" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="cilium" />);
   await waitForYaml('kind: CiliumNetworkPolicy');
   expect(yamlText()).toContain('  enableDefaultDeny:\n    ingress: true\n    egress: true');
   // The CRD requires an ingress or egress section; Cilium's deny form is one empty rule per direction.
@@ -99,10 +113,11 @@ test('the Cilium format: enableDefaultDeny both true, same warning', async () =>
 // A direction that was observed but produced no rule (every peer unparseable)
 // keeps its policyType and nothing else: that denies THAT direction only, and
 // the words must not claim both.
-const unparseableEgress = [{ traffic_type: 'EGRESS', traffic_in_out_ip: 'not-an-ip', traffic_in_out_port: '5432', ip_protocol: 'TCP' }];
+const denied = answers({ covers: ['egress'], flows: 1 });
 
 test('one covered direction with no rules: the warning, footer and Save name that direction only', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload(unparseableEgress)} initialPolicyType="network" />);
+  getPodPolicy.mockImplementation(denied);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('kind: NetworkPolicy');
   expect(yamlText()).toContain('  policyTypes:\n  - Egress');
   expect(yamlText()).not.toContain('- Ingress');
@@ -115,7 +130,8 @@ test('one covered direction with no rules: the warning, footer and Save name tha
 });
 
 test('one covered direction, Cilium: enableDefaultDeny egress only, an empty egress rule, egress wording', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload(unparseableEgress)} initialPolicyType="cilium" />);
+  getPodPolicy.mockImplementation(denied);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="cilium" />);
   await waitForYaml('kind: CiliumNetworkPolicy');
   expect(yamlText()).toContain('  enableDefaultDeny:\n    ingress: false\n    egress: true');
   expect(yamlText()).toContain('  egress:\n  - {}');
@@ -125,9 +141,8 @@ test('one covered direction, Cilium: enableDefaultDeny egress only, an empty egr
 });
 
 test('deleting the last rule in the visual editor surfaces the same one-direction warning', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([
-    { traffic_type: 'EGRESS', traffic_in_out_ip: '52.1.2.3', traffic_in_out_port: '443', ip_protocol: 'TCP' },
-  ])} initialPolicyType="network" />);
+  getPodPolicy.mockImplementation(answers({ egress: [one] }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('cidr: 52.1.2.3/32');
   expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.click(screen.getByText('Visual Editor'));
@@ -138,19 +153,15 @@ test('deleting the last rule in the visual editor surfaces the same one-directio
   expect(screen.getByRole('button', { name: 'Save Deny-All Egress Policy' })).toBeTruthy();
 });
 
-// A multi-pod workload where one member's read failed but others succeeded
-// has rules, so it is not deny-all, but its peers may be missing; that must
-// not read as "generated from observed network traffic".
-test('rules plus a failed member read: a dismissible incomplete-traffic warning and an honest footer', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([
-    { traffic_type: 'EGRESS', traffic_in_out_ip: '52.1.2.3', traffic_in_out_port: '443', ip_protocol: 'TCP' },
-  ], { trafficError: true })} initialPolicyType="network" />);
+test('more traffic than the Broker reads: a dismissible warning and an honest footer', async () => {
+  getPodPolicy.mockImplementation(answers({ egress: [one], truncated: true }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('cidr: 52.1.2.3/32');
   expect(screen.queryByRole('alert')).toBeNull();
-  const note = screen.getByText(/Traffic for this workload is incomplete/).closest('[role="note"]')!;
-  expect(note.textContent).toContain('peers may be missing');
+  const note = screen.getByText(/Not all traffic of this workload is in this policy/).closest('[role="note"]')!;
+  expect(note.textContent).toContain('Peers seen only before that are missing');
   expect(within(note as HTMLElement).getByRole('button', { name: 'Dismiss policy notice' })).toBeTruthy();
-  expect(screen.getByText(/generated from incomplete network traffic/)).toBeTruthy();
+  expect(screen.getByText(/generated from the newest part of the observed traffic/)).toBeTruthy();
   expect(screen.queryByText(/generated from observed network traffic/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Save Policy' })).toBeTruthy();
 });
@@ -159,7 +170,7 @@ test('rules plus a failed member read: a dismissible incomplete-traffic warning 
 // every source), so adding one does not change the document and must not
 // clear the warning; this test used to expect it to. Giving it a source does.
 test('the warning tracks the document: a rule clears it once it has a source', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([])} initialPolicyType="network" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('kind: NetworkPolicy');
   fireEvent.click(screen.getByText('Visual Editor'));
   expect(screen.getByRole('alert')).toBeTruthy();
@@ -171,9 +182,8 @@ test('the warning tracks the document: a rule clears it once it has a source', a
 });
 
 test('a workload with traffic shows neither the warning nor the deny-all label', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([
-    { traffic_type: 'EGRESS', traffic_in_out_ip: '52.1.2.3', traffic_in_out_port: '443', ip_protocol: 'TCP' },
-  ])} initialPolicyType="network" />);
+  getPodPolicy.mockImplementation(answers({ egress: [one] }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('cidr: 52.1.2.3/32');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'Save Policy' })).toBeTruthy();
@@ -185,11 +195,10 @@ test('a workload with traffic shows neither the warning nor the deny-all label',
 // host-network peers and Service ClusterIPs included. The label now comes
 // from the rule comment, and the hint stays only for a real external peer.
 test('visual editor: a selector-less Service ipBlock is labelled as a cluster Service IP, a public IP stays external', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([
-    { traffic_type: 'EGRESS', traffic_in_out_ip: '10.96.0.1', traffic_in_out_port: '443', ip_protocol: 'TCP',
-      peer_kind: 'service', peer_namespace: 'default', peer_name: 'kubernetes' },
-    { traffic_type: 'EGRESS', traffic_in_out_ip: '52.1.2.3', traffic_in_out_port: '443', ip_protocol: 'TCP' },
-  ])} initialPolicyType="network" />);
+  getPodPolicy.mockImplementation(answers({
+    egress: [{ cidr: '10.96.0.1/32', ports: ['443/TCP'], note: 'Service default/kubernetes has no selector — ipBlock 10.96.0.1 is its ClusterIP and will not match after DNAT' }, one],
+  }));
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload()} initialPolicyType="network" />);
   await waitForYaml('# Service default/kubernetes has no selector — ipBlock 10.96.0.1 is its ClusterIP and will not match after DNAT');
   expect(yamlText()).not.toContain('unattributed');
 
@@ -210,7 +219,7 @@ const syscallsOf = (names: string) =>
   names ? ([{ pod_name: coredns.pod_name, pod_namespace: 'kube-system', syscalls: names, arch: 'x86_64' }] as PolicyWorkload['syscalls']) : [];
 
 test('seccomp, syscalls plus a failed member read: a dismissible incomplete-syscalls warning and an honest footer', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([], { syscalls: syscallsOf('read,write,openat'), syscallsError: true })} initialPolicyType="seccomp" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload({ syscalls: syscallsOf('read,write,openat'), syscallsError: true })} initialPolicyType="seccomp" />);
   await waitForYaml('openat');
   expect(screen.queryByText(/Syscall read failed/)).toBeNull();
   const note = screen.getByText(/Syscalls for this workload are incomplete/).closest('[role="note"]')!;
@@ -221,7 +230,7 @@ test('seccomp, syscalls plus a failed member read: a dismissible incomplete-sysc
 });
 
 test('seccomp, no syscalls because the read failed: a non-dismissible read-failed error', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([], { syscalls: syscallsOf(''), syscallsError: true })} initialPolicyType="seccomp" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload({ syscalls: syscallsOf(''), syscallsError: true })} initialPolicyType="seccomp" />);
   const alert = await screen.findByText(/Syscall read failed, so this profile allows no syscalls/);
   const box = alert.closest('[role="alert"]') as HTMLElement;
   expect(box.textContent).toContain('not evidence');
@@ -231,7 +240,7 @@ test('seccomp, no syscalls because the read failed: a non-dismissible read-faile
 });
 
 test('seccomp with every read answered shows neither notice', async () => {
-  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload([], { syscalls: syscallsOf('read,write,openat') })} initialPolicyType="seccomp" />);
+  render(<NetworkPolicyEditor isOpen onClose={() => {}} pod={workload({ syscalls: syscallsOf('read,write,openat') })} initialPolicyType="seccomp" />);
   await waitForYaml('openat');
   expect(screen.queryByText(/Syscalls for this workload are incomplete|Syscall read failed/)).toBeNull();
 });

@@ -5,15 +5,15 @@ import { parse } from 'yaml';
 import type { PodNodeData } from '../../types';
 import type { NetworkPolicy, NetworkPolicyPeer } from '../../types/networkPolicy';
 
-// The editor starts from a generated policy; stub the generator so each test
+// The editor starts from the Broker's policy; stub the read so each test
 // controls the peers it edits.
 let generated: NetworkPolicy;
-vi.mock('../../utils/networkPolicyGenerator', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/networkPolicyGenerator')>()),
-  generateNetworkPolicy: vi.fn(async () => structuredClone(generated)),
+vi.mock('../../utils/brokerPolicy', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/brokerPolicy')>()),
+  readNetworkPolicy: vi.fn(async () => ({ policy: structuredClone(generated), flows: 1, truncated: false })),
 }));
 
-import { policyToYAML } from '../../utils/networkPolicyGenerator';
+import { policyToYAML } from '../../utils/networkPolicyYaml';
 import { useNetworkPolicyEditor } from './useNetworkPolicyEditor';
 
 const pod = { id: 'web', pod: { pod_name: 'web', pod_namespace: 'prod' } } as PodNodeData;

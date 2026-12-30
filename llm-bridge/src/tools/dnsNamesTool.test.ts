@@ -10,20 +10,21 @@ import { resetClusterCniCache } from "./backendClient.js";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../test/fixtures/generators/networkpolicy");
 const f = JSON.parse(fs.readFileSync(path.join(dir, "cilium_names.json"), "utf8")) as Record<string, unknown>;
-const pod = { pod_name: "web-1", pod_namespace: "prod", pod_ip: "10.0.0.1", workload_kind: "Deployment", workload_name: "web", pod_obj: { metadata: { labels: { app: "web" } } } };
-const answers: Record<string, unknown> = {
-  "/pod/traffic/web-1": f.traffic,
-  "/pod/ip/10.0.0.1": pod,
-  "/pod/info": [pod],
-  "/svc/ip/10.96.0.10": f.service,
-  "/workloads/prod/Deployment/web/profile": { dimensions: { network: f.network } },
+const made = (type: string) => {
+  const g = f.generated as Record<string, unknown>;
+  const yaml = `kind: ${type === "cilium" ? "CiliumNetworkPolicy" : "NetworkPolicy"}\n`;
+  return { namespace: "prod", podName: "web-1", workloadKind: "Deployment", workloadName: "web", flows: 4, yaml, ...g };
 };
 
 let server: http.Server;
 before(async () => {
   resetClusterCniCache();
   server = http.createServer((req, res) => {
-    const body = answers[(req.url ?? "").split("?")[0]];
+    const url = new URL(req.url ?? "", "http://broker");
+    const body = {
+      "/pod/policy/web-1": made(url.searchParams.get("type") ?? ""),
+      "/workloads/prod/Deployment/web/profile": { dimensions: { network: f.network } },
+    }[url.pathname];
     res.writeHead(body === undefined ? 404 : 200, { "Content-Type": "application/json" });
     res.end(body === undefined ? "" : JSON.stringify(body));
   });
@@ -50,4 +51,10 @@ test("a Kubernetes policy cannot have them", async () => {
   assert.equal(res.isError, true);
   assert.match(res.text, /needs policy_type 'cilium'/);
   assert.doesNotMatch((await run({})).text, /example\.com/);
+});
+
+test("says when there is nothing to make a policy from", async () => {
+  const res = await executeInProcessTool("generate_network_policy", { pod_name: "gone" });
+  assert.equal(res.isError, true);
+  assert.match(res.text, /no record of pod gone/);
 });

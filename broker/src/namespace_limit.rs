@@ -58,6 +58,7 @@ const RULES: &[(&str, Rule)] = &[
     ("/pod/name/{name}", Rule::Handler),
     ("/pod/ip/{ip}", Rule::Handler),
     ("/pod/traffic/{name}", Rule::Handler),
+    ("/pod/policy/{name}", Rule::Handler),
     ("/pod/syscalls/{name}", Rule::Handler),
     ("/svc/info", Rule::Handler),
     ("/svc/ip/{ip}", Rule::Handler),

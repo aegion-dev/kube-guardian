@@ -10,6 +10,8 @@ interface PolicyHeaderProps {
   copiedToClipboard: boolean;
   onCopy: () => void;
   onDownload: () => void;
+  /** There is no policy yet, or it could not be read. */
+  nothingToExport?: boolean;
   onClose: () => void;
   podName: string;
   podNamespace: string | null;
@@ -46,6 +48,7 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
   copiedToClipboard,
   onCopy,
   onDownload,
+  nothingToExport = false,
   onClose,
   podName,
   podNamespace,
@@ -60,9 +63,9 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
   const networkTab = policyType === 'network' || policyType === 'cilium';
   const networkTitle = NETWORK_FORMAT_TITLE[policyType === 'cilium' ? 'cilium' : networkFormat];
   return (
-    <div className="flex items-center justify-between px-6 py-4 border-b border-hubble-border">
-      <div className="flex items-center gap-3">
-        <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-hubble-success/20">
+    <div className="relative flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-hubble-border">
+      <div className="flex items-center gap-3 pr-10 sm:pr-0">
+        <div className="flex items-center justify-center shrink-0 w-10 h-10 rounded-lg bg-hubble-success/20">
           {/* The icon tracks the TAB, not the export format. Cilium is a
               format of the network tab like Audit and NetworkPolicy are, so
               swapping the icon for it made picking a format look like
@@ -82,7 +85,7 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
           </p>
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {/* Policy Type Selector */}
         <div className="flex bg-hubble-dark rounded-lg p-1 mr-2" role="tablist" aria-label="Policy type">
           <button
@@ -129,7 +132,8 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
         </button>
         <button
           onClick={onCopy}
-          className="px-3 py-1.5 text-xs text-secondary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors flex items-center gap-1"
+          disabled={nothingToExport}
+          className="px-3 py-1.5 text-xs text-secondary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
           title={policyType === 'seccomp' ? `Copy ${seccompLabel}` : 'Copy YAML'}
         >
           <Copy className="w-3 h-3" />
@@ -137,7 +141,8 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
         </button>
         <button
           onClick={onDownload}
-          className="px-3 py-1.5 text-xs text-secondary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors flex items-center gap-1"
+          disabled={nothingToExport}
+          className="px-3 py-1.5 text-xs text-secondary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
           title={policyType === 'seccomp' ? `Download ${seccompLabel}` : 'Download YAML'}
         >
           <Download className="w-3 h-3" />
@@ -145,7 +150,7 @@ export const PolicyHeader: React.FC<PolicyHeaderProps> = ({
         </button>
         <button
           onClick={onClose}
-          className="p-2 text-tertiary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors"
+          className="absolute right-3 top-4 sm:static p-2 text-tertiary hover:text-primary hover:bg-hubble-dark rounded-lg transition-colors"
           aria-label="Close"
         >
           <X className="w-5 h-5" />

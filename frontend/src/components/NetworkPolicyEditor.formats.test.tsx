@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PodInfo, PodNodeData } from '../types';
 import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
-import { quoteYamlValue } from '../utils/networkPolicyGenerator';
+import { quoteYamlValue } from '../utils/networkPolicyYaml';
 
 // The network tab offers the same kind of format switch as the seccomp tab:
 // an AuditNetworkPolicy (kguardian CR, nothing dropped), the plain
@@ -18,28 +18,25 @@ const podRecord = (p: Partial<PodInfo> & { pod_name: string; pod_ip: string }): 
   pod_namespace: 'default', time_stamp: '2026-09-03T00:00:00', node_name: 'worker-0', is_dead: false,
   pod_obj: { metadata: { labels: p.workload_selector_labels ?? {} } }, ...p,
 });
-const api = podRecord({ pod_name: 'api-0', pod_ip: '10.0.0.9', pod_namespace: 'prod', workload_selector_labels: { app: 'api' } });
 
+const getPodPolicy = vi.hoisted(() => vi.fn());
 vi.mock('../services/api', () => {
-  const apiClient = {
-    getServiceByIP: vi.fn().mockResolvedValue(null),
-    getPodDetailsByIP: vi.fn(async (ip: string) => (ip === '10.0.0.9' ? api : null)),
-    getPodDetailsByName: vi.fn(async () => null),
-    getClusterEnvironment: vi.fn(async () => ({ ...UNKNOWN_CLUSTER_ENVIRONMENT, cni })),
-  };
+  const apiClient = { getPodPolicy, getClusterEnvironment: vi.fn(async () => ({ ...UNKNOWN_CLUSTER_ENVIRONMENT, cni })) };
   return { apiClient, default: apiClient };
 });
 vi.mock('../services/seccompApi', () => ({
   seccompApi: new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }),
 }));
 
+import { answers } from './podPolicy.fixture';
 import NetworkPolicyEditor from './NetworkPolicyEditor';
 
 const web = podRecord({ pod_name: 'web', pod_ip: '10.0.0.1', pod_namespace: 'prod', workload_selector_labels: { app: 'web' } });
 const target: PodNodeData = {
   id: 'web', label: 'web', pod: web, pods: [web], isExpanded: false,
-  traffic: [{ traffic_type: 'EGRESS', traffic_in_out_ip: '10.0.0.9', traffic_in_out_port: '8080', ip_protocol: 'TCP' }],
+  traffic: [],
 } as PodNodeData;
+getPodPolicy.mockImplementation(answers({ egress: [{ labels: { app: 'api' }, ports: ['8080/TCP'] }] }));
 
 // The first two lines of the document itself: the editor's YAML leads with
 // the comment block saying what the policy selects (utils/selectorLabels).

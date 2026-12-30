@@ -135,7 +135,7 @@ export function isDismissible(advisory: PolicyAdvisory): boolean {
 
 /** Why a generated policy has no rule at all. `no-rules`: traffic was
  *  observed but produced none (unparseable peers, or rules removed in the editor). */
-export type DenyAllCause = 'no-traffic' | 'read-failed' | 'no-rules';
+export type DenyAllCause = 'no-traffic' | 'no-rules';
 
 /** A direction a rule-less policy still covers (`policyTypes` / `enableDefaultDeny`). */
 export type DeniedDirection = 'Ingress' | 'Egress';
@@ -149,21 +149,11 @@ export function describeDenied(directions: readonly DeniedDirection[]): string {
 /**
  * The advisory for a policy that has no rules while still covering a
  * direction, which denies that direction outright. Observed absence is safe
- * to deny; a read that never completed is not, and a rule list emptied by
- * dropped or removed peers is a third thing, so the causes get different
- * words. Never dismissible: applying it cuts the workload off.
+ * to deny; a rule list emptied by dropped or removed peers is another thing,
+ * so the causes get different words. Never dismissible: applying it cuts the workload off.
  */
 export function denyAllAdvisory(cause: DenyAllCause, directions: readonly DeniedDirection[]): PolicyAdvisory {
   const denied = describeDenied(directions);
-  if (cause === 'read-failed') {
-    return {
-      severity: 'error',
-      title: 'Traffic read failed, so this policy allows nothing',
-      detail:
-        "kguardian could not read this workload's traffic, so the empty rule set is not evidence that it " +
-        `has none. Applying this denies ${denied} to the workload. Refresh and retry the read before saving.`,
-    };
-  }
   if (cause === 'no-rules') {
     return {
       severity: 'error',
@@ -185,22 +175,21 @@ export function denyAllAdvisory(cause: DenyAllCause, directions: readonly Denied
 }
 
 /**
- * The advisory for a policy built from a workload whose traffic read did
- * not complete for at least one member pod: rules exist, but peers may be
- * missing. A warning, dismissible, because the document is still usable.
+ * The advisory for a policy made from only the newest part of a workload's
+ * traffic. A warning, dismissible, because the document is still usable.
  */
-export function incompleteTrafficAdvisory(): PolicyAdvisory {
+export function truncatedTrafficAdvisory(): PolicyAdvisory {
   return {
     severity: 'warning',
-    title: 'Traffic for this workload is incomplete',
+    title: 'Not all traffic of this workload is in this policy',
     detail:
-      "A member pod's traffic read failed or timed out, so peers may be missing from these rules. " +
-      'Refresh and retry the read before relying on them.',
+      'It has more recorded connections than the Broker reads for one policy, which used the newest. ' +
+      'Peers seen only before that are missing: check for them before relying on these rules.',
   };
 }
 
 /**
- * The seccomp counterpart of the two traffic notices above. A profile built
+ * The seccomp counterpart. A profile built
  * while a member pod's syscall read failed is missing whatever that replica
  * uses, and enforced it blocks those syscalls: a dismissible warning. When no
  * syscall came back at all, the empty list is not evidence of none: an

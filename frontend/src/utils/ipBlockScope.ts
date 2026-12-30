@@ -14,8 +14,7 @@ export const EXTERNAL_SCOPE: IpBlockScope = {
   hint: 'External traffic outside the cluster',
 };
 
-// Prefixes of the comment builders in utils/hostNetwork.ts and
-// utils/peerComments.ts, pinned byte-for-byte by the generator goldens.
+// How the Broker's comments begin (broker/src/netpol), pinned by its goldens.
 const HOST_NETWORK_PEER = /^host-network peer /;
 const SELECTORLESS_SERVICE = /^Service \S+\/\S+ has no selector/;
 const UNATTRIBUTED_PEER = /^unattributed peer /;

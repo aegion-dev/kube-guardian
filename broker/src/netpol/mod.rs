@@ -1,18 +1,14 @@
-//! NetworkPolicy / CiliumNetworkPolicy generation, ported from the advisor
-//! Go reference (`advisor/pkg/network`: generator.go, types.go, peer.go,
-//! standard_policy.go, cilium_policy.go, cilium_types.go, hostnetwork.go and
-//! `advisor/pkg/common.HostCIDR`).
+//! NetworkPolicy / CiliumNetworkPolicy generation: the only one there is. The
+//! UI, the kubectl plugin and the assistant get their policies from here
+//! (`GET /pod/policy/{name}`), and so does the workload export.
 //!
-//! The advisor is the source of truth. Its output for every scenario is pinned
-//! by the language-neutral goldens in `test/fixtures/generators/networkpolicy`
-//! (see the README there), and `tests.rs` rebuilds every one of them. Any
-//! behaviour change belongs in the advisor first, then here, the llm-bridge and
-//! the frontend.
+//! What it makes of each scenario is pinned by the goldens in
+//! `test/fixtures/generators/networkpolicy` (see the README there).
 //!
 //! The generator is pure: every broker read goes through [`BrokerData`], so the
 //! caller decides whether that is Postgres, an HTTP client or a test stub.
 //!
-//! ## Peer attribution (peer.go)
+//! ## Peer attribution
 //!
 //! Pod IPs are recycled, so a row's peer IP is never simply looked up against
 //! today's pod table:
@@ -48,7 +44,7 @@ pub enum PolicyKind {
 
 /// `null` on the wire deserialises to the type's default, like a missing key.
 /// The broker serialises unset `Option`s as `null`, and every field here uses
-/// `""` / empty / `false` as "unknown", exactly as the advisor's Go zero values.
+/// `""` / empty / `false` as "unknown".
 fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -57,20 +53,18 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// One observed flow of the target pod — advisor `api.PodTraffic`.
+/// One observed flow of the target pod.
 ///
-/// Field names are the broker's `pod_traffic` wire names. The advisor calls
-/// the `pod_*` fields `Src*` (they describe the TARGET pod) and the
-/// `traffic_in_out_*` fields `Dst*` (they describe the PEER).
+/// Field names are the broker's `pod_traffic` wire names: `pod_*` describe the
+/// TARGET pod, `traffic_in_out_*` the PEER.
 ///
 /// Timestamps are strings, compared after parsing and quoted **verbatim** in
-/// the unattributed-peer comment. To match what the advisor sees over HTTP,
-/// format a `NaiveDateTime` the way chrono's serde does:
+/// the unattributed-peer comment. Format a `NaiveDateTime` the way chrono's serde does:
 /// `ts.format("%Y-%m-%dT%H:%M:%S%.f")`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PodTraffic {
-    /// Target pod IP (advisor `SrcIP`). Not read by the generator.
+    /// The observed pod's own IP: what it sends itself is left out.
     #[serde(deserialize_with = "null_default")]
     pub pod_ip: String,
     /// Port on the target pod — the port an INGRESS rule allows (`SrcPodPort`).
@@ -101,15 +95,15 @@ pub struct PodTraffic {
     pub peer_name: String,
     #[serde(deserialize_with = "null_default")]
     pub peer_uid: String,
-    /// Carried for completeness; the reference does not render it.
+    /// Carried for completeness; not rendered.
     #[serde(deserialize_with = "null_default")]
     pub peer_workload_kind: String,
-    /// Carried for completeness; the reference does not render it.
+    /// Carried for completeness; not rendered.
     #[serde(deserialize_with = "null_default")]
     pub peer_workload_name: String,
 }
 
-/// A pod record — the subset of advisor `api.PodDetail` (a `pod_details` row
+/// A pod record — the subset of (a `pod_details` row
 /// plus `pod_obj`) the generator reads.
 ///
 /// `labels`, `uid` and `spec_node_name` live inside `pod_obj` on the wire;
@@ -141,6 +135,10 @@ pub struct PodDetail {
     /// Owning workload; names a host-network peer in comments.
     #[serde(deserialize_with = "null_default")]
     pub workload_name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub workload_kind: String,
+    /// The workload's own selector as stored; see [`PodDetail::selector`].
+    pub workload_selector_labels: Value,
     /// `Some(true)` only when the broker positively knows; `None`/`false` =
     /// an ordinary pod-network pod.
     pub host_network: Option<bool>,
@@ -172,6 +170,28 @@ pub struct ContainerPort {
 }
 
 impl PodDetail {
+    /// The labels a selector for this pod is made of, and whether they are its
+    /// workload's. The stored selector counts only whole, and only if the pod
+    /// carries it and no key of it names a single revision: a part of it, or
+    /// one the pod does not have, would select other pods.
+    pub fn selector(&self) -> (BTreeMap<String, String>, bool) {
+        let stored = self.workload_selector_labels.as_object().filter(|m| {
+            !m.is_empty()
+                && m.iter().all(|(k, v)| {
+                    !REVISION_LABEL_KEYS.contains(&k.as_str())
+                        && v.as_str().is_some()
+                        && v.as_str() == self.labels.get(k).map(String::as_str)
+                })
+        });
+        match stored {
+            Some(_) => (
+                string_map(&self.workload_selector_labels).unwrap_or_default(),
+                true,
+            ),
+            None => (self.labels.clone(), false),
+        }
+    }
+
     /// Fill `labels`, `uid` and `spec_node_name` from a stored `pod_obj`
     /// manifest. Missing or ill-typed fields leave the current value.
     pub fn apply_pod_obj(&mut self, pod_obj: &Value) {
@@ -210,8 +230,7 @@ impl PodDetail {
     }
 }
 
-/// A Service record — the subset of advisor `api.SvcDetail` the generator
-/// reads. `selector` is `service_spec.spec.selector` on the wire; see
+/// A Service record — what the generator reads of it. `selector` is `service_spec.spec.selector` on the wire; see
 /// [`SvcDetail::selector_from_service_spec`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,17 +241,19 @@ pub struct SvcDetail {
     pub svc_name: String,
     #[serde(deserialize_with = "null_default")]
     pub svc_namespace: String,
-    /// Empty = a selector-less Service, which is never used as a peer.
+    /// Empty = the Service has none, or [`SvcDetail::spec_unknown`].
     #[serde(deserialize_with = "null_default")]
     pub selector: BTreeMap<String, String>,
     /// `service_spec.spec.ports`; see [`SvcDetail::ports_from_service_spec`].
     /// Empty = unknown: an observed port cannot be mapped to a targetPort.
     #[serde(deserialize_with = "null_default")]
     pub ports: Vec<ServicePort>,
+    /// Its spec was never stored, so an empty selector says nothing.
+    pub spec_unknown: bool,
 }
 
 /// One `spec.ports[]` entry of a Service, as far as targetPort mapping needs
-/// it (advisor `corev1.ServicePort`).
+/// it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServicePort {
@@ -247,7 +268,7 @@ pub struct ServicePort {
 }
 
 /// A policy port: a number, or a named container port (a named targetPort).
-/// Ordered numbers first, then names, as advisor `deduplicatePorts` sorts.
+/// Ordered numbers first, then names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PortValue {
@@ -322,19 +343,19 @@ fn string_map(v: &Value) -> Option<BTreeMap<String, String>> {
     })
 }
 
-/// The broker reads peer attribution needs — advisor `BrokerData` minus the
-/// traffic fetch (the caller passes the rows in).
+/// The broker reads peer attribution needs . The caller passes the
+/// traffic in.
 ///
-/// Infallible on purpose: the reference logs every read error and carries on
-/// as if the record did not exist (a failed listing is an empty listing), so an
+/// Infallible on purpose: a read error is logged and generation carries on as
+/// if the record did not exist (a failed listing is an empty listing), so an
 /// implementation maps its errors to `None` / empty and logs them.
 ///
 /// Only the first three methods are required. The others are narrowed views of
 /// [`BrokerData::pods`] that the resolver actually calls; override them with
 /// indexed queries (the full listing is large) but keep the documented
-/// semantics — the defaults are the reference behaviour.
+/// semantics, which the defaults have.
 pub trait BrokerData {
-    /// The broker's by-IP pod record (advisor `GetPodSpec` / `GET /pod/ip`):
+    /// The broker's by-IP pod record (`GET /pod/ip`):
     /// the current holder of the IP, if any.
     fn pod_by_ip(&self, ip: &str) -> Option<PodDetail>;
 
@@ -343,10 +364,10 @@ pub trait BrokerData {
         true
     }
 
-    /// The Service whose ClusterIP is `ip` (advisor `GetSvcSpec`).
+    /// The Service whose ClusterIP is `ip`.
     fn service_by_ip(&self, ip: &str) -> Option<SvcDetail>;
 
-    /// Every known pod record, dead ones included (advisor `GetPods` /
+    /// Every known pod record, dead ones included (as
     /// `GET /pod/info`).
     fn pods(&self) -> Vec<PodDetail>;
 
@@ -388,13 +409,127 @@ pub trait BrokerData {
     }
 }
 
+/// Labels that name one pod, run or revision and never the workload. They are
+/// never taken out of a selector: what is left could select other workloads.
+pub const REVISION_LABEL_KEYS: [&str; 11] = [
+    "apps.kubernetes.io/pod-index",
+    "batch.kubernetes.io/controller-uid",
+    "batch.kubernetes.io/job-completion-index",
+    "batch.kubernetes.io/job-name",
+    "controller-revision-hash",
+    "controller-uid",
+    "job-name",
+    "pod-template-generation",
+    "pod-template-hash",
+    "rollouts-pod-template-hash",
+    "statefulset.kubernetes.io/pod-name",
+];
+
+/// "" or the revision labels among `labels`, sorted.
+fn revision_keys(labels: &BTreeMap<String, String>) -> String {
+    let keys: Vec<&str> = labels
+        .keys()
+        .map(String::as_str)
+        .filter(|k| REVISION_LABEL_KEYS.contains(k))
+        .collect();
+    keys.join(", ")
+}
+
+/// How many pods a note names before it counts the rest.
+const NAMED_PODS: usize = 3;
+
+fn observed_pods(pods: &[String]) -> String {
+    let more = match pods.len().saturating_sub(NAMED_PODS) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "{} pods: {}{more}",
+        pods.len(),
+        pods[..pods.len().min(NAMED_PODS)].join(", ")
+    )
+}
+
+/// What the policy selects and where its rules come from, for the top.
+fn target_notes(
+    target: &PodDetail,
+    (labels, of_workload): &(BTreeMap<String, String>, bool),
+    pods: &[String],
+) -> Vec<String> {
+    let who = format!("{}/{}", target.pod_namespace, target.pod_name);
+    let merged = pods.len() > 1;
+    if *of_workload {
+        let workload = match (target.workload_kind.as_str(), target.workload_name.as_str()) {
+            (_, "") => String::new(),
+            ("", name) => format!(" {name}"),
+            (kind, name) => format!(" {kind}/{name}"),
+        };
+        let mut out = vec![format!(
+            "{who} is selected by the selector of its workload{workload}, so this policy applies to every pod carrying those labels."
+        )];
+        if merged {
+            out.push(format!(
+                "Its rules come from the traffic observed on {}.",
+                observed_pods(pods)
+            ));
+            out.push(
+                "A pod that carries those labels and was not observed is restricted to the same rules."
+                    .into(),
+            );
+        } else {
+            out.push("Its rules come from the traffic observed on this one pod. Generate and apply the other pods' policies with it:".into());
+            out.push("traffic that only another of those pods makes is denied until that pod's policy allows it.".into());
+        }
+        return out;
+    }
+    let mut out = if labels.is_empty() {
+        vec![
+            format!("WARNING: {who} has no labels and no usable workload selector, so the selector below is empty."),
+            "An empty selector selects every pod in the namespace: applied as it is, this policy restricts all of them.".into(),
+            "Label the pod template and generate again.".into(),
+        ]
+    } else {
+        let keys = revision_keys(labels);
+        vec![
+            format!("WARNING: {who} has no usable workload selector, so this policy selects it by all of its own labels"),
+            if keys.is_empty() {
+                "and stops matching when any of them changes (a version, chart or role label, for example).".into()
+            } else {
+                format!("and stops matching when any of them changes. These change with every rollout, run or pod: {keys}.")
+            },
+            "Edit the selector down to labels that are stable and select only this workload before applying.".into(),
+        ]
+    };
+    if merged {
+        out.push(format!(
+            "Its rules come from the traffic observed on {}, not on this pod alone.",
+            observed_pods(pods)
+        ));
+    }
+    out
+}
+
+/// The line above a rule for a pod that is selected by its own labels.
+fn peer_note(pod: &PodDetail) -> Option<String> {
+    let (labels, of_workload) = pod.selector();
+    if of_workload || labels.is_empty() {
+        return None;
+    }
+    let who = format!("peer {}/{}", pod.pod_namespace, pod.pod_name);
+    let keys = revision_keys(&labels);
+    Some(if keys.is_empty() {
+        format!("{who} has no usable workload selector and is selected by all of its own labels; the rule stops matching when any of them changes")
+    } else {
+        format!("WARNING: {who} has no usable workload selector and is selected by all of its own labels. These change with every rollout, run or pod: {keys}; the rule then stops matching and this traffic is denied")
+    })
+}
+
 /// A generated policy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneratedPolicy {
-    /// The policy object (keys sorted, as the advisor's encoding/json emits).
+    /// The policy object (keys sorted).
     pub policy: Value,
-    /// The YAML document with the comments spliced in exactly like advisor
-    /// `MarshalPolicyYAML`: header lines before the document, rule comments
+    /// The YAML document with the comments spliced in: header lines before the document, rule comments
     /// directly above their rule.
     pub yaml: String,
     /// The comment lines in document order, without the leading `# `.
@@ -406,20 +541,34 @@ pub struct GeneratedPolicy {
 
 /// Generate a policy for `target` from its observed `traffic`.
 ///
-/// `pod_name` is used for logging only (like the reference); names and
+/// `pod_name` is used for logging only; names and
 /// selectors come from `target`. No traffic, or no usable rule, yields the
-/// default-deny policy.
+/// default-deny policy. `pods` are the pods the traffic is of; with them the
+/// comments say what each selector is made of. The goldens are without.
 pub fn generate(
     kind: PolicyKind,
     pod_name: &str,
     traffic: &[PodTraffic],
     target: &PodDetail,
     data: &dyn BrokerData,
+    pods: Option<&[String]>,
 ) -> Result<GeneratedPolicy, String> {
-    let (policy, comments) = match kind {
+    let selector = target.selector();
+    let notes = pods.map(|pods| target_notes(target, &selector, pods));
+    let target = &PodDetail {
+        labels: selector.0,
+        ..target.clone()
+    };
+    let data = &Noted {
+        data,
+        notes: notes.is_some(),
+    };
+    let (policy, mut comments) = match kind {
         PolicyKind::Standard => standard_policy(pod_name, traffic, target, data),
         PolicyKind::Cilium => cilium_policy(pod_name, traffic, target, data),
     };
+    comments.header.extend(notes.unwrap_or_default());
+    comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
         .map_err(|e| format!("{kind:?} policy for pod {pod_name}: {e}"))?;
     let comment_lines = yaml
@@ -436,8 +585,7 @@ pub fn generate(
     })
 }
 
-/// Render a policy as YAML with `comments` spliced in (advisor
-/// `MarshalPolicyYAML`). Rule comments are keyed by rule index, so the caller
+/// Render a policy as YAML with `comments` spliced in. Rule comments are keyed by rule index, so the caller
 /// may change anything except the order/number of `spec.ingress` /
 /// `spec.egress` rules, and `spec` must stay a top-level key.
 pub fn render_yaml(policy: &Value, comments: &PolicyComments) -> Result<String, String> {
@@ -448,7 +596,7 @@ pub fn render_yaml(policy: &Value, comments: &PolicyComments) -> Result<String, 
 /// Words a YAML 1.1 decoder reads as a boolean that serde_norway (YAML 1.2)
 /// still emits plain. kubectl converts YAML to JSON through a 1.1 parser, so
 /// a port name (or label value) `on` emitted bare becomes `true` and the
-/// policy is rejected; the advisor (sigs.k8s.io/yaml) quotes them. The other
+/// policy is rejected. The other
 /// 1.1 words (`true`, `False`, `null`, `~`, ...) are 1.2 booleans/nulls too, so
 /// serde_norway already quotes them as strings, and a bare `true` / `null` in
 /// its output is a real boolean / null that must stay as is.
@@ -487,7 +635,7 @@ fn quote_yaml11_words(doc: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Shared helpers (types.go, hostnetwork.go, common.HostCIDR)
+// Shared helpers
 // ---------------------------------------------------------------------------
 
 /// Build a JSON object with keys inserted in sorted order, so the output is
@@ -679,7 +827,7 @@ fn unattributed_peer_comment(ip: &str, at: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Time handling (peer.go parseBrokerTime / excludedByGuard / newestTimeStamp)
+// Time handling
 // ---------------------------------------------------------------------------
 
 /// A broker timestamp: RFC 3339 (with zone), or naive UTC with a `T` or space
@@ -766,7 +914,7 @@ fn choose_peer_candidate(candidates: &[PodDetail], at: &str) -> Option<PodDetail
 }
 
 // ---------------------------------------------------------------------------
-// Peer resolution (peer.go)
+// Peer resolution
 // ---------------------------------------------------------------------------
 
 /// The attributed identity of one observed peer. At most one of `pod`/`svc`;
@@ -781,6 +929,8 @@ struct ResolvedPeer {
     unattributed: bool,
     /// It is, or may be, in a namespace the reader may not see.
     elsewhere: bool,
+    /// Say what a selector is made of.
+    notes: bool,
 }
 
 fn canonical_labels(labels: &BTreeMap<String, String>) -> String {
@@ -819,6 +969,9 @@ impl ResolvedPeer {
             return "unattributed".into();
         }
         if let Some(svc) = &self.svc {
+            if svc.selector.is_empty() {
+                return format!("svc:{}/{}", svc.svc_namespace, svc.svc_name);
+            }
             if !self.backends.is_empty() {
                 return format!("host:{}/svc/{}", svc.svc_namespace, svc.svc_name);
             }
@@ -832,22 +985,26 @@ impl ResolvedPeer {
             if is_host_network(pod) {
                 return format!("host:{}/{}", pod.pod_namespace, host_workload_name(pod));
             }
-            if !pod.labels.is_empty() {
-                return format!(
-                    "sel:{}:{}",
-                    pod.pod_namespace,
-                    canonical_labels(&pod.labels)
-                );
+            let (labels, _) = pod.selector();
+            if !labels.is_empty() {
+                return format!("sel:{}:{}", pod.pod_namespace, canonical_labels(&labels));
             }
         }
         "cidr".into()
     }
 }
 
+/// The data of one generation, and whether its comments explain selectors.
+struct Noted<'a> {
+    data: &'a dyn BrokerData,
+    notes: bool,
+}
+
 /// Resolves rows to identities for one generation, memoising every broker
 /// read (N rows to one peer cost one lookup).
 struct PeerResolver<'a> {
     data: &'a dyn BrokerData,
+    notes: bool,
     cache: HashMap<(String, String, String), ResolvedPeer>,
     svc_by_ip: HashMap<String, Option<SvcDetail>>,
     pod_by_ip: HashMap<String, Option<PodDetail>>,
@@ -857,9 +1014,10 @@ struct PeerResolver<'a> {
 }
 
 impl<'a> PeerResolver<'a> {
-    fn new(data: &'a dyn BrokerData) -> Self {
+    fn new(from: &Noted<'a>) -> Self {
         PeerResolver {
-            data,
+            data: from.data,
+            notes: from.notes,
             cache: HashMap::new(),
             svc_by_ip: HashMap::new(),
             pod_by_ip: HashMap::new(),
@@ -935,7 +1093,10 @@ impl<'a> PeerResolver<'a> {
                 ..ResolvedPeer::unattributed(peer_ip)
             }
         } else {
-            p
+            ResolvedPeer {
+                notes: self.notes,
+                ..p
+            }
         };
         self.cache.insert(key, p.clone());
         p
@@ -980,7 +1141,7 @@ impl<'a> PeerResolver<'a> {
                 Some(svc)
                     if svc.svc_name == row.peer_name
                         && svc.svc_namespace == row.peer_namespace
-                        && !svc.selector.is_empty() =>
+                        && (!svc.spec_unknown || !svc.selector.is_empty()) =>
                 {
                     self.svc_peer(peer_ip, svc)
                 }
@@ -994,7 +1155,7 @@ impl<'a> PeerResolver<'a> {
                 }
             },
             other => {
-                // Reference behaviour: an unknown kind resolves by IP WITHOUT
+                // An unknown kind resolves by IP WITHOUT
                 // the row time (no start-time guard).
                 tracing::warn!(
                     "Unknown stored peer kind {other:?} for IP {peer_ip}; resolving by IP"
@@ -1007,7 +1168,7 @@ impl<'a> PeerResolver<'a> {
     /// `resolveByIP`: Service by ClusterIP, then the guarded pod candidates.
     fn resolve_by_ip(&mut self, peer_ip: &str, at: &str) -> ResolvedPeer {
         if let Some(svc) = self.service_by_ip(peer_ip) {
-            if !svc.selector.is_empty() {
+            if !svc.spec_unknown || !svc.selector.is_empty() {
                 return self.svc_peer(peer_ip, svc);
             }
         }
@@ -1207,7 +1368,7 @@ fn sort_rules(rules: &mut [PeerRule]) {
 fn process_traffic(
     traffic: &[PodTraffic],
     target: &PodDetail,
-    data: &dyn BrokerData,
+    data: &Noted,
 ) -> (Vec<PeerRule>, Vec<PeerRule>) {
     let mut resolver = PeerResolver::new(data);
     let (mut ingress, mut egress) = (Vec::new(), Vec::new());
@@ -1224,7 +1385,7 @@ fn process_traffic(
             continue;
         };
         let peer = row.traffic_in_out_ip.as_str();
-        if peer.is_empty() || peer == target.pod_ip {
+        if peer.is_empty() || peer == target.pod_ip || peer == row.pod_ip {
             continue;
         }
         let Some(port) = parse_port(port_str) else {
@@ -1260,14 +1421,14 @@ fn process_traffic(
 }
 
 // ---------------------------------------------------------------------------
-// Comments (hostnetwork.go PolicyComments / insertComments)
+// Comments
 // ---------------------------------------------------------------------------
 
-/// The YAML comments a generated policy carries (advisor `PolicyComments`):
+/// The YAML comments a generated policy carries:
 /// `header` lines precede the document; `ingress` / `egress` map a rule index
 /// (position in `spec.ingress` / `spec.egress`) to the lines rendered directly
 /// above that rule. Lines are stored without the leading `# `.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PolicyComments {
     pub header: Vec<String>,
     pub ingress: BTreeMap<usize, Vec<String>>,
@@ -1275,6 +1436,17 @@ pub struct PolicyComments {
 }
 
 impl PolicyComments {
+    /// The names in them come from outside. A line break in one would end the
+    /// comment and make the rest of it part of the policy.
+    fn keep_to_their_lines(&mut self) {
+        let rules = self.ingress.values_mut().chain(self.egress.values_mut());
+        for line in self.header.iter_mut().chain(rules.flatten()) {
+            if line.contains(breaks_line) {
+                *line = line.replace(breaks_line, " ");
+            }
+        }
+    }
+
     fn add(section: &mut BTreeMap<usize, Vec<String>>, idx: usize, line: Option<String>) {
         if let Some(line) = line.filter(|l| !l.is_empty()) {
             section.entry(idx).or_default().push(line);
@@ -1284,6 +1456,11 @@ impl PolicyComments {
     fn is_empty(&self) -> bool {
         self.header.is_empty() && self.ingress.is_empty() && self.egress.is_empty()
     }
+}
+
+/// What YAML 1.1 or 1.2 ends a line at, and every other control character.
+fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// `insertComments`: header lines before the document; each rule comment
@@ -1326,7 +1503,7 @@ fn insert_comments(doc: &str, c: &PolicyComments) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Standard NetworkPolicy (standard_policy.go)
+// Standard NetworkPolicy
 // ---------------------------------------------------------------------------
 
 fn label_selector(labels: &BTreeMap<String, String>) -> Value {
@@ -1368,6 +1545,26 @@ fn namespaced_peer(labels: &BTreeMap<String, String>, namespace: &str) -> Value 
     ])
 }
 
+/// A Service without a selector has no pods to name, and its ClusterIP is gone
+/// by the time a policy looks at the packet.
+fn no_selector_comment(svc: &SvcDetail, what: &str) -> String {
+    let lead = format!(
+        "Service {}/{} has no selector",
+        svc.svc_namespace, svc.svc_name
+    );
+    if what == KUBE_APISERVER {
+        format!("{lead} — kube-apiserver entity covers its endpoints")
+    } else {
+        format!(
+            "{lead} — {what} {} is its ClusterIP and will not match after DNAT",
+            svc.svc_ip
+        )
+    }
+}
+
+/// Cilium's entity for the API server, whose Service has no selector.
+const KUBE_APISERVER: &str = "kube-apiserver";
+
 /// `peersForResolved`: the NetworkPolicyPeer list for one attributed peer and
 /// the comment above its rule. Empty = drop the rule.
 fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>) {
@@ -1383,6 +1580,9 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         return ip_block_peer(Some(peer.unattributed_comment(at)));
     }
     if let Some(svc) = &peer.svc {
+        if svc.selector.is_empty() {
+            return ip_block_peer(Some(no_selector_comment(svc, "ipBlock")));
+        }
         if !peer.backends.is_empty() {
             let cidrs = host_network_service_cidrs(&peer.backends);
             if cidrs.is_empty() {
@@ -1407,8 +1607,12 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         if is_host_network(pod) {
             return ip_block_peer(Some(host_network_peer_comment(pod, ip, "podSelector")));
         }
-        if !pod.labels.is_empty() {
-            return (vec![namespaced_peer(&pod.labels, &pod.pod_namespace)], None);
+        let (labels, _) = pod.selector();
+        if !labels.is_empty() {
+            return (
+                vec![namespaced_peer(&labels, &pod.pod_namespace)],
+                peer.notes.then(|| peer_note(pod)).flatten(),
+            );
         }
     }
     ip_block_peer(None)
@@ -1449,7 +1653,7 @@ fn standard_policy(
     pod_name: &str,
     traffic: &[PodTraffic],
     target: &PodDetail,
-    data: &dyn BrokerData,
+    data: &Noted,
 ) -> (Value, PolicyComments) {
     let mut comments = PolicyComments::default();
     if is_host_network(target) {
@@ -1461,7 +1665,7 @@ fn standard_policy(
     }
     let (ingress, egress) = process_traffic(traffic, target, data);
 
-    // policyTypes follows the INTERNAL rule lists (reference behaviour): a
+    // policyTypes follows the INTERNAL rule lists: a
     // direction whose every rule was dropped keeps its policyType with no
     // rules, i.e. denies that direction.
     let mut policy_types = Vec::new();
@@ -1501,7 +1705,7 @@ fn sorted(m: Map<String, Value>) -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// CiliumNetworkPolicy (cilium_policy.go, cilium_types.go)
+// CiliumNetworkPolicy
 // ---------------------------------------------------------------------------
 
 const CILIUM_NAMESPACE_LABEL: &str = "k8s:io.kubernetes.pod.namespace";
@@ -1543,7 +1747,9 @@ fn cilium_peer_selector(
 
 enum CiliumPeer {
     Endpoints(Value),
+    /// The nodes.
     Entities,
+    ApiServer,
     Cidr(String),
     None,
 }
@@ -1562,6 +1768,13 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
         return cidr(Some(peer.unattributed_comment(at)));
     }
     if let Some(svc) = &peer.svc {
+        if svc.selector.is_empty() {
+            if svc.svc_namespace == "default" && svc.svc_name == "kubernetes" {
+                let comment = no_selector_comment(svc, KUBE_APISERVER);
+                return (CiliumPeer::ApiServer, Some(comment));
+            }
+            return cidr(Some(no_selector_comment(svc, "cidr")));
+        }
         if !peer.backends.is_empty() {
             return (
                 CiliumPeer::Entities,
@@ -1589,14 +1802,11 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
                 Some(host_network_peer_comment(pod, ip, "endpointSelector")),
             );
         }
-        if !pod.labels.is_empty() {
+        let (labels, _) = pod.selector();
+        if !labels.is_empty() {
             return (
-                CiliumPeer::Endpoints(cilium_peer_selector(
-                    &pod.labels,
-                    &pod.pod_namespace,
-                    policy_ns,
-                )),
-                None,
+                CiliumPeer::Endpoints(cilium_peer_selector(&labels, &pod.pod_namespace, policy_ns)),
+                peer.notes.then(|| peer_note(pod)).flatten(),
             );
         }
     }
@@ -1654,6 +1864,9 @@ fn cilium_rules(
             }
             CiliumPeer::Cidr(c) => {
                 m.insert(cidr_f.into(), Value::Array(vec![Value::from(c)]));
+            }
+            CiliumPeer::ApiServer => {
+                m.insert(entities_f.into(), Value::from(vec![KUBE_APISERVER]));
             }
             CiliumPeer::Entities => {
                 if let Some(&idx) = entity_rule_by_ports.get(&ports_key) {
@@ -1718,7 +1931,7 @@ fn cilium_policy(
     pod_name: &str,
     traffic: &[PodTraffic],
     target: &PodDetail,
-    data: &dyn BrokerData,
+    data: &Noted,
 ) -> (Value, PolicyComments) {
     let mut comments = PolicyComments::default();
     if is_host_network(target) {
