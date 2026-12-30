@@ -247,7 +247,7 @@ func init() {
 	networkPolicyCmd.Flags().BoolVarP(&allNamespaces, "all-namespaces", "A", false, "Generate policies for all pods in all namespaces")
 	networkPolicyCmd.Flags().StringVarP(&policyType, "type", "t", "kubernetes", "Type of network policy to generate (kubernetes or cilium)")
 	networkPolicyCmd.Flags().StringSliceVar(&dnsNames, "dns-names", nil, "With --type cilium: DNS names to allow in place of the addresses they led to, comma-separated. Without it, the names that could be used are logged")
-	networkPolicyCmd.Flags().BoolVar(&dryRun, "dry-run", true, "Only generate policies and save to files without applying them to the cluster")
+	networkPolicyCmd.Flags().BoolVar(&dryRun, "dry-run", true, "Has no effect: policies are only written to files, never applied")
 	networkPolicyCmd.Flags().StringVar(&outputDir, "output-dir", "network-policies", "Directory to store generated network policies")
 
 	// Add completion for the policy type flag — must stay in lockstep
@@ -268,9 +268,9 @@ func setupLogger() {
 	// because the strict-equals check fails. Same defensive trim
 	// applied everywhere else in the codebase.
 	logLevel := zerolog.InfoLevel
-	debug := strings.TrimSpace(os.Getenv("DEBUG"))
+	fromEnv := strings.TrimSpace(os.Getenv("DEBUG"))
 	verbose := strings.TrimSpace(os.Getenv("VERBOSE"))
-	if debug == "true" || verbose == "true" {
+	if debug || fromEnv == "true" || verbose == "true" {
 		logLevel = zerolog.DebugLevel
 	}
 

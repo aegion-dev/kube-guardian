@@ -11,7 +11,9 @@ import (
 
 	log "github.com/rs/zerolog/log"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 )
@@ -42,9 +44,31 @@ func IsPodReady(pod *corev1.Pod) bool {
 // flag is empty AND the KUBE_GUARDIAN_NAMESPACE env var is unset.
 var (
 	serviceNamespace = "kguardian"
-	serviceName      = "broker"
 	ports            = []string{"9090:9090"}
+	// The chart's name for the Service, then the one of installs made without
+	// the chart.
+	serviceNames = []string{"kguardian-broker", "broker"}
 )
+
+// findBrokerService gets the Service called name, or without a name the first
+// of serviceNames that exists.
+func findBrokerService(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (*corev1.Service, error) {
+	names := serviceNames
+	if name != "" {
+		names = []string{name}
+	}
+	var err error
+	for _, n := range names {
+		var service *corev1.Service
+		if service, err = clientset.CoreV1().Services(namespace).Get(ctx, n, metav1.GetOptions{}); err == nil {
+			return service, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("failed to read the kguardian broker service %s/%s: %w", namespace, n, err)
+		}
+	}
+	return nil, fmt.Errorf("no kguardian broker service %s in namespace %s (set --broker-namespace or --broker-service): %w", strings.Join(names, " or "), namespace, err)
+}
 
 // PortForward sets up a port-forwarding from the local machine to the given pod.
 // It runs the port-forwarding operation in a Goroutine and returns a channel to stop the port-forwarding.
@@ -90,29 +114,20 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 			actualNamespace = serviceNamespace
 		}
 
-		// Resolve service name: flag > default
-		actualService := brokerService
-		if actualService == "" {
-			actualService = serviceName
-		}
-
-		log.Debug().Msgf("Looking for broker service %s in namespace: %s", actualService, actualNamespace)
-
 		// Use a context with timeout for all operations
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		// Fetch the service
-		service, err := config.Clientset.CoreV1().Services(actualNamespace).Get(ctx, actualService, metav1.GetOptions{})
+		log.Debug().Msgf("Looking for the broker service in namespace %s", actualNamespace)
+		service, err := findBrokerService(ctx, config.Clientset, actualNamespace, brokerService)
 		if err != nil {
-			log.Error().Err(err).Msgf("Error collecting broker service %s in namespace %s", actualService, actualNamespace)
-			errChan <- fmt.Errorf("failed to find kguardian broker service %s/%s: %w", actualNamespace, actualService, err)
+			errChan <- err
 			close(done)
 			return
 		}
 
 		if len(service.Spec.Selector) == 0 {
-			err := fmt.Errorf("service %s/%s has no selectors", actualNamespace, actualService)
+			err := fmt.Errorf("service %s/%s has no selectors", actualNamespace, service.Name)
 			log.Error().Msg(err.Error())
 			errChan <- err
 			close(done)
@@ -139,7 +154,7 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 
 		if len(pods.Items) == 0 {
 			err := fmt.Errorf("no pods found for service %s/%s with selector %s",
-				actualNamespace, actualService, labelSelectorString)
+				actualNamespace, service.Name, labelSelectorString)
 			log.Error().Msg(err.Error())
 			errChan <- err
 			close(done)
@@ -167,7 +182,7 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 		}
 
 		if !foundReadyPod {
-			err := fmt.Errorf("no ready pods found for service %s/%s", actualNamespace, actualService)
+			err := fmt.Errorf("no ready pods found for service %s/%s", actualNamespace, service.Name)
 			log.Error().Msg(err.Error())
 			errChan <- err
 			close(done)
