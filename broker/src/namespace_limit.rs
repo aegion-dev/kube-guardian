@@ -89,6 +89,11 @@ const RULES: &[(&str, Rule)] = &[
     ("/image-trust", Rule::Query),
     ("/attack-paths", Rule::Handler),
     ("/compliance", Rule::Query),
+    ("/compliance/exceptions", Rule::Handler),
+    ("/compliance/exceptions/{id}", Rule::Handler),
+    ("/compliance/exceptions/{id}/comments", Rule::Handler),
+    ("/compliance/exceptions/{id}/withdraw", Rule::Handler),
+    ("/compliance/exceptions/{id}/decision", Rule::Handler),
     ("/compliance/results", Rule::Query),
     ("/compliance/history", Rule::Query),
     ("/follow-ups", Rule::Handler),
@@ -136,7 +141,8 @@ fn rule_of(method: &Method, pattern: &str) -> Option<Rule> {
         // A read that carries its options in a body (auth.rs).
         || (method == Method::POST
             && pattern == "/seccomp/profiles/{namespace}/{kind}/{name}/export");
-    // Writes about the one workload in the path (follow_ups.rs).
+    // Writes about the one workload in the path (follow_ups.rs), or about an
+    // exception (risk_acceptance.rs).
     let writes = matches!(
         (method.as_str(), pattern),
         ("PUT", "/workloads/{namespace}/{kind}/{name}/follow-ups")
@@ -147,6 +153,14 @@ fn rule_of(method: &Method, pattern: &str) -> Option<Rule> {
             | (
                 "POST",
                 "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket"
+            )
+            // The handler compares with the namespace it is about.
+            | (
+                "POST",
+                "/compliance/exceptions"
+                    | "/compliance/exceptions/{id}/comments"
+                    | "/compliance/exceptions/{id}/withdraw"
+                    | "/compliance/exceptions/{id}/decision"
             )
     );
     if !reads && !writes {

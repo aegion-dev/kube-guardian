@@ -209,6 +209,8 @@ struct Facts {
     late: Vec<Late>,
     /// Due within a week.
     soon: usize,
+    /// Exceptions that wait for a decision, and that end soon.
+    exceptions: (usize, usize),
     /// Parts of kguardian with a problem.
     problems: Vec<(String, String)>,
 }
@@ -287,7 +289,7 @@ fn facts(
     .map(|w| (w.ns, w.kind, w.name))
     .collect();
 
-    let ex = crate::compliance_exceptions::Exceptions::load();
+    let ex = crate::compliance_exceptions::Exceptions::all(conn, now)?;
     let (cluster, by_ns) = crate::compliance::count_all(conn, &ex, now)?;
     let chosen: Vec<_> = match only {
         None => vec![&cluster],
@@ -329,6 +331,7 @@ fn facts(
         .filter(|f| f.total > 0)
         .collect();
     let (late, soon) = crate::follow_ups::due(conn, only, now.date_naive())?;
+    let exceptions = crate::risk_acceptance::outstanding(conn, only, now.date_naive())?;
     Ok(Facts {
         workloads,
         urgent,
@@ -337,6 +340,7 @@ fn facts(
         frameworks,
         late,
         soon,
+        exceptions,
         problems: crate::setup::problems(conn, now.naive_utc()),
     })
 }
@@ -522,6 +526,20 @@ fn write(r: &Report, f: &Facts, before: Option<&Snapshot>, ui: Option<&str>) -> 
         })
         .collect();
     p.list(&lines, 0);
+    let (waiting, ending) = f.exceptions;
+    if waiting > 0 {
+        p.say(&format!(
+            "{} for a decision.",
+            n(waiting, "exception waits", "exceptions wait")
+        ));
+    }
+    if ending > 0 {
+        p.say(&format!(
+            "{} in the next {} days. What they accept then counts as failing again.",
+            n(ending, "exception ends", "exceptions end"),
+            crate::risk_acceptance::SOON_DAYS
+        ));
+    }
     p.link(ui, "compliance", "Open Compliance");
     if !f.problems.is_empty() {
         p.head("kguardian itself");

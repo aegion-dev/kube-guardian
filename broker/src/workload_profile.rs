@@ -4346,6 +4346,7 @@ pub fn snapshot_tick(
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .execute(conn)?;
     crate::follow_ups::prune(conn)?;
+    crate::risk_acceptance::prune(conn)?;
     Ok(stats)
 }
 

@@ -1,9 +1,10 @@
 //! Accepted failures of the compliance report ([`crate::compliance`]).
 //!
-//! They come from a file the chart writes (`broker.compliance.exceptions`),
-//! never from the API: an exception is a decision someone answers for, so it
-//! is reviewed and recorded where the rest of the configuration is. The file
-//! is read for every report, so an edit needs no restart.
+//! An exception is a decision someone answers for, so nobody makes one alone.
+//! Some come from a file the chart writes (`broker.compliance.exceptions`) and
+//! are reviewed with the rest of the configuration; the file is read for every
+//! report, so an edit needs no restart. The others were asked for by one person
+//! and approved by another ([`crate::risk_acceptance`]). A report has both.
 //!
 //! An exception turns `fail` into `accepted` for the named workloads, or
 //! nodes, and checks, until its last day ends (UTC). It never touches `unknown`, and
@@ -11,13 +12,52 @@
 //! is listed with the reason and changes nothing.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const FILE_ENV: &str = "COMPLIANCE_EXCEPTIONS_FILE";
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_ENTRIES: usize = 500;
 const MAX_TEXT: usize = 500;
+const MAX_MITIGATIONS: usize = 4000;
+
+/// Why a failure is accepted. It is `accepted` in the report for each of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Treatment {
+    /// The risk is known and taken.
+    #[default]
+    Accepted,
+    /// Something else is done about it.
+    Mitigated,
+    /// The check is not about what this workload is for.
+    NotApplicable,
+}
+
+impl Treatment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Treatment::Accepted => "accepted",
+            Treatment::Mitigated => "mitigated",
+            Treatment::NotApplicable => "notApplicable",
+        }
+    }
+
+    pub fn of(s: &str) -> Self {
+        match s {
+            "mitigated" => Treatment::Mitigated,
+            "notApplicable" => Treatment::NotApplicable,
+            _ => Treatment::Accepted,
+        }
+    }
+}
+
+/// Where one that was approved here is kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    pub id: i64,
+    pub approved_by: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,10 +74,17 @@ pub struct Exception {
     pub owner: String,
     /// The last day it applies.
     pub expires: NaiveDate,
+    #[serde(default)]
+    pub treatment: Treatment,
+    /// What is done about it instead.
+    pub mitigations: Option<String>,
+    /// None for one from the chart.
+    #[serde(skip)]
+    pub record: Option<Record>,
 }
 
 impl Exception {
-    fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<String> {
         let (scope, on) = match (&self.namespace, &self.node) {
             (Some(ns), None) => ("namespace", ns),
             (None, Some(n)) => ("node", n),
@@ -54,6 +101,24 @@ impl Exception {
             if v.chars().count() > MAX_TEXT {
                 return Some(format!("{field} is longer than {MAX_TEXT} characters"));
             }
+        }
+        if self
+            .mitigations
+            .as_ref()
+            .is_some_and(|m| m.chars().count() > MAX_MITIGATIONS)
+        {
+            return Some(format!(
+                "mitigations is longer than {MAX_MITIGATIONS} characters"
+            ));
+        }
+        if self.treatment == Treatment::Mitigated
+            && self
+                .mitigations
+                .as_deref()
+                .is_none_or(|m| m.trim().is_empty())
+            && self.record.is_none()
+        {
+            return Some("treatment is mitigated, and mitigations is empty".into());
         }
         if self.name.is_some() != self.kind.is_some() {
             return Some("kind and name must be set together".into());
@@ -97,7 +162,7 @@ impl Exception {
     }
 }
 
-/// What the file holds, in its order.
+/// What the file holds, in its order, then those approved here.
 #[derive(Debug, Default)]
 pub struct Exceptions {
     entries: Vec<Result<Exception, String>>,
@@ -106,7 +171,34 @@ pub struct Exceptions {
 }
 
 impl Exceptions {
-    pub fn load() -> Self {
+    /// All of them, as they are now.
+    pub fn all(
+        conn: &mut diesel::pg::PgConnection,
+        now: DateTime<Utc>,
+    ) -> diesel::QueryResult<Self> {
+        let mut all = Self::from_file();
+        let approved = crate::risk_acceptance::approved(conn, now)?;
+        // One that names a check this version does not have is listed as such.
+        all.entries.extend(approved.into_iter().map(|e| {
+            let why = e.problem().map(|p| match &e.record {
+                Some(r) => format!("no. {}: {p}", r.id),
+                None => p,
+            });
+            why.map_or(Ok(e), Err)
+        }));
+        Ok(all)
+    }
+
+    /// Only this one, as if it were in force.
+    pub(crate) fn only(mut e: Exception) -> Self {
+        e.expires = NaiveDate::MAX;
+        Exceptions {
+            entries: vec![Ok(e)],
+            error: None,
+        }
+    }
+
+    fn from_file() -> Self {
         match std::env::var(FILE_ENV) {
             Ok(p) if !p.trim().is_empty() => Self::read(p.trim()),
             _ => Self::default(),
@@ -215,6 +307,9 @@ impl Exceptions {
                 Ok(e) if ns.is_none_or(|n| Some(n) == e.namespace.as_deref()) => Some(json!({
                     "namespace": e.namespace, "node": e.node, "kind": e.kind, "name": e.name, "checks": e.checks,
                     "reason": e.reason, "owner": e.owner, "expires": e.expires,
+                    "treatment": e.treatment, "mitigations": e.mitigations,
+                    "id": e.record.as_ref().map(|r| r.id),
+                    "approvedBy": e.record.as_ref().map(|r| r.approved_by.as_str()),
                     "status": if e.active(now) { "active" } else { "expired" },
                     "accepted": used, "problem": null,
                 })),
@@ -223,6 +318,7 @@ impl Exceptions {
                 Err(p) => Some(json!({
                     "namespace": null, "node": null, "kind": null, "name": null, "checks": [],
                     "reason": null, "owner": null, "expires": null,
+                    "treatment": null, "mitigations": null, "id": null, "approvedBy": null,
                     "status": "invalid", "accepted": 0,
                     "problem": format!("exception {}: {p}", i + 1),
                 })),

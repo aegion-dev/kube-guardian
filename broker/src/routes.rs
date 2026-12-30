@@ -139,6 +139,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(crate::api_keys::keys_resource())
         .service(crate::setup::resource())
         .service(crate::api_keys::key_resource())
+        .configure(crate::risk_acceptance::configure)
         .service(crate::follow_ups::list_resource())
         .service(crate::follow_ups::workload_resource())
         .service(crate::follow_ups::comments_resource())

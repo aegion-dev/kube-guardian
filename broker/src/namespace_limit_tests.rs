@@ -185,6 +185,9 @@ fn clean(conn: &mut PgConnection) {
             .execute(conn)
             .unwrap();
     }
+    diesel::sql_query("DELETE FROM risk_acceptances WHERE id IN (991, 992)")
+        .execute(conn)
+        .unwrap();
     for i in [201, 202] {
         diesel::sql_query(format!(
             "DELETE FROM image_vulnerabilities WHERE digest = '{0}'",
@@ -473,6 +476,16 @@ fn seed(conn: &mut PgConnection) {
         ))
         .execute(conn)
         .unwrap();
+        let id = if name == MARK { 992 } else { 991 };
+        diesel::sql_query(format!(
+            "INSERT INTO risk_acceptances (id, cluster_id, pod_namespace, checks, treatment, \
+                 reason, owner, expires, requested_by, state) \
+             VALUES ({id}, '{}', '{ns}', '{{hostPID}}', 'accepted', '{name}', 'ann', \
+                 CURRENT_DATE + 9, 'ann', 'approved')",
+            crate::image_inventory::DEFAULT_CLUSTER_ID
+        ))
+        .execute(conn)
+        .unwrap();
     }
     crate::supplychain_read::refresh_cve_summary(conn).unwrap();
 }
@@ -480,7 +493,9 @@ fn seed(conn: &mut PgConnection) {
 /// `pattern` with the names seeded for one of the two.
 fn url(pattern: &str, rule: Rule, name: &str, ns: &str, image: u8) -> String {
     let n = u8::from(name == MARK);
+    let exception = if name == MARK { "992" } else { "991" };
     let p = pattern
+        .replace("/exceptions/{id}", &format!("/exceptions/{exception}"))
         .replace("{namespace}", ns)
         .replace("{kind}", "Deployment")
         .replace("{digest}", &d(image))

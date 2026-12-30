@@ -42,6 +42,13 @@ fn profile(ns: &str, pod: Value, c: Value) -> Profile {
     p
 }
 
+/// One that fails `privileged`, for risk_acceptance_tests.rs.
+pub(crate) fn privileged_profile(ns: &str) -> Profile {
+    let mut s = hardened();
+    s["privileged"] = json!(true);
+    profile(ns, json!({ "volumeTypes": [], "sysctls": [] }), s)
+}
+
 fn with_role(p: &mut Profile, verbs: &[&str], groups: &[&str], resources: &[&str], wide: bool) {
     let roles: Vec<BoundRole> = serde_json::from_value(json!([{
         "role": "r", "kind": "clusterRole", "binding": "ClusterRoleBinding/b", "clusterWide": wide,
@@ -566,6 +573,9 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
         json!({ "kind": null }),
         json!({ "workload": "web" }),
         json!({ "node": "n1" }),
+        json!({ "treatment": "mitigated" }),
+        json!({ "treatment": "waved through" }),
+        json!({ "record": {"id": 1} }),
         json!({ "namespace": null, "node": "n1" }),
         json!({ "checks": ["kubeletAnonymousAuth"] }),
     ] {
