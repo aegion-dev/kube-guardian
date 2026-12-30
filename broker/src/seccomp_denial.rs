@@ -70,13 +70,12 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 /// denial rollup is looked up with a key built there.
 type WorkloadKey = (String, String, String);
 
-/// One pod's `(namespace, workload_kind, workload_name)` as `pod_details`
-/// holds it. Every field is nullable there: the namespace on legacy rows,
-/// the workload pair until the controller resolves ownerReferences.
-type PodAttribution = (Option<String>, Option<String>, Option<String>);
+/// One pod's `(workload_kind, workload_name)` as `pod_details` holds it: both
+/// NULL until the controller resolves ownerReferences.
+type PodAttribution = (Option<String>, Option<String>);
 
-/// Pod name -> its attribution, for the pods named in one ingest batch.
-type AttributionIndex = HashMap<String, PodAttribution>;
+/// `(namespace, name)` -> attribution, for the pods named in one ingest batch.
+type AttributionIndex = HashMap<(String, String), PodAttribution>;
 
 /// `(namespace, kind, name, syscall, action, count, last_seen)` — one
 /// attributed denial, as `DenialIndex::with_rows` folds it. Test-only: the
@@ -747,9 +746,7 @@ struct FoldedBatch {
 
 /// Pod -> owning workload, for the pods named in one batch.
 ///
-/// Keyed on pod name because that is `pod_details`' primary key, but the
-/// namespace is verified before the attribution is used: see
-/// [`attribute`].
+/// Keyed on namespace and name.
 fn attribution_index(
     conn: &mut PgConnection,
     pod_names: &BTreeSet<String>,
@@ -770,19 +767,17 @@ fn attribution_index(
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .map(|(name, ns, kind, workload)| (name, (ns, kind, workload)))
+        .filter_map(|(name, ns, kind, workload)| Some(((ns?, name), (kind, workload))))
         .collect())
 }
 
 /// The workload a denial belongs to, or `(None, None)` when it cannot be
 /// resolved.
 ///
-/// The namespace check is not defensive tidiness. `pod_details`' key is the
-/// pod name alone, so two pods with the same name in different namespaces
-/// collapse to one row, and attributing a denial by name alone would then
-/// name ANOTHER TEAM'S workload as the one the kernel acted on — in a
-/// `SeccompProfile` status, on a dashboard, and in an alert. Refusing to
-/// attribute is the correct answer there.
+/// `pod_details` is the row of exactly this pod. Another one of the same name
+/// in a different namespace would name ANOTHER TEAM'S workload as the one the
+/// kernel acted on, in a `SeccompProfile` status, on a dashboard and in an
+/// alert.
 ///
 /// # Refusing is not free, and it used to be treated as if it were
 ///
@@ -820,20 +815,12 @@ fn attribution_index(
 ///
 /// Pure so the refusal has a test rather than a comment.
 fn attribute(
-    denial_namespace: &str,
     pod_name: &str,
     pod_details: Option<&PodAttribution>,
 ) -> (Option<String>, Option<String>) {
-    let Some((ns, kind, workload)) = pod_details else {
+    let Some((kind, workload)) = pod_details else {
         return (None, None);
     };
-    // A pod_details row with no namespace recorded cannot be disproved, and
-    // predates nothing in this schema that would make it common; treat it as
-    // a match rather than throwing away attribution the controller did
-    // resolve.
-    if ns.as_deref().is_some_and(|n| n != denial_namespace) {
-        return (None, None);
-    }
     match (kind, workload) {
         (Some(k), Some(w)) => (Some(k.clone()), Some(w.clone())),
         (None, None) => (Some(BARE_POD_KIND.to_string()), Some(pod_name.to_string())),
@@ -1000,8 +987,8 @@ fn store_batch(
     let mut inserts: Vec<NewDenial> = Vec::with_capacity(rows.len());
     let mut increments: Vec<(DenialLabels, i64)> = Vec::with_capacity(rows.len());
     for d in rows {
-        let (workload_kind, workload_name) =
-            attribute(&d.pod_namespace, &d.pod_name, index.get(&d.pod_name));
+        let pod = (d.pod_namespace.clone(), d.pod_name.clone());
+        let (workload_kind, workload_name) = attribute(&d.pod_name, index.get(&pod));
         if workload_kind.is_none() {
             unattributed += 1;
         }
@@ -2960,12 +2947,11 @@ mod tests {
     #[test]
     fn attribution_uses_the_pods_resolved_workload() {
         let pd = (
-            Some("media".to_string()),
             Some("Deployment".to_string()),
             Some("media-transform".to_string()),
         );
         assert_eq!(
-            attribute("media", "media-transform-abc", Some(&pd)),
+            attribute("media-transform-abc", Some(&pd)),
             (
                 Some("Deployment".to_string()),
                 Some("media-transform".to_string())
@@ -2973,32 +2959,12 @@ mod tests {
         );
     }
 
-    /// `pod_details` is keyed on pod name alone, so a name reused in another
-    /// namespace resolves to the wrong row. Attributing on that would name
-    /// another team's workload as the one the kernel acted on — in a CR
-    /// status, on a dashboard and in an alert. The denial is still stored
-    /// and still queryable by pod; it just does not claim a workload it
-    /// cannot prove.
-    #[test]
-    fn attribution_refuses_a_namespace_mismatch() {
-        let pd = (
-            Some("payments".to_string()),
-            Some("Deployment".to_string()),
-            Some("ledger".to_string()),
-        );
-        assert_eq!(attribute("media", "ledger-0", Some(&pd)), (None, None));
-    }
-
     #[test]
     fn attribution_is_none_for_an_unknown_pod_or_a_half_resolved_one() {
-        assert_eq!(attribute("media", "web-7", None), (None, None));
-        let half = (
-            Some("media".to_string()),
-            Some("Deployment".to_string()),
-            None,
-        );
+        assert_eq!(attribute("web-7", None), (None, None));
+        let half = (Some("Deployment".to_string()), None);
         assert_eq!(
-            attribute("media", "web-7", Some(&half)),
+            attribute("web-7", Some(&half)),
             (None, None),
             "half a workload key would group unrelated workloads together"
         );
@@ -3009,36 +2975,13 @@ mod tests {
     /// for as long as its rows live; it is its own workload instead.
     #[test]
     fn attribution_makes_a_known_bare_pod_its_own_workload() {
-        let pd = (Some("kube-system".to_string()), None, None);
+        let pd = (None, None);
         assert_eq!(
-            attribute("kube-system", "kube-apiserver-node-a", Some(&pd)),
+            attribute("kube-apiserver-node-a", Some(&pd)),
             (
                 Some("Pod".to_string()),
                 Some("kube-apiserver-node-a".to_string())
             )
-        );
-        assert_eq!(
-            attribute("shop", "kube-apiserver-node-a", Some(&pd)),
-            (None, None),
-            "the namespace guard applies to bare pods too"
-        );
-    }
-
-    #[test]
-    fn attribution_tolerates_a_pod_row_with_no_namespace() {
-        let pd = (
-            None,
-            Some("DaemonSet".to_string()),
-            Some("node-exporter".to_string()),
-        );
-        assert_eq!(
-            attribute("kube-system", "node-exporter-x", Some(&pd)),
-            (
-                Some("DaemonSet".to_string()),
-                Some("node-exporter".to_string())
-            ),
-            "a missing namespace cannot disprove the match; throwing away \
-             attribution the controller resolved is the worse failure"
         );
     }
 
@@ -3759,7 +3702,7 @@ mod tests {
                 pd::workload_kind.eq(kind),
                 pd::workload_name.eq(name),
             ))
-            .on_conflict(pd::pod_name)
+            .on_conflict((pd::pod_namespace, pd::pod_name))
             .do_nothing()
             .execute(conn)
             .expect("seed pod_details");

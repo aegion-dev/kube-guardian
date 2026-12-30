@@ -90,8 +90,8 @@ test("an unknown tier is never assumed full", async () => {
     ["a value that is not a tier", { "/pod/name/web-1": pod({ capture_level: "everything" }) }],
     ["no pod record", {}],
     ["the pod record cannot be read", { "/pod/name/web-1": 500 }],
-    // /pod/name is keyed on the name alone: a record from another namespace
-    // says nothing about the pod these syscalls came from.
+    // A record from another namespace says nothing about the pod these
+    // syscalls came from.
     ["the record is a same-named pod in another namespace", { "/pod/name/web-1": pod({ pod_namespace: "staging", capture_level: "full" }) }],
   ];
   for (const [label, podRoute] of unknown) {
@@ -110,8 +110,7 @@ test("the tier is matched case-insensitively, as the UI reads it", async () => {
 });
 
 test("with several rows, the one in the pod record's namespace is used", async () => {
-  // pod_syscalls is keyed on pod_name today, so the broker cannot return two
-  // rows; if it ever does, the profile and the tier must be the same pod's.
+  // The profile and the tier must be the same pod's.
   routes = {
     "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "execve" }), row({ pod_namespace: "prod", syscalls: "read" })],
     "/pod/name/web-1": pod({ pod_namespace: "prod" }),
@@ -120,6 +119,24 @@ test("with several rows, the one in the pod record's namespace is used", async (
   assert.equal(got.namespace, "prod");
   assert.deepEqual(got.profile.syscalls[0].names, ["read"]);
   assert.equal(got.mode, "enforce");
+});
+
+test("the namespace of the question decides between pods of one name", async () => {
+  const asked: string[] = [];
+  const seen = (req: http.IncomingMessage) => { asked.push(req.url ?? ""); };
+  server.on("request", seen);
+  // As a broker before 1.21.0 answers, which ignores the namespace.
+  routes = {
+    "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "execve" }), row({ syscalls: "read" })],
+    "/pod/name/web-1": pod({ pod_namespace: "staging" }),
+  };
+  const res = await executeInProcessTool("generate_seccomp_profile", { pod_name: "web-1", namespace: "prod" });
+  server.off("request", seen);
+  const got = JSON.parse(res.text) as Result;
+  assert.deepEqual(asked, ["/pod/syscalls/web-1?namespace=prod", "/pod/name/web-1?namespace=prod"]);
+  assert.equal(got.namespace, "prod");
+  assert.deepEqual(got.profile.syscalls[0].names, ["read"]);
+  assert.equal(got.mode, "audit", "the record is the other pod's");
 });
 
 test("no syscall row is an error, not an empty profile", async () => {

@@ -93,7 +93,7 @@ func cliPolicy(t *testing.T, kind PolicyType, target *api.PodDetail, traffic []a
 	svc.UseBrokerData(stub)
 	svc.RegisterGenerator(NewStandardPolicyGenerator())
 	svc.RegisterGenerator(NewCiliumPolicyGenerator())
-	out, err := svc.GeneratePolicy(target.Name, kind)
+	out, err := svc.GeneratePolicy("", target.Name, kind)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}

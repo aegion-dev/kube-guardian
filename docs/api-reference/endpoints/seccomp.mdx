@@ -155,9 +155,7 @@ route below is never cached. Set the TTL to `0` to rebuild on every request.
   A second condition withholds the block for **one namespace at a time**: a
   stored denial the Broker could not attribute to a workload. Attribution
   resolves the owning workload from `pod_details`, and it refuses rather than
-  guesses — the pod was not yet known when the denial arrived, or two
-  namespaces have a pod of the same name, which collapses to one row because
-  that table is keyed on the pod name alone. A refusal is not neutral: the
+  guesses when the pod was not yet known as the denial arrived. A refusal is not neutral: the
   per-workload rollup only sees attributed rows, so without this the denial's
   own workload would read `{"total": 0}`. Every workload in that namespace
   reads `null` until the row is resolved or pruned; other namespaces are

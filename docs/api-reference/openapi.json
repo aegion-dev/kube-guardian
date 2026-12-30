@@ -7618,6 +7618,24 @@
       "schema": {
        "type": "boolean"
       }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "At most this many pods. 500 for an API key unless given.",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 5000
+      }
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "description": "`x-next-after` of the page before.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -7698,6 +7716,14 @@
          }
         }
        }
+      },
+      "headers": {
+       "x-next-after": {
+        "description": "`namespace/name` of the last pod here. Absent on the last page.",
+        "schema": {
+         "type": "string"
+        }
+       }
       }
      },
      "400": {
@@ -7770,6 +7796,14 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "namespace",
+      "in": "query",
+      "description": "The pod's namespace. Needed when pods in several namespaces have the name.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -7839,6 +7873,9 @@
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "Several namespaces have a pod of this name. The text lists up to ten of them."
      },
      "429": {
       "$ref": "#/components/responses/TooMany"
@@ -8249,6 +8286,14 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "namespace",
+      "in": "query",
+      "description": "The pod's namespace. Needed when pods in several namespaces have the name.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -8356,6 +8401,9 @@
      "404": {
       "$ref": "#/components/responses/NotFound"
      },
+     "409": {
+      "description": "Several namespaces have a pod of this name. The text lists up to ten of them."
+     },
      "429": {
       "$ref": "#/components/responses/TooMany"
      },
@@ -8378,6 +8426,14 @@
       "in": "path",
       "required": true,
       "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "namespace",
+      "in": "query",
+      "description": "The pod's namespace. Needed when pods in several namespaces have the name.",
       "schema": {
        "type": "string"
       }
@@ -8425,6 +8481,9 @@
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "Several namespaces have a pod of this name. The text lists up to ten of them."
      },
      "429": {
       "$ref": "#/components/responses/TooMany"

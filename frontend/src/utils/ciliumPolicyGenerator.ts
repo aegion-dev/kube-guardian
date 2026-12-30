@@ -1,3 +1,4 @@
+import { indexedPod } from './peerResolution';
 import type { NetworkTraffic, PodInfo, PodNodeData } from '../types';
 import {
   CILIUM_NAMESPACE_LABEL,
@@ -143,11 +144,11 @@ export async function generateCiliumNetworkPolicy(
     return allPods;
   };
 
-  const getPeerPodFacts = async (podName: string): Promise<PeerPodFacts> => {
+  const getPeerPodFacts = async (podName: string, namespace?: string): Promise<PeerPodFacts> => {
     const facts: PeerPodFacts = { labels: null, hostNetwork: undefined };
     try {
-      // The listing keys pods by name exactly as `/pod/name/{name}` does.
-      const podInfo = resolver.index?.podsByName.get(podName) ?? (await apiClient.getPodDetailsByName(podName));
+      const podInfo = (resolver.index && indexedPod(resolver.index, podName, namespace))
+        ?? (await apiClient.getPodDetailsByName(podName, namespace));
       if (!podInfo) return facts;
       // The workload's stored selector when usable, else the pod's own labels
       // as they are (utils/selectorLabels).
@@ -240,7 +241,7 @@ export async function generateCiliumNetworkPolicy(
       }
       return { selector: { matchLabels: withPeerNamespace(identity.svcSelector, identity.svcNamespace) } };
     } else if (identity.podName) {
-      const facts = await getPeerPodFacts(identity.podName);
+      const facts = await getPeerPodFacts(identity.podName, identity.podNamespace);
       const hostNetwork = identity.hostNetwork ?? facts.hostNetwork;
       if (hostNetwork === true) {
         return hostNetworkPeer(

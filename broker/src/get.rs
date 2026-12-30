@@ -143,6 +143,24 @@ pub struct PodInfoQuery {
     /// assistant's pod list) pass `include_dead=false`; on a cluster with
     /// heavy pod churn the dead rows are most of the table.
     pub include_dead: Option<bool>,
+    /// At most this many, 1 to 5000. Without it everything, but
+    /// [`KEY_PODS`] for an API key: a program that starts out with one
+    /// request for the whole table should not have to know its size.
+    pub limit: Option<i64>,
+    /// The [`NEXT_HEADER`] of the page before.
+    pub after: Option<String>,
+}
+
+/// `namespace/name` of the last pod of a page that is not the last one. The
+/// body is a plain array, which has no room for it.
+pub const NEXT_HEADER: &str = "x-next-after";
+const KEY_PODS: i64 = 500;
+
+/// A page of the pod list: how many, and after which pod.
+#[derive(Default)]
+pub struct Page {
+    pub limit: Option<i64>,
+    pub after: Option<(String, String)>,
 }
 
 #[get(
@@ -154,8 +172,22 @@ pub async fn get_pod_details(
     budget: web::Data<ReadBudget>,
     query: web::Query<PodInfoQuery>,
     only: Only,
+    req: actix_web::HttpRequest,
 ) -> actix_web::Result<impl Responder> {
     let include_dead = query.include_dead.unwrap_or(true);
+    let by_key = crate::api_keys::by_key(&req);
+    let page = Page {
+        limit: query
+            .limit
+            .map(|n| n.clamp(1, 5000))
+            .or(by_key.then_some(KEY_PODS)),
+        after: match query.after.as_deref().map(|a| a.split_once('/')) {
+            None => None,
+            Some(Some((ns, name))) => Some((ns.to_string(), name.to_string())),
+            Some(None) => return Ok(HttpResponse::BadRequest().body("after is namespace/name")),
+        },
+    };
+    let limit = page.limit;
     debug!(include_dead, "select pod details table");
 
     // `pod_details_all` has NO row limit — it is a whole-table read. It is
@@ -177,13 +209,22 @@ pub async fn get_pod_details(
 
     let pod_detail = web::block(move || {
         let mut conn = pool.get()?;
-        pod_details(&mut conn, include_dead, &only)
+        pod_details(&mut conn, include_dead, &only, &page)
     })
     .await?
     .map_err(crate::db_error_response)?;
 
     Ok(match pod_detail {
         Some(mut p) => {
+            // One more than asked for says that there are more.
+            let mut next = None;
+            if let Some(n) = limit.filter(|n| p.len() as i64 > *n) {
+                p.truncate(n as usize);
+                next = p.last().map(|l| {
+                    let ns = l.pod_namespace.as_deref().unwrap_or_default();
+                    format!("{ns}/{}", l.pod_name)
+                });
+            }
             // Strip the bulky parts of each stored Pod manifest before
             // returning the whole table. /pod/info is polled by the
             // frontend, and the full pod_obj (spec + status +
@@ -198,7 +239,11 @@ pub async fn get_pod_details(
                     compact_pod_obj(obj);
                 }
             }
-            HttpResponse::Ok().json(p)
+            let mut answer = HttpResponse::Ok();
+            if let Some(next) = next {
+                answer.insert_header((NEXT_HEADER, next));
+            }
+            answer.json(p)
         }
         None => HttpResponse::NotFound().body("No data found"),
     })
@@ -319,6 +364,7 @@ pub(crate) fn compact_svc_spec(v: &mut serde_json::Value) {
 fn pod_details_query(
     include_dead: bool,
     only: &Only,
+    page: &Page,
 ) -> schema::pod_details::BoxedQuery<'static, diesel::pg::Pg> {
     use schema::pod_details::dsl::*;
     let mut query = pod_details.into_boxed();
@@ -328,11 +374,18 @@ fn pod_details_query(
     if let Some(list) = only.list() {
         query = query.filter(pod_namespace.eq_any(list.to_vec()));
     }
-    // Stable display order so the frontend's pod-info table doesn't
-    // reshuffle between reads. pod_namespace is Nullable — Postgres
-    // sorts NULLs LAST for ASC by default, which lands cluster-wide
-    // (namespaceless) entries at the bottom. pod_name is the PK so
-    // ties are impossible within a namespace.
+    if let Some((ns, name)) = &page.after {
+        query = query.filter(
+            pod_namespace
+                .gt(ns.clone())
+                .or(pod_namespace.eq(ns.clone()).and(pod_name.gt(name.clone()))),
+        );
+    }
+    if let Some(n) = page.limit {
+        query = query.limit(n + 1);
+    }
+    // The order of the key: the same between reads, and what a page goes on
+    // from.
     query.order((pod_namespace.asc(), pod_name.asc()))
 }
 
@@ -340,8 +393,9 @@ pub fn pod_details(
     conn: &mut PgConnection,
     include_dead: bool,
     only: &Only,
+    page: &Page,
 ) -> Result<Option<Vec<PodDetail>>, DbError> {
-    let pod = pod_details_query(include_dead, only)
+    let pod = pod_details_query(include_dead, only, page)
         .load::<PodDetail>(conn)
         .optional()?;
     Ok(pod)
@@ -600,6 +654,36 @@ pub fn svc_ip(conn: &mut PgConnection, ip: &str) -> Result<Option<SvcDetail>, Db
     Ok(svc)
 }
 
+/// Which pod of a name: `?namespace=`.
+#[derive(serde::Deserialize)]
+pub struct OfName {
+    pub namespace: Option<String>,
+}
+
+/// What a name alone stands for.
+pub enum Found<T> {
+    One(T),
+    Nothing,
+    /// The first namespaces that have a pod of the name.
+    Several(Vec<String>),
+}
+
+impl<T: serde::Serialize> Found<T> {
+    fn answer(self) -> HttpResponse {
+        match self {
+            Found::One(t) => HttpResponse::Ok().json(t),
+            Found::Nothing => HttpResponse::NotFound().body("No data found"),
+            Found::Several(ns) => HttpResponse::Conflict().body(format!(
+                "several namespaces have a pod of this name ({}): add ?namespace=",
+                ns.join(", ")
+            )),
+        }
+    }
+}
+
+/// How many namespaces a [`Found::Several`] names.
+const NAMED: i64 = 10;
+
 // POD BY NAME
 #[get(
     "/pod/name/{name}",
@@ -608,46 +692,39 @@ pub fn svc_ip(conn: &mut PgConnection, ip: &str) -> Result<Option<SvcDetail>, Db
 pub async fn get_pod_by_name(
     pool: web::Data<DbPool>,
     name: web::Path<String>,
+    of: web::Query<OfName>,
     only: Only,
 ) -> actix_web::Result<impl Responder> {
-    info!("select pod details by name");
-    let name = name.into_inner();
-    let pod_detail = web::block(move || {
+    debug!("select pod details by name");
+    let found = web::block(move || {
         let mut conn = pool.get()?;
-        pod_name(&mut conn, &name)
+        pod_name(&mut conn, &name, of.namespace.as_deref(), &only)
     })
     .await?
-    .map_err(crate::db_error_response)?
-    .filter(|p| only.allows(p.pod_namespace.as_deref()));
-
-    Ok(match pod_detail {
-        Some(p) => HttpResponse::Ok().json(p),
-        None => HttpResponse::NotFound().body("No data found"),
-    })
+    .map_err(crate::db_error_response)?;
+    Ok(found.answer())
 }
 
-pub fn pod_name(conn: &mut PgConnection, name: &str) -> Result<Option<PodDetail>, DbError> {
+pub fn pod_name(
+    conn: &mut PgConnection,
+    name: &str,
+    namespace: Option<&str>,
+    only: &Only,
+) -> Result<Found<PodDetail>, DbError> {
     use schema::pod_details::dsl::*;
-    // pod_details PK is pod_name (per the iteration-86 schema fix and
-    // confirmed in schema.rs), so this filter matches AT MOST one row.
-    // The upsert on /pod/spec uses on_conflict(pod_name).do_update(),
-    // so a StatefulSet pod restarting reusing the same name replaces
-    // the old row in place — the dead entry never survives alongside
-    // the new live entry.
-    //
-    // The (is_dead ASC, time_stamp DESC) ordering is now defense-in-
-    // depth: it's a no-op for a single-row result, but if a future
-    // schema migration ever permits multiple rows per pod_name (e.g.,
-    // a join with a workload_revisions side-table), this query would
-    // still surface the alive-and-current row first — falling back to
-    // the most-recent dead entry only when nothing is alive. Cheap
-    // insurance against a schema regression.
-    let pod = pod_details
-        .filter(pod_name.eq(name.to_string()))
-        .order((is_dead.asc(), time_stamp.desc()))
-        .first::<PodDetail>(conn)
-        .optional()?;
-    Ok(pod)
+    let mut query = pod_details.filter(pod_name.eq(name)).into_boxed();
+    if let Some(ns) = namespace {
+        query = query.filter(pod_namespace.eq(ns));
+    }
+    if let Some(list) = only.list() {
+        query = query.filter(pod_namespace.eq_any(list));
+    }
+    let mut rows: Vec<PodDetail> = query.order(pod_namespace.asc()).limit(NAMED).load(conn)?;
+    Ok(match rows.len() {
+        0 => Found::Nothing,
+        1 => Found::One(rows.remove(0)),
+        _ => Found::Several(rows.into_iter().filter_map(|r| r.pod_namespace).collect()),
+    })
 }
 
 /// Query params for `GET /pod/ip/{ip}`.
@@ -790,9 +867,10 @@ pub async fn get_pod_traffic_name(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     name: web::Path<String>,
+    of: web::Query<OfName>,
     only: Only,
 ) -> actix_web::Result<impl Responder> {
-    info!("select pod traffic for the pod name");
+    debug!("select pod traffic for the pod name");
     let pod_name = name.into_inner();
 
     // Shares the hazard with the cluster-wide endpoint, and is charged the
@@ -816,22 +894,19 @@ pub async fn get_pod_traffic_name(
 
     let pod_detail = web::block(move || {
         let mut conn = pool.get()?;
-        pod_traffic_by_name(&mut conn, &pod_name, &only)
+        pod_traffic_by_name(&mut conn, &pod_name, of.namespace.as_deref(), &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
-
-    Ok(match pod_detail {
-        Some(p) => HttpResponse::Ok().json(p),
-        None => HttpResponse::NotFound().body("No data found"),
-    })
+    Ok(pod_detail.answer())
 }
 
 pub fn pod_traffic_by_name(
     conn: &mut PgConnection,
     name: &str,
+    namespace: Option<&str>,
     only: &Only,
-) -> Result<Option<Vec<PodTraffic>>, DbError> {
+) -> Result<Found<Vec<PodTraffic>>, DbError> {
     use schema::pod_traffic::dsl::*;
     // See pod_traffic() for the (time_stamp DESC, uuid DESC) rationale.
     // This is also what the advisor's policy generator reads via
@@ -844,19 +919,33 @@ pub fn pod_traffic_by_name(
     // accumulated tens of thousands of one-port rows per peer — must
     // not turn this into an unbounded whole-partition read. Newest
     // rows win via the DESC order above.
-    let mut query = pod_traffic
-        .filter(pod_name.eq(name.to_string()))
-        .into_boxed();
-    if let Some(list) = only.list() {
-        // Two namespaces can each have a pod of this name.
-        query = query.filter(pod_namespace.eq_any(list.to_vec()));
+    let of_name = || {
+        let mut query = pod_traffic.filter(pod_name.eq(name)).into_boxed();
+        if let Some(ns) = namespace {
+            query = query.filter(pod_namespace.eq(ns));
+        }
+        if let Some(list) = only.list() {
+            query = query.filter(pod_namespace.eq_any(list));
+        }
+        query
+    };
+    if namespace.is_none() {
+        let several: Vec<Option<String>> = of_name()
+            .filter(pod_namespace.is_not_null())
+            .select(pod_namespace)
+            .distinct()
+            .order(pod_namespace.asc())
+            .limit(NAMED)
+            .load(conn)?;
+        if several.len() > 1 {
+            return Ok(Found::Several(several.into_iter().flatten().collect()));
+        }
     }
-    let pod_tr = query
+    let rows = of_name()
         .order((time_stamp.desc(), uuid.desc()))
         .limit(clamp_pod_traffic_limit(Some(PER_POD_TRAFFIC_ROW_CEILING)))
-        .load::<PodTraffic>(conn)
-        .optional()?;
-    Ok(pod_tr)
+        .load::<PodTraffic>(conn)?;
+    Ok(Found::One(rows))
 }
 
 /// Row ceiling for `/pod/traffic/{name}`. Named rather than inlined because
@@ -874,13 +963,13 @@ pub async fn get_pod_syscall_name(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     name: web::Path<String>,
+    of: web::Query<OfName>,
     only: Only,
 ) -> actix_web::Result<impl Responder> {
-    info!("select pod syscall for the pod name");
+    debug!("select pod syscall for the pod name");
     let pod_name = name.into_inner();
 
-    // `pod_syscalls_by_name` has no row limit either, but pod_name is the
-    // table's primary key so it returns ~1 row. The cost that matters is the
+    // One row. The cost that matters is the
     // `syscalls` TEXT blob (the full captured syscall set for the pod, a few
     // KB), not the row count — hence a small flat charge rather than a
     // rows-based estimate. Included so every whole-result-set handler goes
@@ -896,30 +985,37 @@ pub async fn get_pod_syscall_name(
 
     let pod_syscalls = web::block(move || {
         let mut conn = pool.get()?;
-        pod_syscalls_by_name(&mut conn, &pod_name)
+        pod_syscalls_by_name(&mut conn, &pod_name, of.namespace.as_deref(), &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
-
-    Ok(match pod_syscalls {
-        Some(mut p) => {
-            p.retain(|r| only.allows(Some(&r.pod_namespace)));
-            HttpResponse::Ok().json(p)
-        }
-        None => HttpResponse::NotFound().body("No data found"),
-    })
+    Ok(pod_syscalls.answer())
 }
 
+/// An empty list for a pod without any.
 pub fn pod_syscalls_by_name(
     conn: &mut PgConnection,
     name: &str,
-) -> Result<Option<Vec<PodSyscalls>>, DbError> {
+    namespace: Option<&str>,
+    only: &Only,
+) -> Result<Found<Vec<PodSyscalls>>, DbError> {
     use schema::pod_syscalls::dsl::*;
-    let pod_tr = pod_syscalls
-        .filter(pod_name.eq(name.to_string()))
-        .load::<PodSyscalls>(conn)
-        .optional()?;
-    Ok(pod_tr)
+    // An older Broker beside this one, during an upgrade, stores ''.
+    let mut query = pod_syscalls
+        .filter(pod_name.eq(name).and(pod_namespace.ne("")))
+        .into_boxed();
+    if let Some(ns) = namespace {
+        query = query.filter(pod_namespace.eq(ns));
+    }
+    if let Some(list) = only.list() {
+        query = query.filter(pod_namespace.eq_any(list));
+    }
+    let rows: Vec<PodSyscalls> = query.order(pod_namespace.asc()).limit(NAMED).load(conn)?;
+    Ok(if rows.len() > 1 {
+        Found::Several(rows.into_iter().map(|r| r.pod_namespace).collect())
+    } else {
+        Found::One(rows)
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -1731,8 +1827,12 @@ mod tests {
     }
 
     fn pod_info_sql(include_dead: bool) -> String {
-        diesel::debug_query::<diesel::pg::Pg, _>(&pod_details_query(include_dead, &Only::default()))
-            .to_string()
+        diesel::debug_query::<diesel::pg::Pg, _>(&pod_details_query(
+            include_dead,
+            &Only::default(),
+            &Page::default(),
+        ))
+        .to_string()
     }
 
     #[test]

@@ -3,8 +3,10 @@ package network
 import (
 	"fmt"
 
+	"github.com/kguardian-dev/kguardian/advisor/pkg/api"
 	"github.com/kguardian-dev/kguardian/advisor/pkg/common"
 	log "github.com/rs/zerolog/log"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // PolicyService handles network policy generation and management
@@ -61,9 +63,9 @@ func (s *PolicyService) RegisterGenerator(generator PolicyGenerator) {
 }
 
 // GeneratePolicy generates a network policy for a pod
-func (s *PolicyService) GeneratePolicy(podName string, policyType PolicyType) (*PolicyOutput, error) {
+func (s *PolicyService) GeneratePolicy(namespace, podName string, policyType PolicyType) (*PolicyOutput, error) {
 	// Get the pod traffic data
-	podTraffic, err := s.data.PodTrafficByName(podName)
+	podTraffic, err := s.data.PodTraffic(namespace, podName)
 	if err != nil {
 		log.Debug().Err(err).Msgf("Error retrieving %s pod traffic", podName)
 		return nil, err
@@ -73,29 +75,10 @@ func (s *PolicyService) GeneratePolicy(podName string, policyType PolicyType) (*
 		return nil, fmt.Errorf("no traffic data found for pod %s", podName)
 	}
 
-	// Use the first traffic record's source IP to get pod details.
-	// This assumes all traffic records for a pod will have the same relevant source/dest IP for spec lookup.
-	lookupIP := ""
-	if len(podTraffic) > 0 {
-		if podTraffic[0].SrcIP != "" {
-			lookupIP = podTraffic[0].SrcIP
-		} else if podTraffic[0].DstIP != "" { // Fallback if SrcIP is empty for some reason
-			lookupIP = podTraffic[0].DstIP
-		}
-	}
-	if lookupIP == "" {
-		return nil, fmt.Errorf("could not determine IP for pod spec lookup for pod %s", podName)
-	}
-
-	// Get the pod details
-	podDetail, err := s.data.PodByIP(lookupIP)
+	podDetail, err := s.target(namespace, podName, podTraffic)
 	if err != nil {
-		log.Error().Err(err).Msgf("Error retrieving pod spec using IP %s for pod %s", lookupIP, podName)
+		log.Error().Err(err).Msgf("Error retrieving the record of pod %s", podName)
 		return nil, err
-	}
-
-	if podDetail == nil {
-		return nil, fmt.Errorf("pod details not found using IP %s for pod %s", lookupIP, podName)
 	}
 
 	// Select the appropriate generator
@@ -147,6 +130,32 @@ func (s *PolicyService) GeneratePolicy(podName string, policyType PolicyType) (*
 	}, nil
 }
 
+// target returns the record of the pod the policy is for. The pod that has the
+// address of its traffic may be another one: on the host network they share
+// it, and an address is given out again.
+func (s *PolicyService) target(namespace, podName string, traffic []api.PodTraffic) (*api.PodDetail, error) {
+	if namespace == "" {
+		namespace = traffic[0].SrcNamespace
+	}
+	if ip := traffic[0].SrcIP; ip != "" {
+		pod, err := s.data.PodByIP(ip)
+		if err != nil {
+			return nil, err
+		}
+		if pod != nil && pod.Name == podName && (namespace == "" || pod.Namespace == namespace) {
+			return pod, nil
+		}
+	}
+	pod, err := s.data.PodByName(namespace, podName)
+	if err != nil {
+		return nil, err
+	}
+	if pod == nil {
+		return nil, fmt.Errorf("pod details not found for pod %s/%s", namespace, podName)
+	}
+	return pod, nil
+}
+
 // HandlePolicyOutput handles the output of a generated policy
 func (s *PolicyService) HandlePolicyOutput(output *PolicyOutput) error {
 	resourceType := fmt.Sprintf("%s-networkpolicy", output.Type)
@@ -192,8 +201,8 @@ func (s *PolicyService) InitOutputDirectory() error {
 }
 
 // GenerateAndHandlePolicy generates and handles a policy in a single call
-func (s *PolicyService) GenerateAndHandlePolicy(podName string, policyType PolicyType) error {
-	output, err := s.GeneratePolicy(podName, policyType)
+func (s *PolicyService) GenerateAndHandlePolicy(namespace, podName string, policyType PolicyType) error {
+	output, err := s.GeneratePolicy(namespace, podName, policyType)
 	if err != nil {
 		return err
 	}
@@ -206,12 +215,12 @@ func (s *PolicyService) GenerateAndHandlePolicy(podName string, policyType Polic
 }
 
 // BatchGenerateAndHandlePolicies generates and handles policies for multiple pods
-func (s *PolicyService) BatchGenerateAndHandlePolicies(podNames []string, policyType PolicyType) error {
+func (s *PolicyService) BatchGenerateAndHandlePolicies(pods []types.NamespacedName, policyType PolicyType) error {
 	var firstError error // Store the first error encountered
 
-	for _, podName := range podNames {
-		if err := s.GenerateAndHandlePolicy(podName, policyType); err != nil {
-			log.Error().Err(err).Msgf("Error generating and handling policy for pod %s", podName)
+	for _, pod := range pods {
+		if err := s.GenerateAndHandlePolicy(pod.Namespace, pod.Name, policyType); err != nil {
+			log.Error().Err(err).Msgf("Error generating and handling policy for pod %s", pod)
 			// Store the first error but continue processing other pods
 			if firstError == nil {
 				firstError = err

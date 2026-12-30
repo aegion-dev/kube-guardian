@@ -210,7 +210,7 @@ func TestPolicyService_RendersCommentsInYAML(t *testing.T) {
 	// the comment, and the pre-existing peer rendering is untouched.
 	stub := stubBrokerData{
 		traffic: []api.PodTraffic{{
-			SrcPodName: "prometheus", SrcIP: "10.0.0.5", SrcNamespace: "monitoring",
+			SrcPodName: "prometheus", SrcIP: "10.0.0.5", SrcNamespace: "prod",
 			TrafficType: "EGRESS", DstIP: "192.168.50.101", DstPort: "9100", Protocol: corev1.ProtocolTCP,
 		}},
 		pods: map[string]*api.PodDetail{
@@ -226,7 +226,7 @@ func TestPolicyService_RendersCommentsInYAML(t *testing.T) {
 	svc.UseBrokerData(stub)
 	svc.RegisterGenerator(NewStandardPolicyGenerator())
 
-	out, err := svc.GeneratePolicy("prometheus", StandardPolicy)
+	out, err := svc.GeneratePolicy("", "prometheus", StandardPolicy)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 	assert.Contains(t, string(out.YAML), "\n  # host-network peer monitoring/node-exporter on node worker-1 — podSelector cannot match host traffic\n  - ports:")

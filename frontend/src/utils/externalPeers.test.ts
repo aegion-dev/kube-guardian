@@ -55,7 +55,7 @@ function buildFromNodes(nodes: PodNodeData[], allPods: PodInfo[], services: Serv
   services.forEach((svc) => {
     const local = nodes.find((n) => matches(n.pod.workload_selector_labels, selector(svc)));
     if (local) svcIpToLocalPod.set(svc.svc_ip, local);
-    allPods.forEach((p) => { if (p.pod_namespace === svc.svc_namespace && matches(p.workload_selector_labels, selector(svc))) podNameToSvcIp.set(p.pod_name, svc.svc_ip); });
+    allPods.forEach((p) => { if (p.pod_namespace === svc.svc_namespace && matches(p.workload_selector_labels, selector(svc))) podNameToSvcIp.set(`${p.pod_namespace}/${p.pod_name}`, svc.svc_ip); });
   });
   const external = buildExternalNodes({ pods: nodes, services, rowPeers, localPodByName, localPodByWorkload, svcIpToLocalPod, podNameToSvcIp });
   const byKey = (dir: 'in' | 'out') => {
@@ -271,19 +271,19 @@ describe('buildExternalNodes — a stored peer whose record is gone is grouped u
     expect(remote(t)?.id).toBe(`${NS}-argocd-redis-ha-haproxy`);
   });
 
-  test('the by-name Service merge never crosses namespaces: b/redis-0 does not join a/redis because a/redis-0 shares the name', () => {
+  test('the by-name Service merge never crosses namespaces: b/redis-0 joins b/redis though a/redis-0 shares the name', () => {
     const mk = (ns: string, ip: string, uid: string) => pod({
       pod_name: 'redis-0', pod_ip: ip, pod_namespace: ns, pod_identity: 'redis', workload_kind: 'StatefulSet', workload_name: 'redis',
       workload_selector_labels: { app: 'redis' }, pod_obj: { metadata: { uid } }, started_at: '2026-09-20T00:00:00', time_stamp: '2026-09-28T16:00:00',
     });
     const svcFor = (ns: string, ip: string): ServiceInfo => ({ svc_ip: ip, svc_name: 'redis', svc_namespace: ns, service_spec: { spec: { selector: { app: 'redis' } } } });
-    // a's Service last, so the name-keyed backing map points redis-0 at a's Service.
+    // a's Service last: a map keyed by name alone would point redis-0 at it.
     const services = [haproxySvc, svcFor('b', '172.20.20.2'), svcFor('a', '172.20.20.1')];
     const t = from({ peer_kind: 'pod', peer_namespace: 'b', peer_name: 'redis-0', peer_uid: 'b-uid-before-restart', peer_workload_kind: 'StatefulSet', peer_workload_name: 'redis' }, '10.62.202.77');
     const { external, remote } = buildFromNodes(cards([t]), [...listing, mk('a', '10.62.201.1', 'a-uid'), mk('b', '10.62.202.1', 'b-uid-now')], services, [t]);
     expect(external.some((n) => n.id.startsWith('external-svc-a-'))).toBe(false);
-    expect(external.map((n) => n.id)).toEqual(['external-b-redis-in']);
-    expect(remote(t)?.id).toBe('external-b-redis-in');
+    expect(external.map((n) => n.id)).toEqual(['external-svc-b-redis-in']);
+    expect(remote(t)?.id).toBe('external-svc-b-redis-in');
   });
 
   test('a stored Service peer whose listing row has no ClusterIP still renders as a Service card on the observed address', () => {

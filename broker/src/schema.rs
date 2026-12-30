@@ -7,9 +7,11 @@ diesel::table! {
     // `(pod_ip)` declaration here was inconsistent with both and
     // would silently misbehave for any query using diesel's PK-aware
     // helpers (.find(), Identifiable impls, joins).
-    pod_details (pod_name) {
+    pod_details (pod_namespace, pod_name) {
         pod_name -> Varchar,
         pod_ip -> Varchar,
+        // NOT NULL in the database, as part of the key. Declared nullable
+        // because the wire type (`PodDetail`) has it optional.
         pod_namespace -> Nullable<Varchar>,
         pod_obj -> Nullable<Json>,
         time_stamp -> Timestamp,
@@ -83,7 +85,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    pod_syscalls (pod_name) {
+    pod_syscalls (pod_namespace, pod_name) {
         pod_name -> Varchar,
         pod_namespace -> Varchar,
         syscalls -> Varchar,

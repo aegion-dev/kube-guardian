@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog/log"
@@ -23,8 +23,8 @@ type PodSysCallResponse struct {
 	Arch         string `json:"arch"`
 }
 
-func GetPodSysCall(podName string) (PodSysCall, error) {
-	resp, err := brokerGet("/pod/syscalls/" + url.PathEscape(podName))
+func GetPodSysCall(namespace, podName string) (PodSysCall, error) {
+	resp, err := brokerGet(podPath("syscalls", namespace, podName))
 	if err != nil {
 		log.Error().Err(err).Msg("GetPodSysCall: Error making GET request")
 		return PodSysCall{}, err
@@ -50,6 +50,11 @@ func GetPodSysCall(podName string) (PodSysCall, error) {
 		log.Error().Err(err).Msg("GetPodSysCall: Error unmarshalling JSON")
 		return PodSysCall{}, err
 	}
+
+	// A broker before 1.21.0 ignores the namespace, and has none for these.
+	podSysCallsResponse = slices.DeleteFunc(podSysCallsResponse, func(r PodSysCallResponse) bool {
+		return namespace != "" && r.PodNamespace != "" && r.PodNamespace != namespace
+	})
 
 	if len(podSysCallsResponse) == 0 {
 		return PodSysCall{}, fmt.Errorf("GetPodSysCall: No pod syscall found in database")

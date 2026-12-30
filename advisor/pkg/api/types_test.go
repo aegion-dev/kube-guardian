@@ -121,13 +121,13 @@ func TestGetPodTraffic_UsesInjectedFunc(t *testing.T) {
 	defer func() { GetPodTrafficFunc = prev }()
 
 	called := false
-	GetPodTrafficFunc = func(podName string) ([]PodTraffic, error) {
+	GetPodTrafficFunc = func(namespace, podName string) ([]PodTraffic, error) {
 		called = true
-		assert.Equal(t, "web-1", podName)
+		assert.Equal(t, "prod/web-1", namespace+"/"+podName)
 		return []PodTraffic{{UUID: "from-mock"}}, nil
 	}
 
-	got, err := GetPodTraffic("web-1")
+	got, err := GetPodTraffic("prod", "web-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

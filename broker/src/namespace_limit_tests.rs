@@ -582,6 +582,11 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
             problems.push(format!("theirs {theirs} says: {body:.300}"));
         }
         // Without a limit it is there, so the two above mean something.
+        let theirs = match *pattern {
+            // Both namespaces have this pod.
+            "/pod/traffic/{name}" => format!("{theirs}?namespace={OTHER}"),
+            _ => theirs,
+        };
         let (status, marked, body) = call(theirs.clone(), None).await;
         let silent = pattern.ends_with("/capabilities")
             || matches!(

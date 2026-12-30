@@ -625,6 +625,11 @@ async fn own_key(
     })))
 }
 
+/// The request came with an API key, not with one of kguardian's own tokens.
+pub fn by_key(req: &HttpRequest) -> bool {
+    req.extensions().get::<Arc<Key>>().is_some()
+}
+
 pub fn own_key_resource() -> impl actix_web::dev::HttpServiceFactory {
     web::resource("/api-key")
         .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))

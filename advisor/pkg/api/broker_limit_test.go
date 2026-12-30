@@ -130,7 +130,7 @@ func TestGetPodTraffic_AtBrokerRowCeiling(t *testing.T) {
 	serveBroker(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) })
 	logs := captureLog(t)
 
-	got, err := getRealPodTraffic("kguardian-broker-7d9f8b6c5d-00000")
+	got, err := getRealPodTraffic("", "kguardian-broker-7d9f8b6c5d-00000")
 	if err != nil {
 		t.Fatalf("a pod at the broker's row ceiling must still get its traffic: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestGetPodTraffic_UncappedBrokerIsNotCalledTruncated(t *testing.T) {
 	serveBroker(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) })
 	logs := captureLog(t)
 
-	got, err := getRealPodTraffic("web-1")
+	got, err := getRealPodTraffic("", "web-1")
 	if err != nil || len(got) != rows {
 		t.Fatalf("want all %d rows, got %d, err %v", rows, len(got), err)
 	}
@@ -175,7 +175,7 @@ func TestGetPodTraffic_BelowCeilingDoesNotWarn(t *testing.T) {
 	serveBroker(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) })
 	logs := captureLog(t)
 
-	got, err := getRealPodTraffic("web-1")
+	got, err := getRealPodTraffic("", "web-1")
 	if err != nil || len(got) != 100 {
 		t.Fatalf("want 100 rows, got %d, err %v", len(got), err)
 	}
@@ -254,7 +254,7 @@ func TestGetPodTraffic_OverBoundIsExplicit(t *testing.T) {
 	})
 	captureLog(t)
 
-	got, err := getRealPodTraffic("web-1")
+	got, err := getRealPodTraffic("", "web-1")
 	if got != nil {
 		t.Fatalf("an over-bound response must yield no rows, got %d", len(got))
 	}
@@ -296,7 +296,7 @@ func TestGetPodTraffic_TimeoutNamesPodAndBytes(t *testing.T) {
 	t.Cleanup(func() { podTrafficHTTPClient.Timeout = orig })
 	captureLog(t)
 
-	got, err := getRealPodTraffic("web-1")
+	got, err := getRealPodTraffic("", "web-1")
 	if got != nil || err == nil {
 		t.Fatalf("a body cut off by the timeout must be an error, got %d rows, err %v", len(got), err)
 	}
@@ -329,7 +329,7 @@ func TestGetPodTraffic_HungBrokerIsNotWaitedOnForTheBodyTimeout(t *testing.T) {
 	captureLog(t)
 
 	start := time.Now()
-	_, err := getRealPodTraffic("web-1")
+	_, err := getRealPodTraffic("", "web-1")
 	if err == nil || !strings.Contains(err.Error(), "timeout awaiting response headers") {
 		t.Fatalf("want the header timeout, got %v", err)
 	}
@@ -397,7 +397,7 @@ func TestBrokerReads_OverLimitIsExplicit(t *testing.T) {
 	}{
 		{"GetPodSpec", object, func() error { _, err := getRealPodSpec("10.0.0.1"); return err }},
 		{"GetSvcSpec", object, func() error { _, err := getRealSvcSpec("10.96.0.1"); return err }},
-		{"GetPodSysCall", array, func() error { _, err := GetPodSysCall("web-1"); return err }},
+		{"GetPodSysCall", array, func() error { _, err := GetPodSysCall("", "web-1"); return err }},
 		{"GetComputeFindings", object, func() error { _, _, err := getRealComputeFindings("", ""); return err }},
 	}
 	for _, tc := range cases {

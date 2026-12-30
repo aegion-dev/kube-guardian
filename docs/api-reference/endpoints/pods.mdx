@@ -6,11 +6,10 @@ icon: "cube"
 
 ## POST /pod/spec
 
-Insert or update pod metadata. Upserts on `pod_name` (the primary
-key) — a pod restarting reusing the same name replaces the
-previous row in place. Empty/whitespace-only `pod_name` is
-rejected at the handler (warn-log + no-op) to keep a sentinel
-empty-PK row from polluting the table.
+Insert or update pod metadata. A pod is its namespace and its name: one
+that restarts under the same name replaces its own row, and a pod of that
+name in another namespace has a row of its own. A record without a name or
+without a namespace is not stored; the broker logs a warning.
 
 ### Request
 
@@ -88,24 +87,22 @@ Mark a pod's row as dead without deleting it (preserves historical
 correlation against `pod_traffic` rows referencing the same IP).
 
 The controller's `reconcile_pods_task` calls this periodically for
-pods that left the node — sending `pod_ip` alongside `pod_name`
-lets the broker apply a precise `(pod_name, pod_ip)` filter rather
-than a name-only one, avoiding the race where a same-name restart's
-live row gets marked dead.
+pods that left the node. The address goes with it, so that a pod which
+restarted under the same name, and has another address, stays alive.
 
 ### Request
 
 ```json
 {
   "pod_name": "my-app-7d9f6b8c4-x5z2w",
+  "pod_namespace": "production",
   "pod_ip": "10.244.1.5"
 }
 ```
 
-`pod_ip` is optional for backwards compatibility with older
-controllers; when absent, the broker falls back to a name-only
-filter (and logs a warn for the missing precision). Empty
-`pod_name` is rejected.
+Controllers before 1.18.0 leave `pod_namespace` out. When several pods then
+fit the name and address, none is marked and the broker logs a warning.
+Empty `pod_name` is rejected.
 
 ## GET /pod/info
 
@@ -126,6 +123,17 @@ curl 'http://localhost:9090/pod/info?include_dead=false'
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `include_dead` | bool | `false` returns only pods running now. Default `true`: dead rows stay in the listing for the dead-pod retention window (`DEAD_POD_RETENTION_DAYS`, else the audit window, else 7 days when audit retention is off), because the UI and the policy generators attribute historical traffic peers against it. On a cluster with heavy pod churn the dead rows are most of the table, so callers that only need the live inventory should pass `false`. |
+| `limit` | integer | At most this many pods, 1 to 5000. Without it the answer is the whole list, or 500 pods when an [API key](/guides/api-keys) asks. |
+| `after` | string | Go on after this pod: the `x-next-after` of the page before. |
+
+When there are more pods than the answer has, its `x-next-after` header names
+the last one as `namespace/name`. The last page has no such header.
+
+```bash
+curl -sD - -o pods.json 'http://localhost:9090/pod/info?limit=200' | grep -i x-next-after
+# x-next-after: production/my-app-7d9f6b8c4-x5z2w
+curl 'http://localhost:9090/pod/info?limit=200&after=production/my-app-7d9f6b8c4-x5z2w'
+```
 
 ## GET /pod/namespaces
 
@@ -142,14 +150,22 @@ curl http://localhost:9090/pod/namespaces
 
 ## GET /pod/name/&#123;name&#125;
 
-Get a single pod by name. Returns the live row when one exists
-(falls back to the most-recent dead row only if no live row matches
-— defensive for a hypothetical future schema where multiple rows
-per `pod_name` are possible).
+Get a single pod, running or not.
 
 ```bash
-curl http://localhost:9090/pod/name/my-app-7d9f6b8c4-x5z2w
+curl 'http://localhost:9090/pod/name/my-app-7d9f6b8c4-x5z2w?namespace=production'
 ```
+
+`namespace` can be left out while only one namespace has a pod of the name.
+Otherwise the answer is `409`, and says which ones do:
+
+```text
+several namespaces have a pod of this name (production, staging): add ?namespace=
+```
+
+`/pod/traffic/{name}` and `/pod/syscalls/{name}` work the same way. A
+StatefulSet that runs in two namespaces is the usual case: both have a
+`redis-0`.
 
 ## GET /pod/ip/&#123;ip&#125;
 

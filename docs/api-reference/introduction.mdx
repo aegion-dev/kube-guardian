@@ -214,7 +214,7 @@ by `result`:
 |--------|---------|
 | `own_node` | The write is about the controller's own node |
 | `other_node` | The write names another node, a pod seen on another node, or more than 1,000 pods at once. Look into these |
-| `shared_name` | The write is about a pod on the controller's own node, but a pod with the same name in another namespace runs elsewhere. Most data is stored by pod name, so the write may change the other pod's data. Normal if you use the same StatefulSet name in several namespaces |
+| `shared_name` | The write gives a pod's name without its namespace, and both a pod on the controller's own node and one elsewhere have that name. Only controllers before 1.18.0 leave the namespace out |
 | `unlocated` | The evaluator hasn't said where the pod runs |
 | `no_token` | The controller sent no node token. Expected while controllers are being upgraded |
 | `bad_token` | The API server rejected the token, or it belongs to another ServiceAccount |
@@ -280,6 +280,7 @@ All responses are JSON with standard HTTP status codes:
 - `401 Unauthorized` - Missing or invalid bearer token (only with auth on)
 - `403 Forbidden` - Valid token without the scope this endpoint requires (only with auth on)
 - `404 Not Found` - Resource not found
+- `409 Conflict` - The name alone fits pods in several namespaces; add `?namespace=`
 - `503 Service Unavailable` with `Retry-After` - The read budget shed the request, or Postgres cancelled the statement (statement or lock timeout, deadlock, serialization failure); retry after the number of seconds given
 - `500 Internal Server Error` - Server error
 
@@ -291,12 +292,12 @@ The high-volume endpoints support a `limit` query parameter:
 `/pod/traffic` defaults to 5000 rows (clamped to `[1, 20000]`,
 most-recent-first) and `/audit/verdicts` defaults to 100 (clamped to
 `[1, 500]`), both ordered newest-first with the primary key as a
-tiebreak for stable cursor-style traversal. Only
-`/pod/traffic/{name}` remains unbounded. The `/pod/info` and
-`/svc/info` endpoints return all rows but have stable ordering — see
-each page for the sort key; `/pod/info?include_dead=false` and
-`/pod/namespaces` are the small forms for callers that only need what
-runs now.
+tiebreak. `/pod/traffic/{name}` returns the newest 20000 rows of a pod.
+`/pod/info` takes `limit` and `after`, and names the next page in the
+`x-next-after` header: an API key gets 500 pods at a time unless it asks for
+another number, everyone else gets all of them. `/svc/info` returns all
+rows. `/pod/info?include_dead=false` and `/pod/namespaces` are the small
+forms for callers that only need what runs now.
 
 ### Filtering
 

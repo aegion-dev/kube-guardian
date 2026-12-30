@@ -90,9 +90,23 @@ export interface InProcessResult {
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
 
+/** What the broker has about one pod. Two namespaces can each have a pod of
+ *  the name; without the namespace the broker answers 409 and names them. */
+async function ofPod(what: "name" | "traffic" | "syscalls", a: Record<string, unknown>): Promise<unknown> {
+  const ns = s(a.namespace);
+  const data = await brokerGetJSON(`/pod/${what}/${enc(s(a.pod_name))}${ns ? `?namespace=${enc(ns)}` : ""}`);
+  // A broker before 1.21.0 ignores the namespace, and stores system calls
+  // without one.
+  if (!ns) return data;
+  const mine = (r: unknown) => (r as { pod_namespace?: unknown } | null)?.pod_namespace === ns;
+  if (Array.isArray(data)) return data.filter((r) => mine(r) || (what === "syscalls" && (r as { pod_namespace?: unknown })?.pod_namespace === ""));
+  if (!mine(data)) throw new BrokerHTTPError(404, `/pod/${what}`);
+  return data;
+}
+
 const handlers: Record<string, Handler> = {
-  get_pod_network_traffic: (a) => brokerGetJSON(`/pod/traffic/${enc(s(a.pod_name))}`),
-  get_pod_syscalls: (a) => brokerGetJSON(`/pod/syscalls/${enc(s(a.pod_name))}`),
+  get_pod_network_traffic: (a) => ofPod("traffic", a),
+  get_pod_syscalls: (a) => ofPod("syscalls", a),
   get_pod_details: async (a) => compactPodsSummary(await brokerGetJSON(`/pod/ip/${enc(s(a.ip))}`)),
   get_service_details: async (a) => compactSvc(await brokerGetJSON(`/svc/ip/${enc(s(a.ip))}`)),
   get_cluster_traffic: async (a) => {
@@ -108,7 +122,7 @@ const handlers: Record<string, Handler> = {
     const data = await brokerGetJSON(`/pod/info?include_dead=false`);
     return compactPodsSummary(filterAlivePods(filterByNamespace(data, s(a.namespace))));
   },
-  get_pod_details_by_name: async (a) => compactPodsSummary(await brokerGetJSON(`/pod/name/${enc(s(a.pod_name))}`)),
+  get_pod_details_by_name: async (a) => compactPodsSummary(await ofPod("name", a)),
   list_services: async (a) => compactSvc(filterByNamespace(await brokerGetJSON(`/svc/info`), s(a.namespace))),
   get_pods_on_node: async (a) => compactPodsSummary(filterAlivePods(await brokerGetJSON(`/pod/list/${enc(s(a.node))}`))),
   get_audit_verdicts: (a) =>
@@ -121,12 +135,18 @@ const handlers: Record<string, Handler> = {
   // identical to the advisor (G2 netpol fixtures lock all paths).
   generate_network_policy: async (a) => {
     const podName = s(a.pod_name);
-    const traffic = (await brokerGetJSON(`/pod/traffic/${enc(podName)}`)) as TrafficRow[] & { pod_ip?: string }[];
+    const traffic = (await ofPod("traffic", a)) as TrafficRow[] & { pod_ip?: string }[];
     if (!Array.isArray(traffic) || traffic.length === 0) {
       throw new Error(`no traffic data found for pod ${podName}`);
     }
     const podIP = (traffic[0] as { pod_ip?: string }).pod_ip ?? "";
-    const detail = (await brokerGetJSON(`/pod/ip/${enc(podIP)}`)) as BrokerPodListEntry;
+    // Whoever has the address now may be another pod: one of the host network,
+    // or one that got the address later.
+    const namespace = s(a.namespace) || s((traffic[0] as { pod_namespace?: unknown }).pod_namespace);
+    const isIt = (p: BrokerPodListEntry | null) => p?.pod_name === podName && (!namespace || p.pod_namespace === namespace);
+    let detail = (await brokerGetJSON(`/pod/ip/${enc(podIP)}`).catch(() => null)) as BrokerPodListEntry | null;
+    if (!isIt(detail)) detail = (await ofPod("name", { pod_name: podName, namespace })) as BrokerPodListEntry;
+    if (!detail || !isIt(detail)) throw new Error(`no record of pod ${podName}`);
     const pod: PodInfo = {
       name: detail.pod_name ?? podName,
       namespace: detail.pod_namespace ?? "",
@@ -184,8 +204,8 @@ const handlers: Record<string, Handler> = {
   // never treated as full (seccompForPod).
   generate_seccomp_profile: async (a) => {
     const podName = s(a.pod_name);
-    const syscalls = await brokerGetJSON(`/pod/syscalls/${enc(podName)}`);
-    const pod = await brokerGetJSON(`/pod/name/${enc(podName)}`).catch(() => null); // 404 / error ⇒ tier unknown
+    const syscalls = await ofPod("syscalls", a);
+    const pod = await ofPod("name", a).catch(() => null); // 404 / error ⇒ tier unknown
     return JSON.stringify(seccompForPod(podName, syscalls, pod), null, 2);
   },
   // --- compute gauges & noisy-neighbour detection ---------------------------

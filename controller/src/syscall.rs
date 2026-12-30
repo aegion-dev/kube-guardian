@@ -23,32 +23,36 @@ pub mod sycallprobe {
 /// capacity of the caches this replaced.
 const MAX_POD_SETS: usize = 10_000;
 
+/// The namespace and the name of a pod.
+type PodName = (String, String);
+
 /// One pod incarnation's syscall set and what was last posted for it.
 #[derive(Debug, Default)]
 struct PodSet {
-    name: String,
+    pod: PodName,
     syscalls: HashSet<String>,
     last_sent: HashSet<String>,
     touched: u64,
 }
 
-/// Syscall sets per pod INCARNATION (pod UID), posted under the pod name.
+/// Syscall sets per pod INCARNATION (pod UID), posted under the pod's
+/// namespace and name.
 ///
 /// These used to be keyed by pod name, so a pod deleted and recreated
 /// under the same name (bare pods, StatefulSets) shared one set with its
 /// predecessor: anything credited to the old pod after the new one
 /// existed — the old containers' teardown, or host processes in a
 /// recycled netns that still resolved to the old pod's stale entry —
-/// was merged into the new pod's profile. The broker row is keyed by name
-/// only, so the name has exactly one CURRENT incarnation: the newest one
-/// seen (by creation time; a first-seen UID wins a tie). An older
+/// was merged into the new pod's profile. The broker has one row for each
+/// namespace and name, so those have exactly one CURRENT incarnation: the
+/// newest one seen (by creation time; a first-seen UID wins a tie). An older
 /// incarnation's events are dropped once a newer one exists, and its set
 /// is discarded, so the row carries the current pod's own set.
 #[derive(Debug, Default)]
 pub struct SyscallSets {
     pods: HashMap<String, PodSet>,
-    /// name -> (uid, created_unix) of the current incarnation.
-    current: HashMap<String, (String, i64)>,
+    /// The uid and created_unix of the current incarnation.
+    current: HashMap<PodName, (String, i64)>,
     /// UIDs superseded by a newer same-name pod; never current again.
     superseded: HashSet<String>,
     clock: u64,
@@ -64,11 +68,17 @@ pub enum Recorded {
 }
 
 impl SyscallSets {
-    pub fn record(&mut self, uid: &str, name: &str, created_unix: i64, syscall: &str) -> Recorded {
+    pub fn record(
+        &mut self,
+        uid: &str,
+        pod: &PodName,
+        created_unix: i64,
+        syscall: &str,
+    ) -> Recorded {
         if self.superseded.contains(uid) {
             return Recorded::Superseded;
         }
-        match self.current.get(name).cloned() {
+        match self.current.get(pod).cloned() {
             Some((cur, _)) if cur == uid => {}
             Some((cur, cur_created)) => {
                 if created_unix < cur_created {
@@ -80,17 +90,17 @@ impl SyscallSets {
                 self.superseded.insert(cur.clone());
                 self.pods.remove(&cur);
                 self.current
-                    .insert(name.to_string(), (uid.to_string(), created_unix));
+                    .insert(pod.clone(), (uid.to_string(), created_unix));
             }
             None => {
                 self.current
-                    .insert(name.to_string(), (uid.to_string(), created_unix));
+                    .insert(pod.clone(), (uid.to_string(), created_unix));
             }
         }
         self.clock += 1;
         let clock = self.clock;
         let set = self.pods.entry(uid.to_string()).or_insert_with(|| PodSet {
-            name: name.to_string(),
+            pod: pod.clone(),
             ..Default::default()
         });
         set.touched = clock;
@@ -116,10 +126,10 @@ impl SyscallSets {
             if let Some(set) = self.pods.remove(&oldest) {
                 if self
                     .current
-                    .get(&set.name)
+                    .get(&set.pod)
                     .is_some_and(|(u, _)| *u == oldest)
                 {
-                    self.current.remove(&set.name);
+                    self.current.remove(&set.pod);
                 }
             }
         }
@@ -128,13 +138,13 @@ impl SyscallSets {
         }
     }
 
-    /// (uid, name, snapshot) for every set that changed since it was last
+    /// (uid, pod, snapshot) for every set that changed since it was last
     /// posted successfully.
-    pub fn changed(&self) -> Vec<(String, String, HashSet<String>)> {
+    pub fn changed(&self) -> Vec<(String, PodName, HashSet<String>)> {
         self.pods
             .iter()
             .filter(|(_, s)| s.syscalls != s.last_sent)
-            .map(|(uid, s)| (uid.clone(), s.name.clone(), s.syscalls.clone()))
+            .map(|(uid, s)| (uid.clone(), s.pod.clone(), s.syscalls.clone()))
             .collect()
     }
 
@@ -434,7 +444,11 @@ pub async fn process_syscall_event(
         .and_then(get_syscall_name)
         .unwrap_or_else(|| format!("{}", syscall_number));
 
-    let outcome = with_sets(|s| s.record(uid, pod_name, pod_data.created_unix, &syscall_name));
+    let pod = (
+        pod_data.info.config.metadata.namespace.clone(),
+        pod_name.to_string(),
+    );
+    let outcome = with_sets(|s| s.record(uid, &pod, pod_data.created_unix, &syscall_name));
     if outcome != Recorded::New {
         debug!(
             pod = pod_name,
@@ -445,6 +459,16 @@ pub async fn process_syscall_event(
         );
     }
     Ok(())
+}
+
+fn report((namespace, name): &PodName, syscalls: &HashSet<String>) -> SyscallData {
+    SyscallData {
+        pod_name: name.clone(),
+        pod_namespace: namespace.clone(),
+        syscalls: syscalls.iter().cloned().collect(),
+        arch: std::env::consts::ARCH.to_string(),
+        time_stamp: Utc::now().naive_utc(),
+    }
 }
 
 pub async fn send_syscall_cache_periodically() -> Result<(), Error> {
@@ -458,15 +482,7 @@ pub async fn send_syscall_cache_periodically() -> Result<(), Error> {
         if !changed.is_empty() {
             let batch: Vec<_> = changed
                 .iter()
-                .map(|(_, name, snapshot)| {
-                    json!(SyscallData {
-                        pod_name: name.clone(),
-                        pod_namespace: "".to_string(), // We will not store the namespace and rather read it from the pod_details table
-                        syscalls: snapshot.iter().cloned().collect(),
-                        arch: std::env::consts::ARCH.to_string(),
-                        time_stamp: Utc::now().naive_utc()
-                    })
-                })
+                .map(|(_, pod, snapshot)| json!(report(pod, snapshot)))
                 .collect();
             debug!("Sending batch of {} syscalls to API", batch.len());
             match api_post_call(json!(batch), "pod/syscalls").await {
@@ -506,6 +522,10 @@ fn get_syscall_name(syscall_number: i32) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn pod(name: &str) -> PodName {
+        ("prod".to_string(), name.to_string())
+    }
+
     fn names(v: &[&str]) -> HashSet<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -519,21 +539,27 @@ mod tests {
     fn a_recreated_same_name_pod_never_inherits_its_predecessors_syscalls() {
         let mut s = SyscallSets::default();
         for sc in ["read", "epoll_wait", "exit_group"] {
-            s.record("uid-old", "ng-5", 100, sc);
+            s.record("uid-old", &pod("ng-5"), 100, sc);
         }
         s.mark_sent("uid-old", names(&["read", "epoll_wait", "exit_group"]));
 
         // New incarnation starts.
-        assert_eq!(s.record("uid-new", "ng-5", 200, "execve"), Recorded::New);
-        assert_eq!(s.record("uid-new", "ng-5", 200, "read"), Recorded::New);
+        assert_eq!(
+            s.record("uid-new", &pod("ng-5"), 200, "execve"),
+            Recorded::New
+        );
+        assert_eq!(
+            s.record("uid-new", &pod("ng-5"), 200, "read"),
+            Recorded::New
+        );
 
         // Late events for the old one (teardown, stale-netns credit).
         assert_eq!(
-            s.record("uid-old", "ng-5", 100, "mount"),
+            s.record("uid-old", &pod("ng-5"), 100, "mount"),
             Recorded::Superseded
         );
         assert_eq!(
-            s.record("uid-old", "ng-5", 100, "tgkill"),
+            s.record("uid-old", &pod("ng-5"), 100, "tgkill"),
             Recorded::Superseded
         );
 
@@ -542,16 +568,16 @@ mod tests {
         let changed = s.changed();
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].0, "uid-new");
-        assert_eq!(changed[0].1, "ng-5");
+        assert_eq!(changed[0].1, pod("ng-5"));
         assert!(!changed[0].2.contains("mount"));
     }
 
     #[test]
     fn an_older_incarnation_seen_after_the_newer_one_is_dropped() {
         let mut s = SyscallSets::default();
-        s.record("uid-new", "ng-5", 200, "execve");
+        s.record("uid-new", &pod("ng-5"), 200, "execve");
         assert_eq!(
-            s.record("uid-old", "ng-5", 100, "mount"),
+            s.record("uid-old", &pod("ng-5"), 100, "mount"),
             Recorded::Superseded
         );
         assert_eq!(s.set_of("uid-new"), Some(&names(&["execve"])));
@@ -561,27 +587,50 @@ mod tests {
     #[test]
     fn a_same_second_recreate_goes_to_the_newcomer_and_never_flips_back() {
         let mut s = SyscallSets::default();
-        s.record("uid-a", "ng-5", 100, "read");
-        s.record("uid-b", "ng-5", 100, "execve"); // same second: newcomer wins
+        s.record("uid-a", &pod("ng-5"), 100, "read");
+        s.record("uid-b", &pod("ng-5"), 100, "execve"); // same second: newcomer wins
         assert_eq!(
-            s.record("uid-a", "ng-5", 100, "mount"),
+            s.record("uid-a", &pod("ng-5"), 100, "mount"),
             Recorded::Superseded
         );
-        assert_eq!(s.record("uid-b", "ng-5", 100, "write"), Recorded::New);
+        assert_eq!(s.record("uid-b", &pod("ng-5"), 100, "write"), Recorded::New);
         assert_eq!(s.set_of("uid-b"), Some(&names(&["execve", "write"])));
     }
 
     #[test]
     fn distinct_names_are_independent_and_sends_retry_until_marked() {
         let mut s = SyscallSets::default();
-        s.record("u1", "a", 1, "read");
-        s.record("u2", "b", 1, "write");
+        s.record("u1", &pod("a"), 1, "read");
+        s.record("u2", &pod("b"), 1, "write");
         assert_eq!(s.changed().len(), 2);
         s.mark_sent("u1", names(&["read"]));
         let changed = s.changed();
         assert_eq!(changed.len(), 1, "b not marked sent: retried");
-        assert_eq!(changed[0].1, "b");
-        assert_eq!(s.record("u1", "a", 1, "read"), Recorded::Duplicate);
+        assert_eq!(changed[0].1, pod("b"));
+        assert_eq!(s.record("u1", &pod("a"), 1, "read"), Recorded::Duplicate);
+    }
+
+    #[test]
+    fn pods_of_one_name_in_two_namespaces_have_their_own_sets() {
+        let staging = ("staging".to_string(), "redis-0".to_string());
+        let mut s = SyscallSets::default();
+        s.record("u1", &staging, 100, "ptrace");
+        s.record("u2", &pod("redis-0"), 200, "read");
+        assert_eq!(s.record("u1", &staging, 100, "mount"), Recorded::New);
+        let mut sent: Vec<_> = s
+            .changed()
+            .iter()
+            .map(|(_, p, calls)| report(p, calls))
+            .map(|r| (r.pod_namespace, r.pod_name, r.syscalls.len()))
+            .collect();
+        sent.sort();
+        assert_eq!(
+            sent,
+            [
+                ("prod".into(), "redis-0".into(), 1),
+                ("staging".into(), "redis-0".into(), 2)
+            ]
+        );
     }
 
     #[test]

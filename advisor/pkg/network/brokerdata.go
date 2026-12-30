@@ -8,8 +8,10 @@ import api "github.com/kguardian-dev/kguardian/advisor/pkg/api"
 // process-global accessors directly) decouples the generators and PolicyService
 // from package-global state and makes peer resolution mockable in tests.
 type BrokerData interface {
-	// PodTrafficByName returns the observed traffic baseline for a pod.
-	PodTrafficByName(name string) ([]api.PodTraffic, error)
+	// PodTraffic returns the observed traffic baseline for a pod.
+	PodTraffic(namespace, name string) ([]api.PodTraffic, error)
+	// PodByName returns the record of a pod (nil, nil if there is none).
+	PodByName(namespace, name string) (*api.PodDetail, error)
 	// PodByIP resolves a peer IP to a pod (nil, nil if not a known pod).
 	PodByIP(ip string) (*api.PodDetail, error)
 	// ServiceByIP resolves a peer IP to a service (nil, nil if not a known svc).
@@ -26,8 +28,11 @@ type BrokerData interface {
 // existing api accessors so current callers keep working unchanged.
 type apiBrokerData struct{}
 
-func (apiBrokerData) PodTrafficByName(name string) ([]api.PodTraffic, error) {
-	return api.GetPodTraffic(name)
+func (apiBrokerData) PodTraffic(namespace, name string) ([]api.PodTraffic, error) {
+	return api.GetPodTraffic(namespace, name)
+}
+func (apiBrokerData) PodByName(namespace, name string) (*api.PodDetail, error) {
+	return api.GetPodByName(namespace, name)
 }
 func (apiBrokerData) PodByIP(ip string) (*api.PodDetail, error)     { return api.GetPodSpec(ip) }
 func (apiBrokerData) ServiceByIP(ip string) (*api.SvcDetail, error) { return api.GetSvcSpec(ip) }

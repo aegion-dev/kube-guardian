@@ -154,16 +154,16 @@ the broker's own resolution.
 
 ## GET /pod/traffic/&#123;name&#125;
 
-Get traffic for a single pod by name. The actix route captures
-`name` directly — no separate namespace path segment — so:
+Get the newest 20000 rows of a single pod.
 
 ```bash
-curl http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w
+curl 'http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w?namespace=production'
 ```
+
+Without `namespace` the answer is `409` when
+[several namespaces have a pod of the name](/api-reference/endpoints/pods#get-/pod/name/name).
 
 Same row shape as `GET /pod/traffic` above, `peer_*` fields
 included; same ordering.
 
-A name that doesn't match any rows returns 404 with body
-`"No data found"`. The frontend's per-pod traffic view handles
-this transparently by falling back to an empty list.
+A pod without any rows gets an empty list.

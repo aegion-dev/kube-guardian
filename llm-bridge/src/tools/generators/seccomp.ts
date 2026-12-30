@@ -97,10 +97,9 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  (pod_syscalls_by_name loads a Vec), as the advisor and the frontend read
  *  it; a bare object was only ever the shape of a test fixture, and reading
  *  the array as one left `syscalls` and `arch` empty, so every call failed
- *  with "unrecognized architecture". pod_syscalls is keyed on pod_name, so
- *  there is at most one row today. Should there ever be more, the one in
- *  `namespace` (the pod record's) wins, else the first, as the advisor
- *  takes it. Anything that is not an array throws. */
+ *  with "unrecognized architecture". A broker
+ *  before 1.21.0 keeps one row for each name, whatever the namespace. Of
+ *  several, the one in `namespace` (the pod record's) wins, else the first. Anything that is not an array throws. */
 export function brokerSyscallRow(data: unknown, namespace?: string): BrokerSyscallRow | null {
   if (!Array.isArray(data)) {
     throw new Error("unexpected /pod/syscalls response: expected an array of rows");
@@ -148,8 +147,8 @@ export function seccompFromBrokerSyscalls(data: unknown): SeccompProfile {
 // assumed full, and a capture that is not full gets an audit-only profile:
 // SCMP_ACT_LOG logs what is not listed and blocks nothing.
 //
-// One gap cannot be closed here. pod_syscalls is keyed on the pod name and
-// the broker replaces a row's list with each batch, so after a pod is
+// One gap cannot be closed here. pod_syscalls is keyed on the pod's name and
+// namespace, and the broker replaces a row's list with each batch, so after a pod is
 // re-created under the same name (a StatefulSet pod, say) at a higher tier
 // its record reads `full` while the row still holds the previous pod's list,
 // until the new pod's first batch arrives. Neither response says which pod
@@ -189,7 +188,7 @@ const nonEmptyString = (v: unknown): string | undefined => (typeof v === "string
  * it was. `syscalls` is the broker's /pod/syscalls/{name} response, `pod` its
  * /pod/name/{name} record (null when it could not be read). Deny-by-default
  * only when the row and the record are both the pod that was asked for (its
- * name on both, and one namespace: /pod/name is keyed on the name alone) and
+ * name on both, and one namespace) and
  * the record says `full`. A row that lists no syscall is
  * an error in either mode: an allow-list of nothing is not a profile of the
  * pod, whatever its default action.

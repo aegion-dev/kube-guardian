@@ -75,8 +75,8 @@ pub enum Verdict {
     Own,
     /// About a pod or node elsewhere.
     Other,
-    /// About an own pod whose name a pod elsewhere has too. Most tables are
-    /// keyed by the name alone, so the write may touch the other one's data.
+    /// About a pod by its name alone, which an own pod and one elsewhere have.
+    /// Only a Controller before 1.18.0 leaves the namespace out.
     Shared,
     /// The evaluator has not said where the pod runs.
     Unlocated,
@@ -439,7 +439,7 @@ async fn judge(pool: &web::Data<DbPool>, node: &str, about: &About) -> (Verdict,
     for f in &found {
         let v = match f {
             f if !f.reporting => Verdict::Unlocated,
-            f if f.here && f.elsewhere => Verdict::Shared,
+            f if f.here && f.elsewhere && f.namespace.is_empty() => Verdict::Shared,
             f if f.here => Verdict::Own,
             // Also when only a pod in another namespace has the name: that is
             // the one whose data a made-up namespace would reach.

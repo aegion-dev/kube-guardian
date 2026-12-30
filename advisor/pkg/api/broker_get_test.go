@@ -56,7 +56,7 @@ func TestBrokerGet_EscapesPathAndForwardsAuth(t *testing.T) {
 	BrokerAuthToken = "s3cr3t"
 	t.Cleanup(func() { BrokerBaseURL = origURL; BrokerAuthToken = origTok })
 
-	if _, err := GetPodSysCall("a/b"); err != nil {
+	if _, err := GetPodSysCall("", "a/b"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestBrokerGet_NoAuthHeaderWhenTokenEmpty(t *testing.T) {
 	BrokerAuthToken = ""
 	t.Cleanup(func() { BrokerBaseURL = origURL; BrokerAuthToken = origTok })
 
-	if _, err := GetPodSysCall("web-1"); err != nil {
+	if _, err := GetPodSysCall("", "web-1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if hadAuth {

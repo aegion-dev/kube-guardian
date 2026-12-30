@@ -25,18 +25,20 @@ const EPSS_PARAM = { type: "number", description: "Optional: only those with EPS
 const IN_USE_PARAM = str("Optional comma-separated in-use states: executed, loaded, unknown, installed_not_observed");
 const TIER_PARAM = str("Optional comma-separated risk tiers: P0, P1, P2, Background");
 
+const POD_NAMESPACE = str("The namespace of the pod. Needed when pods in several namespaces have this name");
+
 export const TOOL_DEFS: ToolDef[] = [
   {
     name: "get_pod_network_traffic",
     description:
-      "Get network traffic for a specific pod by name. Returns source/destination IPs, ports, protocols, ingress/egress types, and packet decisions. Use when the user asks about a specific pod's connections or traffic. Requires only pod_name (not namespace-scoped — the broker resolves by name cluster-wide).",
-    parameters: { type: "object", properties: { pod_name: str("The name of the pod to query traffic for") }, required: ["pod_name"] },
+      "Get network traffic for a specific pod by name. Returns source/destination IPs, ports, protocols, ingress/egress types, and packet decisions. Use when the user asks about a specific pod's connections or traffic. Give the namespace too when you know it: two namespaces can each have a pod of one name.",
+    parameters: { type: "object", properties: { pod_name: str("The name of the pod to query traffic for"), namespace: POD_NAMESPACE }, required: ["pod_name"] },
   },
   {
     name: "get_pod_syscalls",
     description:
-      "Get system calls made by a specific pod. Returns syscall names, frequencies, and architecture. Use when the user asks about a pod's syscalls, seccomp profile, or suspicious behavior. Requires only pod_name (not namespace-scoped).",
-    parameters: { type: "object", properties: { pod_name: str("The name of the pod to query syscalls for") }, required: ["pod_name"] },
+      "Get system calls made by a specific pod. Returns syscall names, frequencies, and architecture. Use when the user asks about a pod's syscalls, seccomp profile, or suspicious behavior. Give the namespace too when you know it.",
+    parameters: { type: "object", properties: { pod_name: str("The name of the pod to query syscalls for"), namespace: POD_NAMESPACE }, required: ["pod_name"] },
   },
   {
     name: "get_pod_details",
@@ -66,7 +68,7 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "get_pod_details_by_name",
     description:
       "Look up a pod by its name. Returns identity (name, namespace, IP, node, workload selector labels) with the heavyweight pod_obj stripped. Use when the user names a pod (e.g. from a traffic record) and wants its details — prefer this over get_pod_details, which requires an IP.",
-    parameters: { type: "object", properties: { pod_name: str("The name of the pod to look up") }, required: ["pod_name"] },
+    parameters: { type: "object", properties: { pod_name: str("The name of the pod to look up"), namespace: POD_NAMESPACE }, required: ["pod_name"] },
   },
   {
     name: "list_services",
@@ -101,13 +103,13 @@ export const TOOL_DEFS: ToolDef[] = [
     name: "generate_network_policy",
     description:
       "Generate a least-privilege Kubernetes NetworkPolicy (or CiliumNetworkPolicy) for a pod from its observed traffic. Returns YAML for the user to review before applying, not a policy that is safe to apply unread. Its '#' comment lines are part of the result. The block at the top says what the policy selects: either a note that it selects by the stored selector of the pod's workload, so it applies to every pod carrying those labels while its rules come from this one pod's traffic, or a '# WARNING:' block (the pod is selected by all of its own labels and the policy stops matching when one of them changes; the selector is empty and selects the whole namespace; the pod is host-network and cannot be selected; the cluster's CNI does not read or enforce this kind of policy). Some rules carry a comment above them, most carry none: '# WARNING: peer ...' when a peer pod is selected by its own labels and those include a per-revision or per-pod key, so the rule stops matching at the peer's next rollout or run and that traffic is then denied; a plain note for a peer selected by its own labels otherwise, for a host-network peer, for an unattributed peer and for a Service port that could not be mapped. A peer selected by a Service's selector or by its workload's stored selector has no comment. Relay the top block and every '# WARNING:' line to the user. Parameters: pod_name (required); policy_type ('kubernetes' for a standard NetworkPolicy — the default — or 'cilium'); dns_names (cilium only: names to allow in place of the addresses they led to). A cilium result may list names the workload looked up that could be used. Show them and let the user pick: whoever owns a name decides which addresses it allows, and a program that was broken into can have looked up an attacker's. Never pass a name the user did not ask for. Use when the user asks to 'generate/create a network policy', 'lock down this pod', or 'restrict traffic for X'. The rules are deterministically synthesised from captured flows, not guessed.",
-    parameters: { type: "object", properties: { pod_name: str("The name of the pod to generate a least-privilege network policy for"), policy_type: str("Policy flavour: 'kubernetes' (standard NetworkPolicy, default) or 'cilium' (CiliumNetworkPolicy)"), dns_names: str("Optional, with policy_type 'cilium': comma-separated DNS names the user picked, to allow in place of the addresses they led to. No wildcards.") }, required: ["pod_name"] },
+    parameters: { type: "object", properties: { pod_name: str("The name of the pod to generate a least-privilege network policy for"), namespace: POD_NAMESPACE, policy_type: str("Policy flavour: 'kubernetes' (standard NetworkPolicy, default) or 'cilium' (CiliumNetworkPolicy)"), dns_names: str("Optional, with policy_type 'cilium': comma-separated DNS names the user picked, to allow in place of the addresses they led to. No wildcards.") }, required: ["pod_name"] },
   },
   {
     name: "generate_seccomp_profile",
     description:
       "Generate a seccomp profile for a pod from its observed syscalls. Returns JSON: { pod_name, namespace, capture: { level, complete }, mode, note?, profile }. profile is the seccomp JSON and allow-lists the observed syscalls. Only a 'full' syscall capture records every syscall, so mode is 'enforce' (profile.defaultAction SCMP_ACT_ERRNO, which denies the rest) only when capture.complete is true. Otherwise mode is 'audit': profile.defaultAction is SCMP_ACT_LOG, which logs the rest and blocks nothing, and note says why and how to raise the capture tier. capture.level 'unknown' means kguardian has no tier on record for the pod and is never treated as full. Parameter: pod_name (required). Use when the user asks to 'generate/create a seccomp profile' or 'restrict syscalls for X'.",
-    parameters: { type: "object", properties: { pod_name: str("The name of the pod to generate a seccomp profile for") }, required: ["pod_name"] },
+    parameters: { type: "object", properties: { pod_name: str("The name of the pod to generate a seccomp profile for"), namespace: POD_NAMESPACE }, required: ["pod_name"] },
   },
   // --- compute gauges & noisy-neighbour detection (design: compute-contention-monitoring.md) ---
   {

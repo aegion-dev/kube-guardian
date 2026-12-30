@@ -110,11 +110,33 @@ epoch back to 1, or images count as done without having been searched.
 
 ### The database, and going back
 
-The Broker adds tables and columns when it starts. It drops, renames and
-rewrites nothing, and Brokers of both versions can run side by side on it.
-`helm rollback` therefore needs no step for the database: Broker 1.20.1 was
-started on a database this release had migrated, and served it. What the new
-features recorded stays there unused.
+The Broker adds tables and columns when it starts, and changes one thing that
+was there: the tables `pod_details` and `pod_syscalls` are now keyed by
+namespace and name, not by name alone. Until now two pods of one name, such as
+`redis-0` in `staging` and in `production`, overwrote each other's record and
+list of system calls.
+
+Broker 1.20.1 can read a database with the new key but cannot store pods in it:
+its log says `there is no unique or exclusion constraint matching the ON
+CONFLICT specification`, and the pod list goes stale. After `helm rollback`,
+put the old key back:
+
+```bash
+F=broker/db/migrations/2026-12-31-000000_pod_identity/down.sql
+{ curl -fsSL "https://raw.githubusercontent.com/kguardian-dev/kguardian/main/$F" &&
+  echo "DELETE FROM __diesel_schema_migrations WHERE version = '20261231000000';"; } |
+  kubectl -n kguardian exec -i deploy/kguardian-db -- \
+    psql -U rust -d kube -v ON_ERROR_STOP=1 --single-transaction
+```
+
+Of pods that share a name it keeps the one that runs. Nothing else needs a
+step: what the new features recorded stays there unused. While the Broker is
+being replaced, the old one may refuse pod records for a moment; Controllers
+send each of them again within a minute.
+
+`GET /pod/name/{name}`, `/pod/traffic/{name}` and `/pod/syscalls/{name}` take
+`?namespace=`, and answer `409` when it is missing and several namespaces have
+a pod of the name.
 
 ### What is new, and what it needs
 
