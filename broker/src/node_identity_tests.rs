@@ -59,20 +59,25 @@ fn api(answers: Vec<(u16, String)>) -> (String, std::sync::mpsc::Receiver<String
     (url, rx)
 }
 
-#[tokio::test]
-async fn kubernetes_is_asked_once_per_token_and_a_failure_is_not_an_answer() {
+fn reviewer(url: String, refuse: bool) -> Reviewer {
     let own = std::env::temp_dir().join(format!("kg-node-identity-{}", uuid::Uuid::new_v4()));
     std::fs::write(&own, "broker-token\n").unwrap();
-    let ok = answer(AGENTS, AUDIENCE, Some("n1")).to_string();
-    let (url, got) = api(vec![(201, ok), (403, "{}".into())]);
-    let r = Reviewer {
+    Reviewer {
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         url,
-        token: own.clone(),
+        token: own,
         account: AGENTS.into(),
         known: Mutex::default(),
+        refuse,
         hasher: Default::default(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn kubernetes_is_asked_once_per_token_and_a_failure_is_not_an_answer() {
+    let ok = answer(AGENTS, AUDIENCE, Some("n1")).to_string();
+    let (url, got) = api(vec![(201, ok), (403, "{}".into())]);
+    let r = reviewer(url, false);
     for _ in 0..3 {
         assert_eq!(r.identify("agent-token").await, Identity::Node("n1".into()));
     }
@@ -87,7 +92,27 @@ async fn kubernetes_is_asked_once_per_token_and_a_failure_is_not_an_answer() {
     );
     let long = "x".repeat(MAX_TOKEN + 1);
     assert_eq!(r.identify(&long).await, Identity::Not(Verdict::BadToken));
-    std::fs::remove_file(own).unwrap();
+    std::fs::remove_file(&r.token).unwrap();
+}
+
+/// An API server that is away does not stop the agents it has vouched for.
+#[tokio::test]
+async fn an_agent_stays_known_while_kubernetes_cannot_be_asked() {
+    let ok = answer(AGENTS, AUDIENCE, Some("n1")).to_string();
+    let (url, _got) = api(vec![(201, ok), (500, "{}".into()), (500, "{}".into())]);
+    let r = reviewer(url, true);
+    let node = Identity::Node("n1".into());
+    assert_eq!(r.identify("t").await, node);
+    let age = |by: Duration| {
+        for (until, asked, _) in r.known.lock().unwrap().values_mut() {
+            (*until, *asked) = (Instant::now(), asked.checked_sub(by).unwrap());
+        }
+    };
+    age(Duration::from_secs(1));
+    assert_eq!(r.identify("t").await, node);
+    age(PROVEN);
+    assert_eq!(r.identify("t").await, Identity::Not(Verdict::Unavailable));
+    std::fs::remove_file(&r.token).unwrap();
 }
 
 #[test]
@@ -240,7 +265,10 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
         );
     }
     let (v, which) = judge(&data, "n1", &about(&["shop/web", "bank/web"])).await;
-    assert_eq!((v, which.as_str()), (Verdict::Other, "pod bank/web"));
+    assert_eq!(
+        (v, which.to_string().as_str()),
+        (Verdict::Other, "pod bank/web")
+    );
     assert_eq!(
         judge(&data, "n1", &about(&["shop/db", "shop/new"])).await.0,
         Verdict::Unlocated
@@ -267,6 +295,58 @@ async fn live_database_a_write_is_judged_by_where_the_evaluator_saw_the_pod() {
     // A claim to a pod elsewhere, under the agent's own node name.
     let claim = about(&["bank/web"]).and_node("n1");
     assert_eq!(judge(&data, "n1", &claim).await.0, Verdict::Other);
+
+    // With `refuse`: no token, a wrong one, another node, another node's pod.
+    let ok = answer(AGENTS, AUDIENCE, Some("n1")).to_string();
+    let bad = answer("system:serviceaccount:shop:web", AUDIENCE, Some("n1")).to_string();
+    let (api_url, _got) = api(vec![(201, ok), (201, bad), (500, "{}".into())]);
+    let r = reviewer(api_url, true);
+    let send =
+        |token: Option<&str>, a: About| Agent(token.map(String::from)).admitted_by(&r, &data, a);
+    let status = |r: Result<Option<Held>, Error>| {
+        r.err()
+            .map(|e| e.as_response_error().status_code().as_u16())
+    };
+    let own = || about(&["shop/web"]);
+    assert_eq!(status(send(Some("t"), own()).await), None);
+    assert_eq!(status(send(None, own()).await), Some(403));
+    assert_eq!(status(send(Some("other"), own()).await), Some(403));
+    assert_eq!(status(send(Some("unknown"), own()).await), Some(503));
+    assert_eq!(status(send(Some("t"), About::node("n2")).await), Some(403));
+    // Without its namespace, a name that both nodes have.
+    say(&mut conn, "n2", &["bank/both"]);
+    say(&mut conn, "n1", &["shop/both"]);
+    assert_eq!(status(send(Some("t"), about(&["/both"])).await), Some(403));
+    assert_eq!(status(send(Some("t"), about(&["shop/both"])).await), None);
+    // One the evaluator has not seen is let through.
+    assert!(send(Some("t"), about(&["shop/new"]))
+        .await
+        .unwrap()
+        .is_none());
+    // Only the rows about the other node's pods are held, and stored later only
+    // if they turn out to be the agent's own.
+    let mixed = || about(&["shop/web", "bank/web", "shop/db"]);
+    run(&mut conn, "DELETE FROM pod_locations WHERE name = 'db'");
+    say(&mut conn, "n2", &["shop/db"]);
+    let mut held = send(Some("t"), mixed()).await.unwrap().unwrap();
+    assert!(held.has(Some("bank"), Some("web")) && held.has(Some("shop"), Some("db")));
+    assert!(!held.has(Some("shop"), Some("web")));
+    say(&mut conn, "n1", &["shop/db"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    run(&mut conn, "DELETE FROM pod_locations WHERE name = 'both'");
+    let rows = vec![("bank", "web"), ("shop", "both"), ("shop", "db")];
+    held.settle(
+        data.clone(),
+        rows,
+        |r| (Some(r.0), Some(r.1)),
+        move |_, rows| Ok(tx.send(rows)?),
+    )
+    .await;
+    assert_eq!(rx.recv().unwrap(), [("shop", "db")]);
+    drop(held);
+    std::fs::remove_file(&r.token).unwrap();
+    run(&mut conn, "DELETE FROM pod_locations WHERE name = 'db'");
+    say(&mut conn, "n1", &["shop/db"]);
 
     // It moves: both nodes may still write about it.
     say(&mut conn, "n2", &["shop/db"]);

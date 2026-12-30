@@ -20,14 +20,27 @@ pub async fn add_pods_batch(
     pool: web::Data<DbPool>,
     audit: web::Data<AuditClient>,
     agent: Agent,
-    form: web::Json<Vec<PodTraffic>>,
+    mut form: web::Json<Vec<PodTraffic>>,
 ) -> Result<HttpResponse, Error> {
-    agent.check(&pool, || {
-        About::pods(
-            form.iter()
-                .map(|e| (e.pod_namespace.as_deref(), e.pod_name.as_deref())),
-        )
-    });
+    fn of(e: &PodTraffic) -> (Option<&str>, Option<&str>) {
+        (e.pod_namespace.as_deref(), e.pod_name.as_deref())
+    }
+    let held = agent
+        .admit(&pool, || About::pods(form.iter().map(of)))
+        .await?;
+    if let Some(held) = held {
+        let (later, now) = std::mem::take(&mut form.0)
+            .into_iter()
+            .partition(|e| held.has(of(e).0, of(e).1));
+        form.0 = now;
+        let audit = audit.clone();
+        held.retry(pool.clone(), later, of, move |conn, rows| {
+            for event in create_pod_traffic_batch(conn, web::Json(rows))? {
+                audit.try_enqueue(event);
+            }
+            Ok(())
+        });
+    }
     let received = form.len();
     debug!("Received batch of {} network traffic events", received);
 
@@ -383,10 +396,12 @@ pub async fn add_pod_details(
         containers,
         pod_security,
     } = body.into_inner();
-    agent.check(&pool, || {
-        About::pods([(pod.pod_namespace.as_deref(), Some(pod.pod_name.as_str()))].into_iter())
-            .and_node(&pod.node_name)
-    });
+    let held = agent
+        .admit(&pool, || {
+            About::pods([(pod.pod_namespace.as_deref(), Some(pod.pod_name.as_str()))].into_iter())
+                .and_node(&pod.node_name)
+        })
+        .await?;
     // Image inventory comes from the typed `containers` / `pod_security`
     // fields, never from `pod_obj` — so it is extracted here, before
     // `upsert_pod_details` compacts the manifest, and cannot be lost to
@@ -414,19 +429,31 @@ pub async fn add_pod_details(
         );
         return Ok(HttpResponse::Ok().json(form.0));
     }
-    let pods = web::block(move || {
-        let mut conn = pool.get()?;
-        let pod = upsert_pod_details(&mut conn, form)?;
+    let store = move |conn: &mut PgConnection, form| {
+        let pod = upsert_pod_details(conn, form)?;
         // Inventory is additive: a failure here is logged and the pod
         // upsert still succeeds, because /pod/spec is on the path every
         // other feature depends on. The next re-post retries it.
-        if let Err(e) = crate::image_inventory::upsert_inventory(&mut conn, &inventory) {
+        if let Err(e) = crate::image_inventory::upsert_inventory(conn, &inventory) {
             tracing::warn!(pod = %pod.pod_name, error = %e, "image inventory upsert failed");
         }
         Ok::<_, DbError>(pod)
-    })
-    .await?
-    .map_err(crate::db_error_response)?;
+    };
+    if let Some(held) = held {
+        fn of(p: &PodDetail) -> (Option<&str>, Option<&str>) {
+            (p.pod_namespace.as_deref(), Some(&p.pod_name))
+        }
+        held.retry(pool, vec![form.0], of, move |conn, rows| {
+            for pod in rows {
+                store(conn, web::Json(pod))?;
+            }
+            Ok(())
+        });
+        return Ok(HttpResponse::Accepted().json(()));
+    }
+    let pods = web::block(move || store(&mut *pool.get()?, form))
+        .await?
+        .map_err(crate::db_error_response)?;
     Ok(HttpResponse::Ok().json(pods))
 }
 
@@ -682,9 +709,24 @@ pub async fn mark_pod_dead(
     agent: Agent,
     form: web::Json<MarkDeadRequest>,
 ) -> Result<HttpResponse, Error> {
-    agent.check(&pool, || {
-        About::pods([(form.pod_namespace.as_deref(), Some(form.pod_name.trim()))].into_iter())
-    });
+    let held = agent
+        .admit(&pool, || {
+            About::pods([(form.pod_namespace.as_deref(), Some(form.pod_name.trim()))].into_iter())
+        })
+        .await?;
+    if let Some(held) = held {
+        fn of(r: &MarkDeadRequest) -> (Option<&str>, Option<&str>) {
+            (r.pod_namespace.as_deref(), Some(&r.pod_name))
+        }
+        held.retry(pool, vec![form.0], of, |conn, rows| {
+            for r in rows {
+                let (ns, ip) = (r.pod_namespace.as_deref(), r.pod_ip.as_deref());
+                mark_pod_as_dead(conn, ns, &r.pod_name, ip)?;
+            }
+            Ok(())
+        });
+        return Ok(HttpResponse::Accepted().json(()));
+    }
     debug!("Marking pod {} as dead", form.pod_name);
     let MarkDeadRequest {
         pod_name,
@@ -868,14 +910,23 @@ pub fn upsert_svc_details(
 pub async fn add_pods_syscalls(
     pool: web::Data<DbPool>,
     agent: Agent,
-    form: web::Json<Vec<PodInputSyscalls>>,
+    mut form: web::Json<Vec<PodInputSyscalls>>,
 ) -> Result<HttpResponse, Error> {
-    agent.check(&pool, || {
-        About::pods(
-            form.iter()
-                .map(|p| (Some(p.pod_namespace.as_str()), Some(p.pod_name.as_str()))),
-        )
-    });
+    fn of(p: &PodInputSyscalls) -> (Option<&str>, Option<&str>) {
+        (Some(&p.pod_namespace), Some(&p.pod_name))
+    }
+    let held = agent
+        .admit(&pool, || About::pods(form.iter().map(of)))
+        .await?;
+    if let Some(held) = held {
+        let (later, now) = std::mem::take(&mut form.0)
+            .into_iter()
+            .partition(|p| held.has(of(p).0, of(p).1));
+        form.0 = now;
+        held.retry(pool.clone(), later, of, |conn, rows| {
+            create_pod_syscalls(conn, web::Json(rows))
+        });
+    }
     debug!("processing /pod/syscalls batch");
     web::block(move || {
         let mut conn = pool.get()?;
@@ -1820,7 +1871,7 @@ pub async fn add_node_facts(
     {
         return Ok(HttpResponse::BadRequest().body("field too long"));
     }
-    agent.check(&pool, || About::node(&fact.node_name));
+    agent.admit(&pool, || About::node(&fact.node_name)).await?;
     web::block(move || -> Result<(), DbError> {
         use schema::node_facts::dsl::*;
         let mut conn = pool.get()?;

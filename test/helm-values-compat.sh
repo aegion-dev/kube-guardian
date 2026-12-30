@@ -1387,6 +1387,12 @@ for le in true false; do
 done
 assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${NI_ON[@]}" --set evaluator.enabled=true
 assert_render_fails "node-identity-shared" "broker.auth.mode=scoped" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.mode=shared
+render "node-identity-refuse" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.nodeIdentity.refuse=true && \
+  { grep -A1 'name: NODE_IDENTITY_REFUSE' <<<"$(workload Deployment kguardian-broker)" | grep -q 'value: "true"' || \
+    { echo "FAIL [node-identity-refuse]: broker not told"; fail=1; }; }
+render "node-identity-count" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true && \
+  assert_absent "node-identity-count" "NODE_IDENTITY_REFUSE"
+assert_render_fails "node-identity-refuse-alone" "requires broker.auth.nodeIdentity.enabled=true" "${AUTH_ON[@]}" --set broker.auth.nodeIdentity.refuse=true
 assert_render_fails "node-identity-no-evaluator" "requires evaluator.enabled=true" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=false
 
 # 12j2. Outside access: off by default; on by itself it brings the token, the

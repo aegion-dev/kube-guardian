@@ -561,6 +561,10 @@ broker, the controller and the evaluator, so they cannot disagree.
 Guard: the evaluator says where pods run, and on an open broker any pod could.
 */}}
 {{- define "kguardian.nodeIdentityGuard" -}}
+{{- $ni := .Values.broker.auth.nodeIdentity | default dict -}}
+{{- if and $ni.refuse (not $ni.enabled) -}}
+{{- fail "broker.auth.nodeIdentity.refuse=true requires broker.auth.nodeIdentity.enabled=true" -}}
+{{- end -}}
 {{- if include "kguardian.nodeIdentityEnabled" . -}}
 {{- if or (not .Values.broker.auth.enabled) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
 {{- fail "broker.auth.nodeIdentity.enabled=true requires broker.auth.enabled=true with broker.auth.mode=scoped: otherwise any pod could tell the broker where pods run. Add an rbac key to the auth Secret." -}}

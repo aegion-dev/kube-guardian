@@ -195,8 +195,8 @@ are generated from what the controllers write.
 `broker.auth.nodeIdentity.enabled` makes such writes visible. Each controller
 also sends a token that the kubelet issues for its own pod. The broker asks
 the API server which node that token belongs to, and compares it with where the
-evaluator says the pods in the write are running. **It only counts. Nothing is
-refused.**
+evaluator says the pods in the write are running. It only counts, until you also
+[let it refuse](#refuse-writes-about-other-nodes).
 
 ```yaml
 broker:
@@ -235,6 +235,32 @@ Checked are network flows, system calls, pod details, the marking of finished
 pods, node facts, node settings and node packages. Services, runtime inventory,
 exec guard, connection guard and file change reports, compute samples and seccomp status and
 denials are not.
+
+#### Refuse writes about other nodes
+
+Once the counts have been clean for some days, turn on `refuse`:
+
+```yaml
+broker:
+  auth:
+    nodeIdentity:
+      enabled: true
+      refuse: true
+```
+
+- A write without a valid node token gets `403`, and so does one about another
+  node, or about a pod without its namespace when another node has one of that
+  name. Upgrade every controller before you turn it on.
+- From a write about several pods, only what concerns another node's pods is left
+  out. It isn't lost if a pod has just moved: the broker keeps it for 90 seconds,
+  looks again, and stores it when the evaluator has seen the pod on the new node.
+- What the evaluator hasn't reported yet (`unlocated`) is stored. If the evaluator
+  stops, everything is `unlocated` after 20 minutes and nothing about pods is
+  refused.
+- When the API server can't be asked, controllers it has vouched for within the
+  last hour go on. Others get `503`.
+
+The kinds of data listed above as not checked are not refused either.
 
 The check goes by names. It doesn't notice a controller that reports a wrong IP
 address for one of its own pods. A pod that moved to another node counts as
