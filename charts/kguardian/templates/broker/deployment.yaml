@@ -609,6 +609,10 @@ spec:
               value: "system:serviceaccount:{{ include "kguardian.namespace" . }}:{{ default "controller" .Values.controller.serviceAccount.name }}"
             - name: NODE_IDENTITY_API_DIR
               value: /var/run/secrets/kubernetes.io/serviceaccount
+            {{- if .Values.broker.auth.nodeIdentity.refuse }}
+            - name: NODE_IDENTITY_REFUSE
+              value: "true"
+            {{- end }}
             {{- end }}
           {{- with .Values.broker.startupProbe }}
           startupProbe:

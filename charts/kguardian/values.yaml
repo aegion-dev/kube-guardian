@@ -1488,6 +1488,11 @@ broker:
       # key in the Secret, evaluator.enabled and Kubernetes 1.30 or newer. Lets
       # the broker create TokenReviews, which is how it checks a token.
       enabled: false
+      # -- Also refuse them: a write without a valid node token, and what one
+      # says about another node or its pods. Look at the metric for some days
+      # first. Anything but own_node and unlocated there would be
+      # refused.
+      refuse: false
 
   # -- Ingress NetworkPolicy for the broker. Unless broker.auth is enabled
   # the broker HTTP API is unauthenticated, so this restricts which in-cluster sources may reach

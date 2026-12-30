@@ -300,7 +300,9 @@ pub async fn add_node_checks(
     let Some((node, components, checks)) = sanitise(body.into_inner()) else {
         return Ok(HttpResponse::BadRequest().body("node_name must be 1 to 253 characters"));
     };
-    agent.check(&pool, || crate::node_identity::About::node(&node));
+    agent
+        .admit(&pool, || crate::node_identity::About::node(&node))
+        .await?;
     web::block(move || {
         let mut conn = pool.get()?;
         upsert(&mut conn, &node, &components, &checks)

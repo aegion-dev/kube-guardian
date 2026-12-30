@@ -193,7 +193,9 @@ async fn add_node_packages(
         Ok(i) => i,
         Err(why) => return Ok(HttpResponse::BadRequest().body(why)),
     };
-    agent.check(&pool, || crate::node_identity::About::node(&i.node_name));
+    agent
+        .admit(&pool, || crate::node_identity::About::node(&i.node_name))
+        .await?;
     web::block(move || store(&mut *pool.get()?, &i))
         .await?
         .map_err(crate::db_error_response)?;
