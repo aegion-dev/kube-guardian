@@ -91,6 +91,16 @@ it. An existing volume claim keeps its size. Argo CD, which renders the chart
 without looking at the cluster, needs that size written into
 `supplychain.grype.persistence.size`.
 
+### The contention history gets smaller
+
+This concerns `compute.contention.enabled`. The Broker used to keep a row for
+every minute, victim and culprit for the whole of `retentionDays`; on our test
+cluster that was 2.7 of the database's 4.3 GB. Rows older than
+`minuteResolutionHours` are now summed by the hour, starting with those you
+have. PostgreSQL fills the space again but doesn't give it back to the disk. To
+get it back, run `VACUUM FULL pod_contention_history` once at a quiet moment;
+the table is locked while it runs.
+
 ### Every image is cataloged once more
 
 This concerns `nodeCatalog.enabled`. Images are now also searched for secrets,

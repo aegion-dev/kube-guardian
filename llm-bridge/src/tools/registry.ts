@@ -155,7 +155,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "get_node_contention",
     description:
-      "Get raw scheduler contention pairs on a node: which cgroup (culprit pod container, system unit or kernel) pre-empted which victim container, with pre-emption count and total wait time over the window (default 5 minutes). Lower-level than get_compute_findings — use it to rank every bully on a node, check a suspected culprit that has not crossed the finding threshold, or explain the blame behind a noisy-neighbor finding. Requires node; minutes optional.",
+      "Get raw scheduler contention pairs on a node: which cgroup (culprit pod container, system unit or kernel) pre-empted which victim container, with pre-emption count and total wait time per row (default window 5 minutes). Each row is a sum over resolution_secs: 60, or 3600 for older rows. Lower-level than get_compute_findings — use it to rank every bully on a node, check a suspected culprit that has not crossed the finding threshold, or explain the blame behind a noisy-neighbor finding. Requires node; minutes optional.",
     parameters: {
       type: "object",
       properties: {

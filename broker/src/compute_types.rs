@@ -800,11 +800,8 @@ impl NewPodComputeHistory {
     }
 }
 
-/// A stored blame pair. Positional — matches
-/// `schema::pod_contention_history`.
-#[derive(
-    Debug, Clone, Serialize, Deserialize, Queryable, QueryableByName, Identifiable, PartialEq,
-)]
+/// A stored blame pair, of a minute or of an hour.
+#[derive(Debug, Clone, Serialize, Deserialize, QueryableByName, Identifiable, PartialEq)]
 #[diesel(table_name = crate::schema::pod_contention_history)]
 pub struct PodContentionRow {
     pub id: i64,
@@ -820,6 +817,14 @@ pub struct PodContentionRow {
     pub culprit_container_uid: Option<String>,
     pub count: i64,
     pub wait_ns: i64,
+    /// What the two sums are over: 60, or 3600 from `pod_contention_hourly`.
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    #[serde(default = "a_minute")]
+    pub resolution_secs: i32,
+}
+
+fn a_minute() -> i32 {
+    60
 }
 
 /// Insertable half of `PodContentionRow` (no `id`).
@@ -1129,6 +1134,7 @@ mod tests {
             culprit_container_uid: None,
             count: 1,
             wait_ns: 1,
+            resolution_secs: 60,
         };
         let v = serde_json::to_value(&pair).unwrap();
         assert_eq!(v["ts"], "2026-09-10T02:41:07Z");

@@ -341,7 +341,11 @@ pub(crate) fn with_table_maintenance<T>(
 /// planner's defaults put 772 rows at 917 k, and every
 /// `GET /compute/findings` scanned 7.5 GB (8.5-10.4 s; 0.8-1 s once
 /// analyzed by hand).
-const ANALYZED: [&str; 2] = ["pod_compute_history", "pod_contention_history"];
+const ANALYZED: [&str; 3] = [
+    "pod_compute_history",
+    "pod_contention_history",
+    "pod_contention_hourly",
+];
 
 /// Statistics older than this are refreshed. Autoanalyze visits these
 /// tables several times a day at their insert rates, so a working

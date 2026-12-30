@@ -609,8 +609,11 @@ pub async fn get_compute_contention(
     Ok(HttpResponse::Ok().json(ContentionResponse { pairs }))
 }
 
-/// Top [`CONTENTION_PER_VICTIM`] pairs by wait per victim in the window,
-/// under an overall [`CONTENTION_ROW_CAP`]. A namespace scope reads the
+/// Top [`CONTENTION_PER_VICTIM`] pairs per victim in the window by how much of
+/// the time was waited (an hourly row is a sum over sixty times as long), under
+/// an overall [`CONTENTION_ROW_CAP`]. What is older than the minute rows
+/// comes from the hourly ones, whose ids are negative here so that no two rows
+/// of an answer share one. A namespace scope reads the
 /// `(victim_namespace, ts)` index `background_index` builds; a node scope
 /// the `(node, ts)` one. A window function has no
 /// diesel DSL form, hence `sql_query`; the row type is the same
@@ -624,17 +627,26 @@ pub fn contention_pairs(
     use diesel::sql_types::{BigInt, Nullable, Text, Timestamp};
     let rows = diesel::sql_query(
         "SELECT id, ts, node, victim_container_uid, victim_pod_uid, victim_namespace, \
-                culprit_cgroup_id, culprit_kind, culprit_ref, culprit_container_uid, count, wait_ns \
+                culprit_cgroup_id, culprit_kind, culprit_ref, culprit_container_uid, count, wait_ns, \
+                resolution_secs \
          FROM ( \
              SELECT p.*, ROW_NUMBER() OVER ( \
-                        PARTITION BY victim_container_uid ORDER BY wait_ns DESC, id DESC) AS rn \
-             FROM pod_contention_history p \
-             WHERE ts >= $1 \
-               AND ($2::text IS NULL OR victim_namespace = $2) \
+                        PARTITION BY victim_container_uid \
+                        ORDER BY wait_ns / resolution_secs DESC, id DESC) AS rn \
+             FROM (SELECT id, ts, node, victim_container_uid, victim_pod_uid, victim_namespace, \
+                       culprit_cgroup_id, culprit_kind, culprit_ref, culprit_container_uid, \
+                       count, wait_ns, 60 AS resolution_secs FROM pod_contention_history \
+                   WHERE ts >= $1 \
+                   UNION ALL \
+                   SELECT -id, ts, node, victim_container_uid, victim_pod_uid, victim_namespace, \
+                       culprit_cgroup_id, culprit_kind, culprit_ref, culprit_container_uid, \
+                       count, wait_ns, 3600 FROM pod_contention_hourly \
+                   WHERE ts >= date_trunc('hour', $1)) p \
+             WHERE ($2::text IS NULL OR victim_namespace = $2) \
                AND ($3::text IS NULL OR node = $3) \
          ) ranked \
          WHERE rn <= $4 \
-         ORDER BY victim_container_uid, wait_ns DESC, id DESC \
+         ORDER BY victim_container_uid, wait_ns / resolution_secs DESC, id DESC \
          LIMIT $5",
     )
     .bind::<Timestamp, _>(cutoff)
@@ -891,7 +903,7 @@ pub fn load_findings_victims(
 /// The findings pairs read ([`load_findings_rows`]): the top `$3` pairs by
 /// wait per victim in `$2` since `$1`, at most `$4` in all. A constant so
 /// the live test plans the same statement.
-const PAIRS_SQL: &str = "SELECT p.* FROM unnest($2::text[]) AS v(uid) \
+const PAIRS_SQL: &str = "SELECT p.*, 60 AS resolution_secs FROM unnest($2::text[]) AS v(uid) \
      CROSS JOIN LATERAL ( \
          SELECT * FROM pod_contention_history c \
          WHERE c.victim_container_uid = v.uid AND c.ts >= $1 \
