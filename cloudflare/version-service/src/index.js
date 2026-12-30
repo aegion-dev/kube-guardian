@@ -142,7 +142,7 @@ const DISTROS = new Set([
 ]);
 const CNIS = new Set([
   "cilium", "calico", "flannel", "weave", "antrea", "kindnet",
-  "unknown",
+  "aws-vpc-cni", "unknown",
 ]);
 const IP_FAMILIES = new Set(["ipv4", "ipv6", "dual", "unknown"]);
 const NODE_OS = new Set([
