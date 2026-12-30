@@ -80,7 +80,7 @@ func TestComplianceExceptions(t *testing.T) {
 {"namespace":null,"checks":[],"status":"invalid","accepted":0,"problem":"exception 2: owner is empty"},
 {"namespace":null,"node":"n1","checks":["kubeletAnonymousAuth"],"reason":"r","owner":"infra","expires":"2026-02-01","status":"expired","accepted":0,"problem":null}]`, 1)
 	res := strings.Replace(complianceResultsJSON, `"status":"fail","evidence":"=cmd()"`,
-		`"status":"accepted","evidence":"container app","exception":{"reason":"host metrics","owner":"platform","expires":"2027-03-31","id":7,"approvedBy":"bob","treatment":"mitigated","mitigations":"runs on\\nits own node"}`, 1)
+		`"status":"accepted","evidence":"container app","exception":{"reason":"host metrics","owner":"platform","expires":"2027-03-31","id":7,"approvedBy":"bob","treatment":"mitigated","mitigations":"runs on\nits own node"}`, 1)
 	startFakeBroker(t, map[string]string{"/compliance": rep, "/compliance/results": res})
 	var out, errOut bytes.Buffer
 	if err := complianceReport("cis", "", "", "csv", &out, &errOut); err != nil {
