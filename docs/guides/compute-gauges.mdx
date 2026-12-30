@@ -185,7 +185,8 @@ computed from history) and `compute.history.minuteResolutionHours` (default
     ```bash
     kubectl -n kguardian get ds kguardian-controller -o yaml | grep -A1 COMPUTE_ENABLED
     kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-    curl -s http://localhost:9090/compute/nodes
+    export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+    curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/compute/nodes
     ```
     `COMPUTE_ENABLED` should be `"true"` and every node should have a row
     with `compute_supported: true`. No rows at all means the controllers are

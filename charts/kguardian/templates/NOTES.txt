@@ -63,12 +63,20 @@ frontend.allowedHosts. Restrict it to the names users open the UI on:
 Broker API auth: OFF. Any pod that can reach the "{{ .Values.broker.service.name }}" Service can
 read everything the Broker has collected and write forged rows (pod specs,
 syscalls, seccomp status). broker.networkPolicy narrows who can reach it; it
-does not authenticate them. Turn auth on with one Secret, a token per scope:
-  kubectl -n {{ include "kguardian.namespace" . }} create secret generic kguardian-broker-auth \
+does not authenticate them. Turn auth on, and Helm makes the tokens:
+  --set broker.auth.enabled=true
+{{- else if not .Values.broker.auth.existingSecret }}
+
+Broker API auth: ON, with the tokens in Secret "{{ include "kguardian.brokerAuthSecret" . }}". The UI and
+the other components have theirs, and kubectl kguardian finds it if you may read
+that Secret.
+{{- if not (lookup "v1" "Namespace" "" "kube-system") }}
+This render could not look at a cluster, so it has NO such Secret, and the pods wait
+until you make it:
+  kubectl -n {{ include "kguardian.namespace" . | trim }} create secret generic {{ include "kguardian.brokerAuthSecret" . }} \
     --from-literal=read="$(openssl rand -hex 32)" \
     --from-literal=ingest="$(openssl rand -hex 32)"
-  --set broker.auth.enabled=true --set broker.auth.existingSecret=kguardian-broker-auth
-kubectl kguardian then needs the read token: KGUARDIAN_BROKER_TOKEN or --broker-token-file.
+{{- end }}
 {{- end }}
 
 To check status:
@@ -132,12 +140,14 @@ matcher, which is off: set supplychain.grype.enabled=true to use it.
 
 Node catalog: ENABLED (epoch {{ $nc.epoch }}{{ if not $nc.grants }}, grants PAUSED by nodeCatalog.grants=false{{ end }}).
 Each Controller pod runs a cataloger sidecar; SBOMs need the "{{ $nc.catalogKey }}"
-key in Secret "{{ .Values.broker.auth.existingSecret }}" (optional: without it nothing is cataloged).
+key in Secret "{{ include "kguardian.brokerAuthSecret" . }}" (optional: without it nothing is cataloged).
+{{- if .Values.broker.auth.existingSecret }}
 If External Secrets, Sealed Secrets or GitOps manage that Secret, add the key at its source.
 Otherwise add it with:
   kubectl -n {{ include "kguardian.namespace" . | trim }} patch secret {{ .Values.broker.auth.existingSecret }} \
     -p "{\"stringData\":{\"{{ $nc.catalogKey }}\":\"$(openssl rand -hex 32)\"}}"
   kubectl -n {{ include "kguardian.namespace" . | trim }} rollout restart deploy/{{ include "kguardian.name" . }}-broker ds/{{ include "kguardian.name" . }}-controller
+{{- end }}
 Coverage and per-node state:
   GET /catalog/coverage and GET /catalog/status?node=<name> on the Broker (read scope)
 {{- if not (and .Values.supplychain.enabled .Values.supplychain.grype.enabled (include "kguardian.supplychainNodeSource" .)) }}

@@ -72,22 +72,12 @@ var networkPolicyCmd = &cobra.Command{
 		}
 
 		log.Debug().Msg("Starting port forwarding")
-		stopChan, errChan, done := k8s.PortForward(config, brokerNamespace, brokerService)
-		defer close(stopChan) // Ensure port forwarding is stopped when command finishes
-
-		// Wait for port forwarding to be ready or error
-		select {
-		case <-done:
-			log.Debug().Msg("Port forwarding setup completed")
-		case err := <-errChan:
-			log.Error().Err(err).Msg("Port forwarding failed")
+		stop, err := k8s.Forward(ctx, config, brokerNamespace, brokerService)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to setup port forwarding: %v\n", err)
 			os.Exit(1)
-		case <-ctx.Done():
-			log.Error().Msg("Timeout waiting for port forwarding")
-			fmt.Fprintf(os.Stderr, "Timeout waiting for port forwarding setup\n")
-			os.Exit(1)
 		}
+		defer stop()
 
 		// Set dry run mode in config
 		config.DryRun = dryRun

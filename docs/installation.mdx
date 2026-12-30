@@ -524,7 +524,7 @@ Two things the token does not do:
 
 ### Gate the UI Behind SSO
 
-The UI and the Broker API are unauthenticated by default. In a Gateway API environment running an identity-aware proxy (oauth2-proxy in front of an OIDC provider such as Dex, Keycloak or Authentik), the chart can put the frontend route behind SSO:
+The UI has no login by default, and shows everything the Broker holds. In a Gateway API environment running an identity-aware proxy (oauth2-proxy in front of an OIDC provider such as Dex, Keycloak or Authentik), the chart can put the frontend route behind SSO:
 
 ```yaml
 frontend:
@@ -550,7 +550,7 @@ If SSO is on but the UI still shows local mode, check where `/oauth2/userinfo` i
   The oauth2-proxy Service usually lives in another namespace, so a `ReferenceGrant` **in that namespace** must allow `SecurityPolicy` and `HTTPRoute` from the release namespace to reference it. The chart cannot render this for you. Without it the policy attaches but the route cannot reach the proxy.
 </Warning>
 
-This gates the **UI route only**. The Broker API is a separate Service. To authenticate it too, turn on [scoped broker tokens](/api-reference/introduction#authentication) (`broker.auth.enabled`). The frontend's `/api` proxy then adds the `read` token on the server side and drops the SSO `Authorization` header before the request reaches the broker. SSO also doesn't cover the MCP endpoint above, which has its own bearer token.
+This gates the **UI route only**. The Broker API is a separate Service. It asks for [tokens](/api-reference/introduction#authentication) of its own (`broker.auth.enabled`, on by default). The frontend's `/api` proxy adds the `read` token on the server side and drops the SSO `Authorization` header before the request reaches the broker. SSO also doesn't cover the MCP endpoint above, which has its own bearer token.
 
 SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway. The names in the [access log](/cli/access-log) depend on this too.
 

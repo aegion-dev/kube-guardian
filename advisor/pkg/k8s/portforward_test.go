@@ -212,3 +212,41 @@ func TestBrokerServiceNameIsTheCharts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Regexp(t, regexp.MustCompile(`(?m)^    name: "?`+serviceNames[0]+`"?$`), string(values))
 }
+
+func TestReadToken(t *testing.T) {
+	env := func(name, secret, key string) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{Env: []corev1.EnvVar{
+			{Name: "RUST_LOG", Value: "info"},
+			{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key,
+			}}},
+		}}}}
+	}
+	cs := fakeclient.NewClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kg", Name: "tokens"},
+		Data:       map[string][]byte{"ui": []byte("r-token\n"), "ingest": []byte("i-token")},
+	})
+	for name, c := range map[string]struct {
+		spec corev1.PodSpec
+		want string
+	}{
+		"scoped":         {env("BROKER_TOKEN_READ", "tokens", "ui"), "r-token"},
+		"shared":         {env("BROKER_AUTH_TOKEN", "tokens", "ui"), "r-token"},
+		"never ingest":   {env("BROKER_TOKEN_INGEST", "tokens", "ingest"), ""},
+		"secret is gone": {env("BROKER_TOKEN_READ", "other", "ui"), ""},
+		"auth is off":    {corev1.PodSpec{Containers: []corev1.Container{{}}}, ""},
+	} {
+		if got := readToken(context.Background(), cs, "kg", c.spec); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestForward_SaysWhyItFailed(t *testing.T) {
+	for range 50 { // one select over both channels said "ready" half the time
+		stop, err := Forward(context.Background(), nil, "", "")
+		if err == nil || stop != nil {
+			t.Fatal("a failed port-forward must not count as ready")
+		}
+	}
+}

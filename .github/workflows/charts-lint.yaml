@@ -11,6 +11,7 @@ on:
       - 'charts/**'
       - 'test/helm-values-compat.sh'
       - 'test/db-backup.sh'
+      - 'test/broker-auth-secret.sh'
       - 'broker/db/migrations/**'
 
 jobs:
@@ -69,6 +70,12 @@ jobs:
       - name: Create kind cluster
         if: steps.list-changed.outputs.changed == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+
+      # The tokens are made once, kept on an upgrade, and never for a Secret
+      # that somebody else made.
+      - name: Broker tokens
+        if: steps.list-changed.outputs.changed == 'true'
+        run: ./test/broker-auth-secret.sh
 
       # Judges good and bad workloads with the chart's admissionPolicies on
       # the kind cluster's API server, then removes the policies again.

@@ -44,10 +44,10 @@ verdict is index-backed.
 
 ```bash
 # Latest 25 WouldDeny verdicts for one policy in the prod namespace
-curl 'http://localhost:9090/audit/verdicts?policy=web-deny&namespace=prod&verdict=WouldDeny&limit=25'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/audit/verdicts?policy=web-deny&namespace=prod&verdict=WouldDeny&limit=25'
 
 # All verdicts from cluster-scoped policies (any verdict, any direction)
-curl 'http://localhost:9090/audit/verdicts?namespace='
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/audit/verdicts?namespace='
 ```
 
 ### Response

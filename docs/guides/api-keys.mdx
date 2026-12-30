@@ -33,9 +33,6 @@ and make another.
 
 ```yaml
 broker:
-  auth:
-    enabled: true
-    existingSecret: kguardian-broker-auth
   accessLog:
     enabled: true
   apiKeys:
@@ -44,18 +41,18 @@ broker:
 
 Then choose who makes them.
 
-**In the UI**, people whose [role](/guides/roles) has `apiKeys: true` get a page under **Tools**. It
-needs one more key in the Broker's token Secret, added the way you made the Secret, for example:
+**In the UI**, people whose [role](/guides/roles) has `apiKeys: true` get a page under **Tools**. If
+you made the Broker's token Secret yourself, add a key to it, for example:
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth -p \
   "{\"stringData\":{\"apikeys\":\"$(openssl rand -hex 32)\"}}"
 ```
 
-**On the command line**, with the Broker's admin token:
+**On the command line**, with the `apikeys` or `admin` token from the Broker's token Secret in a file:
 
 ```bash
-kubectl kguardian api-keys create grafana --expires-in-days 90 --broker-token-file admin-token
+kubectl kguardian api-keys create grafana --expires-in-days 90 --broker-token-file token
 ```
 
 ## The way in

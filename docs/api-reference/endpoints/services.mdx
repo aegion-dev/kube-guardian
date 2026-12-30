@@ -42,7 +42,7 @@ display. Used by the frontend's service-list view and the
 llm-bridge's `list_services` tool.
 
 ```bash
-curl http://localhost:9090/svc/info
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/svc/info
 ```
 
 ## GET /svc/ip/&#123;ip&#125;
@@ -53,7 +53,7 @@ generation — the advisor falls back to per-pod lookup if no
 Service matches.
 
 ```bash
-curl http://localhost:9090/svc/ip/10.96.0.100
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/svc/ip/10.96.0.100
 ```
 
 ### Response

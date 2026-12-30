@@ -147,8 +147,15 @@ component presents and that grants read + ingest.
 {{- $mode -}}
 {{- end -}}
 
+{{/*
+The Secret with the tokens: yours, or the one the chart makes
+(templates/broker/auth-secret.yaml).
+*/}}
 {{- define "kguardian.brokerAuthSecret" -}}
-{{- required "broker.auth.existingSecret is required when broker.auth.enabled=true. Create one with a key per scope:\n  kubectl -n <ns> create secret generic kguardian-broker-auth --from-literal=read=\"$(openssl rand -hex 32)\" --from-literal=ingest=\"$(openssl rand -hex 32)\"\nand set broker.auth.existingSecret=kguardian-broker-auth." .Values.broker.auth.existingSecret -}}
+{{- if and (not .Values.broker.auth.existingSecret) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
+{{- fail "broker.auth.mode=shared requires broker.auth.existingSecret, the Secret with your single token. Without it, use mode=scoped: the chart then makes a token per scope." -}}
+{{- end -}}
+{{- .Values.broker.auth.existingSecret | default "kguardian-broker-auth" -}}
 {{- end -}}
 
 {{/*
@@ -168,7 +175,7 @@ would let any pod post a forged "clean" scan result. Fails at template time.
 */}}
 {{- define "kguardian.supplychainAuthGuard" -}}
 {{- if and (include "kguardian.supplychainEnabled" .) (not .Values.broker.auth.enabled) -}}
-{{- fail "supplychain.enabled=true requires broker.auth.enabled=true: the supply-chain endpoints expose every known vulnerability in the cluster and accept scan results, so they are never served without authentication. Create the token Secret (keys read, ingest, supplychain) and set broker.auth.enabled=true and broker.auth.existingSecret. See docs: Broker authentication." -}}
+{{- fail "supplychain.enabled=true requires broker.auth.enabled=true: the supply-chain endpoints expose every known vulnerability in the cluster and accept scan results, so they are never served without authentication. See docs: Broker authentication." -}}
 {{- end -}}
 {{- if and (include "kguardian.supplychainEnabled" .) (eq (include "kguardian.brokerAuthMode" .) "shared") -}}
 {{- fail "supplychain.enabled=true requires broker.auth.mode=scoped: in shared mode every component holds the same token, so any of them could post supply-chain results. Add a supplychain key to the auth Secret and use scoped mode." -}}
@@ -642,7 +649,7 @@ unauthenticated broker would let any pod post a clean one over it.
 {{- define "kguardian.rbacInventoryAuthGuard" -}}
 {{- if include "kguardian.rbacInventoryEnabled" . -}}
 {{- if not .Values.broker.auth.enabled -}}
-{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.enabled=true: the RBAC inventory shows which workloads could take over the cluster and accepts reports, so it is never served without authentication. Create the token Secret (keys read, ingest, rbac) and set broker.auth.enabled=true and broker.auth.existingSecret." -}}
+{{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.enabled=true: the RBAC inventory shows which workloads could take over the cluster and accepts reports, so it is never served without authentication." -}}
 {{- end -}}
 {{- if eq (include "kguardian.brokerAuthMode" .) "shared" -}}
 {{- fail "evaluator.rbacInventory.enabled=true requires broker.auth.mode=scoped: in shared mode every component holds the same token, so any of them could post RBAC reports. Add an rbac key to the auth Secret and use scoped mode." -}}
@@ -894,7 +901,7 @@ customManager in .github/renovate.json5 matches this exact line).
 {{- $_ := set $out "worker" (dict "image" $img "memoryLimitBytes" $mem "tmpLimitBytes" $tmp "logLevel" (toString $w.logLevel) "resources" $w.resources "seLinuxOptions" $w.seLinuxOptions "appArmorProfile" $w.appArmorProfile) -}}
 {{- if $out.enabled -}}
 {{- if not .Values.broker.auth.enabled -}}
-{{- fail "nodeCatalog.enabled=true requires broker.auth.enabled=true: the catalog routes accept SBOM uploads and are never served without authentication. Add a catalog key to the auth Secret (key name broker.auth.keys.catalog), then set broker.auth.enabled=true and broker.auth.existingSecret. See docs: Node catalog." -}}
+{{- fail "nodeCatalog.enabled=true requires broker.auth.enabled=true: the catalog routes accept SBOM uploads and are never served without authentication. See docs: Node catalog." -}}
 {{- end -}}
 {{- if eq (include "kguardian.brokerAuthMode" .) "shared" -}}
 {{- fail "nodeCatalog.enabled=true requires broker.auth.mode=scoped: the catalog token must be its own scope, held by the Controller only. Add a catalog key to the auth Secret and use scoped mode." -}}
@@ -1238,8 +1245,8 @@ at all on a default install and the path 404s.
 
 SECURITY: the endpoint serves cluster telemetry with no LLM in the path. Be
 precise about what that changes. A workload already in the cluster can read
-the same data straight from the Broker today (broker.auth.enabled is false by
-default), so /mcp does not newly expose it in-cluster. What /mcp adds is a
+the same data straight from the Broker when broker.auth.enabled is false, so
+/mcp does not newly expose it in-cluster there. What /mcp adds is a
 route OUT: it is built to be consumed from a workstation over port-forward, by
 a client whose config may be shared or committed.
 
@@ -1251,10 +1258,6 @@ default-deny NetworkPolicy or a mesh with mTLS makes the token genuinely
 redundant, and refusing outright would be the chart overruling the operator
 about their own cluster — but it has to be *stated*, so it shows up in a
 values diff.
-
-The Broker's open-by-default API is the wider gap, and it is deliberately not
-addressed here: changing that default is a breaking change and needs its own
-upgrade note rather than riding along with an opt-in feature.
 
 MCP_AUTH_TOKEN is deliberately NOT `optional: true`, unlike the provider API
 keys above. An optional secretKeyRef whose Secret is missing leaves the env

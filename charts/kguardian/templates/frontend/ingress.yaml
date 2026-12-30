@@ -37,7 +37,9 @@ spec:
                 name: {{ $.Values.frontend.service.name }}
                 port:
                   number: {{ $.Values.frontend.service.port }}
-          {{- if $.Values.frontend.ingress.apiPath }}
+          {{- /* With auth on, the Broker refuses a browser, which has no token. The
+                 UI serves /api itself and adds it. */}}
+          {{- if and $.Values.frontend.ingress.apiPath (not $.Values.broker.auth.enabled) }}
           # Proxy /api requests to broker
           - path: /api
             pathType: Prefix

@@ -26,7 +26,8 @@ var (
 
 // resolveBrokerToken returns the bearer token the CLI presents to the broker:
 // the contents of --broker-token-file when given, else $KGUARDIAN_BROKER_TOKEN,
-// else $BROKER_AUTH_TOKEN, else "" (no header, for a broker without auth).
+// else $BROKER_AUTH_TOKEN, else "": the port-forward then looks for it in the
+// cluster (k8s.Config.UseToken).
 // There is deliberately no flag taking the token itself: argv is visible to
 // every user on the machine through ps.
 func resolveBrokerToken(file string, getenv func(string) string, readFile func(string) ([]byte, error)) (string, error) {
@@ -70,7 +71,7 @@ func init() {
 	// Add broker override flags
 	rootCmd.PersistentFlags().StringVar(&brokerNamespace, "broker-namespace", "", "Namespace where the kguardian broker is installed (default \"kguardian\")")
 	rootCmd.PersistentFlags().StringVar(&brokerService, "broker-service", "", "Name of the kguardian broker service (default \"kguardian-broker\", then \"broker\")")
-	rootCmd.PersistentFlags().StringVar(&brokerTokenFile, "broker-token-file", "", "File holding the broker read token, for a broker with auth enabled (default: $KGUARDIAN_BROKER_TOKEN, then $BROKER_AUTH_TOKEN)")
+	rootCmd.PersistentFlags().StringVar(&brokerTokenFile, "broker-token-file", "", "File holding the broker read token, for a broker with auth enabled (default: $KGUARDIAN_BROKER_TOKEN, then $BROKER_AUTH_TOKEN, then the Secret in the cluster if you may read it)")
 
 	// Add version flag to rootCmd
 	rootCmd.Flags().BoolP("version", "v", false, "print version information and exit")
@@ -97,6 +98,9 @@ func init() {
 		config, err := k8s.NewConfig(kubeConfigFlags)
 		if err != nil {
 			log.Fatal().Err(err).Msg("Error initializing Kubernetes client")
+		}
+		if token == "" {
+			config.UseToken = func(t string) { api.BrokerAuthToken = t }
 		}
 
 		kubeconfigPath := kubeConfigFlags.ToRawKubeConfigLoader().ConfigAccess().GetDefaultFilename()

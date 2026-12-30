@@ -758,7 +758,8 @@ The Policy Builder in the UI does build a policy for such a workload, an explici
 3. Check broker has data:
    ```bash
    kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-   curl http://localhost:9090/pod/traffic/mypod
+   export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+   curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/traffic/mypod
    ```
 
 ### Generated Policy Too Permissive

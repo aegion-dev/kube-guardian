@@ -24,9 +24,6 @@ kubectl -n kguardian create secret generic kguardian-siem \
 
 ```yaml
 broker:
-  auth:
-    enabled: true
-    existingSecret: kguardian-broker-auth
   accessLog:
     enabled: true
     forward:

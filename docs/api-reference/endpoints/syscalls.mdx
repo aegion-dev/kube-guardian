@@ -38,7 +38,7 @@ Without `namespace` the answer is `409` when
 ### Example
 
 ```bash
-curl 'http://localhost:9090/pod/syscalls/my-app-7d9f6b8c4-x5z2w?namespace=production'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/syscalls/my-app-7d9f6b8c4-x5z2w?namespace=production'
 ```
 
 ### Response

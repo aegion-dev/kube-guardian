@@ -23,7 +23,7 @@ Requires the `read` scope when broker auth is on. Unlike
 ### Example
 
 ```bash
-curl http://localhost:9090/version
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/version
 ```
 
 ### Response

@@ -104,7 +104,8 @@ The two pods now appear on the map, in the namespace `default`. To look at the r
 
 ```bash
 kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-curl http://localhost:9090/pod/traffic/$POD
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/traffic/$POD
 ```
 
 For a workload of your own, wait until it has done all it normally does, including backups and scheduled jobs. What it did not do in that time is missing from the policy.

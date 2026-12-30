@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"context"
+	"time"
+
 	"github.com/kguardian-dev/kguardian/advisor/pkg/k8s"
 	log "github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -79,17 +82,16 @@ var seccompCmd = &cobra.Command{
 		}
 
 		// Set up port forwarding
-		stopChan, errChan, done := k8s.PortForward(config, brokerNamespace, brokerService)
-		<-done // Block until port-forwarding is set up
-		go func() {
-			for err := range errChan {
-				log.Fatal().Err(err).Msg("Error setting up port-forwarding")
-			}
-		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		stop, err := k8s.Forward(ctx, config, brokerNamespace, brokerService)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Error setting up port-forwarding")
+		}
 		log.Debug().Msg("Port forwarding set up successfully.")
 
 		// Generate seccomp profiles
 		k8s.GenerateSeccompProfile(options, config, profileOpts)
-		close(stopChan)
+		stop()
 	},
 }

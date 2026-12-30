@@ -13,14 +13,15 @@ kubectl kguardian api-keys revoke ID
 ```
 
 What the keys are for and how to turn them on is in [API keys](/guides/api-keys). These commands
-need the Broker's `admin` or `apikeys` token, passed with `--broker-token-file` or in
+need the Broker's `admin` or `apikeys` token from its
+[token Secret](/api-reference/introduction#where-the-tokens-come-from), passed with `--broker-token-file` or in
 `KGUARDIAN_BROKER_TOKEN`.
 
 `create` prints the key on standard output and everything else on standard error, so it can go
 straight to where it belongs:
 
 ```bash
-kubectl kguardian api-keys create grafana --broker-token-file admin-token > grafana.key
+kubectl kguardian api-keys create grafana --broker-token-file token > grafana.key
 ```
 
 It is the only time the key is shown.

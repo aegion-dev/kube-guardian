@@ -12,20 +12,22 @@ before the feature existed.
 
 ## Enable it
 
-It needs scoped [Broker authentication](/installation) and a `catalog` key
-in the same Secret. The key is optional to the pods: without it the Broker
-answers the catalog routes `503` and the Controller idles, nothing crash
-loops.
+It needs scoped [Broker authentication](/api-reference/introduction#authentication),
+which is on by default.
+
+```bash
+helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian -n kguardian \
+  --reset-then-reuse-values \
+  --set nodeCatalog.enabled=true
+```
+
+If you made the token Secret yourself, add a `catalog` key to it first. The key
+is optional to the pods: without it the Broker answers the catalog routes `503`
+and the Controller idles, nothing crash loops.
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth \
   -p "{\"stringData\":{\"catalog\":\"$(openssl rand -hex 32)\"}}"
-
-helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian -n kguardian \
-  --reset-then-reuse-values \
-  --set broker.auth.enabled=true \
-  --set broker.auth.existingSecret=kguardian-broker-auth \
-  --set nodeCatalog.enabled=true
 ```
 
 Upgrade with `-f <your values file>` or `--reset-then-reuse-values`

@@ -21,7 +21,8 @@ It is for the UI's roles only. [API keys](/guides/api-keys) go on working when t
 
 ## Turn it on
 
-You need [roles](/guides/roles), and the Broker's tokens with `broker.auth.mode=scoped`. Add a key to their Secret:
+You need [roles](/guides/roles), and the Broker's tokens with `broker.auth.mode=scoped`. If you made their Secret
+yourself, add a key to it:
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth -p \

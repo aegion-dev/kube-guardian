@@ -171,7 +171,8 @@ whether a CR already covers them:
 ```bash
 # The broker image has no shell tools, so reach it through a port-forward.
 kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-curl -s localhost:9090/seccomp/profiles | jq
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" localhost:9090/seccomp/profiles | jq
 ```
 
 ```json
@@ -199,7 +200,7 @@ curl -s localhost:9090/seccomp/profiles | jq
 `cr: null` means no `SeccompProfile` references this workload yet. Export one:
 
 ```bash
-curl -s localhost:9090/seccomp/profiles/prod/Deployment/web/export \
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" localhost:9090/seccomp/profiles/prod/Deployment/web/export \
   > seccomp/prod/deployment-web.yaml
 ```
 

@@ -74,7 +74,7 @@ single batch ingest. The query is backed by the
 ### Example
 
 ```bash
-curl 'http://localhost:9090/pod/traffic?limit=100'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/traffic?limit=100'
 ```
 
 ### Response
@@ -157,7 +157,7 @@ the broker's own resolution.
 Get the newest 20000 rows of a single pod.
 
 ```bash
-curl 'http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w?namespace=production'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w?namespace=production'
 ```
 
 Without `namespace` the answer is `409` when

@@ -16,16 +16,13 @@ is behind SSO.
 
 ```yaml
 broker:
-  auth:
-    enabled: true
-    mode: scoped
-    existingSecret: kguardian-broker-auth   # with an `admin` or `audit` key
   accessLog:
     enabled: true
     retentionDays: 365
 ```
 
-The admin token can read it. So can the `audit` token, which can do nothing
+The admin token can read it (key `admin` in the [token
+Secret](/api-reference/introduction#authentication)). So can the `audit` token, which can do nothing
 else; the Broker takes that one once a role in the UI has
 [`accessLog`](/guides/roles#the-access-log-in-the-ui), which also shows the log as
 a page. Pass the token with `--broker-token-file`, or set

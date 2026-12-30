@@ -171,7 +171,7 @@ applies the guard inside its own resolvers with `at = row.time_stamp`.
 The HTTP lookup takes the same instant as a query parameter:
 
 ```bash
-curl 'http://localhost:9090/pod/ip/10.244.12.199?at=2026-07-23T09:14:02Z'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/ip/10.244.12.199?at=2026-07-23T09:14:02Z'
 ```
 
 With `at`, the candidates holding the IP are filtered by
