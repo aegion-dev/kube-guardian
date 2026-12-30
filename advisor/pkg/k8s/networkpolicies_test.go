@@ -36,8 +36,8 @@ func TestCreateMockPod_LabelMatchesName(t *testing.T) {
 
 func TestDeduplicateIngressRules_DistinctRulesSurvive(t *testing.T) {
 	tcp := corev1.ProtocolTCP
-	p80 := intstr.FromInt(80)
-	p443 := intstr.FromInt(443)
+	p80 := intstr.FromInt32(80)
+	p443 := intstr.FromInt32(443)
 	rules := []networkingv1.NetworkPolicyIngressRule{
 		{Ports: []networkingv1.NetworkPolicyPort{{Port: &p80, Protocol: &tcp}}},
 		{Ports: []networkingv1.NetworkPolicyPort{{Port: &p443, Protocol: &tcp}}},
@@ -48,7 +48,7 @@ func TestDeduplicateIngressRules_DistinctRulesSurvive(t *testing.T) {
 
 func TestDeduplicateIngressRules_IdenticalRulesCollapse(t *testing.T) {
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt(80)
+	port := intstr.FromInt32(80)
 	rule := networkingv1.NetworkPolicyIngressRule{
 		Ports: []networkingv1.NetworkPolicyPort{{Port: &port, Protocol: &tcp}},
 	}
@@ -63,8 +63,8 @@ func TestDeduplicateIngressRules_NilOrEmpty(t *testing.T) {
 
 func TestDeduplicateEgressRules_DistinctRulesSurvive(t *testing.T) {
 	tcp := corev1.ProtocolTCP
-	p5432 := intstr.FromInt(5432)
-	p6379 := intstr.FromInt(6379)
+	p5432 := intstr.FromInt32(5432)
+	p6379 := intstr.FromInt32(6379)
 	rules := []networkingv1.NetworkPolicyEgressRule{
 		{Ports: []networkingv1.NetworkPolicyPort{{Port: &p5432, Protocol: &tcp}}},
 		{Ports: []networkingv1.NetworkPolicyPort{{Port: &p6379, Protocol: &tcp}}},
@@ -75,7 +75,7 @@ func TestDeduplicateEgressRules_DistinctRulesSurvive(t *testing.T) {
 
 func TestDeduplicateEgressRules_IdenticalRulesCollapse(t *testing.T) {
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt(443)
+	port := intstr.FromInt32(443)
 	rule := networkingv1.NetworkPolicyEgressRule{
 		Ports: []networkingv1.NetworkPolicyPort{{Port: &port, Protocol: &tcp}},
 	}
@@ -88,8 +88,8 @@ func TestDeduplicateEgressRules_IdenticalRulesCollapse(t *testing.T) {
 // downstream consumers (kubectl apply) treat rules as unordered.
 func TestDeduplicateIngressRules_OrderIndependent(t *testing.T) {
 	tcp := corev1.ProtocolTCP
-	pa := intstr.FromInt(80)
-	pb := intstr.FromInt(443)
+	pa := intstr.FromInt32(80)
+	pb := intstr.FromInt32(443)
 	a := networkingv1.NetworkPolicyIngressRule{
 		Ports: []networkingv1.NetworkPolicyPort{{Port: &pa, Protocol: &tcp}},
 	}

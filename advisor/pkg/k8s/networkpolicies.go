@@ -116,7 +116,7 @@ func processIngressRules(traffic api.PodTraffic, config *Config) (*networkingv1.
 	if err != nil {
 		return nil, fmt.Errorf("invalid source pod port %q: %w", traffic.SrcPodPort, err)
 	}
-	port := intstr.FromInt(portInt)
+	port := intstr.FromInt32(int32(portInt))
 	protocol := traffic.Protocol
 
 	rule := &networkingv1.NetworkPolicyIngressRule{
@@ -144,7 +144,7 @@ func processEgressRules(traffic api.PodTraffic, config *Config) (*networkingv1.N
 	if err != nil {
 		return nil, fmt.Errorf("invalid destination port %q: %w", traffic.DstPort, err)
 	}
-	port := intstr.FromInt(portInt)
+	port := intstr.FromInt32(int32(portInt))
 	protocol := traffic.Protocol
 
 	rule := &networkingv1.NetworkPolicyEgressRule{

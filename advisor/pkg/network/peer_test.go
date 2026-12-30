@@ -201,7 +201,7 @@ func TestGroupPeerRules_OrdersByIPThenIdentity(t *testing.T) {
 		rowAt("10.0.0.10", "2026-07-01T01:00:00"), // external, no candidates
 		stored("10.0.0.5", "2026-07-02T02:00:00", "job-b"),
 	} {
-		rules = mergeOrAppendResolvedRule(rules, r.resolveRow(row.DstIP, row), intstr.FromInt(80), "TCP", row.TimeStamp)
+		rules = mergeOrAppendResolvedRule(rules, r.resolveRow(row.DstIP, row), intstr.FromInt32(80), "TCP", row.TimeStamp)
 	}
 	require.Len(t, rules, 3, "job-b's two rows merge; job-a stays separate")
 

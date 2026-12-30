@@ -224,7 +224,7 @@ func TestCiliumPolicyGenerator_GetType(t *testing.T) {
 
 func TestCiliumPolicy_AddOrUpdateRule_NewPeerCreatesRule(t *testing.T) {
 	g := &CiliumPolicyGenerator{}
-	port := intstr.FromInt(8080)
+	port := intstr.FromInt32(8080)
 	got := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	if len(got) != 1 || got[0].PeerIP != "10.1.0.1" {
 		t.Fatalf("want 1 rule for new peer, got %#v", got)
@@ -236,9 +236,9 @@ func TestCiliumPolicy_AddOrUpdateRule_NewPeerCreatesRule(t *testing.T) {
 
 func TestCiliumPolicy_AddOrUpdateRule_ExistingPeerAddsPort(t *testing.T) {
 	g := &CiliumPolicyGenerator{}
-	p80 := intstr.FromInt(80)
+	p80 := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", p80, "TCP")
-	p443 := intstr.FromInt(443)
+	p443 := intstr.FromInt32(443)
 	got := g.addOrUpdateRule(rules, "10.1.0.1", p443, "TCP")
 
 	if len(got) != 1 {
@@ -251,7 +251,7 @@ func TestCiliumPolicy_AddOrUpdateRule_ExistingPeerAddsPort(t *testing.T) {
 
 func TestCiliumPolicy_AddOrUpdateRule_DuplicatePortIsNoOp(t *testing.T) {
 	g := &CiliumPolicyGenerator{}
-	port := intstr.FromInt(80)
+	port := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.1", port, "TCP")
 
@@ -262,7 +262,7 @@ func TestCiliumPolicy_AddOrUpdateRule_DuplicatePortIsNoOp(t *testing.T) {
 
 func TestCiliumPolicy_AddOrUpdateRule_SamePortDifferentProtocol(t *testing.T) {
 	g := &CiliumPolicyGenerator{}
-	port := intstr.FromInt(53)
+	port := intstr.FromInt32(53)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.1", port, "UDP")
 
@@ -273,7 +273,7 @@ func TestCiliumPolicy_AddOrUpdateRule_SamePortDifferentProtocol(t *testing.T) {
 
 func TestCiliumPolicy_AddOrUpdateRule_MultiplePeersStaySeparate(t *testing.T) {
 	g := &CiliumPolicyGenerator{}
-	port := intstr.FromInt(80)
+	port := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.2", port, "TCP")
 
@@ -325,7 +325,7 @@ func TestConvertPortsToCiliumPortRules_DedupsDuplicates(t *testing.T) {
 	// Route through deduplicatePorts now means duplicate (port,
 	// protocol) pairs collapse to one PortRule.
 	g := &CiliumPolicyGenerator{}
-	p80 := intstr.FromInt(80)
+	p80 := intstr.FromInt32(80)
 	tcp := corev1.ProtocolTCP
 
 	in := []networkingv1.NetworkPolicyPort{
@@ -350,9 +350,9 @@ func TestConvertPortsToCiliumPortRules_DeterministicOrdering(t *testing.T) {
 	// different PortRule orderings depending on broker response order,
 	// surfacing as spurious kubectl/git diffs.
 	g := &CiliumPolicyGenerator{}
-	p22 := intstr.FromInt(22)
-	p80 := intstr.FromInt(80)
-	p443 := intstr.FromInt(443)
+	p22 := intstr.FromInt32(22)
+	p80 := intstr.FromInt32(80)
+	p443 := intstr.FromInt32(443)
 	tcp := corev1.ProtocolTCP
 	udp := corev1.ProtocolUDP
 

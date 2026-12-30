@@ -86,7 +86,7 @@ func noteUnmappedPort(rules []NetworkPolicyRule, peer resolvedPeer, port int, pr
 		if rules[i].PeerIP != peer.IP || rules[i].identityKey() != key {
 			continue
 		}
-		p := intstr.FromInt(port)
+		p := intstr.FromInt32(int32(port))
 		rules[i].Unmapped = append(rules[i].Unmapped, networkingv1.NetworkPolicyPort{Port: &p, Protocol: protocolPtr(protocolStr)})
 		return
 	}
