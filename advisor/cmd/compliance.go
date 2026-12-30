@@ -299,7 +299,7 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 			controls, control = []api.ComplianceControl{*only}, only.ID
 		} else {
 			for _, g := range f.NotAssessed {
-				if err := row(f.Name, g.ID, g.Title, "not assessed", "", "", "", "", "", g.Reason, "", "", "", ""); err != nil {
+				if err := row(f.Name, g.ID, g.Title, "not assessed", "", "", "", "", "", g.Reason, "", "", "", "", "", "", ""); err != nil {
 					return err
 				}
 			}
