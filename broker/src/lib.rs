@@ -34,6 +34,7 @@ mod image_trust;
 pub mod in_use;
 pub mod in_use_store;
 mod ip;
+mod jira;
 pub mod leader;
 mod mail;
 mod maintenance;

@@ -32,14 +32,52 @@ frontend:
 That role may write in `shop` and `shop-jobs` only, even if the same person sees more through
 another role. Without roles, nobody can write, because the Broker would not know who it was.
 
+## Create tickets in Jira
+
+With a Jira project set, a finding without a ticket gets the button **Create Jira ticket**. It creates an issue with
+the finding, the workload and a link to it, and puts the issue's address in the link field.
+
+Store the token in a Secret. For Jira Cloud that is an [API token](https://id.atlassian.com/manage-profile/security/api-tokens)
+with the mail address of its account; create it without scopes, as one with scopes does not work at your site's address. For Data Center it is a personal access token, without `user`:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-jira \
+  --from-literal=user='kguardian@example.com' \
+  --from-literal=token='...'
+```
+
+```yaml
+broker:
+  jira:
+    url: https://example.atlassian.net
+    project: SEC
+    existingSecret: kguardian-jira
+    issueType: Task       # as it is called in that project
+    labels: [kguardian]
+  alerts:
+    uiUrl: https://kguardian.example.com # for the link
+```
+
+Use an account that may browse that project and create issues in it, and nothing else. Everyone whose role has `followUps` creates issues
+with it, and their name is in the text. Everyone who can see the Jira project can read the finding there.
+
+kguardian does not follow the issue. Closing it changes nothing here, and a finding that goes away does not close it.
+If the project requires more fields than a summary and a description, Jira refuses, and the page shows what it said.
+If Jira does not answer, the ticket may exist all the same. The history of the finding says so until one is linked, and
+the button waits two minutes before it tries again.
+
+<Note>
+This follows Jira's documented REST API and is tested against a stand-in, not against Jira itself. Tell us if yours refuses an issue.
+</Note>
+
 ## What is kept
 
 Each change is listed below the finding with the person's name and the time, next to the comments.
 Nothing can be edited or deleted afterwards. When the [access log](/cli/access-log) is on, it has an entry for
 each one too, without the text.
 
-The owner is free text, a person or a team. kguardian does not tell them; put the ticket's address
-in the link field if your team works from tickets. Don't write passwords or tokens in a comment.
+The owner is free text, a person or a team. kguardian does not tell them; link or create a ticket if your
+team works from those. Don't write passwords or tokens in a comment.
 
 ## When a finding goes away
 

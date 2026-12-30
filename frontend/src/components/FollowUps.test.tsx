@@ -15,9 +15,10 @@ const item = (o: Partial<FollowUp> = {}): FollowUp => ({
   owner: 'Ann', due: day(20), ticketUrl: '', goneSince: null, goneChecked: false, doneAt: null, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', comments: 0, workloadGone: false, ...o,
 });
 const apiOf = (o: Partial<FollowUpsApi> = {}): FollowUpsApi => ({
-  all: vi.fn(async () => ({ items: [], truncated: false })), of: vi.fn(async () => []), entries: vi.fn(async () => []),
+  all: vi.fn(async () => ({ items: [], truncated: false })), of: vi.fn(async () => ({ items: [] })), entries: vi.fn(async () => []),
   set: vi.fn(async (_w, want) => item({ owner: want.owner, due: want.due ?? null, updatedAt: '2026-12-02T00:00:00Z' })),
-  comment: vi.fn(async () => item({ comments: 1, updatedAt: '2026-12-03T00:00:00Z' })), ...o,
+  comment: vi.fn(async () => item({ comments: 1, updatedAt: '2026-12-03T00:00:00Z' })),
+  ticket: vi.fn(async () => item({ ticketUrl: 'https://jira.example.com/browse/SEC-7' })), ...o,
 });
 const rows = async () => within(await screen.findByRole('table', { name: 'Follow-ups' })).getAllByRole('row').slice(1).map((r) => r.textContent);
 
@@ -159,4 +160,25 @@ test('a comment that is being written survives marking the finding as done', asy
   fireEvent.click(screen.getByRole('button', { name: 'Mark as done' }));
   await screen.findByRole('button', { name: 'Open again' });
   expect((screen.getByLabelText('Comment') as HTMLTextAreaElement).value).toBe('half a thought');
+});
+
+test('creates a ticket where there is none, and shows what Jira said', async () => {
+  const api = apiOf();
+  const none = item({ ticketUrl: '' });
+  const onChange = vi.fn();
+  const props = { workload: { ns: 'shop', kind: 'Deployment', name: 'web' }, finding: { id: 'rbac.x', title: 'T' }, mayWrite: true, api, onChange };
+  const { rerender } = render(<FollowUpLine {...props} followUp={none} tickets />);
+  fireEvent.click(screen.getByRole('button', { name: /Details/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create Jira ticket' }));
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ ticketUrl: 'https://jira.example.com/browse/SEC-7' })));
+  expect(api.ticket).toHaveBeenCalledWith({ ns: 'shop', kind: 'Deployment', name: 'web' }, 'rbac.x');
+  // It has one, or none can be created: no button.
+  rerender(<FollowUpLine {...props} followUp={item({ ticketUrl: 'https://jira.example.com/browse/SEC-7' })} tickets />);
+  expect(screen.queryByRole('button', { name: 'Create Jira ticket' })).toBeNull();
+  rerender(<FollowUpLine {...props} followUp={none} />);
+  expect(screen.queryByRole('button', { name: 'Create Jira ticket' })).toBeNull();
+  const no = apiOf({ ticket: vi.fn(async () => { throw new Error('Jira answered 400. Specify a valid issue type'); }) });
+  rerender(<FollowUpLine {...props} api={no} followUp={none} tickets />);
+  fireEvent.click(screen.getByRole('button', { name: 'Create Jira ticket' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('valid issue type');
 });

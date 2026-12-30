@@ -445,3 +445,59 @@ fn a_missing_finding_is_gone_only_if_its_check_ran() {
     p.workload.pods.live = 0;
     assert!(all.into_iter().all(|id| !checked(&p, id)));
 }
+
+#[test]
+#[ignore = "needs KG_TEST_DATABASE_URL"]
+fn live_database_two_clicks_create_one_ticket() {
+    use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
+    const M: EmbeddedMigrations = embed_migrations!("./db/migrations");
+    let c = &mut PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
+    c.run_pending_migrations(M).unwrap();
+    let clean = "DELETE FROM follow_ups WHERE pod_namespace = 'kgt-shop'";
+    c.batch_execute(clean).unwrap();
+    let key = Key::parse("kgt-shop".into(), "Deployment".into(), "web".into()).unwrap();
+    let f = finding("images.vulnerabilitiesP0/web@sha256:abc", "Old", "high");
+    let id = bare(&f.id);
+    assert!(matches!(claim(c, &key, &f, "ann").unwrap(), Claim::Mine));
+    assert!(matches!(claim(c, &key, &f, "ann").unwrap(), Claim::Taken));
+    // Jira said no: nothing is left behind, and the next try may begin.
+    unclaim(c, &key, id).unwrap();
+    assert!(one(c, &key, id).unwrap().is_none());
+    assert!(matches!(claim(c, &key, &f, "ann").unwrap(), Claim::Mine));
+    // Nobody knows how it ended: later.
+    let said = |c: &mut PgConnection| -> Vec<String> {
+        let all = entries(c, &key, id).unwrap();
+        all.into_iter().map(|e| e.body).collect()
+    };
+    assert_eq!(said(c), [BEGAN]);
+    c.batch_execute("UPDATE follow_ups SET ticket_claimed_at = ticket_claimed_at - interval '121 seconds' WHERE pod_namespace = 'kgt-shop'").unwrap();
+    assert!(matches!(claim(c, &key, &f, "ann").unwrap(), Claim::Mine));
+    let w = wanted(json!({"findingId": id, "ticketUrl": "https://jira.example.com/browse/SEC-7"}));
+    act(c, &key, &Act::Set(w.unwrap()), "ann", None).unwrap();
+    unclaim(c, &key, id).unwrap();
+    // Of the first try that is still not known.
+    let left = said(c);
+    assert!(
+        left.len() == 2 && left[0] == BEGAN && left[1].contains("SEC-7"),
+        "{left:?}"
+    );
+    assert!(matches!(claim(c, &key, &f, "ann").unwrap(), Claim::Has));
+    c.batch_execute(clean).unwrap();
+}
+
+#[test]
+fn a_ticket_says_what_it_is_about_and_who_made_it() {
+    let key = Key::parse(NS.into(), "Deployment".into(), "web".into()).unwrap();
+    let i = issue(
+        &key,
+        &finding("a", "Runs as root", "high"),
+        "ann@example.com",
+    );
+    assert_eq!(i.summary, "kgf-shop/web: Runs as root");
+    let all = i.lines.join("|");
+    assert!(all.starts_with("why|Deployment web in the namespace kgf-shop. Severity: high"));
+    assert!(
+        all.ends_with("Created from kguardian by ann@example.com."),
+        "{all}"
+    );
+}

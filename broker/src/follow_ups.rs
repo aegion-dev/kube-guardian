@@ -268,6 +268,29 @@ fn one(conn: &mut PgConnection, key: &Key, finding: &str) -> QueryResult<Option<
     .optional()
 }
 
+/// A follow-up of `f`, unless there is one, or there are too many.
+fn begin(conn: &mut PgConnection, key: &Key, f: &Finding) -> QueryResult<usize> {
+    sql_query(
+        "INSERT INTO follow_ups (cluster_id, pod_namespace, workload_kind, workload_name, \
+                     finding_id, title, severity, tier, dimension) \
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 \
+                 WHERE (SELECT COUNT(*) FROM follow_ups WHERE cluster_id = $1 \
+                     AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4) < $10 \
+                 ON CONFLICT DO NOTHING",
+    )
+    .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+    .bind::<Text, _>(&key.namespace)
+    .bind::<Text, _>(&key.kind)
+    .bind::<Text, _>(&key.name)
+    .bind::<Text, _>(bare(&f.id))
+    .bind::<Text, _>(&f.title)
+    .bind::<Text, _>(f.severity)
+    .bind::<Nullable<Text>, _>(f.tier)
+    .bind::<Text, _>(f.dimension)
+    .bind::<BigInt, _>(MAX_PER_WORKLOAD)
+    .execute(conn)
+}
+
 /// `finding`: as the profile has it now, to begin a follow-up with.
 fn act(
     conn: &mut PgConnection,
@@ -278,25 +301,7 @@ fn act(
 ) -> QueryResult<Done> {
     conn.transaction(|conn| {
         if let Some(f) = finding {
-            sql_query(
-                "INSERT INTO follow_ups (cluster_id, pod_namespace, workload_kind, workload_name, \
-                     finding_id, title, severity, tier, dimension) \
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 \
-                 WHERE (SELECT COUNT(*) FROM follow_ups WHERE cluster_id = $1 \
-                     AND pod_namespace = $2 AND workload_kind = $3 AND workload_name = $4) < $10 \
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind::<Text, _>(DEFAULT_CLUSTER_ID)
-            .bind::<Text, _>(&key.namespace)
-            .bind::<Text, _>(&key.kind)
-            .bind::<Text, _>(&key.name)
-            .bind::<Text, _>(bare(&f.id))
-            .bind::<Text, _>(&f.title)
-            .bind::<Text, _>(f.severity)
-            .bind::<Nullable<Text>, _>(f.tier)
-            .bind::<Text, _>(f.dimension)
-            .bind::<BigInt, _>(MAX_PER_WORKLOAD)
-            .execute(conn)?;
+            begin(conn, key, f)?;
         }
         let Some(old) = one(conn, key, what.finding_id())? else {
             return Ok(match finding {
@@ -362,6 +367,97 @@ fn act(
     .or_else(|e| match e {
         diesel::result::Error::RollbackTransaction => Ok(Done::Full),
         e => Err(e),
+    })
+}
+
+/// A click on "create" holds the others off for this long: longer than Jira
+/// is given to answer.
+const CLAIM_SECONDS: i32 = 120;
+
+enum Claim {
+    Mine,
+    /// It has a ticket.
+    Has,
+    /// Someone else is at it, or nobody knows how their attempt ended.
+    Taken,
+    Full,
+}
+
+/// In the history from the first moment, and taken out once it is known how it
+/// ended. So it is there if that is never known, or if the Broker stops.
+const BEGAN: &str = "Began to create a ticket. If none is linked, look for it there: it may exist";
+
+/// Note that a ticket for `f` is being created.
+fn claim(conn: &mut PgConnection, key: &Key, f: &Finding, by: &str) -> QueryResult<Claim> {
+    conn.transaction(|conn| {
+        begin(conn, key, f)?;
+        let Some(old) = one(conn, key, bare(&f.id))? else {
+            return Ok(Claim::Full);
+        };
+        if !old.ticket_url.is_empty() {
+            return Ok(Claim::Has);
+        }
+        #[derive(QueryableByName)]
+        struct N {
+            #[diesel(sql_type = BigInt)]
+            n: i64,
+        }
+        let entries =
+            sql_query("SELECT COUNT(*) AS n FROM follow_up_entries WHERE follow_up_id = $1")
+                .bind::<BigInt, _>(old.id)
+                .get_result::<N>(conn)?;
+        // This line and the one with the address.
+        if entries.n + 2 > MAX_ENTRIES {
+            return Ok(Claim::Full);
+        }
+        let mine = sql_query(
+            "UPDATE follow_ups SET ticket_claimed_at = timezone('UTC', NOW()) WHERE id = $1 \
+             AND (ticket_claimed_at IS NULL OR ticket_claimed_at \
+                 < timezone('UTC', NOW()) - make_interval(secs => $2))",
+        )
+        .bind::<BigInt, _>(old.id)
+        .bind::<diesel::sql_types::Double, _>(f64::from(CLAIM_SECONDS))
+        .execute(conn)?;
+        if mine == 0 {
+            return Ok(Claim::Taken);
+        }
+        sql_query(
+            "INSERT INTO follow_up_entries (follow_up_id, author, kind, body) \
+             VALUES ($1, $2, 'change', $3)",
+        )
+        .bind::<BigInt, _>(old.id)
+        .bind::<Text, _>(by)
+        .bind::<Text, _>(BEGAN)
+        .execute(conn)?;
+        Ok(Claim::Mine)
+    })
+}
+
+/// It is known how it ended. Without a ticket another try may begin, and a
+/// follow-up that was only made for it goes.
+fn unclaim(conn: &mut PgConnection, key: &Key, finding: &str) -> QueryResult<()> {
+    conn.transaction(|conn| {
+        let Some(f) = one(conn, key, finding)? else {
+            return Ok(());
+        };
+        sql_query("UPDATE follow_ups SET ticket_claimed_at = NULL WHERE id = $1")
+            .bind::<BigInt, _>(f.id)
+            .execute(conn)?;
+        // The last one: how an earlier try ended may still not be known.
+        sql_query(
+            "DELETE FROM follow_up_entries WHERE id = (SELECT MAX(id) FROM follow_up_entries \
+                 WHERE follow_up_id = $1 AND kind = 'change' AND body = $2)",
+        )
+        .bind::<BigInt, _>(f.id)
+        .bind::<Text, _>(BEGAN)
+        .execute(conn)?;
+        sql_query(
+            "DELETE FROM follow_ups WHERE id = $1 AND NOT EXISTS \
+                 (SELECT 1 FROM follow_up_entries WHERE follow_up_id = $1)",
+        )
+        .bind::<BigInt, _>(f.id)
+        .execute(conn)?;
+        Ok(())
     })
 }
 
@@ -676,7 +772,9 @@ async fn get_all(
     let mut items = run(pool, move |c| list(c, q.namespace.as_deref(), &only)).await?;
     let truncated = items.len() as i64 > MAX_LIST;
     items.truncate(MAX_LIST as usize);
-    Ok(HttpResponse::Ok().json(json!({ "items": items, "truncated": truncated })))
+    Ok(HttpResponse::Ok().json(
+        json!({ "items": items, "truncated": truncated, "tickets": crate::jira::get().is_some() }),
+    ))
 }
 
 async fn get_of_workload(
@@ -692,7 +790,8 @@ async fn get_of_workload(
         Err(shed) => return Ok(shed.into_response()),
     };
     let items = run(pool, move |c| of_workload(c, &key)).await?;
-    Ok(HttpResponse::Ok().json(json!({ "items": items })))
+    let tickets = crate::jira::get().is_some();
+    Ok(HttpResponse::Ok().json(json!({ "items": items, "tickets": tickets })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -790,6 +889,165 @@ async fn post_comment(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForTicket {
+    finding_id: String,
+}
+
+fn issue(key: &Key, f: &Finding, by: &str) -> crate::jira::Issue {
+    let urgent = f.tier.map(|t| format!(", {t}")).unwrap_or_default();
+    let mut lines = vec![
+        f.detail.clone(),
+        format!(
+            "{} {} in the namespace {}. Severity: {}{urgent}.",
+            key.kind, key.name, key.namespace, f.severity
+        ),
+    ];
+    if let Some(c) = &f.container {
+        lines.push(format!("Container: {c}"));
+    }
+    if !by.is_empty() {
+        lines.push(format!("Created from kguardian by {by}."));
+    }
+    let ui = std::env::var("ALERT_UI_URL").unwrap_or_default();
+    let ui = ui.trim().trim_end_matches('/');
+    let e = crate::alerts::encode;
+    let link = (ui.starts_with("https://") || ui.starts_with("http://")).then(|| {
+        format!(
+            "{ui}/#/workload?ns={}&kind={}&name={}",
+            e(&key.namespace),
+            e(&key.kind),
+            e(&key.name)
+        )
+    });
+    crate::jira::Issue {
+        summary: format!("{}/{}: {}", key.namespace, key.name, f.title),
+        lines,
+        link,
+    }
+}
+
+async fn post_ticket(
+    req: HttpRequest,
+    pool: web::Data<DbPool>,
+    budget: web::Data<ReadBudget>,
+    path: Path,
+    body: web::Json<ForTicket>,
+) -> actix_web::Result<HttpResponse> {
+    let Some(key) = key_of(path) else {
+        return Ok(bad_key());
+    };
+    let id = match finding_id(&body.finding_id) {
+        Ok(id) => id,
+        Err(e) => return Ok(bad(e)),
+    };
+    let Some(jira) = crate::jira::get() else {
+        return Ok(error(
+            StatusCode::NOT_FOUND,
+            "tickets_off",
+            "no ticket system is set up",
+        ));
+    };
+    let profile = match live_profile(&pool, &budget, None, &key).await? {
+        Ok(p) => p,
+        Err(answer) => return Ok(answer),
+    };
+    let Some(finding) = profile.findings.into_iter().find(|f| bare(&f.id) == id) else {
+        return Ok(error(
+            StatusCode::NOT_FOUND,
+            "finding_not_found",
+            "this workload has no such finding now",
+        ));
+    };
+    let by = crate::access_log::reported_user(&req);
+    // On its own: someone who closes the page does not leave an issue behind
+    // that nobody knows of.
+    let job = actix_web::rt::spawn(ticket(pool, jira, key, finding, by));
+    job.await
+        .map_err(actix_web::error::ErrorInternalServerError)?
+}
+
+async fn ticket(
+    pool: web::Data<DbPool>,
+    jira: &crate::jira::Jira,
+    key: Key,
+    finding: Finding,
+    by: String,
+) -> actix_web::Result<HttpResponse> {
+    use crate::jira::Failed;
+    let no = |why: &str| Ok(error(StatusCode::CONFLICT, "no_ticket", why));
+    let (k, f, who) = (key.clone(), finding.clone(), by.clone());
+    match run(pool.clone(), move |c| claim(c, &k, &f, &who)).await? {
+        Claim::Mine => {}
+        Claim::Has => return no("it has a ticket already: reload to see it"),
+        Claim::Taken => {
+            return no("a ticket for it was begun in the last two minutes: look there first")
+        }
+        Claim::Full => {
+            return no(
+                "there are too many follow-ups on this workload, or comments on this finding",
+            )
+        }
+    }
+    let id = bare(&finding.id).to_string();
+    let url = match jira.create(&issue(&key, &finding, &by)).await {
+        Ok(u) => u,
+        Err(Failed::Refused(why)) => {
+            if let Err(e) = run(pool, move |c| unclaim(c, &key, &id)).await {
+                tracing::warn!(error = %e, "the note of a ticket that was refused could not be removed");
+            }
+            return Ok(error(StatusCode::BAD_GATEWAY, "ticket_refused", &why));
+        }
+        // The claim stays until it is over.
+        Err(Failed::Unclear(why)) => {
+            let why = format!("{why} The ticket may exist: look there before you try again.");
+            return Ok(error(StatusCode::BAD_GATEWAY, "ticket_unclear", &why));
+        }
+    };
+    let set = Act::Set(Wanted {
+        finding_id: id.clone(),
+        owner: None,
+        due: None,
+        ticket_url: Some(url.clone()),
+        done: None,
+        day: None,
+    });
+    let what = std::sync::Arc::new((key, set, by, id));
+    for wait in [1, 2, 0] {
+        let w = what.clone();
+        let noted = run(pool.clone(), move |c| {
+            let (key, set, by, id) = &*w;
+            let r = act(c, key, set, by, None)?;
+            if matches!(r, Done::Item(_)) {
+                unclaim(c, key, id)?;
+            }
+            Ok(r)
+        });
+        match noted.await {
+            Ok(Done::Item(item)) => return Ok(HttpResponse::Ok().json(json!({ "item": item }))),
+            Ok(_) => break,
+            Err(e) => {
+                tracing::warn!(error = %e, "a ticket could not be noted");
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            }
+        }
+    }
+    // Nowhere else is it known, if the one who asked is gone.
+    tracing::error!(%url, "a ticket was created, but could not be noted on its finding");
+    Ok(answer_error(&url))
+}
+
+fn answer_error(url: &str) -> HttpResponse {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "ticket_not_noted",
+        &format!(
+            "The ticket {url} was created but could not be noted here. Put it in the link field."
+        ),
+    )
+}
+
 fn json() -> web::JsonConfig {
     web::JsonConfig::default().limit(BODY_LIMIT)
 }
@@ -814,6 +1072,13 @@ pub fn comments_resource() -> impl actix_web::dev::HttpServiceFactory {
         .app_data(json())
         .route(web::get().to(get_entries))
         .route(web::post().to(post_comment))
+}
+
+pub fn ticket_resource() -> impl actix_web::dev::HttpServiceFactory {
+    web::resource("/workloads/{namespace}/{kind}/{name}/follow-ups/ticket")
+        .wrap(::actix_web::middleware::from_fn(crate::auth::authorize))
+        .app_data(json())
+        .route(web::post().to(post_ticket))
 }
 
 #[cfg(test)]

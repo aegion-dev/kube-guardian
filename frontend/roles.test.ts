@@ -284,7 +284,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
   it('writes follow-ups only where the role that allows it reaches', async () => {
     const page = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
     const at = '/workloads/pay/Deployment/api/follow-ups'
-    const writes = [['PUT', at], ['POST', `${at}/comments`]]
+    const writes = [['PUT', at], ['POST', `${at}/comments`], ['POST', `${at}/ticket`]]
     for (const [who, may, limit] of [['triage', true, undefined], ['pay', ['pay'], 'pay'], ['both', ['pay'], 'pay'], ['wide', ['pay'], 'pay']] as const) {
       expect(JSON.parse((await get('/access.json', `sess=${who}`)).body), who).toMatchObject({ followUps: may })
       for (const [m, p] of writes) {
@@ -300,7 +300,7 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     await get(`/api${at}`, 'sess=wide')
     expect(seen.pop()).toMatchObject({ auth: 'Bearer read-tok', namespaces: undefined })
     // Nothing near it, nobody else, no other cluster and no other site.
-    for (const [m, p] of [['POST', at], ['DELETE', at], ['PUT', `${at}/`], ['PUT', `${at}/comments`], ['PUT', '/workloads/pay/Deployment/../api/x/follow-ups'], ['PUT', '/workloads/%2e%2e/Deployment/api/follow-ups'], ['PUT', '/workloads/pay/Deployment/a%2fb/follow-ups'], ['PUT', '/workloads/pay/api/follow-ups'], ['PUT', '/follow-ups'], ['POST', '/pod/spec']]) {
+    for (const [m, p] of [['POST', at], ['DELETE', at], ['PUT', `${at}/`], ['PUT', `${at}/comments`], ['PUT', `${at}/ticket`], ['POST', `${at}/ticket/x`], ['PUT', '/workloads/pay/Deployment/../api/x/follow-ups'], ['PUT', '/workloads/%2e%2e/Deployment/api/follow-ups'], ['PUT', '/workloads/pay/Deployment/a%2fb/follow-ups'], ['PUT', '/workloads/pay/api/follow-ups'], ['PUT', '/follow-ups'], ['POST', '/pod/spec']]) {
       expect((await get(`/api${p}`, 'sess=pay', page, m)).status, `${m} ${p}`).toBeGreaterThanOrEqual(400)
     }
     for (const who of ['sess=ops', 'sess=keys', 'sess=team', 'sess=none', undefined]) {

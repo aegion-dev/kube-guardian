@@ -2439,6 +2439,10 @@
           },
           "truncated": {
            "type": "boolean"
+          },
+          "tickets": {
+           "type": "boolean",
+           "description": "Whether a ticket can be created."
           }
          }
         }
@@ -2510,6 +2514,10 @@
            "items": {
             "$ref": "#/components/schemas/FollowUp"
            }
+          },
+          "tickets": {
+           "type": "boolean",
+           "description": "Whether a ticket can be created."
           }
          }
         }
@@ -2818,6 +2826,108 @@
      },
      "503": {
       "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket": {
+   "post": {
+    "tags": [
+     "Workloads"
+    ],
+    "summary": "Create a ticket for a finding",
+    "description": "Creates an issue in Jira and notes its address. Needs the `followups` token and `broker.jira`.",
+    "operationId": "postWorkloadsByNamespaceByKindByNameFollowUpsTicket",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "path",
+      "required": true,
+      "description": "Namespace.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "Kind of the workload, such as `Deployment`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Name.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "findingId"
+        ],
+        "properties": {
+         "findingId": {
+          "type": "string",
+          "description": "The `id` of a finding in the profile."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/FollowUp"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "It has a ticket, one was begun in the last two minutes, or there are too many follow-ups or comments."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     },
+     "502": {
+      "description": "Jira refused, or did not answer. The message says which."
+     },
+     "500": {
+      "description": "The ticket was created but could not be noted. The message has its address; put it in `ticketUrl`."
      }
     }
    }

@@ -364,6 +364,11 @@ pub const ROUTES: &[RouteRule] = &[
         "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
         FOLLOWUPS,
     ),
+    rule(
+        "POST",
+        "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket",
+        FOLLOWUPS,
+    ),
 ];
 
 /// The declared access for `method` on the registered `pattern`, if any.

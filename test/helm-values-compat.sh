@@ -1635,6 +1635,16 @@ assert_render_fails mail-route-no-server "broker.email.host" "${MAIL_ROUTE[@]}" 
 assert_render_fails mail-route-nobody "to" "${MAIL[@]}" "${MAIL_ROUTE[@]}"
 assert_render_fails mail-plain-password "unencrypted" "${MAIL[@]}" "${REPORT[@]}" --set broker.email.existingSecret=kguardian-email,broker.email.tls=none
 assert_render_fails mail-old-broker "send no mail" "${MAIL[@]}" "${REPORT[@]}" --set broker.image.tag=1.20.1
+# Jira: the token from its Secret, and only when someone can use it.
+JIRA=("${FU_ON[@]}" --set 'broker.jira.url=https://x.atlassian.net,broker.jira.project=SEC,frontend.roles.rules[0].followUps=true')
+render jira "${JIRA[@]}" --set 'broker.jira.existingSecret=kguardian-jira,broker.jira.labels={kguardian,security},broker.alerts.uiUrl=https://ui.example' && {
+  assert_has jira 'name: JIRA_TOKEN'
+  assert_has jira 'value: "kguardian,security"'
+  assert_has jira 'name: ALERT_UI_URL'
+}
+render jira-off "${FU_ON[@]}" && assert_absent jira-off 'JIRA_'
+assert_render_fails jira-no-secret "broker.jira.existingSecret" "${JIRA[@]}"
+assert_render_fails jira-nobody "nobody could create" "${JIRA[@]}" --set 'broker.jira.existingSecret=x,frontend.roles.rules[0].followUps=false'
 assert_render_fails follow-ups-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.auth.mode=shared'
 assert_render_fails follow-ups-text "must be true or false" "${FU_ON[@]}" --set-string 'frontend.roles.rules[0].followUps=true'
 assert_render_fails follow-ups-cluster "followUps are set in" "${FU_ON[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].clusters={lab}'

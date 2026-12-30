@@ -13,12 +13,11 @@ fn d(i: u8) -> String {
 }
 
 #[test]
-fn every_limited_read_is_a_read_that_exists() {
+fn every_rule_is_for_a_route_that_exists() {
     for (pattern, rule) in RULES {
         assert!(
-            crate::auth::ROUTES
-                .iter()
-                .any(|r| r.method == "GET" && r.pattern == *pattern),
+            crate::auth::ROUTES.iter().any(|r| r.pattern == *pattern
+                && rule_of(&r.method.parse().unwrap(), r.pattern).is_some()),
             "{pattern} is no route"
         );
         assert_eq!(
@@ -561,7 +560,8 @@ async fn live_a_limited_read_answers_for_its_namespaces_only() {
 
     let mut problems = Vec::new();
     for (pattern, rule) in RULES {
-        if matches!(rule, Rule::Nothing) {
+        let read = |r: &&crate::auth::RouteRule| r.method == "GET" && r.pattern == *pattern;
+        if matches!(rule, Rule::Nothing) || !crate::auth::ROUTES.iter().any(|r| read(&r)) {
             continue;
         }
         let own = url(pattern, *rule, "own", MINE, 201);

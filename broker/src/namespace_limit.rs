@@ -98,6 +98,10 @@ const RULES: &[(&str, Rule)] = &[
         "/workloads/{namespace}/{kind}/{name}/follow-ups/comments",
         Rule::Path,
     ),
+    (
+        "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket",
+        Rule::Path,
+    ),
     ("/workloads", Rule::Query),
     (
         "/workloads/{namespace}/{kind}/{name}/containers",
@@ -137,6 +141,10 @@ fn rule_of(method: &Method, pattern: &str) -> Option<Rule> {
             | (
                 "POST",
                 "/workloads/{namespace}/{kind}/{name}/follow-ups/comments"
+            )
+            | (
+                "POST",
+                "/workloads/{namespace}/{kind}/{name}/follow-ups/ticket"
             )
     );
     if !reads && !writes {
