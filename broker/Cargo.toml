@@ -26,13 +26,14 @@ bench = false
 dotenvy = "0.15.7"
 # Sets the password from DB_PASSWORD_FILE into DATABASE_URL (conn.rs).
 url = "2.5"
+percent-encoding = "2"
 # Default features minus "cookies": the broker sets no cookies, and the
 # feature only pulls in the cookie crate (GHSA-8wcq-xq25-7fhm).
 actix-web = { version = "4.11", default-features = false, features = ["macros", "compress-brotli", "compress-gzip", "compress-zstd", "http2", "unicode", "compat", "ws"] }
 actix-cors = "0.7"
 diesel = { version = "2.3.6", features = ["postgres","chrono","serde_json","r2d2","64-column-tables"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
+serde_json = { version = "1.0.149", features = ["raw_value"] }
 # YAML rendering of generated NetworkPolicy / CiliumNetworkPolicy (src/netpol/).
 # serde_norway is the maintained fork of the archived serde_yaml 0.9.
 serde_norway = "0.9.42"
@@ -55,11 +56,15 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 # Inflates gzip supply-chain payloads under a hard ceiling (supplychain.rs).
 # Already in the tree through actix-http's compression support.
 flate2 = "1"
+# Random API keys and their hashes (api_keys.rs). Already in the tree through
+# reqwest's TLS.
+ring = "0.17"
+# Alerts and reports by mail (mail.rs). With the TLS code and the trusted
+# certificates that reqwest already brings.
+lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "rustls", "aws-lc-rs", "rustls-native-certs"] }
 
 [dev-dependencies]
 # Used in unit tests to exercise the same query-string parsing path
 # that actix-web's web::Query goes through internally, without
 # depending on a running web::App / TestServer.
 serde_urlencoded = "0.7"
-# Decodes the percent-encoded password in conn.rs tests.
-percent-encoding = "2"

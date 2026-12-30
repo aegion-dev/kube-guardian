@@ -7,14 +7,18 @@ import { SIGNATURE_LABEL, signerShort, signerText, stateCounts, summaryFromProfi
 import { SignatureBadge } from '../Vulns/SignatureParts';
 import { trustState, trustSummary } from '../../utils/imageTrust';
 
-const ORDER: DimensionName[] = ['network', 'syscalls', 'podSecurity', 'images', 'compute'];
+const ORDER: DimensionName[] = ['network', 'syscalls', 'podSecurity', 'images', 'compute', 'rbac'];
 
-/** The tab a dimension pill opens; compute has none (informational only). */
+/** Dimensions left out of the rollup. */
+const INFORMATIONAL: readonly DimensionName[] = ['compute', 'rbac'];
+
+/** The tab a dimension pill opens; compute has none. */
 const TAB_OF: Partial<Record<DimensionName, ProfileTab>> = {
   network: 'network',
   syscalls: 'syscalls',
   podSecurity: 'podSecurity',
   images: 'images',
+  rbac: 'rbac',
 };
 
 /** A short fact next to a dimension's status; never a score. */
@@ -25,9 +29,13 @@ function detailOf(p: WorkloadProfile, d: DimensionName): string | null {
     return dims.podSecurity.level ? pssLevelText(dims.podSecurity.level, dims.podSecurity.levelConfidence) : null;
   }
   if (d === 'images') {
-    // Inventory is known even while the status is unknown (no vulnerability data).
+    // Inventory is known even while the status is unknown (no vulnerability scan).
     const running = dims.images.containers.reduce((n, c) => n + c.running.length, 0);
     return dims.images.containers.length ? `${running} running digest${running === 1 ? '' : 's'}` : null;
+  }
+  if (d === 'rbac') {
+    const n = dims.rbac?.analysis?.findings.length;
+    return n ? `${n} finding${n === 1 ? '' : 's'}` : null;
   }
   if (asStatus(dims[d].status) === 'unknown') return null;
   if (d === 'syscalls') {
@@ -66,10 +74,12 @@ export function PostureStrip({ profile, onOpenTab, signatures }: { profile: Work
       <ul aria-label="Posture by dimension" className="flex flex-wrap gap-2">
         {ORDER.map((d) => {
           const dim = profile.dimensions[d];
+          // An older broker has no such dimension.
+          if (!dim) return null;
           const status = asStatus(dim.status);
           const detail = detailOf(profile, d);
           const tab = TAB_OF[d];
-          const why = dim.reasons.map((r) => r.message).join('\n');
+          const why = [...dim.reasons.map((r) => r.message), ...(INFORMATIONAL.includes(d) ? ['Informational: not part of the rollup.'] : [])].join('\n');
           const body = (
             <>
               <span className="text-secondary">{DIMENSION_LABEL[d]}</span>
@@ -85,7 +95,7 @@ export function PostureStrip({ profile, onOpenTab, signatures }: { profile: Work
                   {body}
                 </button>
               ) : (
-                <span className={cls} title={why ? `${why}\nInformational: not part of the rollup.` : 'Informational: not part of the rollup.'}>
+                <span className={cls} title={why || undefined}>
                   {body}
                 </span>
               )}
@@ -115,8 +125,8 @@ export function PostureStrip({ profile, onOpenTab, signatures }: { profile: Work
 /** How a verdict affects the posture under profile contract v1.8 (section 2.2, images). */
 function postureEffect(worst: SignatureState): string {
   if (worst === 'invalid') return 'Affects the posture: an invalid signature makes Images risk.';
-  if (worst === 'verified') return 'Verified with a named signer lets Images be OK once vulnerability data exists; signatures alone never make it OK.';
-  return 'Not verified: keeps Images from OK once vulnerability data exists, but is not a risk on its own.';
+  if (worst === 'verified') return 'Verified with a named signer lets Images be OK when its vulnerability scan allows it; signatures alone never make it OK.';
+  return 'Not verified: keeps Images from OK even with a clean vulnerability scan, but is not a risk on its own.';
 }
 
 /**

@@ -1,0 +1,49 @@
+---
+title: "Check that kguardian works"
+description: "See which parts are on, when each last delivered, and which log to read when one is silent"
+---
+
+The page **Health** under **Tools** lists the parts of kguardian. It is about kguardian itself, not
+about your workloads.
+
+| State | Meaning |
+|---|---|
+| Working | It is on, and delivered recently. |
+| Problem | It is on and went silent, or something about it is wrong. The page says what, and whose log to read. |
+| Waiting | It is on, and nothing has arrived yet. That is normal right after you turn it on. |
+| Off | It is off. The page says what it would give you and which chart value turns it on. |
+| Not known | Nothing arrives, and the Broker was not told whether it should. That happens when kguardian was installed without the chart. |
+
+How long a part may be silent depends on how often it reports: two hours for node checks, three for what
+the evaluator reads, two days for vulnerability scans. Network traffic is never a problem for being old.
+A connection is recorded once, when it is first seen, so a quiet cluster has nothing new.
+
+The page also reports a problem when:
+
+- the vulnerability database that Grype compares with is five days old or more, or the malware signatures are seven. What is newer is missing then. Trivy does not say how old its database is.
+- an alert, or an entry of the access log for your SIEM, has been waiting for more than an hour.
+- [backups](/guides/backup-and-upgrade) are on, and the last one is two days old.
+- a node went silent. After a day it is taken to be removed.
+
+To read a log the page names:
+
+```bash
+kubectl -n kguardian get pods
+kubectl -n kguardian logs <pod> --all-containers --since=1h
+```
+
+At the bottom is the size of the database with its largest tables. The Broker cannot see how much
+room is left on the database's disk, so watch that with your own monitoring. How long data is kept
+is set under `broker` in the chart's values.
+
+Someone whose [role](/guides/roles) shows some namespaces only does not get this page.
+
+From a script, `GET /setup` gives the same list. This exits with an error when something is wrong:
+
+```bash
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/setup |
+  jq -e '[.parts[] | select(.state == "problem")] | length == 0'
+```
+
+The components have Kubernetes probes and Prometheus metrics too. Use
+those to be told at night. This page is for finding out what is wrong.

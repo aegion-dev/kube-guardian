@@ -138,7 +138,7 @@ func TestStandardPolicyGenerator_Generate_BasicIngressEgress(t *testing.T) {
 	assert.NotNil(t, ingressRule.From[0].NamespaceSelector)
 	assert.Equal(t, map[string]string{"kubernetes.io/metadata.name": "default"}, ingressRule.From[0].NamespaceSelector.MatchLabels)
 	assert.Len(t, ingressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(80), *ingressRule.Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(80), *ingressRule.Ports[0].Port)
 	assert.Equal(t, corev1.ProtocolTCP, *ingressRule.Ports[0].Protocol)
 
 	// Verify Egress Rule
@@ -150,7 +150,7 @@ func TestStandardPolicyGenerator_Generate_BasicIngressEgress(t *testing.T) {
 	assert.NotNil(t, egressRule.To[0].NamespaceSelector)
 	assert.Equal(t, map[string]string{"kubernetes.io/metadata.name": "default"}, egressRule.To[0].NamespaceSelector.MatchLabels)
 	assert.Len(t, egressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(443), *egressRule.Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(443), *egressRule.Ports[0].Port)
 	assert.Equal(t, corev1.ProtocolTCP, *egressRule.Ports[0].Protocol)
 }
 
@@ -211,7 +211,7 @@ func TestStandardPolicyGenerator_Generate_IpBlockFallback(t *testing.T) {
 	assert.NotNil(t, ingressRule.From[0].IPBlock)
 	assert.Equal(t, "10.0.0.5/32", ingressRule.From[0].IPBlock.CIDR)
 	assert.Len(t, ingressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(8080), *ingressRule.Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(8080), *ingressRule.Ports[0].Port)
 	assert.Equal(t, corev1.ProtocolTCP, *ingressRule.Ports[0].Protocol)
 
 	// Verify Egress Rule (should be IPBlock)
@@ -223,7 +223,7 @@ func TestStandardPolicyGenerator_Generate_IpBlockFallback(t *testing.T) {
 	assert.NotNil(t, egressRule.To[0].IPBlock)
 	assert.Equal(t, "8.8.8.8/32", egressRule.To[0].IPBlock.CIDR)
 	assert.Len(t, egressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(53), *egressRule.Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(53), *egressRule.Ports[0].Port)
 	assert.Equal(t, corev1.ProtocolUDP, *egressRule.Ports[0].Protocol)
 }
 
@@ -302,7 +302,7 @@ func TestStandardPolicyGenerator_Generate_CorrectedTrafficLogic(t *testing.T) {
 	assert.NotNil(t, ingressRule.From[0].NamespaceSelector)
 	assert.Equal(t, map[string]string{"kubernetes.io/metadata.name": "web"}, ingressRule.From[0].NamespaceSelector.MatchLabels)
 	assert.Len(t, ingressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(8080), *ingressRule.Ports[0].Port) // Port on my-app
+	assert.Equal(t, intstr.FromInt32(8080), *ingressRule.Ports[0].Port) // Port on my-app
 	assert.Equal(t, corev1.ProtocolTCP, *ingressRule.Ports[0].Protocol)
 
 	// Verify Egress Rule: my-app -> database-svc:5432
@@ -314,7 +314,7 @@ func TestStandardPolicyGenerator_Generate_CorrectedTrafficLogic(t *testing.T) {
 	assert.NotNil(t, egressRule.To[0].NamespaceSelector)
 	assert.Equal(t, map[string]string{"kubernetes.io/metadata.name": "data"}, egressRule.To[0].NamespaceSelector.MatchLabels)
 	assert.Len(t, egressRule.Ports, 1)
-	assert.Equal(t, intstr.FromInt(5432), *egressRule.Ports[0].Port) // Port on database-svc
+	assert.Equal(t, intstr.FromInt32(5432), *egressRule.Ports[0].Port) // Port on database-svc
 	assert.Equal(t, corev1.ProtocolTCP, *egressRule.Ports[0].Protocol)
 }
 
@@ -395,8 +395,8 @@ func TestProtocolPtr(t *testing.T) {
 }
 
 func TestDeduplicatePorts(t *testing.T) {
-	p80 := intstr.FromInt(80)
-	p443 := intstr.FromInt(443)
+	p80 := intstr.FromInt32(80)
+	p443 := intstr.FromInt32(443)
 	tcp := corev1.ProtocolTCP
 	udp := corev1.ProtocolUDP
 
@@ -427,10 +427,10 @@ func TestDeduplicatePorts_DeterministicOrderAcrossRuns(t *testing.T) {
 	// would visibly differ from the sorted order — pins that the
 	// sort, not the iteration order, controls the output. Run 20x to
 	// catch any residual map-iteration coupling.
-	p22 := intstr.FromInt(22)
-	p80 := intstr.FromInt(80)
-	p443 := intstr.FromInt(443)
-	p5432 := intstr.FromInt(5432)
+	p22 := intstr.FromInt32(22)
+	p80 := intstr.FromInt32(80)
+	p443 := intstr.FromInt32(443)
+	p5432 := intstr.FromInt32(5432)
 	tcp := corev1.ProtocolTCP
 	udp := corev1.ProtocolUDP
 
@@ -460,7 +460,7 @@ func TestDeduplicatePorts_NumericBeforeNamedThenLexProtocol(t *testing.T) {
 	// Named-port support (intstr.String): named ports must sort AFTER
 	// numeric ones, with named-ports themselves in lex order. Within
 	// the same port, TCP sorts before UDP (lex on protocol string).
-	p80 := intstr.FromInt(80)
+	p80 := intstr.FromInt32(80)
 	pHTTP := intstr.FromString("http")
 	pHTTPS := intstr.FromString("https")
 	tcp := corev1.ProtocolTCP
@@ -498,7 +498,7 @@ func TestTransformToNetworkPolicyIngressRules_DeterministicPeerOrdering(t *testi
 	// with no API calls). Run the transform 20 times; the From IP
 	// sequence across the resulting IngressRule list must be identical
 	// every call.
-	p80 := intstr.FromInt(80)
+	p80 := intstr.FromInt32(80)
 	tcp := corev1.ProtocolTCP
 	rules := []NetworkPolicyRule{
 		{PeerIP: "8.8.8.8", Ports: []networkingv1.NetworkPolicyPort{{Port: &p80, Protocol: &tcp}}},
@@ -531,7 +531,7 @@ func TestTransformToNetworkPolicyIngressRules_DeterministicPeerOrdering(t *testi
 func TestTransformToNetworkPolicyEgressRules_DeterministicPeerOrdering(t *testing.T) {
 	// Mirror of the ingress test for the egress transform. Egress
 	// rules ship in spec.egress — same git-diff / kubectl-diff impact.
-	p443 := intstr.FromInt(443)
+	p443 := intstr.FromInt32(443)
 	tcp := corev1.ProtocolTCP
 	rules := []NetworkPolicyRule{
 		{PeerIP: "10.0.0.5", Ports: []networkingv1.NetworkPolicyPort{{Port: &p443, Protocol: &tcp}}},
@@ -567,7 +567,7 @@ func TestStandardPolicyGenerator_GetType(t *testing.T) {
 
 func TestStandardPolicy_AddOrUpdateRule_NewPeerCreatesRule(t *testing.T) {
 	g := &StandardPolicyGenerator{}
-	port := intstr.FromInt(8080)
+	port := intstr.FromInt32(8080)
 	got := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	if len(got) != 1 {
 		t.Fatalf("want 1 rule for new peer, got %d", len(got))
@@ -582,10 +582,10 @@ func TestStandardPolicy_AddOrUpdateRule_NewPeerCreatesRule(t *testing.T) {
 
 func TestStandardPolicy_AddOrUpdateRule_ExistingPeerAddsPort(t *testing.T) {
 	g := &StandardPolicyGenerator{}
-	p80 := intstr.FromInt(80)
+	p80 := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", p80, "TCP")
 
-	p443 := intstr.FromInt(443)
+	p443 := intstr.FromInt32(443)
 	got := g.addOrUpdateRule(rules, "10.1.0.1", p443, "TCP")
 
 	if len(got) != 1 {
@@ -599,7 +599,7 @@ func TestStandardPolicy_AddOrUpdateRule_ExistingPeerAddsPort(t *testing.T) {
 func TestStandardPolicy_AddOrUpdateRule_DuplicatePortIsNoOp(t *testing.T) {
 	// Same peer + port + protocol must NOT duplicate.
 	g := &StandardPolicyGenerator{}
-	port := intstr.FromInt(80)
+	port := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.1", port, "TCP")
 
@@ -615,7 +615,7 @@ func TestStandardPolicy_AddOrUpdateRule_SamePortDifferentProtocolAdds(t *testing
 	// Port 53 over TCP vs UDP are distinct rules — DNS is a real
 	// case where this matters.
 	g := &StandardPolicyGenerator{}
-	port := intstr.FromInt(53)
+	port := intstr.FromInt32(53)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.1", port, "UDP")
 
@@ -629,7 +629,7 @@ func TestStandardPolicy_AddOrUpdateRule_SamePortDifferentProtocolAdds(t *testing
 
 func TestStandardPolicy_AddOrUpdateRule_MultiplePeersStaySeparate(t *testing.T) {
 	g := &StandardPolicyGenerator{}
-	port := intstr.FromInt(80)
+	port := intstr.FromInt32(80)
 	rules := g.addOrUpdateRule(nil, "10.1.0.1", port, "TCP")
 	got := g.addOrUpdateRule(rules, "10.1.0.2", port, "TCP")
 
@@ -680,7 +680,7 @@ func TestTransformToNetworkPolicyRules_SkipsUnparseablePeer(t *testing.T) {
 	// own rule and nothing else. The surrounding IPv4 and IPv6 peers must
 	// still be emitted, so an operator gets a reviewable policy instead
 	// of one poisoned by a malformed ipBlock.
-	p443 := intstr.FromInt(443)
+	p443 := intstr.FromInt32(443)
 	tcp := corev1.ProtocolTCP
 	rules := []NetworkPolicyRule{
 		{PeerIP: "10.0.0.5", Ports: []networkingv1.NetworkPolicyPort{{Port: &p443, Protocol: &tcp}}},

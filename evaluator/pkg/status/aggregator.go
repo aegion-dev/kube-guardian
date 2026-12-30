@@ -41,6 +41,10 @@ type Aggregator struct {
 	counts map[policyKey]*policyAgg
 }
 
+// maxTuples is how many different denied flows are counted per policy. One
+// port scan makes thousands, and pods that come and go never repeat theirs.
+const maxTuples = 10_000
+
 type policyKey struct {
 	namespace string
 	name      string
@@ -121,7 +125,21 @@ func (a *Aggregator) Record(policyNamespace, policyName, srcPod, dstPod, protoco
 		direction: direction,
 		dstPort:   dstPort,
 	}
+	if _, known := agg.tuples[tk]; !known && len(agg.tuples) >= maxTuples {
+		agg.tuples = mostDenied(agg.tuples, maxTuples/2)
+	}
 	agg.tuples[tk]++
+}
+
+// mostDenied keeps the n flows denied most often, and only as many of the
+// rest as fit. A flow that is dropped and seen again counts from one:
+// FlowsWouldDeny, the total, is not affected.
+func mostDenied(tuples map[tupleKey]int64, n int) map[tupleKey]int64 {
+	kept := make(map[tupleKey]int64, n)
+	for _, t := range ranked(tuples, n) {
+		kept[t.k] = t.c
+	}
+	return kept
 }
 
 // Run starts the background reconcile loop until ctx is cancelled.
@@ -268,13 +286,31 @@ func topOffenders(m map[tupleKey]int64, n int) []v1alpha1.OffenderSummary {
 	if n <= 0 || len(m) == 0 {
 		return nil
 	}
-	type sorted struct {
-		k tupleKey
-		c int64
+	all := ranked(m, n)
+	out := make([]v1alpha1.OffenderSummary, 0, len(all))
+	for _, s := range all {
+		out = append(out, v1alpha1.OffenderSummary{
+			SrcPod:    s.k.srcPod,
+			DstPod:    s.k.dstPod,
+			DstPort:   s.k.dstPort,
+			Protocol:  s.k.protocol,
+			Direction: s.k.direction,
+			Count:     s.c,
+		})
 	}
-	all := make([]sorted, 0, len(m))
+	return out
+}
+
+type counted struct {
+	k tupleKey
+	c int64
+}
+
+// ranked returns the first n flows in the order topOffenders describes.
+func ranked(m map[tupleKey]int64, n int) []counted {
+	all := make([]counted, 0, len(m))
 	for k, c := range m {
-		all = append(all, sorted{k, c})
+		all = append(all, counted{k, c})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].c != all[j].c {
@@ -297,16 +333,5 @@ func topOffenders(m map[tupleKey]int64, n int) []v1alpha1.OffenderSummary {
 	if len(all) > n {
 		all = all[:n]
 	}
-	out := make([]v1alpha1.OffenderSummary, 0, len(all))
-	for _, s := range all {
-		out = append(out, v1alpha1.OffenderSummary{
-			SrcPod:    s.k.srcPod,
-			DstPod:    s.k.dstPod,
-			DstPort:   s.k.dstPort,
-			Protocol:  s.k.protocol,
-			Direction: s.k.direction,
-			Count:     s.c,
-		})
-	}
-	return out
+	return all
 }

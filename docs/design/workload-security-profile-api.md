@@ -4,7 +4,7 @@ Part of #1533. Implemented in `broker/src/workload_profile.rs` (read model, post
 `broker/src/pod_security.rs` (Pod Security Standards analyser), PR #1669. Consumers: the frontend profile
 page (#1672), llm-bridge tools and the advisor `profile` commands (#1668).
 
-Status: **v1.9, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
+Status: **v1.15, stable**. Every change is appended to the CHANGELOG at the bottom, dated.
 
 **Examples:** every example below is generated from raw responses of a v1.4 broker build against a
 seeded test database (neutral names only). Values are verbatim. The only edits are: lists longer than the stated
@@ -191,7 +191,9 @@ From `GET /workloads?limit=2` -> 200 (capture `list-page1-limit2.json`, `body`):
   is `{}` when there is no drift.
 - `posture`: see 2.2. `dimensions.images.runningDigests` / `mixedDigests` are `null` when there is no
   inventory. `dimensions.images.signature` (v1.8) is `images.supplyChain.verdict` of the latest computed
-  profile, `null` when there is no current digest (absent in rows computed by an older broker). `podSecurity.level` / `levelConfidence` are `null` when no current container is known.
+  profile, `null` when there is no current digest (absent in rows computed by an older broker).
+  `dimensions.rbac` (v1.11) is `{ status, findings }`, `findings` a count or `null` when RBAC was not
+  evaluated (absent in rows computed by an older broker). `podSecurity.level` / `levelConfidence` are `null` when no current container is known.
 
 ## 2. `GET /workloads/{namespace}/{kind}/{name}/profile` — full profile, computed live
 
@@ -200,8 +202,8 @@ From `GET /workloads?limit=2` -> 200 (capture `list-page1-limit2.json`, `body`):
 known dimension ok, but not all known: `unknown`), `profile-warn-payments-refunds-init-fails-restricted`,
 `profile-warn-payments-ledger-mixed-crashloop-stale`,
 `profile-risk-observability-node-exporter-hostpid-wouldDeny`,
-`profile-unknown-observability-otel-collector-fresh` (nothing known). No workload can be posture `ok` in
-v1.3 until vulnerability data exists (section 2.2).
+`profile-unknown-observability-otel-collector-fresh` (nothing known). None is posture `ok`: the
+captures are from brokers with no vulnerability source (section 2.2).
 
 
 From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profile-warn-payments-refunds-init-fails-restricted.json`, `body`):
@@ -408,7 +410,8 @@ From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profi
 
 ### 2.2 Posture rollup and status rules
 
-- Core dimensions: network, syscalls, podSecurity, images. `compute` is informational and excluded.
+- Core dimensions: network, syscalls, podSecurity, images. `compute` and `rbac` are informational and
+  excluded.
 - `posture.status`:
   - `ok` **only when every core dimension is known and ok**;
   - with any unknown core dimension: the worst known status if that is `warn` or `risk`, otherwise
@@ -427,11 +430,13 @@ From `GET /workloads/payments/Deployment/refunds/profile` -> 200 (capture `profi
     (only ever an upper bound in v1) -> **never `ok`**: `unknown` unless a finding makes it warn/risk.
   - **syscalls**: `capture.complete: false` -> at least `warn`.
   - **network**: `unknown` unless an audit policy covers the workload's pods in the last 24 h.
-  - **images**: `unknown` while there is no vulnerability data for the running digests (always, until
-    the P1-3 vulnerability source lands); then derived from findings. Inventory facts (digests, mixed
+  - **images** (v1.13): `unknown` when no running digest has a vulnerability report. With at least one,
+    derived from findings: a P0 vulnerability is a `critical` finding (`risk`), a P1 a `medium` one
+    (`warn`); P2 and Background are counted and never findings. `ok` also needs
+    `vulnerabilities.status: complete` (section 2.6), else `unknown`. Inventory facts (digests, mixed
     rollouts, crash loops, pull failures) stay in the dimension's details, its reason and its findings.
     Exception (v1.8): a current digest whose signature does not verify (`supplyChain.counts.invalid > 0`)
-    makes it `risk`. No signature result makes it `ok`. Once vulnerability data exists, `ok` from the
+    makes it `risk`. No signature result makes it `ok`. With vulnerability data, `ok` from the
     findings also needs `supplyChain.verdict: verified` (every current digest verified with a named
     signer); otherwise the status stays `unknown`. All of this applies only when signature discovery
     is configured: with `supplyChain.status: not_configured` signatures neither make images `risk` nor
@@ -444,27 +449,41 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
 
 | id | level | evaluated? | rule (upstream) |
 |---|---|---|---|
-| `hostProcess` | baseline | no (field not ingested) | windowsOptions.hostProcess undefined/false |
+| `hostProcess` | baseline | yes, **if** the pod reported the extended fields | windowsOptions.hostProcess undefined/false (pod and container) |
 | `hostNamespaces` | baseline | yes, **if** the pod-level block was reported | hostNetwork, hostPID, hostIPC undefined/false |
 | `privileged` | baseline | yes | securityContext.privileged undefined/false |
 | `capabilitiesBaseline` | baseline | yes | capabilities.add only AUDIT_WRITE, CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, MKNOD, NET_BIND_SERVICE, SETFCAP, SETGID, SETPCAP, SETUID, SYS_CHROOT |
-| `hostPathVolumes` | baseline | **no** (volumes not ingested) | volumes[*].hostPath undefined |
-| `hostPorts` | baseline | no | ports[*].hostPort undefined/0 |
-| `hostProbesLifecycle` | baseline | no | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
-| `appArmor` | baseline | no | appArmorProfile.type undefined/RuntimeDefault/Localhost |
-| `seLinux` | baseline | no | seLinuxOptions type in allowed set; user/role undefined |
-| `procMount` | baseline | no | procMount undefined/Default |
+| `hostPathVolumes` | baseline | yes, **if** the pod reported the extended fields | volumes[*].hostPath undefined |
+| `hostPorts` | baseline | yes, if reported | ports[*].hostPort undefined/0 (per container) |
+| `hostProbesLifecycle` | baseline | yes, **if** the container reported it | probe/lifecycle httpGet/tcpSocket host undefined/"" (v1.34+) |
+| `appArmor` | baseline | yes, if reported | appArmorProfile.type (or legacy annotation) undefined/RuntimeDefault/Localhost (pod and container) |
+| `seLinux` | baseline | yes, if reported | seLinuxOptions type in allowed set; user/role undefined (pod and container) |
+| `procMount` | baseline | yes, if reported | procMount undefined/Default |
 | `seccompBaseline` | baseline | yes | seccompProfile.type not `Unconfined` (pod and container) |
-| `sysctls` | baseline | no | sysctls in the safe set |
-| `volumeTypes` | restricted | no | only configMap, csi, downwardAPI, emptyDir, ephemeral, persistentVolumeClaim, projected, secret |
+| `sysctls` | baseline | yes, if reported | sysctls in the safe set |
+| `volumeTypes` | restricted | yes, if reported | only configMap, csi, downwardAPI, emptyDir, ephemeral, image, persistentVolumeClaim, projected, secret |
 | `privilegeEscalation` | restricted | yes | allowPrivilegeEscalation == false (explicitly) |
 | `runAsNonRoot` | restricted | yes (see below) | container or pod runAsNonRoot == true |
 | `runAsUser` | restricted | yes | runAsUser non-zero or undefined (container and pod) |
 | `seccompRestricted` | restricted | yes (see below) | effective (container, else pod) seccompProfile.type is RuntimeDefault or Localhost |
 | `capabilitiesRestricted` | restricted | yes | capabilities.drop includes ALL; add only NET_BIND_SERVICE |
 
-- hostPath is **not** available and is reported as unevaluated, never as a pass. Linux is assumed. The
-  user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature gate) is not applied.
+- **Extended fields** (distinct volume source types, container ports, sysctls,
+  SELinux/AppArmor/procMount/Windows options) are produced together by the controller. The broker uses
+  the pod `volumeTypes` field being present as the signal that they were all reported; when it is absent
+  (an older controller), `hostPathVolumes`, `volumeTypes`, `hostPorts`, `appArmor`, `seLinux`,
+  `procMount`, `sysctls` and `hostProcess` are added to `unevaluatedChecks` rather than silently passing
+  (fail closed). `hostProbesLifecycle` (an upstream v1.34+ control, applied whatever
+  the cluster version) is unevaluated when any container lacks `securityContext.probeHosts`. Linux is assumed. The user-namespace relaxation of runAsNonRoot/runAsUser (alpha feature
+  gate) is not applied.
+- **AppArmor** is read from the typed `appArmorProfile.type` field, falling back per container to the
+  pre-1.30 `container.apparmor.security.beta.kubernetes.io/<name>` annotation when the field is unset
+  (`unconfined`→Unconfined, `runtime/default`→RuntimeDefault, `localhost/*`→Localhost; an unrecognised
+  value is forwarded and fails the check). The control passes only for an unset, `RuntimeDefault` or
+  `Localhost` effective profile.
+- **Volumes** are reduced by the controller to the set of distinct source types (names are not carried),
+  so a disallowed type can never be hidden by padding the spec and the ingested data stays small. Every
+  wire-controlled list and string is hard-bounded by the broker's ingest sanitiser, fail closed.
 - **Missing pod-level block** (`pod.known: false`: empty or malformed in the inventory, e.g. an older
   controller): `hostNamespaces` is added to `unevaluatedChecks`, no pod-level check or finding is
   produced, and a container that leaves `runAsNonRoot` / `seccompProfile` to the pod is not failed on
@@ -478,8 +497,25 @@ Rules follow the upstream PSS check list exactly: kubernetes.io/docs/concepts/se
   listed in `staleContainers` and does not affect the level, findings, patch or snapshot.
 - **Level** = the minimum over the pod-level checks and every current container:
   - any evaluated baseline check fails -> `"privileged"`, `levelConfidence: "confirmed"`;
-  - else any evaluated restricted check fails -> `"baseline"`, `"upper_bound"`;
-  - else `"restricted"`, `"upper_bound"` (never confirmed in v1).
+  - else any evaluated restricted check fails -> `"baseline"`;
+  - else `"restricted"`.
+  - The last two are `"confirmed"` only when `unevaluatedChecks` is empty **and** `unreportedContainers`
+    is 0, else `"upper_bound"`. A confirmed `restricted` gives status `ok` unless a finding says otherwise.
+- **`unreportedContainers`** (v1.12): containers in the pod spec the inventory has not seen (still pulling
+  an image, or past the 64-per-pod cap); `null` when an older controller did not send the total.
+- **`frameworks`** is a *view* over the same evaluated checks — not a second scan — mapping the PSS
+  controls onto two compliance frameworks so a consumer can show which attack techniques and hardening
+  sections a workload is exposed to. `mitreAttack` groups controls by [MITRE ATT&CK for Containers](https://attack.mitre.org/matrices/enterprise/containers/)
+  technique (`id`/`name` the technique, e.g. `T1611` *Escape to Host*); `nsaCisa` groups them by
+  [NSA/CISA Kubernetes Hardening Guidance v1.2](https://media.defense.gov/2022/Aug/29/2003066362/-1/-1/0/CTR_KUBERNETES_HARDENING_GUIDANCE_1.2_20220829.PDF)
+  section (`id` == `name` == the section). Each group's `status` is the **worst** of its controls'
+  statuses — `failing` (a mapped control fails), else `unevaluated` (the best evidence is a control that
+  could not be evaluated, e.g. `hostProbesLifecycle`), else `satisfied`. Groups are sorted by `id`;
+  `controls` are the mapped control ids in upstream order. The mapping is static and authoritative in the
+  broker (`pss_frameworks`); technique ids are taken verbatim from the ATT&CK matrix, and a control with no
+  single defensible technique (`hostPorts`, `hostProbesLifecycle`) carries a hardening section only, never an invented id.
+  `frameworks` is `null` when `level` is (no current container to evaluate). It is **not** part of the
+  stored snapshot or its hash (it is derived from the checks, which are), so it never moves drift.
 
 
 From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capture `profile-risk-observability-node-exporter-hostpid-wouldDeny.json`, `body.dimensions.podSecurity`):
@@ -489,9 +525,9 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   "status": "risk",
   "coverage": {
     "level": "partial",
-    "fraction": 0.5,
+    "fraction": 0.94,
     "observedSince": "2026-09-20T02:17:01.219542Z",
-    "note": "9 of 18 PSS checks evaluated; volumes, ports, probes, AppArmor, SELinux, procMount, sysctls and hostProcess are not ingested"
+    "note": "17 of 18 PSS checks evaluated; probe/lifecycle host (hostProbesLifecycle) is not yet ingested, and other checks are unevaluated for any workload an older controller reported"
   },
   "reasons": [
     {
@@ -503,20 +539,35 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   "level": "privileged",
   "levelConfidence": "confirmed",
   "unevaluatedChecks": [
-    "hostProcess",
-    "hostPathVolumes",
-    "hostPorts",
-    "hostProbesLifecycle",
-    "appArmor",
-    "seLinux",
-    "procMount",
-    "sysctls",
-    "volumeTypes"
+    "hostProbesLifecycle"
   ],
+  "frameworks": {
+    "mitreAttack": {
+      "name": "MITRE ATT&CK for Containers",
+      "reference": "https://attack.mitre.org/matrices/enterprise/containers/",
+      "groups": [
+        { "id": "T1068", "name": "Exploitation for Privilege Escalation", "status": "failing",
+          "controls": ["privilegeEscalation", "runAsNonRoot", "runAsUser", "capabilitiesRestricted"] },
+        { "id": "T1611", "name": "Escape to Host", "status": "failing",
+          "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostPathVolumes", "seccompRestricted", "volumeTypes", "hostNamespaces", "capabilitiesRestricted"] }
+      ]
+    },
+    "nsaCisa": {
+      "name": "NSA/CISA Kubernetes Hardening Guidance v1.2",
+      "reference": "https://media.defense.gov/2022/Aug/29/2003066362/-1/-1/0/CTR_KUBERNETES_HARDENING_GUIDANCE_1.2_20220829.PDF",
+      "groups": [
+        { "id": "Kubernetes Pod security", "name": "Kubernetes Pod security", "status": "failing",
+          "controls": ["privileged", "hostProcess", "capabilitiesBaseline", "hostPathVolumes", "hostProbesLifecycle", "appArmor", "seLinux", "procMount", "seccompBaseline", "sysctls", "hostNamespaces", "volumeTypes", "privilegeEscalation", "runAsNonRoot", "runAsUser", "seccompRestricted", "capabilitiesRestricted"] },
+        { "id": "Network separation and hardening", "name": "Network separation and hardening", "status": "failing",
+          "controls": ["hostNamespaces", "hostPorts", "hostProbesLifecycle"] }
+      ]
+    }
+  },
   "pod": {
     "known": true,
     "serviceAccountName": "node-exporter",
     "automountServiceAccountToken": false,
+    "serviceAccountTokenMounted": false,
     "hostNetwork": true,
     "hostPID": true,
     "hostIPC": null,
@@ -528,6 +579,11 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
       "fsGroup": null,
       "seccompProfileType": null
     },
+    "volumeTypes": null,
+    "sysctls": null,
+    "seLinuxOptions": null,
+    "appArmorProfile": null,
+    "hostProcess": null,
     "failing": [
       {
         "check": "hostNamespaces",
@@ -560,7 +616,12 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
         "readOnlyRootFilesystem": true,
         "capabilitiesAdd": null,
         "capabilitiesDrop": null,
-        "seccompProfileType": null
+        "seccompProfileType": null,
+        "hostPorts": null,
+        "seLinuxOptions": null,
+        "appArmorProfile": null,
+        "procMount": null,
+        "hostProcess": null
       },
       "level": "baseline",
       "failing": [
@@ -607,8 +668,10 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
 - `pod.known`: see above. When `false` every other `pod` field is `null` and `pod.failing` is `[]`.
 - `staleContainers[]`: `{name, kind, digest, lastSeen}` (see "Which containers count").
 - `securityContext` values are exactly what the controller reported: `null` = not set in the spec.
-- `automountServiceAccountToken: null` = not set on the pod; the ServiceAccount's own setting is not
-  visible, so the token is assumed mounted (finding `podSecurity.automountToken`).
+- `automountServiceAccountToken: null` = not set on the pod. `serviceAccountTokenMounted` then decides
+  (finding `podSecurity.automountToken`): whether a container has a token at the usual path, which the
+  API server adds unless the ServiceAccount says no. `null` = an older Controller did not report it, and
+  the token is assumed mounted.
 - `recommendation`: a minimal strategic-merge patch with only the fields that fail evaluated checks, under
   the kind's template path (`spec.template.spec`; `spec.jobTemplate.spec.template.spec` for CronJob;
   `spec` for a bare Pod). Always `recommendation: true`. It is **`null`** when nothing evaluated fails,
@@ -724,7 +787,30 @@ From `GET /workloads/observability/DaemonSet/node-exporter/profile` -> 200 (capt
   An enforcing export (section 4) is refused with the same message unless `acknowledgePartial=true`.
   `port` = the pod's own port for ingress, the peer's port for egress; `null` if unparseable.
 - `policy.audit`: `null` when no AuditNetworkPolicy verdict mentions the workload's pods in the last 24 h.
-  `policy.enforced`: always `null` (applied NetworkPolicies are not mirrored).
+  `policy.enforced` (v1.15): `null` until the evaluator's network policy inventory has reported the
+  namespace. Then `{ ingress, egress, cniEnforcement, pods, reportedAt }`, each side
+  `{ state, policies, reason }` with `state` `restricted`, `open` or `unknown`. The weakest live pod
+  decides. A report over an hour old is `unknown`. `cniEnforcement` is `enforced`, `unenforced`, `mixed`
+  or `unknown`: a `restricted` side has an effect only when it is `enforced`. Informational: it does not
+  change `network.status`, posture or the snapshot hash. Posted to `POST /network/policies` (RBAC scope;
+  `503` without scoped auth) when `evaluator.networkPolicyInventory.enabled` is on.
+- `dnsNames` (v1.22): `null` when the workload was never watched for them (`controller.dnsNames`). Then
+  `{ mode, names, namesTotal, namesComplete }`: the names its containers looked up, the latest first and at most 50,
+  each `{ name, addresses, addressesTotal, firstSeen, lastSeen }` with at most 8 addresses. `mode` is `on` or
+  `unavailable`, the weaker of what its nodes reported in the last 15 minutes, or `null` when none did.
+  `namesComplete: false` = there were more than are kept. Informational: no finding, and no change to
+  `network.status`, posture or the snapshot hash.
+- `peers[].names` (v1.22): for an `egress` peer that is `external` or `unresolved`, up to 3 of those names that led
+  to its address, the latest first. `namesTotal` counts them all. A name is what was asked for, not proof of who answers.
+- `configSecrets` (top level): `null` until the evaluator has reported on the namespace's ConfigMaps. Then
+  `{ found, gap?, reportedAt }`, where `found` lists entries like `ConfigMap app: DB_PASSWORD`, never a value,
+  and `gap` says why an empty `found` does not mean there are none. With entries it adds the finding
+  `podSecurity.configMapSecrets` (high). It does not change `podSecurity.status` or the snapshot hash. Posted to
+  `POST /config/secrets` (RBAC scope; `503` without scoped auth) when `evaluator.configMapSecrets.enabled` is on.
+- `imageSecrets` (top level): `null` until the node catalog has searched one of the current images. Then
+  `{ found, gap? }`, where `found` lists entries like `web: private key in /app/tls.key`, never a value. With
+  entries it adds the finding `podSecurity.imageSecrets` (high). It does not change `podSecurity.status` or the
+  snapshot hash.
 - Status: `unknown` with no audit policy (reason `policy_state_unknown`) or no flows (`no_flows`);
   otherwise `warn` when `wouldDeny > 0` (finding `network.wouldDeny`, medium), else `ok`.
 
@@ -874,12 +960,34 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
 }
 ```
 
-- `status`: `unknown` in v1.3 whenever there is an inventory, because there is no vulnerability data
-  (reason `vulnerabilities_not_configured`, message "N running digest(s) across M container(s);
-  vulnerability data not configured"; `coverage.level: "partial"`). No inventory -> `unknown`, reason
+- The capture is from a broker with no vulnerability source: `unknown`, reason
+  `vulnerabilities_not_configured`, `coverage.level: "partial"`. No inventory -> `unknown`, reason
   `no_inventory`.
 - `stale: true`: not in the current spec (see 2.3); listed, never a finding.
-- `vulnerabilities`: always `null` = **not configured**.
+- `vulnerabilities` (v1.13): the running (container, digest) pairs' vulnerabilities by risk tier. The tier
+  is that of `GET /images/{digest}/vulnerabilities`, evaluated for **this workload** (its own package use
+  and exposure), where the image route takes the worst workload. `null` = nothing to say; the first reason
+  is `vulnerabilities_not_configured` (no source ever reported to this broker), `vulnerabilities_unread`
+  (the query passed `PROFILE_VULNERABILITY_READ_TIMEOUT_MS`, default 5 s; the profile is still served) or
+  `no_running_images`. Shape:
+  - `status`: `complete` (every image `scanned`), `partial` or `not_scanned`; reasons `vulnerabilities`,
+    `vulnerabilities_partial`, `vulnerabilities_not_scanned`. Only `complete` gives `coverage.level: "full"`.
+  - `counts`: `{p0, p1, p2, background, p0Fixable, p1Fixable}`, distinct vulnerability ids at their worst
+    tier over the workload; `null` when no image is scanned.
+  - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state` is the best of the
+    image's reports: `scanned`; `stale` (over 30 days old); `platform_unknown` (the
+    image is, or may be, a multi-platform index and the report was not made from a complete node catalog matching the platform of every
+    node with a tracked or live pod of the workload); `partial_sbom` (matched from a node catalog
+    that is not `full`, or not known to be for the platform of every node running the image); `unverified_sbom` (a matcher's report whose `sbomTrust` is not `scanned` or
+    `verified`: a publisher can leave a package out of its own SBOM); `tag_match` (matched only by
+    repository and tag, so it may describe another build); `not_scanned` (`counts: null`, unknown and not
+    zero). Only `scanned` supports `ok`; findings count from any report. A truncated container list
+    (`truncated: true`) is never `complete`. `top`: the worst P0/P1, at most 5,
+    `{id, tier, severity, packages (at most 3), kev, epss, fixable}`.
+  - Findings: `images.vulnerabilitiesP0/<container>` (critical) and `images.vulnerabilitiesP1/<container>`
+    (medium). Their `tier` is the vulnerability tier, not the one implied by `severity`. A container on two
+    digests has `@sha256:<12 hex>` appended.
+  - Not in the snapshot or its hash: a scan never makes a profile version.
 - `supplyChain` (v1.8): the signature discovery results (`GET /images/{digest}/attestation`) of the
   **current** (container, digest) pairs, the same pairs the drift checks read (section 2.8): each
   container's running digests. A completed init container or a stale one is not current. `null` only when
@@ -986,6 +1094,32 @@ truncated }` from `pod_compute_latest` for the live pods (max 50). `oomKills` = 
 interval. No rows -> `unknown`, reason `no_compute_data`. Findings: `compute.missingMemoryLimit/<c>` low,
 `compute.oomKilled/<c>` medium.
 
+### 2.7a `rbac` (v1.11; informational, not in the rollup)
+
+What the ServiceAccount the workload runs as is allowed to do:
+`{ status, coverage, reasons, analysis, truncated }`.
+
+- `analysis`: `{ serviceAccount, status, boundRoleCount, clusterWide, findings: [ { id, severity, title,
+  detail, role, binding, clusterWide } ] }`, or `null` when there is nothing to evaluate.
+- `status`: `risk` with a high finding, `warn` with a medium one, `ok` when the bound roles grant nothing
+  dangerous (including no bound roles at all).
+- `unknown`, never `ok`, when RBAC was not reported for the ServiceAccount (`rbac_not_reported`), when the
+  pod names none, as static pods do not, or it is not known (`rbac_no_service_account`), when the stored row cannot be read (`rbac_unreadable`), or when nothing was
+  found but the row was truncated (`rbac_truncated`) or is over an hour old (`rbac_stale`).
+- `truncated`: the grants exceeded the stored bounds (128 roles, 256 rules per role, 128 entries per list,
+  128 KiB in all), so some were not evaluated. Findings from the rest still count; `coverage.level` is
+  `partial`.
+- Profile findings have `dimension: "rbac"` and `id` `<analysis id>/<cluster|namespace>/<role>/<binding>`.
+- `analysis.findings[].includes` (absent when empty): on a wildcard over resources, the ids of the narrower
+  findings it amounts to (`get` on `*` includes `rbac.secretsAccess`). Those are not listed on their own.
+- A resource only counts in its own API group. `signers` of `cert-manager.io` are not those of Kubernetes.
+- Not in the snapshot: RBAC changes do not create a version or drift.
+
+The evaluator lists the cluster's RBAC and posts each ServiceAccount a pod runs as to `POST /rbac/spec`
+(RBAC scope; `503` without scoped auth) every `evaluator.rbacInventory.interval`. Off by default (`evaluator.rbacInventory.enabled`):
+`rbac` is then `unknown` everywhere. Grants through the groups every ServiceAccount is in are included. A
+RoleBinding outside the ServiceAccount's own namespace is named `<namespace>/<binding>`.
+
 ### 2.8 `drift` (P2-5; not a core dimension, never sets posture)
 
 Four checks, each a finding with `dimension: "drift"` and an entry in `drift.items`:
@@ -994,7 +1128,7 @@ Four checks, each a finding with `dimension: "drift"` and an entry in `drift.ite
 |---|---|---|
 | `tagMoved` | a current container's image **tag** (a reference without `@digest`) has resolved to more than one digest in the inventory (re-pushed tag, or nodes resolved it differently) | medium |
 | `imageChangedSinceExport` | a current container runs a digest the last export's snapshot did not have, or the container is new since that export. Needs an export record (a `POST .../export`, section 4) | medium |
-| `securityContextRegression` | a PSS check that passed in the baseline fails now, for a container that existed in the baseline or at pod level. Baseline = the last export when there is one, else the newest stored version whose podSecurity content differs from the live one | high if a baseline check newly fails, else medium |
+| `securityContextRegression` | a PSS check that passed in the baseline fails now, for a container that existed in the baseline or at pod level. Baseline = the last export when there is one, else the newest earlier stored version whose **re-analysed posture** (failing set) differs from live — compared semantically, not by raw stored hash, so a version differing from live only by snapshot schema (extended fields added) is not chosen and a regression across the schema change is not masked. A check the baseline could **not** evaluate is not a regression — it is newly *evaluated*, not newly failing — so the first diff after the controller or the snapshot schema gains a check does not raise a false alarm. Undecidability is tracked per `(container, check)`: `runAsNonRoot` / `seccompRestricted` are undecidable only for the containers whose own field is unset under an unknown pod block, so one container's gap never masks a sibling's regression | high if a baseline check newly fails, else medium |
 | `unshippedExecutable` (v1.7) | a current container, on a digest it runs now, executed or loaded a file its image did not ship as it ran: from the container's writable layer, from a memfd, or deleted while running (the runtime inventory's `unshipped` origins). Needs the runtime inventory; see `notEvaluated` | high for `writableLayer` or `memfd`, medium for `deleted` only |
 
 From `GET /workloads/payments/Deployment/checkout/profile` -> 200 (capture `profile-drift-payments-checkout-after-export.json`, `body.drift`):
@@ -1084,7 +1218,10 @@ From `GET /workloads/payments/Deployment/checkout/profile` -> 200 (capture `prof
   - `tagMoved`: `no_image_inventory`;
   - `imageChangedSinceExport`: `no_export` (never exported), `no_image_inventory`;
   - `securityContextRegression`: `no_baseline` (no export and no earlier version with different
-    podSecurity content), `no_container_data`;
+    podSecurity content), `no_container_data`, `baseline_unevaluated` (the comparison ran, but one or
+    more checks the baseline could not evaluate — e.g. an older snapshot with no volume data — were
+    excluded from the regression test; `securityContextRegression` is then reported as both evaluated
+    and here, so a newly-evaluated check is neither a false regression nor silently treated as clean);
   - `unshippedExecutable`: `no_inventory` (the controller reports no runtime inventory for the workload:
     mode off, excluded or opted out), `no_running_containers`, `no_runtime_data` (no coverage heartbeat
     for the container's running digest), `coverage_unavailable` (the database has no
@@ -1246,6 +1383,215 @@ From a live broker build (`live_evidence_drives_the_profile_and_its_patch`, `bod
 - Not seen: capabilities checked by kernel paths that do not go through `cap_capable`/`security_capable`,
   and capabilities a container would need only in a situation that did not occur in the window.
 
+### 2.10 `detections` (v1.14; not a dimension, never sets posture)
+
+Programs the current containers ran that point at an intrusion, from the runtime inventory
+(`controller.runtimeInventory`). Each is a finding with `dimension: "runtime"` and id
+`runtime.<type>/<container>`, and an entry in `detections.items`:
+
+| `type` | when | severity |
+|---|---|---|
+| `malware` | a known miner or malware binary ran | critical (P0) |
+| `attackTool` | a scanner, brute-forcer, tunnel or container escape kit ran | high (P1) |
+| `lateTool` | a tool administrators and intruders both use (`nc`, `kubectl`, `tcpdump`, a package manager, ...) first ran at least 24 h after anything was first seen running in that container and digest, and ran within the last 7 days | medium (P2) |
+
+```json
+{
+  "evaluated": false,
+  "notEvaluated": [{ "type": "runtime", "container": "sidecar", "reason": "no_runtime_data" }],
+  "items": [{
+    "type": "attackTool", "findingId": "runtime.attackTool/app", "severity": "high", "container": "app",
+    "programs": [{ "name": "nmap", "path": "/usr/bin/nmap", "paths": 1, "firstSeen": "2026-12-28T09:14:12Z", "lastSeen": "2026-12-28T09:14:12Z" }],
+    "programsTotal": 1
+  }]
+}
+```
+
+- `evaluated: false`: the capture has gaps (reasons as in `drift.notEvaluated` for `unshippedExecutable`), so
+  empty `items` does not mean nothing ran.
+- Matched on the file name, ignoring case and a memfd's `memfd:` prefix. A renamed program is missed here; if the image did not ship it,
+  `drift.unshippedExecutable` reports it. busybox applets run as `busybox`. Scripts run as their interpreter.
+- `programs` has one entry per name, newest first, at most 20; `programsTotal` counts them all. `path` is one
+  of the `paths` places it ran from.
+- Not in the snapshot: a detection does not create a version.
+
+### 2.11 `execGuard` (v1.16; not a dimension, never sets posture)
+
+Programs its images did not ship, refused or reported as they started (`controller.execGuard`). `null` when
+the exec guard never covered the workload.
+
+```json
+{
+  "mode": "block",
+  "programs": [{
+    "container": "web", "path": "/tmp/x", "origin": "writableLayer", "process": "sh", "byLoader": false,
+    "blocked": true, "count": 5, "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "programsTotal": 1,
+  "programsComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, or not all of it),
+  `audit` (only reports) or `block`. `null` when none reported. Empty `programs` means nothing was tried only
+  with `audit` or `block` and `programsComplete: true`.
+- `blocked: false`: it ran. `count` is a minimum.
+- `programs`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and
+  those reported each. `programsComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7
+  days.
+- Findings, for programs tried in the last 7 days: `runtime.blockedProgram/<container>`, and
+  `runtime.unshippedProgram/<container>` for one that ran and that `drift.unshippedExecutable/<container>`
+  does not list. Both are high.
+
+### 2.12 `fileChanges` (v1.18; not a dimension, never sets posture)
+
+Changes its containers made to files that should stay as the image has them (`controller.fileChanges`). `null`
+when the workload was never watched for them.
+
+```json
+{
+  "mode": "on",
+  "changes": [{
+    "container": "web", "path": "/etc/passwd", "change": "write", "kind": "logins", "process": "sh",
+    "count": 5, "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "changesTotal": 1,
+  "changesComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot watch),
+  `writesOnly` (a node shows `write` and `create` only) or `on`. `null` when none reported. Empty `changes` means
+  nothing was changed only with `on` and `changesComplete: true`.
+- `change`: `write` (opened for writing; the content may be the same), `create`, `replace`, `delete`, `rename`
+  (moved away), `permissions` (mode or owner) or `link` (given a second name). `count` is a minimum.
+- `kind`: `programs`, `logins`, `trust`, `startup`, or `other` for a path of `controller.fileChanges.paths`
+  or a directory that watched files are in.
+- `changes`: 20 of them, taking turns between containers and kinds, the last seen first. kguardian keeps the first 30 and the last 70 per container and kind.
+  `changesComplete` is `false` when there were or may have been more (70 or more of one kind), or when a node lost reports in the last 7 days.
+- Findings, for changes in the last 7 days: `runtime.fileChange.<kind>/<container>`. High for `logins` and
+  `startup`, for `/etc/ld.so.preload`, and for a program that was written to, replaced or linked. Medium otherwise.
+
+### 2.13 `malware` (v1.19; not a dimension, never sets posture)
+
+Files of its running containers that match ClamAV's signatures of malware for Linux
+(`nodeCatalog.malware`). `null` when none of its live pods was looked at.
+
+```json
+{
+  "found": [{
+    "container": "web", "path": "/tmp/x", "name": "Unix.Trojan.Mirai-1", "added": true,
+    "pod": "web-7d9f-abcde", "pods": 3
+  }],
+  "more": 0,
+  "gap": "3 files could not be read",
+  "volumes": ["/data", "/dev/shm"],
+  "signatures": "daily 28224, main 63",
+  "signaturesMade": "2026-12-28T06:25:39Z",
+  "checkedAt": "2026-12-28T10:00:05Z"
+}
+```
+
+- `found`: 20 of them, each container's first, and those that were added first. `added` is `true` when the file changed after the container
+  started, `false` when the image was built with it. `pod` is one of the `pods` it is in. `more` counts the rest.
+- `gap`: why an empty `found` does not mean that there is none: a container that was not looked at yet or not in full,
+  a last look over 26 hours ago, or signatures over 7 days old. Absent when there is no such reason. A result is for
+  one container id. The Controllers report the containers each pod should have running, those that crash or wait and
+  debug containers too, and each needs a result of its own.
+- `volumes`: mounts whose files are never looked at, `/dev` too. They are no `gap`.
+- `signatures` and `signaturesMade` are the oldest that any of its containers was compared with, and `checkedAt` is
+  the time of the container that waited longest.
+- Findings: `podSecurity.malware/<container>`, critical.
+
+### 2.14 `connectionGuard` (v1.20; not a dimension, never sets posture)
+
+Outgoing connections that no guarded audit policy allows, refused or reported as they started
+(`controller.connectionGuard`). `null` when the guard never covered the workload.
+
+```json
+{
+  "mode": "audit",
+  "connections": [{
+    "container": "web", "address": "10.0.0.2", "port": 5432, "protocol": "TCP",
+    "peer": { "kind": "pod", "namespace": "shop", "workloadKind": "StatefulSet", "name": "db" },
+    "process": "psql", "blocked": false, "count": 5,
+    "firstSeen": "2026-12-28T10:00:00Z", "lastSeen": "2026-12-28T10:00:05Z"
+  }],
+  "connectionsTotal": 1,
+  "connectionsComplete": true
+}
+```
+
+- `mode`: the weakest of the nodes that reported in the last 15 minutes: `unavailable` (a node cannot guard, gets no
+  rules, or the policies of a pod cannot be enforced), `noPolicy` (the guard is on, but no policy it may use limits one
+  of its pods, or that policy has a selector that is not valid), `audit` or `block`. Pods that have just started or have
+  finished do not count. `null` when none reported. Empty `connections` means nothing was tried only with `audit` or `block` and
+  `connectionsComplete: true`.
+- `address`: `null` for packets with a header of their own; `protocol` is `raw` then.
+- `peer`: who had the address when it was last tried, looked up as the report came in. `kind` is `pod`, `service` or
+  `node`; for a node, `name` is one of the pods on its network. `null` when kguardian knows no one with that address,
+  as for anything outside the cluster.
+- `connections`: the 20 seen last. kguardian keeps the first 30 and the last 70 per container, those refused and those
+  reported each. `connectionsComplete` is `false` when there were or may have been more, or when a node lost reports in
+  the last 7 days, or was without rules for a while.
+- `process`: the one that tried first.
+- Findings, for the last 7 days: `runtime.blockedConnection/<container>`, high, and
+  `runtime.unallowedConnection/<container>`, medium. An alert names a peer and port once. For an address without a
+  `peer` it is once per process and port, because one name outside often stands for many addresses, and for at most 5
+  processes of a container.
+
+### 2.15 `attackPath` (v1.22; not a dimension, never sets posture)
+
+Whether a way in from outside, a vulnerability and something to gain come together. `null` when nobody reported
+how the workload can be reached (`evaluator.outsideAccess`).
+
+```json
+{
+  "state": "path",
+  "through": [],
+  "throughTotal": 0,
+  "throughGap": "",
+  "noWayIn": false,
+  "scope": "private",
+  "exploitable": 2,
+  "scan": "complete",
+  "gains": [{ "kind": "permissions", "findingId": "rbac.secretsAccess", "title": "ServiceAccount web can read Secrets" }],
+  "notJudged": ["secrets"],
+  "reason": "",
+  "doubts": []
+}
+```
+
+- `state`: `path` (all three), `through` (no way in of its own is known, but one through a workload in `through`, with
+  the other two steps), `exposed` (the first two, and `gains` is empty), `none` (no way in or no such
+  vulnerability was found) or `unknown`, with the `reason`.
+- `scope`: how far the widest way in reaches: `public`, `private` or `unknown`. `null` without a known way in.
+- `through`: workloads seen connecting to this one whose own state is `path` or `exposed`, as `namespace`, `kind`,
+  `name`, `scope` and up to 5 `ports` (`TCP/5432`). Widest way in first, at most 10 of `throughTotal`. Filled whatever the state. For a reader
+  limited to namespaces, one from elsewhere has only its `scope`: the names are `null` and `ports` is empty.
+  The items of `GET /workloads` leave `through` out.
+  `throughGap` says why there may be more, and is empty when each one was judged. Peers on a node's network are not
+  followed, and not counted there; private addresses without a known owner are mentioned in `doubts`. `noWayIn` is true when the workload is known to have no way in of its own. `through` is read from their stored profiles:
+  a `path` counts at any age, `exposed` only when under a day old and not failed since. Without a way in of its own, `state` is
+  `none` only when another step is known to be missing, else `unknown`.
+- `exploitable`: distinct vulnerabilities in KEV or at the EPSS threshold, in packages not shown to be unused
+  (`likelyExploited` of the workload's counts). `null` when no running image was scanned.
+- `scan`: `complete`, `partial`, `unrated` (no current Grype report, and nothing else says what is exploited),
+  `missing` or `unread` (the query timed out). A zero in `exploitable` means none only with `complete`.
+- `doubts`: what could make a step that was found different: a way in that could not be judged, or a report that is old
+  or matched by tag.
+- `gains`: high findings about the ServiceAccount, and `rbac.workloadWrite`; ways to the node; secrets. `kind` is `permissions`, `node` or `secrets`.
+  Without a mounted token, permissions do not count.
+- `notJudged`: kinds that were not looked for, or not everywhere. An empty `gains` says nothing about them.
+- Finding: `attackPath.open` under `dimension: "network"`, critical when `scope` is `public`, else high. For `through` it is `attackPath.through`, high when the
+  first workload's `scope` is `public`, else medium.
+
+`GET /attack-paths` (read scope) lists the running workloads with `path` or `through` as `items` (at most 500: `path` first,
+then internet, then by `exploitable`), each with `namespace`, `kind`, `name`, `attackPath` and `computedAt`. `counts` covers every running
+workload by state. `exposedNotJudged` are the exposed ones with something in `notJudged`, and `notReported` those with
+`null` or no profile yet. `none` and `exposed` count as unknown when the profile is over a day old or failed since. All of
+it is read from the stored profiles: a change shows after the next snapshot, and one in a neighbour after the one following that.
+
 ## 3. Versions
 
 A version is an **immutable, content-hashed snapshot of the policy-relevant parts** of the profile:
@@ -1258,7 +1604,7 @@ A version is an **immutable, content-hashed snapshot of the policy-relevant part
   flows** of the workload's pods (deduplicated in SQL, at most 2 000 rules), not the newest-N peer table.
   `peer` is `pod:<ns>/<workloadKind>/<workloadName>` (or `pod:<ns>/<name>` without a workload),
   `service:<ns>/<name>`, `node`, `external:<ip>`, `unresolved:<ip>`.
-- NOT included: timestamps, counts, flow truncation, the 24 h audit state, compute, posture, stale
+- NOT included: timestamps, counts, flow truncation, the 24 h audit state, compute, rbac, posture, stale
   containers. None of them change the hash.
 
 `contentHash` = FNV-1a 64 over the canonical JSON, prefixed `fnv1a64:`; `dimensionHashes` = the same per
@@ -1922,3 +2268,50 @@ From `GET /workloads/payments/Deployment/checkout/export?mode=enforce&format=zip
     timeout; the snapshotter records the failure rather than versioning a partial profile.
   - `dimensions.syscalls.cr.statusDistribution` (section 2.5), the CR's own `status.distribution`
     beside the broker's `distribution`; `null` when the CR has none.
+- 2026-12-29 (**v1.22**, DNS names; additive):
+  - New `dimensions.network.dnsNames`, and `names` and `namesTotal` for each of `dimensions.network.peers`
+    (section 2.4). Outside posture, readiness and the snapshot hash.
+- 2026-12-29 (**v1.22**, attack paths through a second workload; additive):
+  - `attackPath` gains `state: "through"`, `through`, `throughTotal`, `throughGap` and `noWayIn`, with the finding
+    `attackPath.through`. `GET /attack-paths` lists those too and counts them in `counts.through`.
+- 2026-12-29 (**v1.21**, attack paths; additive):
+  - New `attackPath` in the profile (section 2.15) and in the items of `GET /workloads`, with a finding under
+    `dimension: "network"`. Outside posture, readiness and the snapshot hash. New `GET /attack-paths`.
+  - The vulnerability counts of a workload and its images gain `likelyExploited`.
+- 2026-12-29 (**v1.20**, connection guard; additive):
+  - New `connectionGuard` in the profile (section 2.14), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
+- 2026-12-29 (**v1.19**, known malware; additive):
+  - New `malware` in the profile (section 2.13), with critical findings under `dimension: "podSecurity"`. Outside
+    posture, readiness and the snapshot hash.
+- 2026-12-29 (**v1.18**, file changes; additive):
+  - New `fileChanges` in the profile (section 2.12), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
+- 2026-12-28 (**v1.17**, mounted tokens; additive):
+  - New `dimensions.podSecurity.pod.serviceAccountTokenMounted`. No `podSecurity.automountToken` finding
+    any more when the ServiceAccount turned the token off.
+- 2026-12-28 (**v1.16**, exec guard; additive):
+  - New `execGuard` in the profile (section 2.11), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
+- 2026-12-28 (**v1.15**, applied network policies; additive):
+  - `network.policy.enforced` is filled when the evaluator's network policy inventory is on (section 2.4).
+    Still `null` otherwise.
+- 2026-12-28 (**v1.14**, runtime detections; additive):
+  - New `detections` in the profile (section 2.10), with findings under `dimension: "runtime"`. Outside
+    posture, readiness and the snapshot hash.
+- 2026-12-28 (**v1.13**, vulnerabilities in the profile):
+  - `dimensions.images.vulnerabilities` is filled from the vulnerability sources (section 2.6), with findings
+    `images.vulnerabilitiesP0/…` and `images.vulnerabilitiesP1/…`. `images` can now be `risk`, `warn` or `ok`
+    on that evidence. **An install that already scans images will see workloads move from `unknown` to
+    `risk` or `warn` on upgrade.** One that does not is unchanged.
+  - `GET /workloads` items gain `dimensions.images.vulnerabilities` (the counts, or `null`).
+- 2026-12-27 (**v1.12**, the last PSS check; needs a controller that reports it):
+  - `hostProbesLifecycle` is evaluated from the new `securityContext.probeHosts`, so all 18 checks can be.
+  - `podSecurity` can now be `ok`: `restricted` and `baseline` are `confirmed` when nothing is hidden
+    (section 2.3), `coverage.level` is then `full` and `readiness.podSecurityRestricted.ok` is `true`.
+  - New `dimensions.podSecurity.unreportedContainers`.
+  - `hostProbesLifecycle` no longer maps to ATT&CK `T1609`: it limits where the kubelet connects, not
+    commands. It now sits in both NSA/CISA sections.
+- 2026-12-27 (**v1.11**, RBAC over-permission; additive):
+  - New informational `dimensions.rbac` in the profile (section 2.7a) and in `GET /workloads` items, with
+    findings under `dimension: "rbac"`. Outside posture, readiness and the snapshot hash.

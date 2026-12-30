@@ -1,20 +1,130 @@
-import { ArrowDownLeft, ArrowUpRight, Network, ShieldAlert } from 'lucide-react';
-import type { NetworkDimension } from '../../types/profile';
+import { ArrowDownLeft, ArrowUpRight, DoorOpen, Globe, Network, ShieldAlert } from 'lucide-react';
+import type { AppliedPolicies, AppliedSide, DnsNames, NetworkDimension, OutsideAccess, WayIn } from '../../types/profile';
 import { peerLabel } from '../../utils/profileView';
 import { asStatus, formatAgo, formatTimestamp } from '../../utils/posture';
 import { EmptyState } from '../ui/EmptyState';
 import { Fact, Panel, Reasons, StatusPill } from './parts';
+
+const SIDE: Record<AppliedSide['state'], { label: string; cls: string }> = {
+  restricted: { label: 'Restricted', cls: 'text-hubble-success' },
+  open: { label: 'Open', cls: 'text-severity-high' },
+  unknown: { label: 'Unknown', cls: 'text-tertiary' },
+};
+
+/** What the policies applied in the cluster do to this workload. */
+function Applied({ v }: { v: AppliedPolicies }) {
+  const restricted = v.ingress.state === 'restricted' || v.egress.state === 'restricted';
+  return (
+    <dl className="divide-y divide-hubble-border" aria-label="Applied policies">
+      {(['ingress', 'egress'] as const).map((dir) => {
+        const s = v[dir];
+        return (
+          <Fact key={dir} label={dir === 'ingress' ? 'Ingress' : 'Egress'}>
+            <span className={SIDE[s.state].cls}>{SIDE[s.state].label}</span>
+            {s.reason && <span className="text-secondary">: {s.reason}</span>}
+            {s.policies.length > 0 && <span className="block font-mono text-xs text-tertiary [overflow-wrap:anywhere]">{s.policies.join(', ')}</span>}
+          </Fact>
+        );
+      })}
+      {restricted && v.cniEnforcement !== 'enforced' && (
+        <Fact label="Enforcement">
+          <span className="text-severity-high">{v.cniEnforcement === 'unenforced' ? 'The CNI does not enforce network policies, so these have no effect.' : 'The CNI is not known to enforce network policies on every node it runs on.'}</span>
+        </Fact>
+      )}
+      <Fact label="Reported"><span title={formatTimestamp(v.reportedAt)}>{formatAgo(v.reportedAt)}</span></Fact>
+    </dl>
+  );
+}
+
+const KIND: Record<string, string> = {
+  LoadBalancer: 'Load balancer',
+  NodePort: 'Port on every node',
+  ExternalIP: 'External IP',
+  HostPort: 'Port on its node',
+  HostNetwork: "On the node's network",
+  Ingress: 'Ingress',
+  Gateway: 'Gateway',
+};
+
+const FROM: Record<WayIn['scope'], string> = {
+  public: 'Internet address',
+  private: 'Private address',
+  unknown: 'Address not known to be public or private',
+};
+
+/** What opens this workload to addresses outside the cluster. */
+function Outside({ v }: { v: OutsideAccess }) {
+  return (
+    <div className="px-4 py-3 space-y-2 text-xs text-secondary">
+      {v.state === 'open' && (
+        <ul className="divide-y divide-hubble-border" aria-label="Ways in from outside the cluster">
+          {v.ways.map((w) => (
+            <li key={`${w.kind}-${w.name}-${w.through}-${w.scope}-${w.ports.join()}`} className="py-2 first:pt-0 last:pb-0 space-y-0.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="text-sm text-primary">{KIND[w.kind] ?? w.kind}</span>
+                <span className={w.scope === 'public' ? 'text-severity-high' : ''}>{FROM[w.scope]}{w.limited ? ', listed ranges only' : ''}</span>
+              </div>
+              <div className="font-mono [overflow-wrap:anywhere]">
+                {w.name === 'Pod' ? 'Set in the pod itself' : w.name}
+                {w.through && ` through ${w.through}`}
+              </div>
+              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">{[...w.hosts, ...w.addresses, ...w.ports].join(' ')}{w.more ? ` and ${w.more} more` : ''}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {v.state === 'none' && <p>No way in was found. Tunnels, proxies you run yourself and routing outside Kubernetes do not show here.</p>}
+      {v.state === 'unknown' && <p>Unknown: {v.reason}.</p>}
+      {v.state === 'open' && v.reason && <p>There may be more: {v.reason}.</p>}
+      {v.state === 'open' && <p>Network policies and logins on the way are not taken into account. A private address can still be forwarded from the internet.</p>}
+      <p className="text-tertiary" title={formatTimestamp(v.reportedAt)}>Reported {formatAgo(v.reportedAt)}</p>
+    </div>
+  );
+}
+
+/** What its containers looked up, and where it led. */
+function Names({ v }: { v: DnsNames }) {
+  const more = v.namesTotal - v.names.length;
+  return (
+    <div className="px-4 py-3 space-y-2 text-xs text-secondary">
+      {v.mode === 'unavailable' && <p>At least one of its nodes cannot read DNS answers, so names can be missing.</p>}
+      {v.mode === null && <p>None of its nodes reported in the last 15 minutes. This is what they saw before.</p>}
+      {v.names.length === 0 ? (
+        <p>No names seen. Lookups over TCP, TLS or HTTPS, or to an unusual port, do not show here.</p>
+      ) : (
+        <ul className="divide-y divide-hubble-border" aria-label="Names and where they led">
+          {v.names.map((n) => (
+            <li key={n.name} className="py-2 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="font-mono text-primary [overflow-wrap:anywhere]">{n.name}</span>
+                <span className="text-tertiary" title={formatTimestamp(n.lastSeen)}>{formatAgo(n.lastSeen)}</span>
+              </div>
+              <div className="font-mono text-tertiary [overflow-wrap:anywhere]">
+                {n.addresses.join(' ')}
+                {n.addressesTotal > n.addresses.length && ` and ${n.addressesTotal - n.addresses.length} more`}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {more > 0 && <p>Showing the latest {v.names.length} of {v.namesTotal} names.</p>}
+      {!v.namesComplete && <p>There were more than kguardian could keep, so names can be missing.</p>}
+    </div>
+  );
+}
 
 export function NetworkTab({ dim }: { dim: NetworkDimension }) {
   // The Broker gave up reading flows within its bounded window: not the same as no flows.
   const unread = dim.reasons.find((r) => r.code === 'network_unread');
   const status = asStatus(dim.status);
   const audit = dim.policy.audit;
+  const applied = dim.policy.enforced;
   return (
     <div className="space-y-4">
-      <Panel icon={ShieldAlert} title="Policy" hint="AuditNetworkPolicy verdicts in the last 24h. Applied NetworkPolicies are not visible to the Broker yet." action={<StatusPill status={status} />}>
+      <Panel icon={ShieldAlert} title="Policy" hint={applied ? 'Applied network policies, and AuditNetworkPolicy verdicts in the last 24h.' : 'AuditNetworkPolicy verdicts in the last 24h. Applied NetworkPolicies are not reported to the Broker.'} action={<StatusPill status={status} />}>
         <div className="px-4 py-3 space-y-3">
           <Reasons reasons={dim.reasons} />
+          {applied && <Applied v={applied} />}
           {audit ? (
             <dl className="divide-y divide-hubble-border">
               <Fact label="Audit policies">
@@ -31,6 +141,18 @@ export function NetworkTab({ dim }: { dim: NetworkDimension }) {
           )}
         </div>
       </Panel>
+
+      {dim.outsideAccess && (
+        <Panel icon={DoorOpen} title="Access from outside" hint="From Services, Ingresses, Gateway routes and host ports.">
+          <Outside v={dim.outsideAccess} />
+        </Panel>
+      )}
+
+      {dim.dnsNames && (
+        <Panel icon={Globe} title="Names looked up" hint="From DNS answers its containers received. Names in the cluster are left out.">
+          <Names v={dim.dnsNames} />
+        </Panel>
+      )}
 
       <Panel icon={Network} title="Observed peers" hint={dim.coverage.note || undefined}>
         {dim.peers.length === 0 ? (
@@ -78,8 +200,14 @@ export function NetworkTab({ dim }: { dim: NetworkDimension }) {
                             {p.direction}
                           </span>
                         </td>
-                        <td className="px-3 py-2 min-w-0">
+                        <td className="px-3 py-2 min-w-52">
                           <div className={`font-mono text-xs [overflow-wrap:anywhere] ${p.peer.kind === 'external' ? 'text-severity-high' : 'text-primary'}`}>{l.primary}</div>
+                          {!!p.names?.length && (
+                            <div className="font-mono text-xs text-primary [overflow-wrap:anywhere]" title="Names it looked up that led to this address">
+                              {p.names.join(', ')}
+                              {(p.namesTotal ?? 0) > p.names.length && ` and ${(p.namesTotal ?? 0) - p.names.length} more`}
+                            </div>
+                          )}
                           <div className="text-[11px] text-tertiary">{l.secondary}</div>
                         </td>
                         <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">{p.protocol}/{p.port ?? '?'}</td>

@@ -115,8 +115,9 @@ render "broker-auth-off" && {
 
 # workload <kind> <name> — the one rendered document of that kind and name.
 workload() {
+  # 141 is SIGPIPE: a grep -q after it may stop reading early.
   awk -v k="kind: $1" -v n="  name: $2" 'BEGIN { RS = "\n---\n" }
-    index($0, k "\n") && index($0, "\n" n "\n") { print }' <<<"$OUT"
+    index($0, k "\n") && index($0, "\n" n "\n") { print }' <<<"$OUT" || [ $? = 141 ]
 }
 # assert_client_key <label> <kind> <name> <key> — the workload's
 # BROKER_AUTH_TOKEN comes from Secret key <key>.
@@ -1009,10 +1010,14 @@ if dep="$(helm template compat "$CHART" "${SC_ON[@]}" --set supplychain.grype.en
     { echo "FAIL [supplychain-grype]: matcher must mount the DB volume"; fail=1; }
   grep -q 'value: "http://127.0.0.1:8090"' <<<"$dep" || \
     { echo "FAIL [supplychain-grype]: supplychain must point GRYPE_MATCHER_URL at the sidecar"; fail=1; }
-  grep -A2 -- '- name: grype-db' <<<"$dep" | grep -q 'sizeLimit: 8Gi' || \
-    { echo "FAIL [supplychain-grype]: default DB volume must be an 8Gi emptyDir"; fail=1; }
-  grep -q 'ephemeral-storage: 7Gi' <<<"$matcher" && grep -q 'ephemeral-storage: 9Gi' <<<"$matcher" || \
-    { echo "FAIL [supplychain-grype]: emptyDir mode must request 7Gi / limit 9Gi ephemeral storage"; fail=1; }
+  grep -A2 -- '- name: grype-db' <<<"$dep" | grep -q 'sizeLimit: 12Gi' || \
+    { echo "FAIL [supplychain-grype]: default DB volume must be a 12Gi emptyDir"; fail=1; }
+  grep -q 'ephemeral-storage: 9Gi' <<<"$matcher" && grep -q 'ephemeral-storage: 13Gi' <<<"$matcher" || \
+    { echo "FAIL [supplychain-grype]: emptyDir mode must request 9Gi / limit 13Gi ephemeral storage"; fail=1; }
+  set_limit="$(helm template compat "$CHART" "${SC_ON[@]}" --set supplychain.grype.enabled=true \
+    --set supplychain.grype.resources.limits.ephemeral-storage=20Gi 2>/dev/null || true)"
+  grep -q 'ephemeral-storage: 20Gi' <<<"$set_limit" || \
+    { echo "FAIL [supplychain-grype]: an ephemeral-storage limit that is set must be used"; fail=1; }
   grep -A1 'name: GRYPE_DB_UPDATE_INTERVAL' <<<"$matcher" | grep -q 'value: "12h"' || \
     { echo "FAIL [supplychain-grype]: DB update interval must default to 12h"; fail=1; }
   # The supplychain container still reaches the API (Trivy Operator on).
@@ -1146,6 +1151,243 @@ assert_render_fails "asp-stale-bad" "is not a Go duration" \
 assert_render_fails "asp-without-evaluator" "requires evaluator.enabled=true" \
   "${ASP_ON[@]}" --set evaluator.enabled=false
 
+# 12g. RBAC inventory: off by default, and off grants nothing.
+RBAC_ON=(--set evaluator.rbacInventory.enabled=true)
+render "rbac-default-off" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth && {
+  assert_absent "rbac-default-off" "RBAC_INVENTORY"
+  assert_absent "rbac-default-off" "_RBAC"
+  assert_absent "rbac-default-off" "clusterrolebindings"
+}
+# On: list and nothing more on RBAC objects; both sides read the rbac key;
+# the evaluator still holds neither the ingest token nor, for this alone, read.
+render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth \
+  --set broker.networkPolicy.enabled=true --set 'broker.networkPolicy.allowedNodeCIDRs={10.0.0.0/16}' && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  br="$(workload Deployment kguardian-broker)"
+  grep -A1 'resources: \[roles, clusterroles, rolebindings, clusterrolebindings\]' <<<"$OUT" | grep -q 'verbs: \[list\]$' || \
+    { echo "FAIL [rbac-on]: RBAC objects must be exactly list"; fail=1; }
+  grep -q 'name: BROKER_URL' <<<"$ev" || { echo "FAIL [rbac-on]: evaluator needs BROKER_URL"; fail=1; }
+  grep -A5 'name: BROKER_RBAC_TOKEN' <<<"$ev" | grep -q 'key: rbac' || \
+    { echo "FAIL [rbac-on]: evaluator must present the rbac token"; fail=1; }
+  grep -A5 'name: BROKER_TOKEN_RBAC' <<<"$br" | grep -q 'optional: true' || \
+    { echo "FAIL [rbac-on]: broker BROKER_TOKEN_RBAC must be optional"; fail=1; }
+  if grep -qE 'key: (ingest|read|admin)|name: BROKER_AUTH_TOKEN' <<<"$ev"; then
+    echo "FAIL [rbac-on]: evaluator must hold only the rbac token"; fail=1
+  fi
+  workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-evaluator' || \
+    { echo "FAIL [rbac-on]: broker NetworkPolicy must admit the evaluator"; fail=1; }
+}
+assert_render_fails "rbac-no-auth" "requires broker.auth.enabled=true" "${RBAC_ON[@]}"
+assert_render_fails "rbac-shared-auth" "requires broker.auth.mode=scoped" "${RBAC_ON[@]}" \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
+render "rbac-evaluator-off" "${RBAC_ON[@]}" --set evaluator.enabled=false && assert_absent "rbac-evaluator-off" "_RBAC"
+
+# 12h. CI scans: off by default; on, only the broker holds the ci token.
+render "ci-scans-default-off" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth && \
+  assert_absent "ci-scans-default-off" "BROKER_TOKEN_CI"
+render "ci-scans-on" --set broker.ciScans.enabled=true --set broker.auth.enabled=true \
+  --set broker.auth.existingSecret=kg-auth --set broker.ciScans.retentionDays=0 && {
+  br="$(workload Deployment kguardian-broker)"
+  grep -A4 'name: BROKER_TOKEN_CI$' <<<"$br" | grep -q 'key: ci$' || \
+    { echo "FAIL [ci-scans-on]: broker must read the ci token"; fail=1; }
+  grep -A1 'name: CI_SCANS_RETENTION_DAYS' <<<"$br" | grep -q 'value: "0"' || \
+    { echo "FAIL [ci-scans-on]: retentionDays 0 must reach the broker"; fail=1; }
+  [ "$(grep -c 'key: ci$' <<<"$OUT")" = 1 ] || { echo "FAIL [ci-scans-on]: only the broker may hold the ci token"; fail=1; }
+}
+assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set broker.ciScans.enabled=true
+assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
+  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
+
+# 12h. Access log: off by default, needs scoped auth; the user only with SSO.
+AL_ON=(--set broker.accessLog.enabled=true --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth)
+render "access-log-default-off" && {
+  assert_absent "access-log-default-off" "SSO_USER_HEADER"
+  grep -A1 'name: ACCESS_LOG_ENABLED' <<<"$OUT" | grep -q '"false"' || { echo "FAIL [access-log-default-off]: must be off"; fail=1; }
+  grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q '"365"' || { echo "FAIL [access-log-default-off]: old entries must still expire"; fail=1; }
+}
+render "access-log-on" "${AL_ON[@]}" --set broker.accessLog.retentionDays=1000000 --set frontend.sso.enabled=true \
+  --set frontend.sso.httpRouteName=r --set 'frontend.sso.hostnames[0]=kg.example.com' && {
+  grep -A1 'name: ACCESS_LOG_DAYS' <<<"$OUT" | grep -q 'value: "1000000"' || \
+    { echo "FAIL [access-log-on]: retentionDays must reach the broker as a whole number"; fail=1; }
+  grep -A1 'name: SSO_USER_HEADER' <<<"$(workload Deployment kguardian-frontend)" | grep -q 'x-auth-request-email' || \
+    { echo "FAIL [access-log-on]: the frontend must know the user header"; fail=1; }
+}
+render "access-log-own-sso" "${AL_ON[@]}" --set frontend.sso.userHeader=x-forwarded-user && {
+  grep -A1 'name: SSO_USER_HEADER' <<<"$OUT" | grep -q 'x-forwarded-user' || \
+    { echo "FAIL [access-log-own-sso]: a header set for one's own proxy must reach the frontend"; fail=1; }
+}
+render "access-log-no-sso" "${AL_ON[@]}" && assert_absent "access-log-no-sso" "SSO_USER_HEADER"
+assert_render_fails "access-log-user-header" "must be one of frontend.sso.headersToBackend" "${AL_ON[@]}" \
+  --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set frontend.sso.userHeader=x-other
+assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.accessLog.enabled=true
+assert_render_fails "access-log-shared-auth" "broker.auth.mode=scoped" "${AL_ON[@]}" --set broker.auth.mode=shared
+for d in 0 -1; do
+  assert_render_fails "access-log-days" "at least 1" "${AL_ON[@]}" --set broker.accessLog.retentionDays=$d
+done
+
+# 12h. Compliance history: 0 (off) must reach the broker.
+for c in '400:broker.replicaCount=1' '0:broker.compliance.historyDays=0'; do
+  render "compliance-history" --set "${c#*:}" && {
+    grep -A1 'name: COMPLIANCE_HISTORY_DAYS' <<<"$OUT" | grep -q "value: \"${c%%:*}\"" || \
+      { echo "FAIL [compliance-history]: ${c#*:} must give ${c%%:*} days"; fail=1; }
+  }
+done
+
+# 12i. Compliance exceptions: a ConfigMap and its mount, only when there are any.
+EX=(--set 'broker.compliance.exceptions[0].namespace=monitoring' --set 'broker.compliance.exceptions[0].checks={hostPathVolumes}'
+  --set 'broker.compliance.exceptions[0].reason=host metrics' --set 'broker.compliance.exceptions[0].owner=platform')
+render "compliance-default-none" && assert_absent "compliance-default-none" "compliance-exceptions"
+for le in true false; do
+  render "compliance-exceptions-le-$le" "${EX[@]}" --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' \
+    --set broker.leaderElection.enabled=$le && {
+    br="$(workload Deployment kguardian-broker)"
+    [ "$(grep -c '^      volumes:' <<<"$br")" = 1 ] && [ "$(grep -c '^          volumeMounts:' <<<"$br")" = 1 ] || \
+      { echo "FAIL [compliance-exceptions-le-$le]: want one volumes and one volumeMounts"; fail=1; }
+    [ "$(grep -c 'name: compliance-exceptions' <<<"$br")" = 2 ] || { echo "FAIL [compliance-exceptions-le-$le]: not mounted"; fail=1; }
+    n="$(grep -c 'name: kube-api-access' <<<"$br" || true)"
+    [ "$n" = "$([ $le = true ] && echo 2 || echo 0)" ] || { echo "FAIL [compliance-exceptions-le-$le]: API token mounts: $n"; fail=1; }
+    assert_has "compliance-exceptions-le-$le" '2027-03-31'
+  }
+done
+assert_render_fails "compliance-exception-no-expiry" "expires" "${EX[@]}"
+NODE_EX=(--set-string 'broker.compliance.exceptions[0].node=*' --set 'broker.compliance.exceptions[0].checks={nodeVulnerabilities}'
+  --set 'broker.compliance.exceptions[0].reason=r' --set 'broker.compliance.exceptions[0].owner=o'
+  --set-string 'broker.compliance.exceptions[0].expires=2027-03-31')
+render "compliance-exception-node" "${NODE_EX[@]}" && assert_has "compliance-exception-node" 'node..:..[*]'
+assert_render_fails "compliance-exception-node-and-namespace" "oneOf" "${NODE_EX[@]}" --set 'broker.compliance.exceptions[0].namespace=x'
+assert_render_fails "compliance-exception-nowhere" "oneOf" "${NODE_EX[@]:2}"
+assert_render_fails "compliance-exception-name-only" "kind" "${EX[@]}" \
+  --set-string 'broker.compliance.exceptions[0].expires=2027-03-31' --set 'broker.compliance.exceptions[0].name=x'
+
+# 12j. Network policy inventory: off by default; on, list only on Cilium's
+# policies, one rbac token each side, also next to the RBAC inventory.
+NP_ON=(--set evaluator.networkPolicyInventory.enabled=true)
+AUTH_ON=(--set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth)
+render "netpol-inventory-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "netpol-inventory-default-off" "NETWORK_POLICY_INVENTORY"
+  assert_absent "netpol-inventory-default-off" "ciliumnetworkpolicies"
+}
+for extra in evaluator.enabled=true evaluator.rbacInventory.enabled=true; do
+  render "netpol-inventory-on" "${NP_ON[@]}" "${AUTH_ON[@]}" --set "$extra" && {
+    ev="$(workload Deployment kguardian-evaluator)"
+    grep -A1 'name: NETWORK_POLICY_INVENTORY_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+      { echo "FAIL [netpol-inventory-on $extra]: evaluator not told"; fail=1; }
+    [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [netpol-inventory-on $extra]: want one token and one URL"; fail=1; }
+    workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+      { echo "FAIL [netpol-inventory-on $extra]: broker must hold the rbac token"; fail=1; }
+    grep -A1 'ciliumclusterwidenetworkpolicies' <<<"$OUT" | grep -q 'verbs: \[list\]' || \
+      { echo "FAIL [netpol-inventory-on $extra]: want list only"; fail=1; }
+  }
+done
+assert_render_fails "netpol-inventory-no-auth" "requires broker.auth.enabled=true" "${NP_ON[@]}"
+
+# Secrets in ConfigMaps: off by default, get and nothing more.
+CM_ON=(--set evaluator.configMapSecrets.enabled=true)
+render "configmap-secrets-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "configmap-secrets-default-off" "CONFIGMAP_SECRETS"
+  assert_absent "configmap-secrets-default-off" "resources: \[configmaps\]"
+}
+render "configmap-secrets-on" "${CM_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.networkPolicy.enabled=true && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  grep -A1 'name: CONFIGMAP_SECRETS_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+    { echo "FAIL [configmap-secrets-on]: evaluator not told"; fail=1; }
+  [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+    { echo "FAIL [configmap-secrets-on]: want one token and one URL"; fail=1; }
+  br="$(workload Deployment kguardian-broker)"
+  grep -q 'name: BROKER_TOKEN_RBAC$' <<<"$br" || \
+    { echo "FAIL [configmap-secrets-on]: broker must hold the rbac token"; fail=1; }
+  np="$(workload NetworkPolicy kguardian-broker)"
+  grep -q 'kguardian-evaluator' <<<"$np" || \
+    { echo "FAIL [configmap-secrets-on]: broker policy must admit the evaluator"; fail=1; }
+  grep -A1 'resources: \[configmaps\]' <<<"$OUT" | grep -q 'verbs: \[get\]$' || \
+    { echo "FAIL [configmap-secrets-on]: want get only"; fail=1; }
+}
+assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" "${CM_ON[@]}"
+assert_render_fails "configmap-secrets-shared" "broker.auth.mode=scoped" "${CM_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
+# Managed cluster: off by default, each provider with its own settings.
+MC=(--set evaluator.enabled=true --set evaluator.managedCluster.name=prod --set evaluator.managedCluster.region=r1 --set evaluator.managedCluster.project=p1 --set evaluator.managedCluster.resourceID=/subscriptions/x)
+render "managed-cluster-default-off" "${AUTH_ON[@]}" "${MC[@]}" && \
+  assert_absent "managed-cluster-default-off" "MANAGED_CLUSTER\|azure.workload.identity"
+for want in "eks NAME REGION" "gke NAME PROJECT REGION" "aks RESOURCE_ID"; do
+  p=${want%% *}
+  render "managed-cluster-$p" "${MC[@]}" "${AUTH_ON[@]}" --set evaluator.managedCluster.provider="$p" --set broker.networkPolicy.enabled=true && {
+    ev="$(workload Deployment kguardian-evaluator)"
+    got="$(grep -oE 'MANAGED_CLUSTER_[A-Z_]+' <<<"$ev" | grep -vE '_(PROVIDER|INTERVAL)$' | sed 's/MANAGED_CLUSTER_//' | sort | xargs)"
+    [ "$got" = "${want#* }" ] || { echo "FAIL [managed-cluster-$p]: evaluator told '$got'"; fail=1; }
+    [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [managed-cluster-$p]: want one token and one URL"; fail=1; }
+    [ "$(grep -c 'azure.workload.identity/use: "true"' <<<"$ev")" = "$([ "$p" = aks ] && echo 1 || echo 0)" ] || \
+      { echo "FAIL [managed-cluster-$p]: the label for Azure is for AKS only"; fail=1; }
+    workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+      { echo "FAIL [managed-cluster-$p]: broker must hold the rbac token"; fail=1; }
+    workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+      { echo "FAIL [managed-cluster-$p]: broker policy must admit the evaluator"; fail=1; }
+  }
+done
+assert_render_fails "managed-cluster-no-auth" "requires broker.auth.enabled=true" "${MC[@]}" --set evaluator.managedCluster.provider=eks
+assert_render_fails "managed-cluster-unknown" "must be eks, gke or aks" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=EKS
+assert_render_fails "managed-cluster-no-name" "requires evaluator.managedCluster.region" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=eks
+
+# Node identity: off by default, and the pieces only work together.
+NI_ON=(--set broker.auth.nodeIdentity.enabled=true)
+render "node-identity-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "node-identity-default-off" "tokenreviews"
+  assert_absent "node-identity-default-off" "NODE_IDENTITY\|POD_LOCATIONS\|BROKER_NODE_TOKEN_FILE\|broker-node-token"
+}
+for le in true false; do
+  render "node-identity-on le=$le" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set nodeCatalog.enabled=true \
+    --set broker.networkPolicy.enabled=true --set broker.leaderElection.enabled=$le && {
+    br="$(workload Deployment kguardian-broker)"
+    grep -A1 'name: NODE_IDENTITY_ACCOUNT' <<<"$br" | grep -q 'system:serviceaccount:[a-z0-9-]*:controller"' || \
+      { echo "FAIL [node-identity-on le=$le]: broker not told whose tokens to accept"; fail=1; }
+    [ "$(grep -c 'name: kube-api-access$' <<<"$br")" = 2 ] && grep -q 'name: BROKER_TOKEN_RBAC$' <<<"$br" || \
+      { echo "FAIL [node-identity-on le=$le]: broker needs API credentials and the rbac token"; fail=1; }
+    grep -A1 'resources: \[tokenreviews\]' <<<"$OUT" | grep -q 'verbs: \[create\]$' || \
+      { echo "FAIL [node-identity-on le=$le]: want create only"; fail=1; }
+    ds="$(workload DaemonSet kguardian-controller)"
+    [ "$(grep -c 'name: broker-node-token$' <<<"$ds")" = 2 ] && grep -q 'audience: kguardian-broker$' <<<"$ds" || \
+      { echo "FAIL [node-identity-on le=$le]: one volume and one mount, for the broker alone"; fail=1; }
+    ! sed -n '/name: cataloger$/,/^      volumes:/p' <<<"$ds" | grep -q broker-node-token || \
+      { echo "FAIL [node-identity-on le=$le]: the worker must not hold the token"; fail=1; }
+    ev="$(workload Deployment kguardian-evaluator)"
+    grep -A1 'name: POD_LOCATIONS_ENABLED' <<<"$ev" | grep -q 'value: "true"' && \
+      [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+      { echo "FAIL [node-identity-on le=$le]: evaluator needs the switch, one token and one URL"; fail=1; }
+    workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+      { echo "FAIL [node-identity-on le=$le]: broker policy must admit the evaluator"; fail=1; }
+  }
+done
+assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" "${NI_ON[@]}" --set evaluator.enabled=true
+assert_render_fails "node-identity-shared" "broker.auth.mode=scoped" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.mode=shared
+assert_render_fails "node-identity-no-evaluator" "requires evaluator.enabled=true" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=false
+
+# 12j2. Outside access: off by default; on by itself it brings the token, the
+# URL, list-only rights and the Broker's NetworkPolicy opening.
+OA_ON=(--set evaluator.outsideAccess.enabled=true)
+render "outside-access-default-off" "${AUTH_ON[@]}" && {
+  assert_absent "outside-access-default-off" "OUTSIDE_ACCESS"
+  assert_absent "outside-access-default-off" "httproutes"
+}
+render "outside-access-on" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.networkPolicy.enabled=true && {
+  ev="$(workload Deployment kguardian-evaluator)"
+  grep -A1 'name: OUTSIDE_ACCESS_ENABLED' <<<"$ev" | grep -q 'value: "true"' || \
+    { echo "FAIL [outside-access-on]: evaluator not told"; fail=1; }
+  [ "$(grep -c 'name: BROKER_RBAC_TOKEN$' <<<"$ev")" = 1 ] && [ "$(grep -c 'name: BROKER_URL$' <<<"$ev")" = 1 ] || \
+    { echo "FAIL [outside-access-on]: want one token and one URL"; fail=1; }
+  workload Deployment kguardian-broker | grep -q 'name: BROKER_TOKEN_RBAC$' || \
+    { echo "FAIL [outside-access-on]: broker must hold the rbac token"; fail=1; }
+  grep -A1 'httproutes' <<<"$OUT" | grep -q 'verbs: \[list\]' || \
+    { echo "FAIL [outside-access-on]: want list only"; fail=1; }
+  workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
+    { echo "FAIL [outside-access-on]: broker must admit the evaluator"; fail=1; }
+}
+assert_render_fails "outside-access-no-auth" "requires broker.auth.enabled=true" "${OA_ON[@]}"
+assert_render_fails "outside-access-shared" "broker.auth.mode=scoped" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
+assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
+
 # 13. ImageTrustPolicy evaluation (#1533 P2-2) follows signature discovery.
 IT_ON=("${SC_ON[@]}" --set supplychain.brokerIngest.enabled=true --set supplychain.signatureDiscovery.enabled=true)
 render "image-trust-on" "${IT_ON[@]}" && {
@@ -1267,6 +1509,213 @@ render "runtime-inventory-capabilities-false-string" --set-string controller.run
   [ "$(env_value RUNTIME_INVENTORY_CAPABILITIES)" = '"false"' ] || \
     { echo "FAIL [runtime-inventory-capabilities-false-string]: capabilities=\"false\" must render \"false\""; fail=1; }
 }
+# Other clusters in the UI. A wrong entry would show one cluster under the name
+# of another, or send its token in the clear.
+render clusters-none && assert_absent clusters-none CLUSTERS
+render clusters-two --set 'frontend.clusters[0].id=staging,frontend.clusters[0].url=https://b.example,frontend.clusters[0].existingSecret=s0,frontend.clusters[0].caKey=ca.crt' \
+  --set 'frontend.clusters[1].id=lab,frontend.clusters[1].name=The lab,frontend.clusters[1].url=http://b.lab,frontend.clusters[1].allowHttp=true' && {
+  for want in 'name: CLUSTER_0_TOKEN' 'name: CLUSTER_0_CA' '\"name\":\"The lab\"'; do
+    grep -qF -- "$want" <<<"$OUT" || { echo "FAIL [clusters-two]: no $want"; fail=1; }
+  done
+  ! grep -q 'CLUSTER_1_' <<<"$OUT" || { echo "FAIL [clusters-two]: a Secret for the one without"; fail=1; }
+}
+assert_render_fails clusters-http "frontend.clusters.0..url must start with https://" \
+  --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=http://b'
+assert_render_fails clusters-bad-id "frontend.clusters.0..id .*A/b.* must be" \
+  --set 'frontend.clusters[0].id=A/b,frontend.clusters[0].url=https://b'
+assert_render_fails clusters-ca-alone "caKey is a key in existingSecret, which is not set" \
+  --set 'frontend.clusters[0].id=a,frontend.clusters[0].url=https://b,frontend.clusters[0].caKey=ca.crt'
+assert_render_fails clusters-taken "is taken" \
+  --set 'frontend.clusters[0].id=primary,frontend.clusters[0].url=https://b'
+
+# Roles in the UI. A mistake in one must not end in a UI that is open to all.
+ROLES_ON=(--set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set frontend.roles.userinfoUrl=https://sso.example/oauth2/userinfo)
+render roles-none && assert_absent roles-none "name: ROLES"
+render roles-sso --set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set 'frontend.roles.rules[0].name=Ops,frontend.roles.rules[0].groups[0]=ops' \
+  --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set 'frontend.sso.hostnames[0]=kg.example.com' && {
+  for want in 'value: "http://oauth2-proxy.network-system.svc.cluster.local:80/oauth2/userinfo"' '[{\"groups\":[\"ops\"],\"name\":\"Ops\"}]'; do
+    grep -qF -- "$want" <<<"$OUT" || { echo "FAIL [roles-sso]: no $want"; fail=1; }
+  done
+}
+assert_render_fails roles-old-image "know no roles, so everyone would see everything" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true' --set frontend.image.tag=1.21.1
+for on in True yes 1; do
+  assert_render_fails "roles-enabled-$on" "must be true or false" "${ROLES_ON[@]}" --set-string "frontend.roles.enabled=$on" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true'
+done
+render roles-own-proxy "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true' && {
+  grep -qF 'name: SSO_USER_HEADER' <<<"$OUT" || { echo "FAIL [roles-own-proxy]: the checked name does not reach the access log"; fail=1; }
+}
+for bad in 'groups[0]=12345' 'groups=ops' 'groups=false' 'clusters[0]=1'; do
+  assert_render_fails "roles-type-$bad" "must be a list\\|must be text" "${ROLES_ON[@]}" --set "frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].$bad"
+done
+assert_render_fails roles-map "rules must be a list" "${ROLES_ON[@]}" --set frontend.roles.rules.a=b
+assert_render_fails roles-no-sso "needs to know who is signed in" --set frontend.image.tag=99.0.0 --set frontend.roles.enabled=true --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true'
+ROLE_A=(--set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true')
+assert_render_fails roles-api-ingress "past the roles" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true
+assert_render_fails roles-api-ingress-string "past the roles" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true --set-string frontend.ingress.apiPath=false
+render roles-ui-ingress "${ROLES_ON[@]}" "${ROLE_A[@]}" --set frontend.ingress.enabled=true,frontend.ingress.apiPath=false
+assert_render_fails roles-empty "rules is empty" "${ROLES_ON[@]}"
+assert_render_fails roles-nobody "is for nobody" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a'
+assert_render_fails roles-unknown-key "unknown setting" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].teams[0]=x'
+assert_render_fails roles-bad-cluster "there is no cluster" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a,frontend.roles.rules[0].everyone=true,frontend.roles.rules[0].clusters[0]=prod'
+render roles-namespaces "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop,shop-jobs}' && {
+  grep -qF '\"namespaces\":[\"shop\",\"shop-jobs\"]' <<<"$OUT" || { echo "FAIL [roles-namespaces]: the UI is not told the namespaces"; fail=1; }
+}
+assert_render_fails roles-namespaces-empty "is empty: leave it out" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set-json 'frontend.roles.rules[0].namespaces=[]'
+assert_render_fails roles-namespaces-null "is empty: leave it out" "${ROLES_ON[@]}" --set-json 'frontend.roles.rules=[{"name":"a","everyone":true,"namespaces":null}]'
+assert_render_fails roles-namespaces-pattern "patterns are not supported" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop-*}'
+assert_render_fails roles-namespaces-text "must be a list" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces=shop'
+assert_render_fails roles-namespaces-assistant "reads the whole cluster" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].namespaces={shop},frontend.roles.rules[0].assistant=true'
+render siem-off "${AL_ON[@]}" && assert_absent siem-off "ACCESS_LOG_FORWARD"
+FW_ON=("${AL_ON[@]}" --set broker.image.tag=99.0.0,broker.accessLog.forward.enabled=true,broker.accessLog.forward.existingSecret=siem)
+render siem-off-text "${AL_ON[@]}" --set broker.accessLog.forward.existingSecret=siem --set-string broker.accessLog.forward.enabled=false && assert_absent siem-off-text "ACCESS_LOG_FORWARD"
+render siem-on "${FW_ON[@]}" --set broker.accessLog.forward.format=splunk,broker.accessLog.forward.clusterName=prod && {
+  got="$(workload Deployment kguardian-broker | grep -A6 'name: ACCESS_LOG_FORWARD')"
+  [ "$(grep -c 'name: siem$' <<<"$got")" = 2 ] || { echo "FAIL [siem-on]: address and token must come from the Secret"; fail=1; }
+  for want in '"splunk"' '"prod"' 'key: url' 'optional: true'; do
+    grep -qF -- "$want" <<<"$got" || { echo "FAIL [siem-on]: no $want"; fail=1; }
+  done
+}
+assert_render_fails siem-no-log "there is nothing to send" --set broker.accessLog.forward.enabled=true,broker.accessLog.forward.existingSecret=siem
+assert_render_fails siem-no-secret "existingSecret is required" "${AL_ON[@]}" --set broker.image.tag=99.0.0,broker.accessLog.forward.enabled=true
+assert_render_fails siem-format "must be json, ndjson or splunk" "${FW_ON[@]}" --set broker.accessLog.forward.format=syslog
+assert_render_fails siem-old-broker "send nothing on" "${FW_ON[@]}" --set broker.image.tag=1.20.1
+# What is on, for the Health page.
+render setup-parts-default && {
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q 'value: ""' || { echo "FAIL [setup-parts-default]: nothing optional is on"; fail=1; }
+}
+render setup-parts "${AL_ON[@]}" --set 'supplychain.enabled=true,supplychain.brokerIngest.enabled=true,supplychain.signatureDiscovery.enabled=true,evaluator.enabled=true,evaluator.outsideAccess.enabled=true,controller.nodeChecks.enabled=true' && {
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q '"vulnerabilities,signatures,nodeChecks,outsideAccess"' || { echo "FAIL [setup-parts]: the Broker is not told what is on"; fail=1; }
+}
+# The database's backup: off unless asked for, and it survives an uninstall.
+render backup-off && assert_absent backup-off "db-backup"
+render backup-on --set database.backup.enabled=true && {
+  [ "$(grep -c '^kind: CronJob' <<<"$OUT")" = 2 ] || { echo "FAIL [backup-on]: a backup and a restore"; fail=1; }
+  [ "$(grep -c 'suspend: true' <<<"$OUT")" = 1 ] || { echo "FAIL [backup-on]: a restore must not start by itself"; fail=1; }
+  assert_has backup-on 'helm.sh/resource-policy: keep'
+  assert_has backup-on 'claimName: kguardian-db-backup'
+  grep -A1 'name: SETUP_PARTS' <<<"$OUT" | grep -q '"backup"' || { echo "FAIL [backup-on]: the Broker is not told"; fail=1; }
+}
+render backup-external --set 'database.backup.enabled=true,database.backup.existingClaim=mine,database.enabled=false,database.external.host=db.example.com,database.external.sslMode=verify-full,database.existingSecret=s' && {
+  assert_has backup-external 'claimName: mine'
+  assert_absent backup-external 'kind: PersistentVolumeClaim'
+  [ "$(grep -A1 'name: PGSSLMODE' <<<"$OUT" | grep -c 'verify-full')" = 3 ] || { echo "FAIL [backup-external]: sslmode"; fail=1; }
+}
+assert_render_fails backup-keep "keep must be 1" --set database.backup.enabled=true,database.backup.keep=0
+# API keys: only with the access log, and with their own token only for a role that has them.
+KEYS_ON=("${AL_ON[@]}" --set broker.apiKeys.enabled=true,broker.image.tag=99.0.0,frontend.image.tag=99.0.0)
+render api-keys-off "${AL_ON[@]}" && {
+  assert_absent api-keys-off "name: API_KEYS$"
+  assert_absent api-keys-off "APIKEYS"
+  grep -A1 'name: API_KEYS_ENABLED' <<<"$OUT" | grep -q '"false"' || { echo "FAIL [api-keys-off]: must be off"; fail=1; }
+}
+render api-keys-on "${KEYS_ON[@]}" && {
+  grep -A1 'name: API_KEYS_ENABLED' <<<"$OUT" | grep -q '"true"' || { echo "FAIL [api-keys-on]: the Broker takes none"; fail=1; }
+  grep -A1 'name: API_KEYS$' <<<"$(workload Deployment kguardian-frontend)" | grep -q '"true"' || { echo "FAIL [api-keys-on]: the UI has no /v1"; fail=1; }
+  assert_absent api-keys-on "APIKEYS"
+  assert_absent api-keys-on "frontend-api"
+}
+render api-keys-sso "${KEYS_ON[@]}" --set 'frontend.sso.enabled=true,frontend.sso.httpRouteName=r,frontend.sso.hostnames[0]=kg.example.com,frontend.sso.parentRefs[0].name=gw' && {
+  route=$(workload HTTPRoute kguardian-frontend-api)
+  for want in 'value: /v1/' 'kg.example.com' 'name: kguardian-frontend'; do
+    grep -qF -- "$want" <<<"$route" || { echo "FAIL [api-keys-sso]: no $want in the route past the sign-in"; fail=1; }
+  done
+  grep -A60 'kind: SecurityPolicy' <<<"$OUT" | grep -q 'name: r$' || { echo "FAIL [api-keys-sso]: the UI's own route must stay behind the sign-in"; fail=1; }
+}
+render api-keys-role "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true' && {
+  [ "$(grep -c 'key: apikeys$' <<<"$OUT")" = 2 ] || { echo "FAIL [api-keys-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
+}
+# Follow-ups: their own token, only for a role that has them; with namespaces too.
+FU_ON=(--set broker.auth.enabled=true,broker.auth.existingSecret=kg-auth,broker.image.tag=99.0.0,frontend.image.tag=99.0.0 "${ROLES_ON[@]}" "${ROLE_A[@]}")
+render follow-ups-off "${FU_ON[@]}" && assert_absent follow-ups-off "FOLLOWUPS"
+render follow-ups-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].namespaces={shop}' && {
+  [ "$(grep -c 'key: followups$' <<<"$OUT")" = 2 ] || { echo "FAIL [follow-ups-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
+}
+render edit-roles-off "${FU_ON[@]}" && assert_absent edit-roles-off "_ROLES$\|ROLES_TOKEN"
+render edit-roles "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true' && {
+  assert_has edit-roles 'name: BROKER_TOKEN_ROLES'
+  assert_has edit-roles 'name: BROKER_ROLES_TOKEN'
+  [ "$(grep -c '^ *key: roles$' <<<"$OUT")" = 2 ] || { echo "FAIL [edit-roles]: only the Broker and the UI get that token"; fail=1; }
+}
+assert_render_fails edit-roles-namespaces "decides about everything" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,frontend.roles.rules[0].namespaces={shop}'
+render scim-off "${FU_ON[@]}" && assert_absent scim-off "SCIM"
+render scim "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true' && {
+  assert_has scim 'name: BROKER_TOKEN_SCIM'
+  assert_has scim 'name: BROKER_SCIM_TOKEN'
+  [ "$(grep -c '^ *key: scim$' <<<"$OUT")" = 2 ] || { echo "FAIL [scim]: only the Broker and the UI get that token"; fail=1; }
+}
+render scim-route "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,frontend.sso.enabled=true,frontend.sso.httpRouteName=r,frontend.sso.hostnames[0]=kg.example.com,frontend.sso.parentRefs[0].name=gw' && {
+  assert_has scim-route 'value: /scim/v2/'
+  assert_absent scim-route 'value: /v1/'
+}
+assert_render_fails scim-no-roles "requires frontend.roles.enabled" --set 'frontend.roles.scim.enabled=true'
+assert_render_fails scim-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,broker.auth.mode=shared'
+assert_render_fails scim-old-ui "would keep access" "${FU_ON[@]}" --set 'frontend.roles.scim.enabled=true,frontend.image.tag=1.21.1'
+assert_render_fails edit-roles-old-broker "cannot keep roles" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,broker.image.tag=1.20.1'
+assert_render_fails follow-ups-old-broker "have no follow-ups" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.image.tag=1.20.1'
+# Mail: the password from its Secret, and no use of mail without a server.
+MAIL=(--set broker.image.tag=99.0.0,broker.email.host=mail.example.com,broker.email.from=kg@example.com)
+REPORT=(--set 'broker.reports[0].name=weekly,broker.reports[0].every=week,broker.reports[0].to[0]=a@example.com')
+MAIL_ROUTE=(--set 'broker.image.tag=99.0.0,broker.alerts.enabled=true,broker.alerts.routes[0].name=team,broker.alerts.routes[0].format=email')
+render reports "${MAIL[@]}" "${REPORT[@]}" --set broker.email.existingSecret=kguardian-email && {
+  assert_has reports 'name: SMTP_PASSWORD'
+  assert_has reports 'name: kguardian-email'
+  assert_has reports 'name: REPORTS'
+}
+render mail-unused "${MAIL[@]}" && assert_absent mail-unused 'name: SMTP_'
+render mail-route "${MAIL[@]}" "${MAIL_ROUTE[@]}" --set 'broker.alerts.routes[0].to[0]=a@example.com' && {
+  grep -A1 'name: ALERT_ROUTES' <<<"$OUT" | grep -q 'to.*a@example.com' || { echo "FAIL [mail-route]: the Broker is not told who gets it"; fail=1; }
+  assert_absent mail-route 'name: ALERT_ROUTE_0_URL'
+}
+assert_render_fails reports-no-server "broker.email.host" "${REPORT[@]}"
+assert_render_fails mail-route-no-server "broker.email.host" "${MAIL_ROUTE[@]}" --set 'broker.alerts.routes[0].to[0]=a@example.com'
+assert_render_fails mail-route-nobody "to" "${MAIL[@]}" "${MAIL_ROUTE[@]}"
+assert_render_fails mail-plain-password "unencrypted" "${MAIL[@]}" "${REPORT[@]}" --set broker.email.existingSecret=kguardian-email,broker.email.tls=none
+assert_render_fails mail-old-broker "send no mail" "${MAIL[@]}" "${REPORT[@]}" --set broker.image.tag=1.20.1
+# Jira: the token from its Secret, and only when someone can use it.
+JIRA=("${FU_ON[@]}" --set 'broker.jira.url=https://x.atlassian.net,broker.jira.project=SEC,frontend.roles.rules[0].followUps=true')
+render jira "${JIRA[@]}" --set 'broker.jira.existingSecret=kguardian-jira,broker.jira.labels={kguardian,security},broker.alerts.uiUrl=https://ui.example' && {
+  assert_has jira 'name: JIRA_TOKEN'
+  assert_has jira 'value: "kguardian,security"'
+  assert_has jira 'name: ALERT_UI_URL'
+}
+render jira-off "${FU_ON[@]}" && assert_absent jira-off 'JIRA_'
+assert_render_fails jira-no-secret "broker.jira.existingSecret" "${JIRA[@]}"
+assert_render_fails jira-nobody "nobody could create" "${JIRA[@]}" --set 'broker.jira.existingSecret=x,frontend.roles.rules[0].followUps=false'
+assert_render_fails follow-ups-shared "mode=scoped" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.auth.mode=shared'
+assert_render_fails follow-ups-text "must be true or false" "${FU_ON[@]}" --set-string 'frontend.roles.rules[0].followUps=true'
+assert_render_fails follow-ups-cluster "followUps are set in" "${FU_ON[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].clusters={lab}'
+assert_render_fails api-keys-no-log "requires broker.accessLog.enabled=true" --set broker.auth.enabled=true,broker.auth.existingSecret=kg-auth,broker.apiKeys.enabled=true
+assert_render_fails api-keys-old-broker "have no API keys" "${KEYS_ON[@]}" --set broker.image.tag=1.20.1
+assert_render_fails api-keys-old-ui "have no /v1" "${KEYS_ON[@]}" --set frontend.image.tag=1.21.1
+assert_render_fails api-keys-role-off "needs broker.apiKeys.enabled=true" "${AL_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true'
+assert_render_fails api-keys-role-namespaces "can read the whole cluster" "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.roles.rules[0].apiKeys=true,frontend.roles.rules[0].namespaces={shop}'
+assert_render_fails api-keys-role-cluster "apiKeys are those of" "${KEYS_ON[@]}" "${ROLES_ON[@]}" "${ROLE_A[@]}" --set 'frontend.clusters[0].id=lab,frontend.clusters[0].name=Lab,frontend.clusters[0].url=https://lab.example,frontend.roles.rules[0].apiKeys=true,frontend.roles.rules[0].clusters={lab}'
+assert_render_fails roles-string-bool "must be true or false" "${ROLES_ON[@]}" --set 'frontend.roles.rules[0].name=a' --set-string 'frontend.roles.rules[0].everyone=false'
+# The exec guard can refuse programs: off unless asked for, and a typo must not
+# pass as either.
+render exec-guard-off && assert_absent exec-guard-off EXEC_GUARD
+render exec-guard-off-bool --set controller.execGuard.mode=false && assert_absent exec-guard-off-bool EXEC_GUARD
+render exec-guard-on --set controller.execGuard.mode=audit --set 'controller.execGuard.namespaces={a,b}' && {
+  [ "$(env_value EXEC_GUARD) $(env_value EXEC_GUARD_NAMESPACES)" = '"audit" "a,b"' ] || \
+    { echo "FAIL [exec-guard-on]: EXEC_GUARD or EXEC_GUARD_NAMESPACES"; fail=1; }
+}
+assert_render_fails exec-guard-bad-mode "controller.execGuard.mode must be one of off, audit, block" \
+  --set controller.execGuard.mode=enforce
+render file-changes-off && assert_absent file-changes-off FILE_CHANGES
+render file-changes-on --set controller.fileChanges.enabled=true --set 'controller.fileChanges.namespaces={a,b}' \
+  --set 'controller.fileChanges.paths={/app/config,/home/*/.kube}' && {
+  [ "$(env_value FILE_CHANGES) $(env_value FILE_CHANGES_NAMESPACES) $(env_value FILE_CHANGES_PATHS)" = \
+    '"on" "a,b" "/app/config,/home/*/.kube"' ] || \
+    { echo "FAIL [file-changes-on]: FILE_CHANGES, FILE_CHANGES_NAMESPACES or FILE_CHANGES_PATHS"; fail=1; }
+}
+assert_render_fails file-changes-bad-path "must start with / and have no comma" \
+  --set controller.fileChanges.enabled=true --set 'controller.fileChanges.paths={app/config}'
+render dns-names-off && assert_absent dns-names-off DNS_NAMES
+render dns-names-on --set controller.dnsNames.enabled=true --set 'controller.dnsNames.namespaces={a,b}' \
+  --set global.clusterDomain=k8s.corp && {
+  [ "$(env_value DNS_NAMES) $(env_value DNS_NAMES_NAMESPACES) $(env_value DNS_NAMES_CLUSTER_DOMAIN)" = '"on" "a,b" "k8s.corp"' ] || \
+    { echo "FAIL [dns-names-on]: DNS_NAMES, DNS_NAMES_NAMESPACES or DNS_NAMES_CLUSTER_DOMAIN"; fail=1; }
+}
 assert_render_fails "runtime-inventory-bad-mode" "controller.runtimeInventory.mode must be one of off, exec, full" \
   --set controller.runtimeInventory.mode=on
 
@@ -1386,7 +1835,7 @@ else
 fi
 
 # 15. Broker leader election. On by default at any replica count: a Role
-# limited to the broker's own Lease in the release namespace, the downward
+# limited to the broker's own Lease in the namespace it runs in, the downward
 # API identity, and a token mounted only for it (the pod keeps
 # automountServiceAccountToken: false).
 for replicas in 1 3; do
@@ -1414,6 +1863,16 @@ else
   echo "FAIL [leader-election-rbac]: Role did not render"; fail=1
 fi
 # Off: no Role, no token, and the broker is told election is off.
+# namespace.name moves the broker, and its Role has to go with it: without it
+# the broker never leads, and retention and the other background jobs stop.
+render "leader-election-namespace" -n kg --set namespace.name=other && {
+  for kind in Role RoleBinding; do
+    ns="$(awk -v k="$kind" '/^---/{on=0} $0=="kind: " k{on=1} on&&/broker-leader-election$/{hit=1} on&&hit&&/^  namespace:/{print $2; exit}' <<<"$OUT")"
+    [ "$ns" = other ] || { echo "FAIL [leader-election-namespace]: $kind is in '$ns', the broker is in other"; fail=1; }
+  done
+  assert_absent "leader-election-namespace" "namespace: kg$"
+}
+
 render "leader-election-off" -n kg --set broker.leaderElection.enabled=false && {
   assert_absent "leader-election-off" "broker-leader-election"
   assert_absent "leader-election-off" "kube-api-access"
@@ -1538,8 +1997,8 @@ render "node-catalog-on" "${NC_ON[@]}" && {
   grep -A5 'name: BROKER_TOKEN_CATALOG' <<<"$ctl" | tr -d ' ' | tr '\n' ' ' | \
     grep -q 'name:kg key:catalog optional:true' || \
     { echo "FAIL [node-catalog-on]: controller BROKER_TOKEN_CATALOG must be optional key catalog"; fail=1; }
-  grep -A1 'name: NODE_CATALOG_EPOCH' <<<"$ctl" | grep -q 'value: "1"' || \
-    { echo "FAIL [node-catalog-on]: controller NODE_CATALOG_EPOCH must default to 1"; fail=1; }
+  grep -A1 'name: NODE_CATALOG_EPOCH' <<<"$ctl" | grep -q 'value: "2"' || \
+    { echo "FAIL [node-catalog-on]: controller NODE_CATALOG_EPOCH must default to 2"; fail=1; }
   grep -A3 'name: POD_UID' <<<"$ctl" | grep -q 'fieldPath: metadata.uid' || \
     { echo "FAIL [node-catalog-on]: controller POD_UID must come from metadata.uid"; fail=1; }
   grep -q 'name: catalog-socket' <<<"$ctl" || \
@@ -1910,6 +2369,76 @@ if notes="$(helm install compat "$CHART" --dry-run=client \
 else
   echo "FAIL [broker-auth-notes-on]: dry-run install failed"; fail=1
 fi
+
+# Admission policies: nothing by default, and a value that cannot work is
+# refused. test/admission-policies.sh judges workloads with them.
+AP=(--kube-version 1.34 --set admissionPolicies.enabled=true)
+render admission-off --kube-version 1.34 && assert_absent admission-off "ValidatingAdmissionPolicy"
+if render admission-on "${AP[@]}"; then
+  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-on]: expected 4 policies"; fail=1; }
+  assert_has admission-on 'validationActions: \["Warn","Audit"\]'
+  assert_has admission-on 'kguardian privileged:'
+  assert_absent admission-on 'kguardian runAsNonRoot:'
+  # The release namespace is always excluded.
+  render admission-ns "${AP[@]}" -n sec --set-json 'admissionPolicies.excludedNamespaces=[]' && assert_has admission-ns '^ *- sec$'
+fi
+render admission-deny "${AP[@]}" --set admissionPolicies.action=Deny --set 'admissionPolicies.checks={runAsNonRoot}' && {
+  assert_has admission-deny 'validationActions: \["Deny","Audit"\]'; assert_absent admission-deny 'kguardian privileged:'; }
+# No check can judge a debug container: no policy with nothing in it.
+render admission-pod-only "${AP[@]}" --set 'admissionPolicies.checks={hostPID,memoryLimit}' && assert_absent admission-pod-only 'ephemeralcontainers'
+assert_render_fails admission-old-kubernetes "Kubernetes 1.30" --kube-version 1.29 --set admissionPolicies.enabled=true
+assert_render_fails admission-unknown-check "unknown check" "${AP[@]}" --set 'admissionPolicies.checks={nope}'
+assert_render_fails admission-action "action" "${AP[@]}" --set admissionPolicies.action=Block
+# Images: its own switch, a list only the evaluator may change, and nothing
+# that could hold up a deployment when the list is missing.
+AI=(--kube-version 1.34 --set admissionPolicies.images.enabled=true)
+render admission-images-off --kube-version 1.34 && assert_absent admission-images-off "admission-images"
+if render admission-images-on "${AI[@]}"; then
+  [ "$(grep -c '^kind: ValidatingAdmissionPolicy$' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: expected 4 policies"; fail=1; }
+  [ "$(grep -c 'parameterNotFoundAction: Allow' <<<"$OUT")" = 4 ] || { echo "FAIL [admission-images-on]: a missing list must be allowed"; fail=1; }
+  assert_has admission-images-on 'validationActions: \["Warn","Audit"\]'
+  assert_has admission-images-on 'kguardian exploitedVulnerabilities:'
+  assert_absent admission-images-on 'kguardian u'
+  assert_has admission-images-on 'name: ADMISSION_IMAGES_CONFIGMAP'
+  assert_has admission-images-on 'resourceNames: \["kguardian-admission-images"\]'
+  assert_absent admission-images-on 'ADMISSION_IMAGES_CI_SCANS'
+fi
+render admission-images-ci "${AI[@]}" --set admissionPolicies.images.ciScans=true && assert_has admission-images-ci 'ADMISSION_IMAGES_CI_SCANS'
+assert_render_fails admission-images-old-kubernetes "Kubernetes 1.30" --kube-version 1.29 --set admissionPolicies.images.enabled=true
+assert_render_fails admission-images-evaluator "requires evaluator.enabled" "${AI[@]}" --set evaluator.enabled=false
+assert_render_fails admission-images-check "unknown check" "${AI[@]}" --set 'admissionPolicies.images.checks={nope}'
+assert_render_fails admission-images-action "action" "${AI[@]}" --set admissionPolicies.images.action=Block
+
+# Alert routes: one Secret each, matched to the list by position.
+AR=(--set broker.image.tag=99.0.0,broker.alerts.enabled=true)
+AR_ONE=("${AR[@]}" --set 'broker.alerts.routes[0].name=on call,broker.alerts.routes[0].existingSecret=pd,broker.alerts.routes[0].format=pagerduty')
+render alerts-plain "${AR[@]}" --set broker.alerts.existingSecret=main && {
+  assert_has alerts-plain 'name: ALERT_WEBHOOK_URL'
+  assert_absent alerts-plain 'ALERT_ROUTE'
+  assert_absent alerts-plain 'ALERT_SEND_RESOLVED'
+}
+render alerts-route-only "${AR_ONE[@]}" && {
+  assert_absent alerts-route-only 'ALERT_WEBHOOK_URL'
+  assert_has alerts-route-only 'name: ALERT_ROUTE_0_TOKEN'
+  assert_has alerts-route-only 'value: "\[{\\"format\\":\\"pagerduty\\",\\"name\\":\\"on call\\"}\]"'
+}
+render alerts-resolved "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=main,broker.alerts.sendResolved=false,broker.alerts.routes[0].sendResolved=false' && {
+  assert_has alerts-resolved 'name: ALERT_SEND_RESOLVED'
+  assert_has alerts-resolved 'sendResolved\\":false'
+}
+assert_render_fails alerts-old-broker-resolved "sendResolved" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.sendResolved=true
+render alerts-null-routes "${AR[@]}" --set broker.alerts.existingSecret=main,broker.alerts.routes=null
+assert_render_fails alerts-shared-secret "shares the key" "${AR_ONE[@]}" --set broker.alerts.existingSecret=pd
+render alerts-shared-keys "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=pd-key' && assert_has alerts-shared-keys 'key: pd-key'
+assert_render_fails alerts-shared-token "shares the key" "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=token'
+render alerts-dimensions "${AR_ONE[@]}" --set 'broker.alerts.routes[0].dimensions={runtime,images}' && assert_has alerts-dimensions 'dimensions\\":\[\\"runtime\\",\\"images'
+assert_render_fails alerts-dimension-unknown "dimensions" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].dimensions={cost}'
+assert_render_fails alerts-route-pattern "namespaces" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].namespaces={team-*}'
+assert_render_fails alerts-no-secret "existingSecret is required" "${AR[@]}"
+assert_render_fails alerts-old-broker "broker.alerts" "${AR_ONE[@]}" --set broker.image.tag=1.20.1
+assert_render_fails alerts-old-broker-teams "broker.alerts" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.format=teams
+assert_render_fails alerts-route-default "routes" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].name=default'
+assert_render_fails alerts-route-no-secret "existingSecret" "${AR[@]}" --set 'broker.alerts.routes[0].name=a'
 
 if [ "$fail" -ne 0 ]; then
   echo "G4 values-compatibility check FAILED"

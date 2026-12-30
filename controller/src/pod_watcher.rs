@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
@@ -803,6 +803,7 @@ async fn resync_pods(
                 crate::early_capture::retain_known_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
+                crate::watched_pods::retain_pods(&live, listed_at);
                 crate::catalog::feed::retain_pods(&live);
                 // Pods deleted between resyncs never reach the terminal
                 // branch (the watch decodes deletions away): retire
@@ -909,6 +910,7 @@ async fn process_pod(
         if should_process_pod(&pod.metadata.namespace, excluded_namespaces) {
             crate::early_capture::note_known_pod(pod);
         }
+        crate::watched_pods::note_ended(pod);
         // Once no container runs, retire its netns registration (P1-1b):
         // the kernel reuses the inode number for the next pod on the
         // node, and a stale entry credits that pod's traffic and
@@ -926,6 +928,11 @@ async fn process_pod(
         }
         return Processed::default();
     }
+    // Before anything that waits: the pod's first program may be next.
+    crate::watched_pods::note_pod(
+        pod,
+        should_process_pod(&pod.metadata.namespace, excluded_namespaces),
+    );
     // Startup capture needs to know the pod long before it is Ready (and
     // registered): a known pod's pending cgroups wait longer, and its
     // container ids tell app containers from the sandbox. Only pods in
@@ -1320,6 +1327,11 @@ async fn update_pods_details(
             None => (None, None),
         };
 
+        crate::watched_pods::note_workload(
+            pod,
+            workload_kind.as_deref().zip(workload_name.as_deref()),
+        );
+
         // Runtime inventory is keyed by the same workload; its events are
         // attributed through this registry (see runtime_inventory).
         if runtime_inventory {
@@ -1344,7 +1356,7 @@ async fn update_pods_details(
             pod_ips,
             pod_name: pod_name.clone(),
             pod_namespace,
-            pod_obj: Some(json!(pod)),
+            pod_obj: Some(crate::image_inventory::manifest(pod)),
             time_stamp: Utc::now().naive_utc(),
             node_name: node_name.to_string(),
             is_dead: false,
@@ -1354,9 +1366,8 @@ async fn update_pods_details(
             workload_name,
             capture_level: Some(capture_level.as_str().to_string()),
             host_network: is_host_network(pod),
-            // Typed image identity + securityContext subset. The
-            // broker's compaction drops spec/status from pod_obj, so
-            // this is the only path by which image digests survive.
+            // Typed image identity + securityContext subset. `pod_obj` has
+            // neither, so this is the only path for them.
             containers: Some(crate::image_inventory::pod_containers(pod)),
             pod_security: Some(crate::image_inventory::pod_security(pod)),
         };
@@ -1617,17 +1628,40 @@ pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
     resource_spec_from(from_spec)
 }
 
-/// A static pod's cgroup path carries its config hash, not the mirror
-/// pod's UID. Returns the generation of that hash (which the probe maps to
-/// the registered generation), or 0 for any other pod.
+/// The generation of [`static_pod_hash`] (which the probe maps to the
+/// registered generation), or 0 for a pod that is not static.
 pub(crate) fn static_pod_alias_generation(pod: &Pod) -> u32 {
-    pod.metadata
+    static_pod_hash(pod).map_or(0, |h| pod_flags::generation_for_uid(Some(h)))
+}
+
+/// A static pod's config hash. Its cgroup path carries this and not the UID
+/// of the pod the API server shows. None for any other pod.
+///
+/// Anyone who can create a pod can write this annotation, also with a value
+/// that is another pod's. So the pod must be a node's, and have a container:
+/// the kubelet runs no pod with this annotation but its own, and is the one
+/// that reports containers.
+pub(crate) fn static_pod_hash(pod: &Pod) -> Option<&str> {
+    let of_a_node = pod
+        .metadata
+        .owner_references
+        .iter()
+        .flatten()
+        .any(|o| o.kind == "Node" && o.controller == Some(true));
+    let runs = pod
+        .status
+        .iter()
+        .flat_map(|s| s.container_statuses.iter().flatten())
+        .any(|c| c.container_id.as_deref().is_some_and(|id| !id.is_empty()));
+    if !of_a_node || !runs {
+        return None;
+    }
+    let hash = pod
+        .metadata
         .annotations
-        .as_ref()
-        .and_then(|a| a.get("kubernetes.io/config.mirror"))
-        .filter(|h| !h.is_empty() && Some(h.as_str()) != pod.metadata.uid.as_deref())
-        .map(|h| pod_flags::generation_for_uid(Some(h)))
-        .unwrap_or(0)
+        .as_ref()?
+        .get("kubernetes.io/config.mirror")?;
+    (hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// True once none of the pod's containers can still run: a terminal
@@ -1751,6 +1785,9 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
             continue;
         };
         let existing = ctx.map.container_for(&uid, &status.name);
+        // Another one than before. After a start of the Controller there is no
+        // "before", and it may have been counted.
+        let killed = existing.is_some() && was_oom_killed(status);
         let entry = match existing {
             Some((e, t)) if e.container_id == raw_id => {
                 if t == tier {
@@ -1758,7 +1795,8 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
                 }
                 // Same container, the annotation changed: move tiers
                 // without another containerd round trip.
-                (*e).clone()
+                ctx.map.insert((*e).clone(), tier);
+                continue;
             }
             _ => {
                 // One containerd channel per container: Tasks.Get (the
@@ -1828,11 +1866,23 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
                 }
             }
         };
+        if killed && tier == Tier::Sampled {
+            ctx.map.note_killed(&uid, &status.name);
+        }
         match tier {
             Tier::Sampled => ctx.map.insert_container(entry),
             Tier::IdentityOnly => ctx.map.insert_identity_only(entry),
         }
     }
+}
+
+/// Whether the container before the one that runs was killed for want of memory.
+fn was_oom_killed(status: &k8s_openapi::api::core::v1::ContainerStatus) -> bool {
+    status
+        .last_state
+        .as_ref()
+        .and_then(|s| s.terminated.as_ref())
+        .is_some_and(|t| t.reason.as_deref() == Some("OOMKilled"))
 }
 
 fn create_pod_info(pod: &Pod, pod_ip: &str) -> PodInfo {
@@ -2097,7 +2147,8 @@ fn classify_owner(owners: Option<&[OwnerReference]>) -> OwnerClass {
 /// `Deployment` (each rollout creates a fresh ReplicaSet, so keying on
 /// it would fragment the profile), and a `Job` to its `CronJob` (Jobs
 /// created by a CronJob carry a generated name per scheduled run). A
-/// ReplicaSet or Job that has no controller of its own is kept as-is.
+/// ReplicaSet that has no controller of its own is kept as-is, a Job goes by
+/// the part of its name that its runs share (`job_base_name`).
 /// A pod with no controller owner reference — a bare or static pod —
 /// returns `None`.
 async fn resolve_workload(pod: &Pod, client: &Client) -> Option<(String, String)> {
@@ -2109,11 +2160,7 @@ async fn resolve_workload(pod: &Pod, client: &Client) -> Option<(String, String)
                 .await
                 .unwrap_or(("ReplicaSet".to_string(), rs)),
         ),
-        OwnerClass::ViaJob(job) => Some(
-            job_cronjob(&job, namespace, client)
-                .await
-                .unwrap_or(("Job".to_string(), job)),
-        ),
+        OwnerClass::ViaJob(job) => Some(job_workload(&job, namespace, client).await),
         OwnerClass::None => None,
     }
 }
@@ -2140,21 +2187,51 @@ async fn replicaset_deployment(
     }
 }
 
-/// `("CronJob", name)` when the Job is owned by one, else `None` (a
-/// standalone Job).
-async fn job_cronjob(name: &str, namespace: &str, client: &Client) -> Option<(String, String)> {
+/// The CronJob that owns the Job, else the Job without what makes its name
+/// different on every run.
+async fn job_workload(name: &str, namespace: &str, client: &Client) -> (String, String) {
     let api: Api<Job> = Api::namespaced(client.clone(), namespace);
-    match api.get(name).await {
-        Ok(job) => job
-            .metadata
-            .owner_references?
-            .into_iter()
-            .find(|o| o.kind == "CronJob" && o.controller == Some(true))
-            .map(|o| ("CronJob".to_string(), o.name)),
+    let meta = match api.get(name).await {
+        Ok(job) => job.metadata,
         Err(e) => {
             warn!("resolve_workload: failed to get Job {name}: {e}");
-            None
+            Default::default()
         }
+    };
+    let owners = meta.owner_references.unwrap_or_default();
+    let cronjob = owners
+        .into_iter()
+        .find(|o| o.kind == "CronJob" && o.controller == Some(true));
+    match cronjob {
+        Some(o) => ("CronJob".to_string(), o.name),
+        None => (
+            "Job".to_string(),
+            job_base_name(name, meta.generate_name.as_deref()),
+        ),
+    }
+}
+
+/// What an operator that names Jobs itself adds for each run: a UUID, or a
+/// date, with or without a time, or seconds and smaller since 1970.
+static RUN_SUFFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"[-.]([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|20\d{6}([-.t]?\d{4,9}z?)?|\d{10,19})$",
+    )
+    .expect("valid")
+});
+
+/// The part of a Job's name that its runs share. An operator that creates a
+/// Job every few minutes would otherwise add a workload each time, and none
+/// would ever be seen twice.
+fn job_base_name(name: &str, generate_name: Option<&str>) -> String {
+    let trim = |s: &str| s.trim_end_matches(['-', '.']).to_string();
+    let base = match generate_name.filter(|g| name.starts_with(g) && !trim(g).is_empty()) {
+        Some(g) => trim(g),
+        None => name.to_string(),
+    };
+    match RUN_SUFFIX.find(&base).map(|m| trim(&base[..m.start()])) {
+        Some(b) if !b.is_empty() => b,
+        _ => base,
     }
 }
 
@@ -2168,7 +2245,7 @@ async fn get_deployment_selector(
 
     match deploy_api.get(deployment_name).await {
         Ok(deployment) => {
-            let selectors = deployment.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = deployment.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "Deployment {} has no match_labels in selector",
@@ -2199,7 +2276,7 @@ async fn get_statefulset_selector(
 
     match sts_api.get(statefulset_name).await {
         Ok(statefulset) => {
-            let selectors = statefulset.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = statefulset.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "StatefulSet {} has no match_labels in selector",
@@ -2230,7 +2307,7 @@ async fn get_daemonset_selector(
 
     match ds_api.get(daemonset_name).await {
         Ok(daemonset) => {
-            let selectors = daemonset.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = daemonset.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "DaemonSet {} has no match_labels in selector",
@@ -3414,6 +3491,20 @@ mod tests {
             classify_owner(Some(&[controller_owner("Job", "nightly-28919")])),
             OwnerClass::ViaJob("nightly-28919".to_string())
         );
+    }
+
+    #[test]
+    fn the_runs_of_a_job_share_a_name() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/contracts/job-runs.json"))
+                .unwrap();
+        for list in ["runs", "kept"] {
+            for t in table[list].as_array().unwrap() {
+                let job = t["job"].as_str().unwrap();
+                let want = t["workload"].as_str().unwrap_or(job);
+                assert_eq!(job_base_name(job, t["generateName"].as_str()), want, "{t}");
+            }
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ import { parseBrokerTime, type UnattributedReason } from './peerResolution';
 const UNATTRIBUTED_REASON_NOTE: Record<UnattributedReason, string> = {
   'service-lookup-failed': 'Service lookup failed',
   'pod-lookup-failed': 'pod lookup failed',
+  'other-namespace': 'may be in a namespace your role does not have',
 };
 
 /**

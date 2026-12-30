@@ -1,0 +1,112 @@
+---
+title: "Send the access log to a SIEM"
+description: "Have every entry of the access log arrive in Splunk, Datadog, Elastic or anything that takes JSON over HTTP"
+---
+
+kguardian can send its [access log](/cli/access-log) on as it is written: who read or exported a
+report, what was changed, who was refused, and everything done with an
+[API key](/guides/api-keys). You then have a copy that nobody with access to kguardian's database can
+change, next to your other logs.
+
+## Turn it on
+
+Put the address and the token of the receiver into a Secret:
+
+```bash
+kubectl -n kguardian create secret generic kguardian-siem \
+  --from-literal=url=https://splunk.example.com:8088/services/collector/event \
+  --from-literal=token=<token>
+```
+
+```yaml
+broker:
+  accessLog:
+    enabled: true
+    forward:
+      enabled: true
+      existingSecret: kguardian-siem
+      format: splunk
+      clusterName: production
+```
+
+The first time, everything the log still has is sent. After that a new entry arrives within about
+half a minute.
+
+## What to set for your receiver
+
+| Receiver | `format` | Address and token |
+|---|---|---|
+| Splunk | `splunk` | The HTTP Event Collector's `/services/collector/event` |
+| Datadog | `json` | `https://http-intake.logs.<site>/api/v2/logs`, with `tokenHeader: DD-API-KEY` |
+| Elastic Agent, HTTP Endpoint | `json` | The address you gave the integration. There, set the secret header to `Authorization` and its value to `Bearer <token>` |
+| Fluent Bit, Logstash | `json` | Their HTTP input, which can pass it on to almost anything |
+| Vector | `json` or `ndjson` | Its `http_server` source, with the matching decoding |
+
+The token is sent as `Authorization: Bearer <token>`, or `Authorization: Splunk <token>` for Splunk.
+With `tokenHeader` it is sent in that header exactly as it is in the Secret.
+
+Two things to know beforehand:
+
+- **Splunk**: turn indexer acknowledgement off for the token. kguardian sends no channel, and Splunk
+  refuses the message without one.
+- **Datadog**: `status` in an entry is the HTTP status, which Datadog reads as the log's severity unless
+  you remap it. Entries are dated when they arrive, which matters for the first load.
+
+These settings follow what each vendor documents. They have been
+tested against stand-ins, not against the products themselves, so tell us if yours refuses an entry.
+
+The receiver has to answer with a `2xx`. Its certificate has to come from a public authority; if yours
+does not, send to a Vector or Fluent Bit in the cluster.
+
+## An entry
+
+```json
+{
+  "schemaVersion": 1,
+  "source": "kguardian",
+  "type": "access",
+  "cluster": "production",
+  "id": 48213,
+  "firstAt": "2026-12-30T09:14:02Z",
+  "lastAt": "2026-12-30T09:14:02Z",
+  "count": 1,
+  "total": 1,
+  "action": "export",
+  "method": "GET",
+  "route": "/workloads/{namespace}/{kind}/{name}/export",
+  "target": "/workloads/shop/Deployment/checkout/export",
+  "status": 200,
+  "credential": "read",
+  "reportedUser": "ann@example.com",
+  "client": "10.0.3.17"
+}
+```
+
+The log counts repeats of the same request instead of listing each. The first is sent at once. The
+repeats follow in a second entry with the same `id` when their time is over: five minutes, an hour
+for API keys and a day for kguardian's own components. `count` is only what was not sent before, so
+adding up `count` gives the number of requests, as long as no entry arrived twice. [How far to trust each field](/cli/access-log#who-it-was)
+is the same as in the log itself.
+
+## When the receiver is away
+
+The Broker tries again, at most five minutes apart. Entries wait in the log for
+`broker.accessLog.retentionDays` and one day more; what is still not sent then is lost. An entry that is refused
+even when it is sent alone, while others are taken, is tried again after an hour, so that it does not
+hold up the others.
+
+If the Broker stops or the connection breaks at the wrong moment, an entry arrives twice, with the same
+numbers both times. Drop those that have the same `cluster`, `id`, `firstAt` and `total` as one before.
+
+Watch these on the Broker's `/metrics`:
+
+| Metric | |
+|---|---|
+| `kguardian_access_log_forward_works` | 0 while the settings are wrong or the receiver does not take what is sent. Alert when any Broker has 0 for a while |
+| `kguardian_access_log_forward_waiting` | Entries to be sent now. Alert when it keeps rising |
+| `kguardian_access_log_forward_expired_total` | Entries that were lost because they got too old before they were sent |
+| `kguardian_access_log_forward_failures_total` | Messages the receiver did not take |
+| `kguardian_access_log_forwarded_total` | Entries it took |
+
+The Broker's log says what went wrong, without the address, because some receivers have their key
+in it.

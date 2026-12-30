@@ -193,7 +193,7 @@ func (g *CiliumPolicyGenerator) processTrafficRules(podTraffic []api.PodTraffic,
 				log.Warn().Err(err).Msgf("Skipping ingress traffic record due to invalid pod port: %s", traffic.SrcPodPort)
 				continue
 			}
-			port = intstr.FromInt(portInt)
+			port = intstr.FromInt32(int32(portInt))
 			protocolStr = string(traffic.Protocol)
 
 			log.Debug().Msgf("Processing CILIUM INGRESS: allowing peer %s to reach our pod port %d (%s)", peer, portInt, protocolStr)

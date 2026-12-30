@@ -270,6 +270,23 @@ test("get_workload_security_profile: the restricted upper bound stays unknown wi
   assert.equal(got.dimensions.images.vulnerabilities, null, "not-configured vulnerabilities stay null");
 });
 
+test("get_workload_security_profile: rbac findings are kept with their role and binding, and capped", async () => {
+  const body = fixture("profile_warn.json") as Record<string, any>;
+  const finding = { id: "rbac.secretsAccess", severity: "high", title: "t", detail: "d", role: "r", binding: "b", clusterWide: true };
+  body.dimensions.rbac = {
+    status: "risk", coverage: null, reasons: [], truncated: false,
+    analysis: { serviceAccount: "checkout", status: "risk", boundRoleCount: 1, clusterWide: true, findings: Array(25).fill(finding) },
+  };
+  routes[PROFILE_PATH] = { status: 200, body };
+  const call = async () => JSON.parse((await executeInProcessTool("get_workload_security_profile", { namespace: "payments", kind: "Deployment", name: "checkout" })).text);
+  const got = await call();
+  assert.equal(got.dimensions.rbac.analysis.findings.length, 20);
+  assert.equal(got.dimensions.rbac.analysis.findingsOmitted, 5);
+  assert.deepEqual(got.dimensions.rbac.analysis.findings[0], finding);
+  body.dimensions.rbac = { status: "unknown", coverage: null, reasons: [], truncated: false, analysis: null };
+  assert.equal((await call()).dimensions.rbac.analysis, null, "not reported stays null");
+});
+
 test("get_workload_security_profile: a risk profile carries the broker's patch verbatim; stale containers pass through", async () => {
   const risk = fixture("profile_risk.json") as Record<string, any>;
   routes["/workloads/observability/DaemonSet/node-exporter/profile"] = { status: 200, body: risk };
@@ -315,6 +332,20 @@ test("get_workload_security_profile: missing args and broker failures are tool e
   const failed = await executeInProcessTool("get_workload_security_profile", { namespace: "payments", kind: "Deployment", name: "checkout" });
   assert.equal(failed.isError, true);
   assert.match(failed.text, /500/);
+});
+
+test("get_workload_security_profile: names looked up are passed on, capped, with what they do not say", async () => {
+  const body = fixture("profile_warn.json") as Record<string, any>;
+  const one = { name: "api.example.com", addresses: ["203.0.113.9"], addressesTotal: 1 };
+  body.dimensions.network.dnsNames = { mode: "on", names: Array.from({ length: 40 }, () => one), namesTotal: 40, namesComplete: true };
+  routes[PROFILE_PATH] = { status: 200, body };
+  const ask = () => executeInProcessTool("get_workload_security_profile", { namespace: "payments", kind: "Deployment", name: "checkout" });
+  const got = JSON.parse((await ask()).text).dimensions.network.dnsNames;
+  assert.equal(got.names.length, 25);
+  assert.equal(got.namesOmitted, 15);
+  assert.match(got.note, /not proof/);
+  body.dimensions.network.dnsNames = null;
+  assert.equal(JSON.parse((await ask()).text).dimensions.network.dnsNames, null);
 });
 
 test("get_workload_security_profile: long lists are capped with counts, and the result fits the budget", async () => {
@@ -493,6 +524,24 @@ test("trimProfile keeps drift: evaluated, notEvaluated and capped items, and say
   assert.match(got.note, /NOT evaluated, so no drift item for it never means no drift/);
 });
 
+test("trimProfile and shrinkProfile keep every detection and its count", () => {
+  const programs = Array.from({ length: 12 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}/nmap` }));
+  const detections = {
+    evaluated: false,
+    notEvaluated: [{ type: "runtime", container: "side", reason: "no_runtime_data" }],
+    items: [{ type: "attackTool", findingId: "runtime.attackTool/app", severity: "high", container: "app", programs, programsTotal: 12 }],
+  };
+  const got = trimProfile({ detections }) as any;
+  assert.equal(got.detections.evaluated, false);
+  assert.deepEqual(got.detections.notEvaluated, detections.notEvaluated);
+  assert.equal(got.detections.items[0].programs.length, 5);
+  assert.equal(got.detections.items[0].programsOmitted, 7);
+  const small = shrinkProfile({ detections: got.detections, findings: [] }, 700) as any;
+  assert.deepEqual(small.detections.items, [
+    { type: "attackTool", findingId: "runtime.attackTool/app", severity: "high", container: "app", programsTotal: 12 },
+  ]);
+});
+
 test("shrinkProfile cuts drift file lists but keeps filesTotal, truncated and origins", () => {
   const files = Array.from({ length: 5 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}` }));
   const out = shrinkProfile(
@@ -535,6 +584,15 @@ test("trimProfile: images.supplyChain (v1.8) keeps the worst verdict and caps di
     supplyChain: { ...supplyChain, digests: [{ ...digests[1], signersOmitted: 4 }] } } } }) as any;
   assert.equal(withBroker.dimensions.images.supplyChain.digests[0].signersOmitted, 9);
   assert.equal(sc.digests[0].verdict, null, "not checked stays null");
+  // Build records (v1.18): the state is kept, the records are capped.
+  const built = trimProfile({ ...base, dimensions: { ...base.dimensions, images: { ...base.dimensions.images,
+    supplyChain: { ...supplyChain, digests: [
+      { ...digests[1], provenance: "verified", builds: signers.map((s) => ({ ...s, builderId: "https://github.com/example/app" })) },
+      { ...digests[2], provenance: "none", builds: [] },
+    ] } } } }) as any;
+  const [first, second] = built.dimensions.images.supplyChain.digests;
+  assert.deepEqual([first.provenance, first.builds.length, first.buildsOmitted], ["verified", 3, 5]);
+  assert.deepEqual([second.provenance, "builds" in second], ["none", false]);
   assert.match(got.note, /not_checked = never checked\) is never signed or unsigned/);
   // A broker before v1.8 sends null: kept as null (unknown).
   const old = trimProfile(base) as any;
@@ -576,4 +634,70 @@ test("trimProfile: supplyChain.imageTrust (v1.9) is kept, capped, and unavailabl
   assert.match(down.dimensions.images.supplyChain.imageTrust.note, /available false is unknown, never 'nothing would be denied'/);
   const many = trimProfile({ ...fixture("profile_image_trust_would_deny.json") as any }) as any;
   assert.ok(many.dimensions.images.supplyChain.imageTrust.results.length <= 10);
+});
+
+test("trimProfile: image vulnerabilities keep status and counts and cap the image list", () => {
+  const images = Array.from({ length: 60 }, (_, i) => ({ container: `c${i}`, state: "not_scanned", counts: null }));
+  const counts = { p0: 1, p1: 2, p2: 3, background: 4, p0Fixable: 1, p1Fixable: 0 };
+  const got = trimProfile({ dimensions: { images: { status: "risk", vulnerabilities: { status: "partial", counts, images } } } }) as any;
+  const v = got.dimensions.images.vulnerabilities;
+  assert.equal(v.status, "partial");
+  assert.deepEqual(v.counts, counts);
+  assert.ok(v.images.length < images.length);
+  assert.equal(v.images[0].counts, null, "not scanned stays null, never zero");
+});
+
+test("trimProfile keeps why a malware list may be short", () => {
+  const found = Array.from({ length: 9 }, (_, i) => ({ path: `/tmp/${i}`, name: "Unix.A-1", added: true }));
+  const malware = { found, more: 2, gap: "1 file could not be read", volumes: ["/data"], signatures: "daily 1" };
+  const got = trimProfile({ malware }) as any;
+  assert.equal(got.malware.found.length, 5);
+  assert.equal(got.malware.foundOmitted, 4);
+  assert.equal(got.malware.gap, "1 file could not be read");
+  assert.deepEqual(got.malware.volumes, ["/data"]);
+  assert.match(got.malware.note, /can be wrong/);
+  assert.equal((trimProfile({ malware: null }) as any).malware, null);
+});
+
+test("trimProfile keeps the exec guard's mode and counts, and null for never covered", () => {
+  const programs = Array.from({ length: 9 }, (_, i) => ({ path: `/tmp/${"x".repeat(300)}${i}`, blocked: true }));
+  const execGuard = { mode: "audit", programs, programsTotal: 40, programsComplete: false };
+  const got = trimProfile({ execGuard }) as any;
+  assert.equal(got.execGuard.programs.length, 5);
+  assert.equal(got.execGuard.programsOmitted, 4);
+  assert.equal(got.execGuard.programsComplete, false);
+  const small = shrinkProfile({ execGuard: got.execGuard, findings: [] }, 900) as any;
+  assert.match(small.execGuard.note, /not known to be guarded/);
+  delete small.execGuard.note;
+  assert.deepEqual(small.execGuard, { mode: "audit", programsTotal: 40, programsComplete: false });
+  assert.equal((trimProfile({ execGuard: null }) as any).execGuard, null);
+  assert.equal("execGuard" in (trimProfile({}) as any), false);
+});
+
+test("trimProfile keeps the file changes' mode and counts, and null for never watched", () => {
+  const changes = Array.from({ length: 9 }, (_, i) => ({ path: `/usr/bin/${"x".repeat(300)}${i}`, change: "create" }));
+  const fileChanges = { mode: "writesOnly", changes, changesTotal: 40, changesComplete: false };
+  const got = trimProfile({ fileChanges }) as any;
+  assert.equal(got.fileChanges.changes.length, 5);
+  assert.equal(got.fileChanges.changesOmitted, 4);
+  const small = shrinkProfile({ fileChanges: got.fileChanges, findings: [] }, 900) as any;
+  assert.match(small.fileChanges.note, /not known to be watched/);
+  delete small.fileChanges.note;
+  assert.deepEqual(small.fileChanges, { mode: "writesOnly", changesTotal: 40, changesComplete: false });
+  assert.equal((trimProfile({ fileChanges: null }) as any).fileChanges, null);
+  assert.equal("fileChanges" in (trimProfile({}) as any), false);
+});
+
+test("trimProfile keeps the connection guard's mode and counts, and null for never covered", () => {
+  const connections = Array.from({ length: 9 }, (_, i) => ({ address: `203.0.113.${i}`, port: 443, process: "x".repeat(300) }));
+  const connectionGuard = { mode: "noPolicy", connections, connectionsTotal: 40, connectionsComplete: false };
+  const got = trimProfile({ connectionGuard }) as any;
+  assert.equal(got.connectionGuard.connections.length, 5);
+  assert.equal(got.connectionGuard.connectionsOmitted, 4);
+  const small = shrinkProfile({ connectionGuard: got.connectionGuard, findings: [] }, 1000) as any;
+  assert.match(small.connectionGuard.note, /no policy limits some or all/);
+  delete small.connectionGuard.note;
+  assert.deepEqual(small.connectionGuard, { mode: "noPolicy", connectionsTotal: 40, connectionsComplete: false });
+  assert.equal((trimProfile({ connectionGuard: null }) as any).connectionGuard, null);
+  assert.equal("connectionGuard" in (trimProfile({}) as any), false);
 });

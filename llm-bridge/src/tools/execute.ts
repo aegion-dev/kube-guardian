@@ -5,7 +5,7 @@ import {
   filterByNamespace, compactTrafficSummary, compactPodsSummary, filterAlivePods, compactSvc,
 } from "./compaction.js";
 import { seccompForPod } from "./generators/seccomp.js";
-import { computeQuery, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
+import { computeQuery, summariseRecommendations, selectPodFromLatest, summariseComputeHistory } from "./compute.js";
 import {
   buildQuery, clampToolLimit, trimImagePage, trimProfile, trimProfileDiff, trimProfileList, workloadPath, POSTURE_VALUES,
   UNTRUSTED_NOTE,
@@ -19,13 +19,14 @@ import {
   generateNetworkPolicyWithComments, generateCiliumPolicyWithComments, policyToYAML, makePeerResolver,
   type PeerResolver, type PodInfo, type SelectorNoteOptions, type TrafficRow, type BrokerPodListEntry, type BrokerServiceRecord,
 } from "./generators/networkpolicy.js";
+import { withNames } from "./generators/ciliumNames.js";
 
 // In-process tool execution — this IS the assistant now. Each of the original
 // 12 tools is a broker fetch + the exact compaction the former mcp-server
 // applied, or in-process policy/seccomp generation. The G1 parity test replays
 // the shared backend fixtures through executeInProcessTool and asserts broker
-// tools match the former Go server's outputs. The three compute tools
-// (get_pod_compute, get_compute_findings, get_node_contention) post-date the
+// tools match the former Go server's outputs. The compute tools
+// (get_pod_compute, get_compute_findings, get_resource_recommendations, get_node_contention) post-date the
 // mcp-server and have no golden; they are wiring-checked there and
 // unit-tested in compute.test.ts.
 
@@ -69,6 +70,17 @@ function makeBrokerPeerResolver(): PeerResolver {
       return Array.isArray(v) ? (v as BrokerPodListEntry[]) : [];
     },
   }, SELECTOR_NOTES);
+}
+
+/** The network dimension of the pod's workload, which has the names it looked up; null when it cannot be read. */
+async function networkOf(pod: PodInfo): Promise<unknown> {
+  const [kind, name] = pod.workloadKind && pod.workload ? [pod.workloadKind, pod.workload] : ["Pod", pod.name];
+  try {
+    const profile = (await brokerGetJSON(`${workloadPath(pod.namespace, kind, name)}/profile`)) as { dimensions?: { network?: unknown } } | null;
+    return profile?.dimensions?.network ?? null;
+  } catch {
+    return null; // 404 / error ⇒ not known
+  }
 }
 
 export interface InProcessResult {
@@ -126,9 +138,13 @@ const handlers: Record<string, Handler> = {
       workload: detail.workload_name,
     };
     const type = s(a.policy_type) || "kubernetes";
+    const dnsNames = s(a.dns_names).split(",").map((n) => n.trim()).filter((n) => n !== "").slice(0, 100);
+    if (dnsNames.length > 0 && type !== "cilium") {
+      throw new Error("dns_names needs policy_type 'cilium': a Kubernetes NetworkPolicy cannot have DNS names");
+    }
     const brokerPeerResolver = makeBrokerPeerResolver();
     const { policy, comments } = type === "cilium"
-      ? await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES)
+      ? withNames(await generateCiliumPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES), await networkOf(pod), dnsNames)
       : await generateNetworkPolicyWithComments(pod, traffic, brokerPeerResolver, SELECTOR_NOTES);
     const yaml = policyToYAML(policy, comments);
     // Align with the cluster CNI (issue #1413): never refuse and never
@@ -201,6 +217,8 @@ const handlers: Record<string, Handler> = {
     };
   },
   get_compute_findings: (a) => brokerGetJSON(`/compute/findings${computeQuery({ namespace: s(a.namespace), node: s(a.node) })}`),
+  get_resource_recommendations: async (a) =>
+    summariseRecommendations(await brokerGetJSON(`/resources/recommendations${computeQuery({ namespace: s(a.namespace) })}`), s(a.name), a.limit),
   get_node_contention: (a) => {
     const node = s(a.node);
     if (!node) throw new Error("get_node_contention requires node");

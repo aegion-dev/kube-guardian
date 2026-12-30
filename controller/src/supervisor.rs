@@ -243,6 +243,14 @@ subsystems! {
     // `Ok` straight away when the feature is off. On a kernel that cannot
     // carry the probe it keeps running (backfill still works).
     RuntimeInventory => "runtime-inventory", Disposition::MayRetire;
+    // Exec guard (EXEC_GUARD, default off). `run` returns `Ok` straight away
+    // when the feature is off or the kernel cannot carry it.
+    ExecGuard => "exec-guard", Disposition::MayRetire;
+    ConnectionGuard => "connection-guard", Disposition::MayRetire;
+    // File changes (FILE_CHANGES, default off): likewise.
+    FileChanges => "file-changes", Disposition::MayRetire;
+    // DNS names (DNS_NAMES, default off): likewise.
+    DnsNames => "dns-names", Disposition::MayRetire;
     EbpfLoader => "ebpf-loader", Disposition::Required;
 }
 
@@ -979,7 +987,11 @@ mod tests {
                 "seccomp-distributor",
                 "seccomp-denials",
                 "compute-sampler",
-                "runtime-inventory"
+                "runtime-inventory",
+                "exec-guard",
+                "connection-guard",
+                "file-changes",
+                "dns-names"
             ],
             "only subsystems that are features an operator can switch off may retire; \
              everything else is capture and must be Required"

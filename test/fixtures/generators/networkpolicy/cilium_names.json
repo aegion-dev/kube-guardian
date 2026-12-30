@@ -1,0 +1,288 @@
+{
+  "about": "DNS names in place of addresses. Input for the advisor and the assistant; both must write cilium_names.golden.yaml.",
+  "service": {
+    "svc_ip": "10.96.0.10",
+    "svc_name": "kube-dns",
+    "svc_namespace": "kube-system",
+    "service_spec": {
+      "spec": {
+        "selector": {
+          "k8s-app": "kube-dns"
+        },
+        "ports": [
+          {
+            "name": "dns",
+            "port": 53,
+            "protocol": "UDP",
+            "targetPort": 53
+          },
+          {
+            "name": "metrics",
+            "port": 9153,
+            "protocol": "TCP",
+            "targetPort": 9153
+          }
+        ]
+      }
+    }
+  },
+  "traffic": [
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "10.96.0.10",
+      "traffic_in_out_port": "53",
+      "ip_protocol": "UDP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "10.96.0.10",
+      "traffic_in_out_port": "9153",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.7",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.8",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.9",
+      "traffic_in_out_port": "5432",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.10",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.11",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.12",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.13",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "203.0.113.14",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "2001:db8::7",
+      "traffic_in_out_port": "443",
+      "ip_protocol": "TCP",
+      "time_stamp": "2026-06-01T10:00:00"
+    },
+    {
+      "traffic_type": "EGRESS",
+      "pod_ip": "10.0.0.1",
+      "traffic_in_out_ip": "198.51.100.53",
+      "traffic_in_out_port": "53",
+      "ip_protocol": "UDP",
+      "time_stamp": "2026-06-01T10:00:00"
+    }
+  ],
+  "network": {
+    "status": "ok",
+    "dnsNames": {
+      "mode": "on",
+      "names": [],
+      "namesTotal": 0,
+      "namesComplete": true
+    },
+    "peers": [
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.7"
+        },
+        "names": [
+          "cdn.example.com"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.8"
+        },
+        "names": [
+          "API.example.com.",
+          "cdn.example.com"
+        ],
+        "namesTotal": 2
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.9"
+        },
+        "names": [
+          "db.example.com"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.10"
+        },
+        "names": [
+          "unwanted.example.net"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.11"
+        },
+        "names": [
+          "cdn.example.com"
+        ],
+        "namesTotal": 4
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.12"
+        },
+        "names": [
+          "cdn.example.com"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.13"
+        },
+        "names": [
+          "cdn.example.com"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "203.0.113.14"
+        },
+        "names": [
+          "cdn.example.com",
+          "not a name"
+        ],
+        "namesTotal": 2
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "2001:db8::7"
+        },
+        "names": [
+          "cdn.example.com"
+        ],
+        "namesTotal": 1
+      },
+      {
+        "direction": "egress",
+        "protocol": "TCP",
+        "port": 443,
+        "peer": {
+          "kind": "external",
+          "ip": "198.51.100.53"
+        },
+        "names": [
+          "resolver.example.com"
+        ],
+        "namesTotal": 1
+      }
+    ]
+  },
+  "chosen": [
+    "cdn.example.com",
+    "api.example.com",
+    "db.example.com.",
+    "resolver.example.com",
+    "other.example.com"
+  ],
+  "used": [
+    "api.example.com",
+    "cdn.example.com",
+    "db.example.com"
+  ],
+  "offered": [
+    "api.example.com",
+    "cdn.example.com",
+    "db.example.com",
+    "unwanted.example.net"
+  ]
+}

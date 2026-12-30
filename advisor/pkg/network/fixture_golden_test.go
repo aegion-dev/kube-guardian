@@ -664,7 +664,7 @@ func serviceTargetPortFixture() (stubBrokerData, *api.PodDetail, []api.PodTraffi
 		pods: map[string]*api.PodDetail{},
 		svcs: map[string]*api.SvcDetail{
 			"10.96.1.10": svc("api", "prod", "10.96.1.10", map[string]string{"app": "api"},
-				sp("http", 80, corev1.ProtocolTCP, intstr.FromInt(8080)),
+				sp("http", 80, corev1.ProtocolTCP, intstr.FromInt32(8080)),
 				sp("metrics", 9090, corev1.ProtocolTCP, intstr.FromString("metrics")),
 				sp("alt", 8081, corev1.ProtocolTCP, intstr.FromString("8080-tcp")),
 				sp("switch", 7000, corev1.ProtocolTCP, intstr.FromString("on"))),
@@ -677,8 +677,8 @@ func serviceTargetPortFixture() (stubBrokerData, *api.PodDetail, []api.PodTraffi
 				sp("http", 80, corev1.ProtocolTCP, intstr.FromString("http")),
 				sp("gone", 81, corev1.ProtocolTCP, intstr.FromString("missing"))),
 			"10.96.1.53": svc("dns", "kube-system", "10.96.1.53", map[string]string{"k8s-app": "kube-dns"},
-				sp("dns", 53, corev1.ProtocolUDP, intstr.FromInt(5353)),
-				sp("dns-tcp", 53, corev1.ProtocolTCP, intstr.FromInt(5354))),
+				sp("dns", 53, corev1.ProtocolUDP, intstr.FromInt32(5353)),
+				sp("dns-tcp", 53, corev1.ProtocolTCP, intstr.FromInt32(5354))),
 		},
 		allPods: []api.PodDetail{
 			withContainerPorts(*hostFixturePodDetail("node-exporter-abc12", "monitoring", "192.168.50.101",

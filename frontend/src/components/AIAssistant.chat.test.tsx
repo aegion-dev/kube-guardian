@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AIAssistant from './AIAssistant';
 import { streamChatMessage, type StreamHandlers, type StreamOptions } from '../services/aiApi';
+import '../test/desktopScreen';
 
 vi.mock('../services/aiApi', async (actual) => ({ ...(await actual<typeof import('../services/aiApi')>()), streamChatMessage: vi.fn() }));
 

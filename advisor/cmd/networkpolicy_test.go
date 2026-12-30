@@ -74,3 +74,21 @@ func TestParsePolicyType_ErrorMentionsAcceptedValues(t *testing.T) {
 		t.Errorf("error must echo the offending input %q for debuggability; got %q", "globalnetworkpolicy", msg)
 	}
 }
+
+func TestCheckDNSNames(t *testing.T) {
+	for _, tc := range []struct {
+		names []string
+		kind  network.PolicyType
+		ok    bool
+	}{
+		{nil, network.StandardPolicy, true},
+		{[]string{"api.example.com", "db.example.com."}, network.CiliumPolicy, true},
+		{[]string{"api.example.com"}, network.StandardPolicy, false},
+		{[]string{"*.example.com"}, network.CiliumPolicy, false},
+		{[]string{""}, network.CiliumPolicy, false},
+	} {
+		if err := checkDNSNames(tc.names, tc.kind); (err == nil) != tc.ok {
+			t.Errorf("checkDNSNames(%q, %s) = %v", tc.names, tc.kind, err)
+		}
+	}
+}

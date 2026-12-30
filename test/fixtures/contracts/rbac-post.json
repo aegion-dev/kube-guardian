@@ -1,0 +1,27 @@
+{
+  "serviceAccount": { "namespace": "shop", "name": "checkout" },
+  "boundRoles": [
+    {
+      "kind": "clusterRole",
+      "role": "metrics-reader",
+      "binding": "all-metrics",
+      "clusterWide": true,
+      "rules": [{ "verbs": ["get"], "nonResourceUrls": ["/metrics"] }]
+    },
+    {
+      "kind": "role",
+      "role": "config",
+      "binding": "ops/config",
+      "clusterWide": false,
+      "rules": [
+        {
+          "apiGroups": [""],
+          "resources": ["secrets"],
+          "verbs": ["get"],
+          "resourceNames": ["checkout-tls"]
+        }
+      ]
+    },
+    { "kind": "role", "role": "empty", "binding": "empty", "clusterWide": false, "rules": [] }
+  ]
+}

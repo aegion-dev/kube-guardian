@@ -21,6 +21,7 @@ import type { WorkloadProfileSummary } from '../types/seccompWorkload';
 import { crStatus } from '../utils/seccompCapture';
 import { verdictsForNamespace } from '../utils/workloads';
 import { SEVERITY_BADGE_CLASS, SEVERITY_RANK, SEVERITY_TEXT_CLASS, type Severity as SharedSeverity } from '../utils/severity';
+import { AttackPaths } from './AttackPaths';
 import { Button } from './ui/Button';
 import { EmptyState } from './ui/EmptyState';
 import { Skeleton } from './ui/Skeleton';
@@ -60,6 +61,8 @@ interface RisksViewProps {
   onOpenWorkloads?: (control?: 'seccomp') => void;
   /** Increments on the header Refresh; re-reads the would-deny verdicts (a failed read is retried this way). */
   refreshTick?: number;
+  /** The attack paths panel; it reads its own data. */
+  attackPaths?: React.ReactNode;
 }
 
 const NO_FAILED_READS: FailedReads = { traffic: 0, syscalls: 0 };
@@ -155,6 +158,7 @@ export function RisksView({
   seccompUnavailable,
   onOpenWorkloads,
   refreshTick = 0,
+  attackPaths,
 }: RisksViewProps) {
   const workloads = useMemo(() => pods.filter((p) => !p.isExternal), [pods]);
 
@@ -371,6 +375,8 @@ export function RisksView({
         <StatStrip count={stats.length} label="Posture">
           {stats.map((s) => <StatTile key={s.label} {...s} />)}
         </StatStrip>
+
+        {attackPaths}
 
         {/* What the pod-derived findings below cannot see. */}
         {podsUnknown && podsLoading ? (
@@ -621,7 +627,7 @@ export function RisksView({
  * While the list is loading, or failed with nothing cached, the tile shows a
  * dash and says why, rather than a false 0/0 or a silent gap.
  */
-export function RisksRoute({ refreshTick = 0, ...props }: Omit<RisksViewProps, 'seccompProfiles' | 'seccompUnavailable'> & { refreshTick?: number }) {
+export function RisksRoute({ refreshTick = 0, ...props }: Omit<RisksViewProps, 'seccompProfiles' | 'seccompUnavailable' | 'attackPaths'> & { refreshTick?: number }) {
   const { profiles, error, loading, refresh } = useSeccompProfiles();
   // Reload the posture tile's data on the header Refresh (skip the mount).
   const seenTick = useRef(refreshTick);
@@ -632,7 +638,7 @@ export function RisksRoute({ refreshTick = 0, ...props }: Omit<RisksViewProps, '
   }, [refreshTick, refresh]);
   const listed = profiles.length > 0 || (!loading && !error);
   const unavailable = listed ? undefined : loading ? 'the Broker has not answered the profile list yet' : `the profile list could not be read (${error})`;
-  return <RisksView {...props} refreshTick={refreshTick} seccompProfiles={listed ? profiles : undefined} seccompUnavailable={unavailable} />;
+  return <RisksView {...props} refreshTick={refreshTick} attackPaths={<AttackPaths refreshTick={refreshTick} />} seccompProfiles={listed ? profiles : undefined} seccompUnavailable={unavailable} />;
 }
 
 function Section({

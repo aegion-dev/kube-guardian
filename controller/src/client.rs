@@ -88,6 +88,32 @@ fn broker_auth_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Adds the token that tells the broker which node this is, when the chart
+/// mounts one. Read every time: the kubelet replaces it before it expires.
+pub(crate) fn from_this_node(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match env::var("BROKER_NODE_TOKEN_FILE") {
+        Ok(path) if !path.trim().is_empty() => with_node_token(request, path.trim()),
+        _ => request,
+    }
+}
+
+fn with_node_token(request: reqwest::RequestBuilder, path: &str) -> reqwest::RequestBuilder {
+    let token = std::fs::read_to_string(path).map_err(|e| e.to_string());
+    let value = token
+        .and_then(|t| reqwest::header::HeaderValue::from_str(t.trim()).map_err(|e| e.to_string()));
+    match value {
+        Ok(mut v) => {
+            v.set_sensitive(true);
+            request.header("X-Kguardian-Node-Token", v)
+        }
+        Err(e) => {
+            // The write goes out all the same; the broker counts it as unproven.
+            debug!(error = %e, "could not read this node's broker token");
+            request
+        }
+    }
+}
+
 pub(crate) async fn api_post_call(v: Value, path: &str) -> Result<(), Error> {
     api_post_call_json(v, path).await.map(|_| ())
 }
@@ -126,8 +152,7 @@ pub(crate) async fn api_post_call_json(v: Value, path: &str) -> Result<Value, Er
         .map_err(|e| Error::Custom(format!("Failed to serialize JSON: {}", e)))?;
 
     // The bearer token, when configured, is a default header of CLIENT.
-    let res = CLIENT
-        .post(&url)
+    let res = from_this_node(CLIENT.post(&url))
         .header("content-type", "application/json")
         .body(json_bytes)
         .send()
@@ -521,5 +546,24 @@ mod tests {
             build_url("http://gateway/broker/", "pod/traffic"),
             "http://gateway/broker/pod/traffic"
         );
+    }
+
+    #[test]
+    fn the_node_token_is_read_anew_and_a_missing_one_does_not_stop_the_write() {
+        let sent = |path: &str| {
+            let r = with_node_token(reqwest::Client::new().post("http://broker/x"), path);
+            let r = r.build().unwrap();
+            r.headers().get("X-Kguardian-Node-Token").cloned()
+        };
+        let file = std::env::temp_dir().join(format!("kg-node-token-{}", std::process::id()));
+        let path = file.to_str().unwrap();
+        for token in ["first", "second"] {
+            std::fs::write(&file, format!("{token}\n")).unwrap();
+            let got = sent(path).unwrap();
+            assert_eq!(got, token);
+            assert!(got.is_sensitive());
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(sent(path).is_none());
     }
 }

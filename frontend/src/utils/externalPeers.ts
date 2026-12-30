@@ -20,8 +20,8 @@ import {
   PRIVATE_PEER_TOOLTIP,
   UNATTRIBUTED_LABEL,
   UNATTRIBUTED_NAMESPACE,
-  UNATTRIBUTED_PEER_TOOLTIP,
-  SERVICE_LOOKUP_FAILED_TOOLTIP,
+  unattributedReasonTooltip,
+  type UnattributedReason,
   isPlaceholderPod,
   peerGroupIdentity,
   peerKey,
@@ -80,10 +80,10 @@ export function localNodeForPeer(
 }
 
 /** The Unattributed node's tooltip: what its addresses are (former holders, failed Service lookups, or both). */
-function unattributedTooltip(lookupFailed: readonly boolean[]): string {
-  if (lookupFailed.every(Boolean)) return SERVICE_LOOKUP_FAILED_TOOLTIP;
-  if (!lookupFailed.some(Boolean)) return UNATTRIBUTED_PEER_TOOLTIP;
-  return `${UNATTRIBUTED_PEER_TOOLTIP}; for some addresses: ${SERVICE_LOOKUP_FAILED_TOOLTIP}`;
+function unattributedTooltip(reasons: readonly (UnattributedReason | undefined)[]): string {
+  // Former holders first.
+  const texts = [undefined, 'other-namespace', 'service-lookup-failed'] as const;
+  return texts.filter((r) => reasons.includes(r)).map(unattributedReasonTooltip).join('; for some addresses: ');
 }
 
 export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
@@ -101,8 +101,8 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
     ip: string;
     stored: boolean;
     unattributed: boolean;
-    /** Unattributed because the Service lookup failed (no pod ever held the IP), not a former holder. */
-    lookupFailed?: boolean;
+    /** Why it is unattributed; none for a former holder. */
+    reason?: UnattributedReason;
     ingressTraffic: NetworkTraffic[];
     egressTraffic: NetworkTraffic[];
   }
@@ -144,10 +144,10 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
         // Guarded out, a stored Service that no longer fronts the IP, or a
         // failed Service lookup: the Unattributed node — the same peer the
         // generators render as an ipBlock. Never re-derived from the IP.
-        const lookupFailed = peer.kind === 'unattributed' && peer.reason === 'service-lookup-failed';
-        e = entry(`unattributed:${remoteIp}`, { podInfo: null, svc: null, ip: remoteIp, stored: false, unattributed: true, lookupFailed });
-        // A lookup-failed entry is one whose every row failed the lookup.
-        if (!lookupFailed) e.lookupFailed = false;
+        const reason = peer.kind === 'unattributed' ? peer.reason : undefined;
+        e = entry(`unattributed:${remoteIp}`, { podInfo: null, svc: null, ip: remoteIp, stored: false, unattributed: true, reason });
+        // The reason is given only when it is that of every row.
+        if (!reason) e.reason = undefined;
       }
 
       const trafficType = traffic.traffic_type?.toLowerCase();
@@ -219,7 +219,7 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
   };
   const internetEntries: { pod: PodInfo; ingressTraffic: NetworkTraffic[]; egressTraffic: NetworkTraffic[] }[] = [];
   const privateEntries: typeof internetEntries = [];
-  const unattributedEntries: { pod: PodInfo; peerKey: string; lookupFailed: boolean; ingressTraffic: NetworkTraffic[]; egressTraffic: NetworkTraffic[] }[] = [];
+  const unattributedEntries: { pod: PodInfo; peerKey: string; reason: UnattributedReason | undefined; ingressTraffic: NetworkTraffic[]; egressTraffic: NetworkTraffic[] }[] = [];
   const placeholderEntries: Array<[string, Entry]> = [];
   const groupByWorkload = new Map<string, string>(); // workloadKey → identity group key
 
@@ -228,7 +228,7 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
       unattributedEntries.push({
         pod: { pod_name: ext.ip, pod_ip: ext.ip, pod_namespace: UNATTRIBUTED_NAMESPACE, time_stamp: '', node_name: '', is_dead: false },
         peerKey: entryKey,
-        lookupFailed: ext.lookupFailed === true,
+        reason: ext.reason,
         ingressTraffic: ext.ingressTraffic,
         egressTraffic: ext.egressTraffic,
       });
@@ -374,7 +374,7 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
       unattributedEntries.flatMap((e) => e.ingressTraffic),
       unattributedEntries.flatMap((e) => e.egressTraffic),
       UNATTRIBUTED_NAMESPACE,
-      { peerKeys: unattributedEntries.map((e) => e.peerKey), tooltip: unattributedTooltip(unattributedEntries.map((e) => e.lookupFailed)) },
+      { peerKeys: unattributedEntries.map((e) => e.peerKey), tooltip: unattributedTooltip(unattributedEntries.map((e) => e.reason)) },
     );
   }
 

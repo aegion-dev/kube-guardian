@@ -66,7 +66,7 @@ test.each(Object.keys(WL))('%s: the chip shows the profile verdict and agrees wi
   const title = chip.getAttribute('title')!;
   if (sc.verdict === 'invalid') expect(title).toMatch(/Affects the posture: an invalid signature makes Images risk\./);
   else if (sc.verdict === 'verified') expect(title).toMatch(/signatures alone never make it OK\./);
-  else expect(title).toMatch(/keeps Images from OK once vulnerability data exists, but is not a risk on its own\./);
+  else expect(title).toMatch(/keeps Images from OK even with a clean vulnerability scan, but is not a risk on its own\./);
   expect(title).not.toMatch(/not part of the rollup/);
 });
 

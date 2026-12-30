@@ -77,8 +77,8 @@ func init() {
 
 	// Add PersistentPreRun for handling Kubernetes setup
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
-		// Skip version command to avoid unnecessary Kubernetes setup
-		if cmd.Name() == "version" {
+		// These need no cluster: a CI runner has no kubeconfig.
+		if cmd.Name() == "version" || cmd == imagesScanCmd {
 			return
 		}
 

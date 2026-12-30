@@ -12,7 +12,8 @@ global:
 
   # -- The cluster's DNS domain. Used for the frontend Service's full
   # in-cluster name (`<svc>.<ns>.svc.<clusterDomain>`) in the UI's allowed
-  # host names. Other in-cluster URLs the chart renders still use
+  # host names, and to tell names in the cluster from others in
+  # `controller.dnsNames`. Other in-cluster URLs the chart renders still use
   # `cluster.local`.
   clusterDomain: cluster.local
 
@@ -232,6 +233,69 @@ controller:
     # default until its overhead is measured: capability checks are
     # frequent on busy nodes.
     capabilities: false
+
+  # Programs a container starts that are not part of its image: written after
+  # it started, held in memory only, or under /dev. See
+  # https://docs.kguardian.dev/concepts/exec-guard for what that misses.
+  execGuard:
+    # -- `audit` logs each such program, `block` also refuses to start it.
+    # `off` loads nothing. A pod can choose for itself with the annotation
+    # `kguardian.dev/exec-guard: off|audit|block`. Use `audit` first: images
+    # that install something or run `chown -R` when they start would break.
+    mode: "off"
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
+  # Connections a container starts that no rule allows. The rules are the egress
+  # rules of the AuditNetworkPolicies and AuditClusterNetworkPolicies with the
+  # annotation `kguardian.dev/connection-guard: "on"`; pods that none of those
+  # selects are left alone. Needs the evaluator. See
+  # https://docs.kguardian.dev/concepts/connection-guard for what that misses.
+  connectionGuard:
+    # -- `audit` logs each such connection, `block` also refuses it. `off`
+    # loads nothing. A pod can choose for itself with the annotation
+    # `kguardian.dev/connection-guard: off|audit|block`. Use `audit` first.
+    mode: "off"
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
+  # The names containers look up, so that a connection out of the cluster shows
+  # as `api.example.com` and not only as an address. See
+  # https://docs.kguardian.dev/concepts/dns-names for what it misses.
+  dnsNames:
+    # -- Read the DNS answers containers get, and keep the names with their
+    # addresses. A pod can choose for itself with the annotation
+    # `kguardian.dev/dns-names: "off"|"on"`.
+    enabled: false
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+
+  # Changes a container makes to files that matter: programs, libraries,
+  # logins, certificates, cron jobs. See
+  # https://docs.kguardian.dev/concepts/file-changes for the list, and for what
+  # that misses.
+  fileChanges:
+    # -- Report a container that writes, replaces, removes or links such a
+    # file, or changes its owner or mode. Nothing is refused. A pod can choose
+    # for itself with the annotation `kguardian.dev/file-changes: "off"|"on"`.
+    enabled: false
+    # -- Only in these namespaces. Empty is all but `excludedNamespaces`.
+    namespaces: []
+    # -- Files and directories to watch besides the built-in ones, as the
+    # container sees them, such as `/app/config`. A whole name can be `*`:
+    # `/home/*/.kube`.
+    paths: []
+
+  nodeChecks:
+    # -- Check how each node's kubelet, and on control plane nodes the API
+    # server, controller manager, scheduler and etcd, are configured. Reads
+    # the arguments of the running processes and the config files they name,
+    # every half hour, and reports a result and a reason per check, never a
+    # value. The API server's encryption config holds keys and is not
+    # opened. Needs no extra permission. Off by default: anyone who can read
+    # the broker can then see where the cluster is weak, so turn on
+    # broker.auth first.
+    enabled: false
 
 # -- Syscall capture tier for the controller's eBPF probe. Sets
 # `SYSCALL_CAPTURE_LEVEL` / `SYSCALL_CUSTOM_LIST` on the controller DaemonSet.
@@ -503,7 +567,8 @@ nodeCatalog:
   enabled: false
   # -- Catalog generation (`NODE_CATALOG_EPOCH`). Raising it re-catalogs
   # every digest once, for example after a cataloger fix. 1 to `maxEpoch`.
-  epoch: 1
+  # 2 searches the files of images for secrets.
+  epoch: 2
   # -- Broker kill switch (`NODE_CATALOG_GRANTS`). `false` stops every new
   # grant at once; uploads under a live lease still complete.
   grants: true
@@ -538,6 +603,48 @@ nodeCatalog:
   # root instead of the plain handle (`NODE_CATALOG_RO_CLONE`, Linux 5.12
   # and later; falls back to the handle when the kernel refuses).
   readOnlyClone: false
+  # -- Also list the packages installed on each node itself, and compare them
+  # with the vulnerability database. The Controller copies the node's package
+  # database (dpkg, rpm or apk) to an emptyDir and hands the worker only that
+  # copy. On Talos it reads the component list that Talos ships. Needs
+  # `supplychain.enabled` and `supplychain.grype.enabled` to find
+  # vulnerabilities.
+  nodePackages: false
+  malware:
+    # -- Compare the files of running containers with ClamAV's signatures of
+    # malware for Linux. It reports what matches and never stops or removes
+    # anything. The supplychain pod downloads the signatures from
+    # `database.clamav.net`, so this needs `supplychain.enabled` and
+    # `supplychain.brokerIngest.enabled`. The nodes get them from the Broker.
+    # Volumes and the inside of archives are not looked at.
+    enabled: false
+    # -- How often files that changed since a container started are compared,
+    # in seconds, from 600 to 86400. All files are compared when a container
+    # starts and when there are new signatures, which is about once a day.
+    intervalSeconds: 3600
+    freshclam:
+      image:
+        # -- Image with freshclam, ClamAV's own updater, and a first copy of
+        # its databases
+        repository: docker.io/clamav/clamav
+        # -- freshclam image pull policy
+        pullPolicy: IfNotPresent
+        # -- ClamAV version tag, with the digest it had when it was tested. It
+        # must run as a user other than root.
+        tag: "1.5.5-debian-unprivileged@sha256:b3270869eb25ca2d1688186d10b6a5d0552bb7c675216eab7c41c5b1d3c8ae08"
+        # -- Overrides the image tag using SHA digest
+        sha: ""
+      # -- A mirror of your own to download from instead, such as
+      # `https://clamav.example.org`. Needed where nodes have no way out.
+      privateMirror: ""
+      # -- freshclam resources. The databases take about 200 MB of disk.
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
   worker:
     image:
       # -- Cataloger image repository
@@ -915,6 +1022,180 @@ broker:
   # check its max_connections when raising replicaCount or this value.
   dbPoolMaxSize: 32
 
+  # Messages to Slack or a webhook when a workload gets a new P0/P1 finding
+  # or drifts from its baseline. The first hour records what is already
+  # there and sends nothing. Needs outbound access to the receiver.
+  alerts:
+    enabled: false
+    # -- Name of an existing Secret in the release namespace holding the
+    # webhook URL. REQUIRED when enabled=true. A Slack webhook URL is a
+    # credential, so it has no plain value here:
+    #   kubectl -n <ns> create secret generic kguardian-alerts \
+    #     --from-literal=url=https://hooks.slack.com/services/...
+    existingSecret: ""
+    # -- Secret key holding the URL.
+    urlKey: url
+    # -- Secret key holding a bearer token to send. Optional: ignored when
+    # the Secret has no such key.
+    tokenKey: token
+    # -- "slack" (Slack, Mattermost, Rocket.Chat), "teams", "pagerduty" or
+    # "webhook" (JSON with every field of the finding). PagerDuty takes its
+    # integration key under tokenKey and needs no address.
+    format: slack
+    # -- Lowest tier that alerts: "P1" (P0, P1 and drift) or "P0" (P0 only).
+    minTier: P1
+    # -- Also say when a finding is gone, once its check has not found it for an
+    # hour. PagerDuty then resolves its alert. Left empty: only to PagerDuty.
+    sendResolved: null
+    # -- Base URL of the kguardian UI, e.g. https://kguardian.example.com.
+    # Messages then link to the workload.
+    uiUrl: ""
+    # -- Send only what no route below takes to the destination above.
+    unroutedOnly: false
+    # -- More destinations, such as one per team. Each has a `name`, an
+    # `existingSecret` (keys as above), and optionally `namespaces` and
+    # `dimensions` (all when left out; see the guide), `format`, `minTier`, `sendResolved`, `urlKey` and
+    # `tokenKey`. With
+    # `format: email` it has `to` instead of a Secret, and needs email below. A
+    # finding goes to every one it fits. With routes, existingSecret above can
+    # stay empty. One that shares a Secret needs its own urlKey and tokenKey.
+    routes: []
+    # - name: payments team
+    #   namespaces: [payments, checkout]
+    #   existingSecret: kguardian-alerts-payments
+    #   format: teams
+    # - name: on call
+    #   existingSecret: kguardian-alerts-pagerduty
+    #   format: pagerduty
+    #   minTier: P0
+    #   dimensions: [runtime, podSecurity]
+    # - name: security
+    #   format: email
+    #   to: [security@example.com]
+
+  # Lets people create a Jira issue for a finding, next to its owner and due
+  # date. Only a role with followUps can.
+  jira:
+    # -- E.g. https://example.atlassian.net. Empty: no button.
+    url: ""
+    # -- Key of the project, e.g. SEC.
+    project: ""
+    issueType: Task
+    labels: []
+    # -- Existing Secret with the token. For Jira Cloud also the mail address
+    # of the account it belongs to; leave that out for Data Center:
+    #   kubectl -n <ns> create secret generic kguardian-jira \
+    #     --from-literal=user=... --from-literal=token=...
+    existingSecret: ""
+    userKey: user
+    tokenKey: token
+
+  # The mail server for reports, and for alert routes with format: email.
+  email:
+    # -- Its name. Empty: no mail is sent.
+    host: ""
+    port: 587
+    # -- "starttls", "tls" (encrypted from the start, usually port 465) or
+    # "none", which is only for a relay inside the cluster without a login.
+    tls: starttls
+    # -- The sender, e.g. "kguardian <kguardian@example.com>".
+    from: ""
+    # -- Existing Secret with the login, if the server wants one:
+    #   kubectl -n <ns> create secret generic kguardian-email \
+    #     --from-literal=username=... --from-literal=password=...
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
+
+  # -- Summaries by mail: urgent findings and which are new, compliance and
+  # overdue follow-ups. Each has a `name`, `every` (day, week or month: the
+  # first), `to`, and optionally `weekday` (monday), `hour` (UTC, 7) and
+  # `namespaces` (all of them when left out).
+  reports: []
+  # - name: weekly
+  #   every: week
+  #   weekday: monday
+  #   hour: 7
+  #   to: [security@example.com]
+
+  # Image scans posted by CI with `kubectl kguardian images scan --record`,
+  # listed in the UI under Images, CI scans. A record only: they never change
+  # the tier, findings or alerts of anything that runs.
+  ciScans:
+    # -- Accept scans from CI. Requires broker.auth.enabled=true in scoped
+    # mode, with a `ci` key (broker.auth.keys.ci) in the auth Secret. CI must
+    # be able to reach the Broker: expose only `POST /ci/scans`, over TLS.
+    enabled: false
+    # -- Delete scans older than this many days. 0 keeps them. At most 20 per
+    # repository and 1000 in all are kept either way.
+    retentionDays: 90
+
+  # Who viewed or exported a report, changed something, or was refused. Read it
+  # with `kubectl kguardian access-log` and the admin
+  # token, or in the UI with a role that has `accessLog` (frontend.roles).
+  accessLog:
+    # -- Keep the log. Requires broker.auth.enabled=true in scoped mode, and
+    # an `admin` or `audit` key in the auth Secret to read it. It holds personal data:
+    # client addresses, and names or email addresses with frontend.sso.enabled.
+    enabled: false
+    # -- Delete entries older than this many days, also after turning the log
+    # off. From 300,000 entries on, fewer kinds are listed.
+    retentionDays: 365
+    # Send every entry on to a SIEM over HTTP, within half a minute. Read
+    # docs/guides/siem.mdx.
+    forward:
+      # -- Send the entries on, the first time all that are kept.
+      enabled: false
+      # -- Name of an existing Secret in the release namespace with the
+      # receiver's address. REQUIRED when enabled=true.
+      existingSecret: ""
+      # -- Secret key holding the address.
+      urlKey: url
+      # -- Secret key holding a token to send. Optional: ignored when the
+      # Secret has no such key.
+      tokenKey: token
+      # -- "json" (a JSON array), "ndjson" (one object a line) or "splunk"
+      # (HTTP Event Collector).
+      format: json
+      # -- Header to send exactly what is under tokenKey in, such as DD-API-KEY.
+      # Empty: "Authorization: Bearer <token>", or "Splunk <token>" for that format.
+      tokenHeader: ""
+      # -- A name for this cluster, in every entry. Set it when more than one
+      # cluster sends to the same place.
+      clusterName: ""
+
+  # Keys that let programs outside the cluster read the API, at /v1 on the UI's
+  # address. Read docs/guides/api-keys.mdx.
+  apiKeys:
+    # -- Take API keys. They only read, expire, and can be limited to
+    # namespaces. Requires broker.accessLog.enabled=true. Make them in the UI
+    # with a role that has `apiKeys` (frontend.roles), or with
+    # `kubectl kguardian api-keys` and the admin token. With
+    # frontend.sso.enabled this adds an HTTPRoute that lets /v1 past the
+    # sign-in; the UI server takes nothing but these keys there.
+    enabled: false
+
+  compliance:
+    # -- Keep one summary of the compliance report per day, for the cluster
+    # and for each namespace, this many days. The default covers a yearly
+    # audit. 0 keeps none. Counts only, a few KB per namespace and day.
+    historyDays: 400
+    # -- Failures of the compliance report you accept, each with a reason, an
+    # owner and the last day it applies (UTC). They show as `accepted`, never
+    # as passing, and count as failing again once expired. Leave out kind and
+    # name to cover a whole namespace. For the checks on nodes, set `node`
+    # instead of `namespace`: a node's name, or "*" for every node. An edit
+    # needs no restart.
+    # Example:
+    #   - namespace: monitoring
+    #     kind: DaemonSet
+    #     name: node-exporter
+    #     checks: [hostNamespaces, hostNetwork, hostPID, hostPathVolumes]
+    #     reason: Reads host metrics
+    #     owner: platform-team
+    #     expires: "2027-03-31"
+    exceptions: []
+
   imageInventory:
     # -- How long, in seconds, an image digest keeps counting as running
     # after a pod last reported it. The controller re-posts every live pod
@@ -933,12 +1214,19 @@ broker:
     # rows continuously, so only digests no running pod has reported for
     # `days` are pruned (a finished rollout's old image, a deleted
     # workload), followed by images nothing references any more. The
-    # tables are sized by what runs, not by time.
+    # tables are sized by what runs, not by time. The same settings prune
+    # the RBAC inventory (one row per ServiceAccount).
     retention:
       # -- Prune inventory rows no running pod has refreshed for this many
       # days. Set to 0 to disable pruning (rows of deleted workloads are
       # then kept forever).
       days: 30
+      # -- Shorter window, in days, for one-off runs: Jobs no CronJob owns
+      # and bare pods. Each run is a workload of its own, so on clusters
+      # where an operator creates Jobs continuously they pile up and slow the
+      # vulnerability rebuilds. A pod that still exists keeps its row. 0
+      # applies `days` to them too; ignored when not shorter than `days`.
+      finishedRunDays: 1
       # -- How often the cleanup pass runs, in seconds. Minimum 60.
       intervalSeconds: 3600
       # -- Rows deleted per batched DELETE. Same [100, 100000] clamp as
@@ -1155,15 +1443,45 @@ broker:
     # -- Secret keys per scope (mode=scoped). read and ingest must exist;
     # supplychain must exist when supplychain.enabled; admin is optional;
     # catalog is read only when nodeCatalog.enabled, and optional (without
-    # it the node catalog idles).
+    # it the node catalog idles); rbac is read only when
+    # evaluator.rbacInventory.enabled or
+    # evaluator.networkPolicyInventory.enabled or
+    # evaluator.outsideAccess.enabled or
+    # evaluator.configMapSecrets.enabled or
+    # broker.auth.nodeIdentity.enabled, and optional (without it
+    # all of them are refused); ci is read only when broker.ciScans.enabled, and
+    # must then exist; audit reads the access log and nothing else, is read only
+    # when a role in frontend.roles has accessLog, and must then exist; apikeys
+    # manages API keys and nothing else, the same way for a role with apiKeys;
+    # followups sets owners and due dates and comments on findings, the same way
+    # for a role with followUps; roles reads and changes the roles made in the UI,
+    # the same way for a role with editRoles; scim is what your identity provider
+    # sends people and groups with (frontend.roles.scim).
     keys:
       read: read
       ingest: ingest
       supplychain: supplychain
       admin: admin
       catalog: catalog
+      rbac: rbac
+      ci: ci
+      audit: audit
+      apikeys: apikeys
+      followups: followups
+      roles: roles
+      scim: scim
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
+    nodeIdentity:
+      # -- Count what the node agents write by whether it is about their own
+      # node, in the metric kguardian_agent_writes_total. Every agent holds the
+      # same ingest token, so without this one compromised node could write
+      # about pods on any other and nothing would show it. Nothing is refused.
+      # Each agent proves its node with a token the kubelet issues, and the
+      # evaluator tells the broker where pods run. Needs mode=scoped, an rbac
+      # key in the Secret, evaluator.enabled and Kubernetes 1.30 or newer. Lets
+      # the broker create TokenReviews, which is how it checks a token.
+      enabled: false
 
   # -- Ingress NetworkPolicy for the broker. Unless broker.auth is enabled
   # the broker HTTP API is unauthenticated, so this restricts which in-cluster sources may reach
@@ -1389,6 +1707,36 @@ database:
     # control comparable to the database itself.
     preUpgradeBackup: false
 
+  # A dump of the database on a volume of its own, on a schedule, and a job to
+  # go back to one. Works with an external database too, if database.image is of
+  # the same major version. Read docs/guides/backup-and-upgrade.mdx.
+  backup:
+    # -- Back up on a schedule.
+    enabled: false
+    # -- When, in cron's words, in the time zone of the cluster's
+    # kube-controller-manager.
+    schedule: "17 2 * * *"
+    # -- How many to keep. The oldest goes only after a new one was written
+    # and read back. Those of an earlier database, before a loss, stay.
+    keep: 7
+    # -- The Health page reports a problem when the last one is older than
+    # this. Raise it with a schedule that runs less than daily.
+    staleAfterHours: 48
+    # -- Use this PersistentVolumeClaim instead of creating one.
+    existingClaim: ""
+    # -- Size of the volume. It holds `keep` dumps and the one being written.
+    size: 10Gi
+    # -- StorageClass of the volume. Empty: the cluster's default. One on
+    # other disks than the database's survives losing those.
+    storageClassName: ""
+    # -- Resources of the backup and restore pods.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 512Mi
+
   container:
     # -- PostgreSQL container port
     port: 5432
@@ -1423,13 +1771,15 @@ database:
     seccompProfile:
       type: RuntimeDefault
 
-  # -- Database container security context. Non-root with dropped capabilities
+  # -- Database container security context. Non-root with dropped
+  # capabilities and a read-only root filesystem: the data directory is the
+  # PVC, and the chart mounts emptyDirs at /var/run/postgresql and /tmp.
   securityContext:
     privileged: false
     capabilities:
       drop:
       - ALL
-    readOnlyRootFilesystem: false
+    readOnlyRootFilesystem: true
     runAsNonRoot: true
     runAsUser: 999
     allowPrivilegeEscalation: false
@@ -1515,6 +1865,21 @@ frontend:
     name: ""
     # -- Automount API credentials for a service account
     automountServiceAccountToken: false
+
+  # -- Name of this cluster in the UI. Empty shows "Primary".
+  clusterName: ""
+  # -- Other clusters to show in this UI, each through its own Broker. The UI
+  # server needs to reach `url`, and presents that Broker's `read` token. See
+  # the guide "Several clusters in one UI".
+  clusters: []
+  #  - id: staging               # in links; lower-case letters, digits, dashes
+  #    name: Staging             # shown; defaults to the id
+  #    url: https://kguardian-broker.staging.example.com
+  #    existingSecret: kguardian-staging   # in this namespace
+  #    tokenKey: token           # key with the read token (default: token)
+  #    caKey: ca.crt             # key with the CA of the certificate; leave out
+  #                              # for a public one
+  #    allowHttp: false          # http sends the token unencrypted
 
   # -- Annotations to add to frontend pods
   podAnnotations: {}
@@ -1668,6 +2033,11 @@ frontend:
     enabled: false
     # -- Name of the HTTPRoute to protect (you or your gitops render the route)
     httpRouteName: ""
+    # -- Namespace of that HTTPRoute, and where the SecurityPolicy is rendered.
+    # A SecurityPolicy only attaches to a targetRef in its own namespace, so
+    # this must be the namespace the route lives in. Empty = the release
+    # namespace (kguardian.namespace).
+    httpRouteNamespace: ""
     # -- Hostnames for the /oauth2 auth-flow route — must match the app host
     hostnames: []
     #  - kguardian.example.com
@@ -1691,6 +2061,61 @@ frontend:
     headersToBackend:
       - x-auth-request-user
       - x-auth-request-email
+    # -- Which header names the user in broker.accessLog. Empty is
+    # x-auth-request-email with sso.enabled, and none without. Set it too when
+    # you put your own SSO proxy in front of the UI. The proxy must always set
+    # or remove the header (oauth2-proxy: --set-xauthrequest): if it does not,
+    # a visitor can send their own.
+    userHeader: ""
+
+  roles:
+    # -- Show people only what their roles include. The UI server asks
+    # oauth2-proxy who is signed in, for every request, and refuses anyone
+    # without a role. Needs oauth2-proxy: `sso.enabled`, or `userinfoUrl` for
+    # one you run in front of the UI yourself. It limits the UI only; turn on
+    # `broker.auth.enabled` too, and `ai.chat.auth` with the assistant, or
+    # anything in the cluster can go around it. Read docs/guides/roles.mdx.
+    enabled: false
+    # -- Address of oauth2-proxy's `/oauth2/userinfo` as the UI pod reaches it.
+    # Empty is the Service in `sso.oauth2Proxy`.
+    userinfoUrl: ""
+    scim:
+      # -- Take people and groups from your identity provider (Entra ID, Okta and
+      # others) by SCIM 2.0, at `/scim/v2` on the UI's address. Their groups then
+      # count for the roles instead of those of the sign-in, and someone who is
+      # deactivated there loses access here within seconds. Your identity provider
+      # must reach that address; with `sso.enabled` this adds an HTTPRoute that
+      # lets the path past the sign-in, for the `scim` key of the Broker's Secret
+      # only. Read docs/guides/scim.mdx.
+      enabled: false
+    # -- The roles. Someone with several has all of them together. `groups` are
+    # compared exactly, as your identity provider sends them; `users` are email
+    # addresses; `everyone` is everyone who is signed in. `clusters` are ids
+    # from `frontend.clusters`, `primary` for this one, or "*" for all; empty is
+    # `primary`. `namespaces` limits the role to those of its clusters, by exact
+    # name; without it, all. `assistant` allows the AI assistant, which reads
+    # this whole cluster, so not together with `namespaces`. `accessLog` shows
+    # who looked at what in this cluster; it needs `broker.accessLog.enabled`
+    # and an `audit` key in the Broker's Secret, and not `namespaces` either.
+    # `apiKeys` lets them make and revoke API keys; it needs
+    # `broker.apiKeys.enabled` and an `apikeys` key in that Secret, and not
+    # `namespaces`. `followUps` lets them give findings an owner, a due date, a
+    # ticket and comments, in the namespaces of that role; it needs a `followups`
+    # key in that Secret. `editRoles` lets them make more roles in the UI, and so
+    # decide who sees what; it needs a `roles` key in that Secret.
+    rules: []
+    #  - name: Operators
+    #    groups: [platform-team]
+    #    clusters: ["*"]
+    #    assistant: true
+    #    accessLog: true
+    #  - name: Staging testers
+    #    groups: [qa]
+    #    users: [contractor@example.com]
+    #    clusters: [staging]
+    #  - name: Shop team
+    #    groups: [shop]
+    #    namespaces: [shop, shop-jobs]
 # AI assistant switch. The assistant is a single workload (llm-bridge) that
 # runs the tools and the NetworkPolicy / seccomp generation in-process — the
 # former mcp-server and advisor-serve components are retired. `ai.enabled`
@@ -2249,6 +2674,79 @@ evaluator:
       scrapeTimeout: 10s
       labels: {}
 
+  rbacInventory:
+    # -- Report what each workload's ServiceAccount is allowed to do in its
+    # security profile (`dimensions.rbac`): cluster-admin, wildcard grants,
+    # Secret reads, privilege escalation and similar. The evaluator lists
+    # every Role, ClusterRole and binding in the cluster, so enabling this
+    # adds `list` on those four resources to its ClusterRole. Off by default;
+    # `dimensions.rbac` is then `unknown`. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret.
+    enabled: false
+    # -- How often RBAC is listed and reported (Go duration, 30s to 15m).
+    interval: 5m
+
+  outsideAccess:
+    # -- Report how workloads can be reached from outside the cluster, for the
+    # workload profile. Reads Services, EndpointSlices, Ingresses, Gateway API
+    # routes and nodes. Istio, Traefik, Contour, OpenShift, Emissary, Kong,
+    # APISIX, Gloo, NGINX and Knative routes are not read: while the cluster has
+    # any, a workload without a known way in is `unknown`. Adds `list` on these
+    # kinds to the evaluator's ClusterRole. Off by default. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret.
+    enabled: false
+    # -- How often everything is listed and reported (Go duration, 30s to 15m).
+    interval: 5m
+
+  networkPolicyInventory:
+    # -- Report which workloads an applied network policy restricts, for the
+    # compliance report and the workload profile. Reads NetworkPolicies and
+    # Cilium policies. While the cluster has Calico, Antrea, AWS,
+    # GKE FQDN or AdminNetworkPolicy policies, or OVN egress firewalls, every workload is
+    # `unknown`, because those are not read and can override the rest. Adds
+    # `list` on these kinds to the evaluator's ClusterRole. Off by default. Requires
+    # broker.auth.enabled=true in scoped mode, with an `rbac` key
+    # (broker.auth.keys.rbac) in the auth Secret: the evaluator's inventories
+    # share that token.
+    enabled: false
+    # -- How often policies are listed and reported (Go duration, 30s to 15m).
+    interval: 5m
+
+  configMapSecrets:
+    # -- Look for passwords, keys and tokens in the ConfigMaps that running
+    # pods use. Only the names of the ConfigMap, the key and the setting are
+    # reported, never a value. Adds `get` on ConfigMaps to the evaluator's
+    # ClusterRole; it reads them by the name a pod gives and cannot list
+    # them. Off by default. Requires broker.auth.enabled=true in scoped
+    # mode, with an `rbac` key (broker.auth.keys.rbac) in the auth Secret:
+    # the evaluator's inventories share that token.
+    enabled: false
+    # -- How often they are read and reported (Go duration, 30s to 15m).
+    interval: 10m
+
+  managedCluster:
+    # -- Ask the cloud provider how it runs this cluster's control plane:
+    # `eks`, `gke` or `aks`. Says whether the API server is open to the
+    # internet, whether requests are recorded and secrets encrypted, and on
+    # GKE and AKS a few things more. Reads this one cluster and changes
+    # nothing. Empty is off. Needs an identity that may read the cluster, in
+    # evaluator.serviceAccount.annotations: see the guide "Managed
+    # clusters". Requires broker.auth.enabled=true in scoped mode, with an
+    # `rbac` key in the auth Secret.
+    provider: ""
+    # -- The cluster's name at the provider (EKS and GKE).
+    name: ""
+    # -- Its AWS region, or its Google Cloud region or zone.
+    region: ""
+    # -- Its Google Cloud project (GKE).
+    project: ""
+    # -- Its Azure resource ID (AKS), the `id` that `az aks show` prints.
+    resourceID: ""
+    # -- How often the provider is asked (Go duration, 1m to 45m).
+    interval: 30m
+
   applicationSecurityProfiles:
     # -- Report each workload's security profile (#1533) as an
     # `ApplicationSecurityProfile` resource. You create one per workload
@@ -2277,6 +2775,49 @@ evaluator:
     # resyncInterval are raised to it. A broker that rejects the token
     # (401/403) makes status unknown at once, regardless of this window.
     staleAfter: ""
+
+# Check the settings of new workloads when they are applied. The API server
+# does this itself with ValidatingAdmissionPolicy (Kubernetes 1.30 or later):
+# there is no webhook, so a kguardian outage cannot stop a deployment.
+admissionPolicies:
+  # -- Create the policies and their bindings.
+  enabled: false
+  # -- `Audit` only writes to the API server's audit log, `Warn` also shows a
+  # warning to whoever applies the workload, `Deny` refuses it.
+  action: Warn
+  # -- Checks to apply, by their id in the compliance report. Empty applies the
+  # baseline level of the Pod Security Standards. The report shows which running
+  # workloads fail a check: look there before you set `Deny`.
+  checks: []
+  # -- Namespaces that are left alone. kguardian's own is always one of them.
+  excludedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  # -- Only namespaces that match this label selector. Empty is all of them.
+  namespaceSelector: {}
+
+  # Images kguardian has found something in. The same namespaces apply, but this
+  # does not need admissionPolicies.enabled.
+  images:
+    # -- Judge the images of new workloads, and the images a change adds. Needs
+    # the evaluator, which copies what kguardian knows into a ConfigMap; the API
+    # server looks images up there, so an outage cannot stop a deployment. Pods
+    # that a controller creates are not judged.
+    enabled: false
+    # -- `Audit`, `Warn` or `Deny`, as above.
+    action: Warn
+    # -- What to look for: `exploitedVulnerabilities` (known or likely to be
+    # exploited), `urgentVulnerabilities` (also every critical or high one),
+    # `imageSecrets`, and `unscanned` (an image kguardian knows nothing about,
+    # which is every new one). Empty is the first and `imageSecrets`.
+    checks: []
+    # -- Also use what CI pipelines reported (broker.ciScans), which is how an
+    # image can be known before it runs. Whoever holds the CI token can then
+    # cause a warning, or with `Deny` a refusal, for any image.
+    ciScans: false
+    # -- How often the list is brought up to date (Go duration, at least 30s).
+    interval: 5m
 
 supplychain:
   # -- Deploy the supply-chain component (#1533). It reads vulnerability and
@@ -2423,18 +2964,20 @@ supplychain:
       existingClaim: ""
       # -- Storage class for the created claim ("" = cluster default)
       storageClass: ""
-      # -- Volume size (emptyDir sizeLimit or PVC request). Measured
-      # 2026-09-26: the v6.1.9 DB unpacks to 3.1 GB, and a refresh unpacks
-      # the new DB (plus its 181 MB archive) beside the current one, so
-      # about 6.4 GB is needed at peak. With emptyDir this is node
-      # ephemeral storage.
-      size: 8Gi
+      # -- Volume size (emptyDir sizeLimit or PVC request). The DB
+      # grows: it unpacked to 3.1 GB on 2026-09-26 and to 4.0 GB on
+      # 2026-12-28. A refresh unpacks the new one, plus its archive, beside
+      # the current one, so the peak is a little over twice that. With
+      # emptyDir this is node ephemeral storage, and a pod that goes over is
+      # evicted. Empty = 12Gi; a claim that exists then keeps its size,
+      # since not every storage class can expand one.
+      size: ""
     # -- Matcher resources. Measured locally with grype v0.119.0: peak RSS
     # about 78 MiB matching nginx:1.27 (151 components, 624 matches, about
     # 2.4 s) and 330 MiB while downloading and unpacking the DB. SQLite
     # page cache for the 3.1 GB DB is charged to the container but is
     # reclaimable. With persistence disabled the chart also adds
-    # ephemeral-storage (request 7Gi, limit 9Gi) for the DB emptyDir.
+    # ephemeral-storage (request 9Gi, limit 13Gi) for the DB emptyDir.
     resources:
       limits:
         memory: 512Mi

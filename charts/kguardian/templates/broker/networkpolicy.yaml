@@ -51,9 +51,9 @@ spec:
               app.kubernetes.io/name: {{ .Values.supplychain.service.name }}
         {{- end }}
         # evaluator — reads workload profiles for ApplicationSecurityProfile
-        # status and running images for ImageTrustPolicy (#1533). Only when
-        # one of those is on.
-        {{- if and .Values.evaluator.enabled (or .Values.evaluator.applicationSecurityProfiles.enabled (include "kguardian.imageTrustEnabled" .)) }}
+        # status and running images for ImageTrustPolicy, and posts the
+        # RBAC, network policy and outside access inventories. Only when one of those is on.
+        {{- if and .Values.evaluator.enabled (or .Values.evaluator.applicationSecurityProfiles.enabled (include "kguardian.imageTrustEnabled" .) (include "kguardian.rbacInventoryEnabled" .) (include "kguardian.netpolInventoryEnabled" .) (include "kguardian.outsideAccessEnabled" .) (include "kguardian.configMapSecretsEnabled" .) (include "kguardian.nodeIdentityEnabled" .) (include "kguardian.managedClusterProvider" .) (include "kguardian.admissionImagesEnabled" .)) }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: {{ .Values.evaluator.service.name }}

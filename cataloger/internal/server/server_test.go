@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -321,6 +322,33 @@ func TestClosingTheConnectionCancels(t *testing.T) {
 	}
 }
 
+// The worker is free before it answers, not after: whoever has the answer may
+// ask again at once. The answer here is too long for the socket, so the
+// worker is still sending it.
+func TestFreeWhileItAnswers(t *testing.T) {
+	e := newServer(t, nil)
+	c, err := net.Dial("unix", e.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := protocol.SendRequest(c.(*net.UnixConn), req("long"), rootFD(t, alpineRoot(t, 3000))); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
+	size := make([]byte, 4)
+	if _, err := io.ReadFull(c, size); err != nil {
+		t.Fatal(err)
+	}
+	if n := binary.BigEndian.Uint32(size); n < 1<<19 {
+		t.Fatalf("an answer of %d bytes fits the socket", n)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if e.srv.busy.Load() {
+		t.Error("busy although it has answered")
+	}
+}
+
 func TestOOMRetriesOSOnlyThenFails(t *testing.T) {
 	// A heap cap the Go runtime alone exceeds: both attempts hit it.
 	e := newServer(t, func(c *Config) { c.MemoryLimit = 1 << 20 })
@@ -563,5 +591,19 @@ func TestRuntimeOutOfMemoryAbortIsOOM(t *testing.T) {
 	}
 	if l := crashLine(buf.String()); !strings.Contains(l, "out of memory") {
 		t.Errorf("crash line %q", l)
+	}
+}
+
+func TestValidateTakesOnlyKnownKindsOfSecret(t *testing.T) {
+	of := func(p, what string) error {
+		r := &protocol.Response{Status: protocol.StatusOK, Completeness: protocol.CompletenessFull,
+			Secrets: &protocol.Secrets{Found: []protocol.Secret{{Path: p, What: what}}}}
+		return Validate(r, protocol.Budgets{}.Effective())
+	}
+	if err := of("/app/.env", "private key"); err != nil {
+		t.Error(err)
+	}
+	if of("/app/.env", "Hunter2") == nil || of("app", "private key") == nil {
+		t.Error("free text or a relative path was taken")
 	}
 }

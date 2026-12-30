@@ -124,6 +124,10 @@ pub struct ComputeRegistry {
     /// pods seen but an empty registry means resolution is broken.
     eligible_seen: AtomicU64,
     first_eligible: Mutex<Option<Instant>>,
+    /// Restarts after a kill for want of memory that no sample has counted
+    /// yet, by pod uid and container. The kernel counts them in the cgroup of
+    /// the container that was killed, which goes with it.
+    killed: Mutex<HashMap<(String, String), u64>>,
 }
 
 pub type ComputeMap = Arc<ComputeRegistry>;
@@ -147,6 +151,7 @@ impl ComputeRegistry {
             events,
             eligible_seen: AtomicU64::new(0),
             first_eligible: Mutex::new(None),
+            killed: Mutex::default(),
         }
     }
 
@@ -199,7 +204,7 @@ impl ComputeRegistry {
         self.insert(c, Tier::IdentityOnly);
     }
 
-    fn insert(&self, c: ContainerCompute, tier: Tier) {
+    pub fn insert(&self, c: ContainerCompute, tier: Tier) {
         let mut events = Vec::new();
         {
             let mut g = self.write();
@@ -263,9 +268,26 @@ impl ComputeRegistry {
         }
     }
 
+    fn killed(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), u64>> {
+        self.killed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The container before this one was killed for want of memory.
+    pub fn note_killed(&self, pod_uid: &str, container: &str) {
+        let of = (pod_uid.to_string(), container.to_string());
+        *self.killed().entry(of).or_default() += 1;
+    }
+
+    /// Those not counted yet, once.
+    pub fn take_killed(&self, pod_uid: &str, container: &str) -> u64 {
+        let of = (pod_uid.to_string(), container.to_string());
+        self.killed().remove(&of).unwrap_or_default()
+    }
+
     /// Remove a pod and every container registered under it, in either
     /// tier.
     pub fn remove_pod(&self, pod_uid: &str) {
+        self.killed().retain(|(uid, _), _| uid != pod_uid);
         let removed: Vec<(u64, Tier)> = {
             let mut g = self.write();
             let ids = g.by_pod.remove(pod_uid).map(|e| e.ids).unwrap_or_default();

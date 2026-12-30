@@ -1,0 +1,32 @@
+{
+  "comment": "The workload a Job goes by when no CronJob owns it. The Controller strips what changes on every run (job_base_name); the Broker has to find the workload from the name of one run (WANTED_LINKS_CTE). Both are tested against this.",
+  "runs": [
+    { "job": "nas-20261229030000", "workload": "nas" },
+    { "job": "nas-20261229-030000", "workload": "nas" },
+    { "job": "nas-20261229t0300z", "workload": "nas" },
+    { "job": "nas-202612290300z", "workload": "nas" },
+    { "job": "nas.20261229.030000", "workload": "nas" },
+    { "job": "report-20261229", "workload": "report" },
+    { "job": "backup-1767000000", "workload": "backup" },
+    { "job": "backup-1767000000123", "workload": "backup" },
+    { "job": "snapdel-repo-3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab", "workload": "snapdel-repo" },
+    { "job": "etl-x7k2p", "generateName": "etl-", "workload": "etl" },
+    { "job": "etl--x7k2p", "generateName": "etl--", "workload": "etl" },
+    { "job": "etl.x7k2p", "generateName": "etl.", "workload": "etl" },
+    { "job": "etl-20261229-x7k2p", "generateName": "etl-20261229-", "workload": "etl" },
+    { "job": "etl-3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab-x7k2p", "generateName": "etl-3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab-", "workload": "etl" }
+  ],
+  "kept": [
+    { "job": "migrate" },
+    { "job": "migrate-v2" },
+    { "job": "migrate-42" },
+    { "job": "db-5432" },
+    { "job": "postgres-16-upgrade" },
+    { "job": "etl-abcde" },
+    { "job": "etl-copy", "generateName": "load-" },
+    { "job": "import-19991231" },
+    { "job": "20261229030000" },
+    { "job": "3f2c1b7a-9d0e-4c1f-8a2b-0123456789ab" },
+    { "job": "-x7k2p", "generateName": "-" }
+  ]
+}

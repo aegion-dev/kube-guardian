@@ -41,6 +41,7 @@ With auth on (any `BROKER_TOKEN_*` or `BROKER_AUTH_TOKEN` set), every endpoint e
 | `BROKER_TOKEN_INGEST` | unset | Token with `ingest` + `read` (controller) |
 | `BROKER_TOKEN_SUPPLYCHAIN` | unset | Token with `supplychain` + `read` (supply-chain writes) |
 | `BROKER_TOKEN_CATALOG` | unset | Token with the `catalog` scope only (the Controller's node catalog claims and SBOM uploads). Without it the catalog writes answer `503` |
+| `BROKER_TOKEN_RBAC` | unset | Token with the `rbac` scope only (the evaluator's `POST /rbac/spec`). Without it that route answers `503` |
 | `BROKER_TOKEN_ADMIN` | unset | Token with every scope (operators) |
 | `BROKER_AUTH_TOKEN` | unset | Shared token from before scopes existed: `read` + `ingest` |
 | `EVALUATOR_URL` | unset | Enables audit-evaluator forwarding when set |

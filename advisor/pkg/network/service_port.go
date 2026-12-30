@@ -47,7 +47,7 @@ import (
 // not map it (the observed port is then returned). A non-Service peer returns
 // the port unchanged and true.
 func servicePortFor(peer resolvedPeer, port int, protocol string) ([]intstr.IntOrString, bool) {
-	observed := []intstr.IntOrString{intstr.FromInt(port)}
+	observed := []intstr.IntOrString{intstr.FromInt32(int32(port))}
 	if peer.Svc == nil {
 		return observed, true
 	}
@@ -66,7 +66,7 @@ func servicePortFor(peer resolvedPeer, port int, protocol string) ([]intstr.IntO
 			}
 			return observed, false
 		case sp.TargetPort.Type == intstr.Int && sp.TargetPort.IntVal >= 1 && sp.TargetPort.IntVal <= 65535:
-			return []intstr.IntOrString{intstr.FromInt(int(sp.TargetPort.IntVal))}, true
+			return []intstr.IntOrString{intstr.FromInt32(sp.TargetPort.IntVal)}, true
 		default:
 			// Omitted (or unusable) targetPort: Kubernetes defaults it to port.
 			return observed, true
@@ -102,7 +102,7 @@ func hostBackendPortNumbers(backends []api.PodDetail, name string, proto corev1.
 	sort.Ints(nums)
 	out := make([]intstr.IntOrString, 0, len(nums))
 	for _, n := range nums {
-		out = append(out, intstr.FromInt(n))
+		out = append(out, intstr.FromInt32(int32(n)))
 	}
 	return out
 }

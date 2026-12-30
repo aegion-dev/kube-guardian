@@ -1,3 +1,5 @@
+import type { AttackPath } from './attackPath';
+
 /**
  * Workload Security Profile — the broker's read model (contract v1,
  * `GET /workloads`, `…/profile`, `…/profile/versions`, `…/profile/diff`).
@@ -12,9 +14,9 @@
 export type PostureStatus = 'ok' | 'warn' | 'risk' | 'unknown';
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type FindingTier = 'P0' | 'P1' | 'P2';
-export type DimensionName = 'network' | 'syscalls' | 'podSecurity' | 'images' | 'compute';
-/** A finding's dimension: a core one, or `drift` (contract section 2.8), which never sets posture. */
-export type FindingDimension = DimensionName | 'drift';
+export type DimensionName = 'network' | 'syscalls' | 'podSecurity' | 'images' | 'compute' | 'rbac';
+/** A finding's dimension: a core one, or `drift` (contract section 2.8) or `runtime` (2.10), which never set posture. */
+export type FindingDimension = DimensionName | 'drift' | 'runtime';
 export type PssLevel = 'privileged' | 'baseline' | 'restricted';
 export type LevelConfidence = 'confirmed' | 'upper_bound';
 
@@ -64,6 +66,8 @@ export interface ComputedWorkloadListItem extends WorkloadListItemBase {
     podSecurity: DimensionBrief & { level: PssLevel | null; levelConfidence: LevelConfidence | null };
     images: DimensionBrief & { runningDigests: number | null; mixedDigests: boolean | null };
     compute: DimensionBrief;
+    /** Absent from a broker before contract v1.11. */
+    rbac?: DimensionBrief & { findings: number | null };
   };
   findingCounts: Record<FindingSeverity, number>;
 }
@@ -126,6 +130,8 @@ export interface ContainerSecurityContext {
   runAsUser: number | null;
   runAsGroup: number | null;
   readOnlyRootFilesystem: boolean | null;
+  /** Names of settings with a password, key or token in plain text. Absent or null: not reported. */
+  plainSecrets?: string[] | null;
   capabilitiesAdd: string[] | null;
   capabilitiesDrop: string[] | null;
   seccompProfileType: string | null;
@@ -161,6 +167,8 @@ export interface PodSecurityDimension extends DimensionEnvelope {
     failing: FailingCheck[];
     serviceAccountName: string | null;
     automountServiceAccountToken: boolean | null;
+    /** Decides when the one above is unset. Absent from an older Broker, null from an older Controller. */
+    serviceAccountTokenMounted?: boolean | null;
     hostNetwork: boolean | null;
     hostPID: boolean | null;
     hostIPC: boolean | null;
@@ -197,9 +205,68 @@ export interface NetworkPeer {
     name: string | null;
     ip: string | null;
   };
+  /** Names it looked up that led to this address: the latest few. Missing from an older Broker. */
+  names?: string[];
+  namesTotal?: number;
   flows: number;
   firstSeen: string;
   lastSeen: string;
+}
+
+export interface AppliedSide {
+  state: 'restricted' | 'open' | 'unknown';
+  /** `Kind/name`, at most 10. */
+  policies: string[];
+  /** Why it is open or unknown. */
+  reason: string;
+}
+
+export interface AppliedPolicies {
+  ingress: AppliedSide;
+  egress: AppliedSide;
+  cniEnforcement: string;
+  pods: number;
+  reportedAt: string;
+}
+
+export type WayInScope = 'public' | 'private' | 'unknown';
+
+/** One thing that opens a workload to addresses outside the cluster. */
+export interface WayIn {
+  kind: string;
+  /** `Kind/name` of the object that opens it. */
+  name: string;
+  /** The Gateway, as `namespace/name`. */
+  through: string;
+  ports: string[];
+  addresses: string[];
+  hosts: string[];
+  scope: WayInScope;
+  /** The load balancer lets in listed address ranges only. */
+  limited: boolean;
+  /** Ports, addresses and hosts that are not listed. */
+  more?: number;
+}
+
+export interface OutsideAccess {
+  /** `none`: no way in was found, which does not mean there is none. */
+  state: 'open' | 'none' | 'unknown';
+  ways: WayIn[];
+  /** Why it is unknown, or why there may be more ways in. */
+  reason: string;
+  pods: number;
+  reportedAt: string;
+}
+
+/** Names its containers looked up (`controller.dnsNames`). */
+export interface DnsNames {
+  /** Null when none of its nodes reported lately. */
+  mode: 'on' | 'unavailable' | null;
+  /** The last looked up first. */
+  names: Array<{ name: string; addresses: string[]; addressesTotal: number; firstSeen: string; lastSeen: string }>;
+  namesTotal: number;
+  /** False when there were more than are kept, or some were lost. */
+  namesComplete: boolean;
 }
 
 export interface NetworkDimension extends DimensionEnvelope {
@@ -217,8 +284,13 @@ export interface NetworkDimension extends DimensionEnvelope {
       lastVerdictAt: string;
       windowHours: number;
     } | null;
-    enforced: null;
+    /** Applied policies over the live pods; null until the inventory reports them (an older Broker always sends null). */
+    enforced: AppliedPolicies | null;
   };
+  /** Null until it is reported; missing from an older Broker. */
+  outsideAccess?: OutsideAccess | null;
+  /** Null when it was never watched for them; missing from an older Broker. */
+  dnsNames?: DnsNames | null;
 }
 
 export interface SyscallsDimension extends DimensionEnvelope {
@@ -270,6 +342,16 @@ export interface ProfileSigner {
   keyFingerprint?: string | null;
 }
 
+/** One verified build record (SLSA provenance) and who signed it. */
+export interface ProfileBuild {
+  builderId?: string | null;
+  sourceRepo?: string | null;
+  sourceCommit?: string | null;
+  issuer?: string | null;
+  san?: string | null;
+  keyFingerprint?: string | null;
+}
+
 /** `dimensions.images.supplyChain` (contract v1.8, section 2.6). */
 export interface SupplyChainDimension {
   /** not_configured: signature discovery is off in the deployment (neither unknown nor not checked). */
@@ -284,7 +366,7 @@ export interface SupplyChainDimension {
   signers: ProfileSigner[];
   signersOmitted?: number;
   counts: { verified: number; keySigned: number; unsigned: number; invalid: number; unknown: number; notChecked: number };
-  digests?: Array<{ container: string; digest: string; verdict: string | null; reason: string | null; signers: ProfileSigner[]; signersOmitted?: number; checkedAt: string | null }>;
+  digests?: Array<{ container: string; digest: string; verdict: string | null; reason: string | null; signers: ProfileSigner[]; signersOmitted?: number; checkedAt: string | null; /** verified, invalid, none or unknown; absent before contract v1.18. */ provenance?: string; builds?: ProfileBuild[] }>;
   truncated?: boolean;
   /**
    * The evaluator's ImageTrustPolicy results for this workload (contract v1.9).
@@ -323,12 +405,57 @@ export interface ImageTrust {
   truncated: boolean;
 }
 
+/** Distinct vulnerabilities by their worst tier in this workload. */
+export interface VulnTierCounts {
+  p0: number;
+  p1: number;
+  p2: number;
+  background: number;
+  p0Fixable: number;
+  p1Fixable: number;
+}
+
+export interface ImageVulnTop {
+  id: string;
+  tier: 'P0' | 'P1';
+  severity: string;
+  packages: string[];
+  kev: boolean | null;
+  epss: number | null;
+  fixable: boolean;
+}
+
+/** One running (container, digest) in `images.vulnerabilities` (v1.13). */
+export interface ImageVulnState {
+  container: string;
+  digest: string;
+  /** scanned | stale | platform_unknown | partial_sbom | unverified_sbom | tag_match | not_scanned. Only `scanned` can support an ok. */
+  state: string;
+  sources: string[];
+  scannedAt: string | null;
+  /** null = not scanned: unknown, not zero. */
+  counts: VulnTierCounts | null;
+  /** The worst P0/P1 vulnerabilities, at most 5. */
+  top: ImageVulnTop[];
+}
+
+export interface ProfileVulnerabilities {
+  /** complete | partial | not_scanned */
+  status: string;
+  counts: VulnTierCounts | null;
+  images: ImageVulnState[];
+}
+
 export interface ImagesDimension extends DimensionEnvelope {
   runningWindowSeconds: number;
   containers: ImageContainer[];
   truncated: boolean;
-  /** Always null in v1 = no vulnerability source configured. */
-  vulnerabilities: unknown | null;
+  /**
+   * Tier counts of the running images (contract v1.13). `null` = no source
+   * configured, not read in time, or nothing running (the first reason says
+   * which); always `null` from an older Broker.
+   */
+  vulnerabilities: ProfileVulnerabilities | null;
   /**
    * Signature results of the current digests (contract v1.8). `null` means no
    * current digest on a v1.8 Broker; an older Broker always sends `null`.
@@ -350,6 +477,30 @@ export interface ComputeDimension extends DimensionEnvelope {
     throttledRatio: number | null;
     updatedAt: string;
   }>;
+  truncated: boolean;
+}
+
+/** What the workload's ServiceAccount may do (contract section 2.7a); not in the rollup. */
+export interface RbacDimension extends DimensionEnvelope {
+  /** null = not reported or unreadable: unknown, never "no permissions". */
+  analysis: {
+    serviceAccount: string;
+    status: PostureStatus;
+    boundRoleCount: number;
+    clusterWide: boolean;
+    findings: Array<{
+      id: string;
+      severity: FindingSeverity;
+      title: string;
+      detail: string;
+      role: string;
+      binding: string;
+      clusterWide: boolean;
+      /** On a wildcard over resources: ids of the narrower findings it amounts to. */
+      includes?: string[];
+    }>;
+  } | null;
+  /** Some grants were too many to store, so were not checked. */
   truncated: boolean;
 }
 
@@ -403,11 +554,128 @@ export interface WorkloadProfile {
     podSecurity: PodSecurityDimension;
     images: ImagesDimension;
     compute: ComputeDimension;
+    /** Absent from a broker before contract v1.11. */
+    rbac?: RbacDimension;
   };
   /** Absent from a broker without drift (contract v1.4+; notEvaluated v1.7). */
   drift?: ProfileDrift;
+  /** Null when the exec guard never covered it; absent before contract v1.16. */
+  execGuard?: ProfileExecGuard | null;
+  /** Null when the connection guard never covered it; absent before contract v1.20. */
+  connectionGuard?: ProfileConnectionGuard | null;
+  /** Null when it was never watched for them; absent before contract v1.18. */
+  fileChanges?: ProfileFileChanges | null;
+  /** Null when none of its containers was compared with known malware. */
+  malware?: ProfileMalware | null;
+  /** Null when nobody reported how it can be reached; absent before contract v1.21. */
+  attackPath?: AttackPath | null;
   /** Observed capability use and its evidence (P2-7); absent from an older broker. */
   capabilities?: ProfileCapabilities;
+}
+
+/** A program the image did not ship, refused or reported as it started (contract section 2.11). */
+export interface ExecGuardProgram {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  path: string;
+  /** writableLayer | memfd | deleted | dev | ownMount */
+  origin: string;
+  process: string;
+  byLoader: boolean;
+  /** false: it ran. */
+  blocked: boolean;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileExecGuard {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'block' | 'audit' | 'unavailable' | null;
+  programs: ExecGuardProgram[];
+  programsTotal: number;
+  programsComplete: boolean;
+}
+
+/** A connection no guarded policy allows (contract section 2.14). */
+export interface GuardedConnection {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  /** Null for packets with a header of their own. */
+  address: string | null;
+  port: number;
+  /** TCP | UDP | SCTP | raw, or a number */
+  protocol: string;
+  /** Who had the address then; null when kguardian does not know. */
+  peer: {
+    /** pod | node | service. For a node, `name` is one of the pods on its network. */
+    kind: string;
+    namespace: string | null;
+    workloadKind: string | null;
+    name: string;
+  } | null;
+  process: string;
+  /** Refused; otherwise it was let through. */
+  blocked: boolean;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileConnectionGuard {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'block' | 'audit' | 'noPolicy' | 'unavailable' | null;
+  connections: GuardedConnection[];
+  connectionsTotal: number;
+  connectionsComplete: boolean;
+}
+
+/** A change a container made to a watched file (contract section 2.12). */
+export interface FileChange {
+  /** Empty when the container was gone before kguardian learned its name. */
+  container: string;
+  path: string;
+  /** write | create | replace | delete | rename | permissions | link */
+  change: string;
+  /** programs | logins | trust | startup | other */
+  kind: string;
+  process: string;
+  /** At least this often. */
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface ProfileFileChanges {
+  /** The weakest of its nodes; null when none reported lately. */
+  mode: 'on' | 'writesOnly' | 'unavailable' | null;
+  changes: FileChange[];
+  changesTotal: number;
+  changesComplete: boolean;
+}
+
+/** Files of its running containers that match known malware (contract 2.13). */
+export interface ProfileMalware {
+  found: {
+    container: string;
+    path: string;
+    /** ClamAV's name for it. */
+    name: string;
+    /** It changed after the container started; else the image was built with it. */
+    added: boolean;
+    pod: string;
+    pods: number;
+  }[];
+  more: number;
+  /** Why an empty `found` does not mean that there is none. */
+  gap?: string;
+  /** Never looked at. */
+  volumes: string[];
+  signatures: string;
+  signaturesMade: string;
+  checkedAt: string;
 }
 
 /** A drift check that could not run for a container (null = the workload), and why. */

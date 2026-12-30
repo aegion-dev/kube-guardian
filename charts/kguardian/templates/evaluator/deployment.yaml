@@ -1,4 +1,11 @@
 {{- if .Values.evaluator.enabled }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
+{{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
+{{- $cloud := include "kguardian.managedClusterProvider" . }}
 {{- /*
   Multi-replica guardrail. The evaluator's status aggregator keeps
   per-policy counters in process memory and writes back to the CRD's
@@ -44,6 +51,10 @@ spec:
       labels:
         {{- include "kguardian.labels" . | nindent 8 }}
         app.kubernetes.io/name: {{ .Values.evaluator.service.name }}
+        {{- if eq $cloud "aks" }}
+        # Asks AKS for a token of its own.
+        azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       automountServiceAccountToken: true
       {{- with .Values.evaluator.imagePullSecrets }}
@@ -98,9 +109,96 @@ spec:
             - name: IMAGE_TRUST_INTERVAL
               value: {{ $it.interval | default "5m" | quote }}
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn }}
+            {{- $rbacOn := include "kguardian.rbacInventoryEnabled" . }}
+            {{- if $rbacOn }}
+            # RBAC inventory: posts the roles bound to the ServiceAccounts in
+            # use, with a token that can do nothing else.
+            - name: RBAC_INVENTORY_ENABLED
+              value: "true"
+            - name: RBAC_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.rbacInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $connOn := ne (include "kguardian.connectionGuardMode" .) "off" }}
+            {{- if $connOn }}
+            # Connection guard: works out what the pods of a node may reach.
+            - name: CONNECTION_GUARD_ENABLED
+              value: "true"
+            {{- end }}
+            {{- $netpolOn := include "kguardian.netpolInventoryEnabled" . }}
+            {{- if $netpolOn }}
+            # Network policy inventory: posts which running pods an applied
+            # policy restricts.
+            - name: NETWORK_POLICY_INVENTORY_ENABLED
+              value: "true"
+            - name: NETWORK_POLICY_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.networkPolicyInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $outsideOn := include "kguardian.outsideAccessEnabled" . }}
+            {{- if $outsideOn }}
+            # Outside access: posts how running pods can be reached from outside.
+            - name: OUTSIDE_ACCESS_ENABLED
+              value: "true"
+            - name: OUTSIDE_ACCESS_INTERVAL
+              value: {{ .Values.evaluator.outsideAccess.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $cmOn := include "kguardian.configMapSecretsEnabled" . }}
+            {{- if $cmOn }}
+            # Secrets in ConfigMaps: posts where they are, never the values.
+            - name: CONFIGMAP_SECRETS_ENABLED
+              value: "true"
+            - name: CONFIGMAP_SECRETS_INTERVAL
+              value: {{ .Values.evaluator.configMapSecrets.interval | default "10m" | quote }}
+            {{- end }}
+            {{- $niOn := include "kguardian.nodeIdentityEnabled" . }}
+            {{- if $niOn }}
+            # Node identity: tells the broker which node every pod runs on.
+            - name: POD_LOCATIONS_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if $cloud }}
+            {{- $mc := .Values.evaluator.managedCluster }}
+            # Managed cluster: asks the provider how it runs the control plane.
+            - name: MANAGED_CLUSTER_PROVIDER
+              value: {{ $cloud | quote }}
+            - name: MANAGED_CLUSTER_INTERVAL
+              value: {{ $mc.interval | default "30m" | quote }}
+            {{- if eq $cloud "aks" }}
+            - name: MANAGED_CLUSTER_RESOURCE_ID
+              value: {{ $mc.resourceID | quote }}
+            {{- else }}
+            - name: MANAGED_CLUSTER_NAME
+              value: {{ $mc.name | quote }}
+            - name: MANAGED_CLUSTER_REGION
+              value: {{ $mc.region | quote }}
+            {{- end }}
+            {{- if eq $cloud "gke" }}
+            - name: MANAGED_CLUSTER_PROJECT
+              value: {{ $mc.project | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $aiOn := include "kguardian.admissionImagesEnabled" . }}
+            {{- if $aiOn }}
+            {{- $ai := .Values.admissionPolicies.images }}
+            # Image admission policies: keeps the list of images they look up.
+            - name: ADMISSION_IMAGES_CONFIGMAP
+              value: {{ include "kguardian.admissionImagesConfigMap" . | quote }}
+            - name: ADMISSION_IMAGES_NAMESPACE
+              value: {{ include "kguardian.namespace" . | quote }}
+            - name: ADMISSION_IMAGES_INTERVAL
+              value: {{ $ai.interval | default "5m" | quote }}
+            {{- if $ai.ciScans }}
+            - name: ADMISSION_IMAGES_CI_SCANS
+              value: "true"
+            {{- end }}
+            {{- end }}
+            {{- if or $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud }}
+            {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
+            {{- end }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud $aiOn }}
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
+            {{- end }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $aiOn $connOn }}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
             {{- end }}
             {{- with .Values.evaluator.env }}

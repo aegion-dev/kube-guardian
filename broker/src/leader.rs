@@ -23,6 +23,9 @@
 //! | Image attestation prune | `attestation::spawn_retention` | leader |
 //! | Peer late-resolve + stale-alive (dead-node) sweep | `peer::spawn` | leader |
 //! | Workload profile snapshotter | `workload_profile::spawn` | leader |
+//! | Compliance history | `compliance_history::spawn` | leader |
+//! | Resource usage | `right_sizing::spawn` | leader |
+//! | Alert delivery | `alerts::spawn` | leader |
 //! | Maintenance VACUUM of small high-churn tables | `maintenance::spawn` | leader |
 //! | Seccomp denial workload gauge | `seccomp_denial::spawn_metrics_refresh` | every replica (feeds its own /metrics; read-only) |
 //! | Drift gauge | `profile_drift::spawn_metrics_refresh` | every replica (feeds its own /metrics; read-only) |
@@ -630,7 +633,7 @@ fn namespace() -> Option<String> {
 
 /// `https://host:port` for the in-cluster API server, bracketing an IPv6
 /// host the way client-go's InClusterConfig does.
-fn api_server_url(host: &str, port: Option<&str>) -> String {
+pub(crate) fn api_server_url(host: &str, port: Option<&str>) -> String {
     let port = port.unwrap_or("443");
     if host.contains(':') && !host.starts_with('[') {
         format!("https://[{host}]:{port}")

@@ -21,6 +21,7 @@ kubectl kguardian gen netpol [POD_NAME] [flags]  # Alias
 | `-a, --all` | bool | Generate for all pods in namespace | `false` |
 | `-A, --all-namespaces` | bool | Generate for all pods cluster-wide | `false` |
 | `-t, --type` | string | Policy type: `kubernetes` (alias `k8s`) or `cilium` | `kubernetes` |
+| `--dns-names` | strings | With `--type cilium`: DNS names to allow in place of the addresses they led to, comma-separated ([how it works](/guides/generating-network-policies#names-instead-of-addresses)) | |
 | `--output-dir` | string | Directory to save policies | `network-policies` |
 | `--dry-run` | bool | Generate without applying | `true` |
 
@@ -35,6 +36,9 @@ kubectl kguardian gen netpol --all -n staging --output-dir ./staging-policies
 
 # Cilium policies cluster-wide
 kubectl kguardian gen netpol -A --type cilium --output-dir ./cilium
+
+# Names in place of the addresses they led to
+kubectl kguardian gen netpol my-app --type cilium --dns-names api.example.com
 
 # Generate and apply
 kubectl kguardian gen netpol my-app --dry-run=false

@@ -38,6 +38,7 @@
 //! and every finding is tiered as in use.
 
 use crate::in_use::{self, Component, InUse, PackageKey, PathMatch, TierSettings, UnknownReason};
+use crate::namespace_limit::Only;
 use chrono::NaiveDateTime;
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -812,7 +813,16 @@ pub fn openvex_draft(
     conn: &mut PgConnection,
     key: &crate::workload_profile::Key,
 ) -> Result<VexOutcome, DbError> {
-    openvex_draft_capped(conn, key, VEX_MAX_ROWS)
+    openvex_draft_for(conn, key, &Only::default())
+}
+
+/// The same, naming the images as the namespaces of `only` do.
+pub(crate) fn openvex_draft_for(
+    conn: &mut PgConnection,
+    key: &crate::workload_profile::Key,
+    only: &Only,
+) -> Result<VexOutcome, DbError> {
+    openvex_draft_capped(conn, key, VEX_MAX_ROWS, only)
 }
 
 /// [`openvex_draft`] with the row cap as a parameter (tests).
@@ -820,6 +830,7 @@ pub(crate) fn openvex_draft_capped(
     conn: &mut PgConnection,
     key: &crate::workload_profile::Key,
     cap: i64,
+    only: &Only,
 ) -> Result<VexOutcome, DbError> {
     let s = TierSettings::from_env();
     // Rows come grouped by finding (image, vuln, package, version), then
@@ -831,6 +842,15 @@ pub(crate) fn openvex_draft_capped(
         .bind::<BigInt, _>(cap + 1)
         .load(conn)?;
     drop_partial_group(&mut rows, cap as usize);
+    if let Some(ns) = only.list() {
+        let mut digests: Vec<&str> = rows.iter().map(|r| r.image_digest.as_str()).collect();
+        digests.sort_unstable();
+        digests.dedup();
+        let own = crate::image_inventory::own_refs(conn, &digests, ns)?;
+        for r in &mut rows {
+            r.repository = crate::image_inventory::own_names(own.get(&r.image_digest)).0;
+        }
+    }
     if rows.is_empty() {
         return Ok(VexOutcome::Unavailable(
             "no vulnerability findings for the images this workload runs".into(),

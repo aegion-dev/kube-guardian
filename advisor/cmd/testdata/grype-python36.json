@@ -1,0 +1,583 @@
+{
+ "matches": [
+  {
+   "vulnerability": {
+    "id": "CVE-2007-4559",
+    "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2007-4559",
+    "severity": "Medium",
+    "description": "Directory traversal vulnerability in the (1) extract and (2) extractall functions in the tarfile module in Python allows user-assisted remote attackers to overwrite arbitrary files via a .. (dot dot) sequence in filenames in a TAR archive, a related issue to CVE-2001-1267.",
+    "cvss": [
+     {
+      "source": "nvd@nist.gov",
+      "type": "Primary",
+      "version": "2.0",
+      "vector": "AV:N/AC:M/Au:N/C:P/I:P/A:P",
+      "metrics": {
+       "baseScore": 6.8,
+       "exploitabilityScore": 8.6,
+       "impactScore": 6.5
+      },
+      "vendorMetadata": {}
+     },
+     {
+      "source": "134c704f-9b21-4f2e-91b3-4a467353bcc0",
+      "type": "Secondary",
+      "version": "3.1",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "metrics": {
+       "baseScore": 9.8,
+       "exploitabilityScore": 3.9,
+       "impactScore": 5.9
+      },
+      "vendorMetadata": {}
+     }
+    ],
+    "epss": [
+     {
+      "cve": "CVE-2007-4559",
+      "epss": 0.27095,
+      "percentile": 0.98151,
+      "date": "2026-12-26"
+     }
+    ],
+    "fix": {
+     "versions": [
+      "3.6.16",
+      "3.8.17",
+      "3.9.17",
+      "3.10.12",
+      "3.11.4"
+     ],
+     "state": "fixed",
+     "available": [
+      {
+       "version": "3.6.16",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.10.12",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.11.4",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.8.17",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.9.17",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      }
+     ]
+    }
+   },
+   "relatedVulnerabilities": [],
+   "artifact": {
+    "name": "python",
+    "version": "3.6.15",
+    "type": "binary",
+    "purl": "pkg:generic/python@3.6.15",
+    "locations": [
+     {
+      "path": "/usr/local/bin/python3.6",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/bin/python3.6m",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6m",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/lib/libpython3.6m.so.1.0",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/lib/libpython3.6m.so.1.0",
+      "annotations": {
+       "evidence": "supporting"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "vulnerability": {
+    "id": "GHSA-qwmp-2cf2-g9g6",
+    "dataSource": "https://github.com/advisories/GHSA-qwmp-2cf2-g9g6",
+    "severity": "High",
+    "description": "pypa/wheel vulnerable to Regular Expression denial of service (ReDoS)",
+    "cvss": [
+     {
+      "type": "Secondary",
+      "version": "3.1",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+      "metrics": {
+       "baseScore": 7.5,
+       "exploitabilityScore": 3.9,
+       "impactScore": 3.6
+      },
+      "vendorMetadata": {}
+     }
+    ],
+    "epss": [
+     {
+      "cve": "CVE-2022-40898",
+      "epss": 0.03556,
+      "percentile": 0.8997,
+      "date": "2026-12-26"
+     }
+    ],
+    "fix": {
+     "versions": [
+      "0.38.1"
+     ],
+     "state": "fixed",
+     "available": [
+      {
+       "version": "0.38.1",
+       "date": "2022-12-27",
+       "kind": "first-observed"
+      }
+     ]
+    }
+   },
+   "relatedVulnerabilities": [
+    {
+     "id": "CVE-2022-40898",
+     "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2022-40898",
+     "severity": "High",
+     "description": "An issue discovered in Python Packaging Authority (PyPA) Wheel 0.37.1 and earlier allows remote attackers to cause a denial of service via attacker controlled input to wheel cli.",
+     "cvss": [
+      {
+       "source": "nvd@nist.gov",
+       "type": "Primary",
+       "version": "3.1",
+       "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+       "metrics": {
+        "baseScore": 7.5,
+        "exploitabilityScore": 3.9,
+        "impactScore": 3.6
+       },
+       "vendorMetadata": {}
+      },
+      {
+       "source": "134c704f-9b21-4f2e-91b3-4a467353bcc0",
+       "type": "Secondary",
+       "version": "3.1",
+       "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+       "metrics": {
+        "baseScore": 7.5,
+        "exploitabilityScore": 3.9,
+        "impactScore": 3.6
+       },
+       "vendorMetadata": {}
+      }
+     ],
+     "epss": [
+      {
+       "cve": "CVE-2022-40898",
+       "epss": 0.03556,
+       "percentile": 0.8997,
+       "date": "2026-12-26"
+      }
+     ]
+    }
+   ],
+   "artifact": {
+    "name": "wheel",
+    "version": "0.37.0",
+    "type": "python",
+    "purl": "pkg:pypi/wheel@0.37.0",
+    "locations": [
+     {
+      "path": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/METADATA",
+      "layerID": "sha256:3156423bd38f1fb1e2a56d70c87029f4b57bbe7507ec6f728d76d698af231d90",
+      "accessPath": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/METADATA",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/RECORD",
+      "layerID": "sha256:3156423bd38f1fb1e2a56d70c87029f4b57bbe7507ec6f728d76d698af231d90",
+      "accessPath": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/RECORD",
+      "annotations": {
+       "evidence": "supporting"
+      }
+     },
+     {
+      "path": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/top_level.txt",
+      "layerID": "sha256:3156423bd38f1fb1e2a56d70c87029f4b57bbe7507ec6f728d76d698af231d90",
+      "accessPath": "/usr/local/lib/python3.6/site-packages/wheel-0.37.0.dist-info/top_level.txt",
+      "annotations": {
+       "evidence": "supporting"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "vulnerability": {
+    "id": "CVE-2022-25236",
+    "dataSource": "https://security.alpinelinux.org/vuln/CVE-2022-25236",
+    "severity": "Critical",
+    "cvss": [
+     {
+      "source": "nvd@nist.gov",
+      "type": "Primary",
+      "version": "3.1",
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "metrics": {
+       "baseScore": 9.8,
+       "exploitabilityScore": 3.9,
+       "impactScore": 5.9
+      },
+      "vendorMetadata": {}
+     }
+    ],
+    "epss": [
+     {
+      "cve": "CVE-2022-25236",
+      "epss": 0.35271,
+      "percentile": 0.98527,
+      "date": "2026-12-26"
+     }
+    ],
+    "fix": {
+     "versions": [
+      "2.4.5-r0"
+     ],
+     "state": "fixed",
+     "available": [
+      {
+       "version": "2.4.5-r0",
+       "date": "2026-02-27",
+       "kind": "first-observed"
+      }
+     ]
+    }
+   },
+   "relatedVulnerabilities": [
+    {
+     "id": "CVE-2022-25236",
+     "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2022-25236",
+     "severity": "Critical",
+     "description": "xmlparse.c in Expat (aka libexpat) before 2.4.5 allows attackers to insert namespace-separator characters into namespace URIs.",
+     "cvss": [
+      {
+       "source": "nvd@nist.gov",
+       "type": "Primary",
+       "version": "3.1",
+       "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+       "metrics": {
+        "baseScore": 9.8,
+        "exploitabilityScore": 3.9,
+        "impactScore": 5.9
+       },
+       "vendorMetadata": {}
+      },
+      {
+       "source": "nvd@nist.gov",
+       "type": "Primary",
+       "version": "2.0",
+       "vector": "AV:N/AC:L/Au:N/C:P/I:P/A:P",
+       "metrics": {
+        "baseScore": 7.5,
+        "exploitabilityScore": 10,
+        "impactScore": 6.5
+       },
+       "vendorMetadata": {}
+      },
+      {
+       "source": "134c704f-9b21-4f2e-91b3-4a467353bcc0",
+       "type": "Secondary",
+       "version": "3.1",
+       "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+       "metrics": {
+        "baseScore": 9.8,
+        "exploitabilityScore": 3.9,
+        "impactScore": 5.9
+       },
+       "vendorMetadata": {}
+      }
+     ],
+     "epss": [
+      {
+       "cve": "CVE-2022-25236",
+       "epss": 0.35271,
+       "percentile": 0.98527,
+       "date": "2026-12-26"
+      }
+     ]
+    }
+   ],
+   "artifact": {
+    "name": "expat",
+    "version": "2.4.1-r0",
+    "type": "apk",
+    "purl": "pkg:apk/alpine/expat@2.4.1-r0?arch=x86_64&distro=alpine-3.15.0",
+    "locations": [
+     {
+      "path": "/lib/apk/db/installed",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/lib/apk/db/installed",
+      "annotations": {
+       "evidence": "primary"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "vulnerability": {
+    "id": "CVE-2024-11168",
+    "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2024-11168",
+    "severity": "Low",
+    "description": "The urllib.parse.urlsplit() and urlparse() functions improperly validated bracketed hosts (`[]`), allowing hosts that weren't IPv6 or IPvFuture. This behavior was not conformant to RFC 3986 and potentially enabled SSRF if a URL is processed by more than one URL parser.",
+    "cvss": [
+     {
+      "source": "134c704f-9b21-4f2e-91b3-4a467353bcc0",
+      "type": "Secondary",
+      "version": "3.1",
+      "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+      "metrics": {
+       "baseScore": 3.7,
+       "exploitabilityScore": 2.3,
+       "impactScore": 1.5
+      },
+      "vendorMetadata": {}
+     },
+     {
+      "source": "cna@python.org",
+      "type": "Secondary",
+      "version": "4.0",
+      "vector": "CVSS:4.0/AV:N/AC:H/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:L/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:N/R:X/V:X/RE:X/U:X",
+      "metrics": {
+       "baseScore": 6.3
+      },
+      "vendorMetadata": {}
+     }
+    ],
+    "epss": [
+     {
+      "cve": "CVE-2024-11168",
+      "epss": 0.00651,
+      "percentile": 0.5265,
+      "date": "2026-12-26"
+     }
+    ],
+    "fix": {
+     "versions": [
+      "3.9.21",
+      "3.10.16",
+      "3.11.4",
+      "3.12.0b1"
+     ],
+     "state": "fixed",
+     "available": [
+      {
+       "version": "3.9.21",
+       "date": "2026-09-22",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.10.16",
+       "date": "2026-09-22",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.11.4",
+       "date": "2026-09-22",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.12.0b1",
+       "date": "2026-09-22",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.9.21",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.10.16",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.11.4",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      },
+      {
+       "version": "3.12.0b1",
+       "date": "2025-09-04",
+       "kind": "first-observed"
+      }
+     ]
+    }
+   },
+   "relatedVulnerabilities": [],
+   "artifact": {
+    "name": "python",
+    "version": "3.6.15",
+    "type": "binary",
+    "purl": "pkg:generic/python@3.6.15",
+    "locations": [
+     {
+      "path": "/usr/local/bin/python3.6",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/bin/python3.6m",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6m",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/lib/libpython3.6m.so.1.0",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/lib/libpython3.6m.so.1.0",
+      "annotations": {
+       "evidence": "supporting"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "vulnerability": {
+    "id": "CVE-2026-19552",
+    "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2026-19552",
+    "severity": "Negligible",
+    "description": "When ca_certs parameter was supplied to ssl.get_server_certificate() function, the identity of the certificate is not checked.",
+    "cvss": [
+     {
+      "source": "cna@python.org",
+      "type": "Secondary",
+      "version": "4.0",
+      "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X",
+      "metrics": {
+       "baseScore": 0
+      },
+      "vendorMetadata": {}
+     }
+    ],
+    "epss": [
+     {
+      "cve": "CVE-2026-19552",
+      "epss": 0.00341,
+      "percentile": 0.2889,
+      "date": "2026-12-26"
+     }
+    ],
+    "fix": {
+     "versions": [
+      "3.16.0a2"
+     ],
+     "state": "fixed",
+     "available": [
+      {
+       "version": "3.16.0a2",
+       "date": "2026-11-18",
+       "kind": "first-observed"
+      }
+     ]
+    }
+   },
+   "relatedVulnerabilities": [],
+   "artifact": {
+    "name": "python",
+    "version": "3.6.15",
+    "type": "binary",
+    "purl": "pkg:generic/python@3.6.15",
+    "locations": [
+     {
+      "path": "/usr/local/bin/python3.6",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/bin/python3.6m",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/bin/python3.6m",
+      "annotations": {
+       "evidence": "primary"
+      }
+     },
+     {
+      "path": "/usr/local/lib/libpython3.6m.so.1.0",
+      "layerID": "sha256:671e3248113cc5479cb7fad8a05e164e54469ddba2a1ef5ff15274408398f862",
+      "accessPath": "/usr/local/lib/libpython3.6m.so.1.0",
+      "annotations": {
+       "evidence": "supporting"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "alertsByPackage": [
+  {
+   "alerts": [
+    {
+     "type": "distro-eol",
+     "message": "Package is from end-of-life distro: alpine 3.15.0",
+     "metadata": {
+      "name": "alpine",
+      "version": "3.15.0"
+     }
+    }
+   ]
+  }
+ ],
+ "source": {
+  "type": "image",
+  "target": {
+   "userInput": "docker.io/library/python:3.6-alpine",
+   "manifestDigest": "sha256:bc3447f6ba006c2268ccab840236cd1e27502a1d9133381f17db8bfc603bc810",
+   "repoDigests": [
+    "index.docker.io/library/python@sha256:579978dec4602646fe1262f02b96371779bfb0294e92c91392707fa999c0c989"
+   ],
+   "os": "linux",
+   "architecture": "amd64"
+  }
+ },
+ "distro": {
+  "name": "alpine",
+  "version": "3.15.0",
+  "idLike": []
+ },
+ "descriptor": {
+  "name": "grype",
+  "version": "0.124.0",
+  "db": {
+   "status": {
+    "built": "2026-12-27T06:18:46Z",
+    "valid": true
+   }
+  }
+ }
+}

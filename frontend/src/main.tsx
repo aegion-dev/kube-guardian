@@ -8,7 +8,10 @@ import App from './App.tsx'
 import { ThemeProvider } from './contexts/ThemeContext.tsx'
 import { SettingsProvider } from './contexts/SettingsContext.tsx'
 import { ClusterProvider } from './contexts/ClusterContext.tsx'
+import { ClusterGate } from './components/ClusterGate.tsx'
 import { AuthProvider } from './contexts/AuthContext.tsx'
+import { AccessProvider } from './contexts/AccessContext.tsx'
+import { AccessGate } from './components/AccessGate.tsx'
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -59,11 +62,17 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
-          <ClusterProvider>
-            <SettingsProvider>
-              <App />
-            </SettingsProvider>
-          </ClusterProvider>
+          <AccessProvider>
+            <AccessGate>
+              <ClusterProvider>
+                <SettingsProvider>
+                  <ClusterGate>
+                    <App />
+                  </ClusterGate>
+                </SettingsProvider>
+              </ClusterProvider>
+            </AccessGate>
+          </AccessProvider>
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

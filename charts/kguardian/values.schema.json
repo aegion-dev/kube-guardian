@@ -3,9 +3,157 @@
   "$comment": "Partial schema: it constrains only the keys listed here and leaves every other value unchecked (no additionalProperties at the top level). Extend it block by block.",
   "type": "object",
   "properties": {
+    "admissionPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "action": { "enum": ["Audit", "Warn", "Deny"] },
+        "checks": { "type": "array", "items": { "type": "string" } },
+        "excludedNamespaces": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "namespaceSelector": { "type": "object" },
+        "images": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "action": { "enum": ["Audit", "Warn", "Deny"] },
+            "checks": { "type": "array", "items": { "type": "string" } },
+            "ciScans": { "type": "boolean" },
+            "interval": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" }
+          }
+        }
+      }
+    },
     "broker": {
       "type": "object",
       "properties": {
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "existingSecret": { "type": "string" },
+            "urlKey": { "type": "string", "minLength": 1 },
+            "tokenKey": { "type": "string", "minLength": 1 },
+            "format": { "enum": ["slack", "teams", "pagerduty", "webhook"] },
+            "minTier": { "enum": ["P0", "P1"] },
+            "uiUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
+            "sendResolved": {"type": ["boolean", "null"]}, "unroutedOnly": { "type": "boolean" },
+            "routes": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name"],
+                "if": { "required": ["format"], "properties": { "format": { "const": "email" } } },
+                "then": { "required": ["to"], "not": { "required": ["existingSecret"] } },
+                "else": { "required": ["existingSecret"], "not": { "required": ["to"] } },
+                "properties": {
+                  "to": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$" } },
+                  "name": { "type": "string", "minLength": 1, "maxLength": 100, "not": { "const": "default" } },
+                  "dimensions": {"type": "array", "minItems": 1, "items": {"enum": ["images", "podSecurity", "rbac", "network", "syscalls", "runtime", "drift"]}}, "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } },
+                  "existingSecret": { "type": "string", "minLength": 1 },
+                  "urlKey": { "type": "string", "minLength": 1 },
+                  "tokenKey": { "type": "string", "minLength": 1 },
+                  "format": { "enum": ["slack", "teams", "pagerduty", "webhook", "email"] },
+                  "sendResolved": {"type": "boolean"}, "minTier": { "enum": ["P0", "P1"] }
+                }
+              }
+            }
+          }
+        },
+        "jira": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^(https?://.+)?$" },
+            "project": { "type": "string" },
+            "issueType": { "type": "string", "minLength": 1 },
+            "labels": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s,]+$" } },
+            "existingSecret": { "type": "string" },
+            "userKey": { "type": "string", "minLength": 1 },
+            "tokenKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "email": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "host": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "tls": { "enum": ["starttls", "tls", "none"] },
+            "from": { "type": "string" },
+            "existingSecret": { "type": "string" },
+            "usernameKey": { "type": "string", "minLength": 1 },
+            "passwordKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "reports": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "every", "to"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "every": { "enum": ["day", "week", "month"] },
+              "weekday": { "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] },
+              "hour": { "type": "integer", "minimum": 0, "maximum": 23 },
+              "to": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$" } },
+              "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } }
+            }
+          }
+        },
+        "compliance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "historyDays": { "type": "integer", "minimum": 0, "maximum": 3660 },
+            "exceptions": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["checks", "reason", "owner", "expires"],
+                "oneOf": [
+                  { "required": ["namespace"] },
+                  { "required": ["node"], "not": { "required": ["name"] } }
+                ],
+                "dependentRequired": { "kind": ["name"], "name": ["kind"] },
+                "dependencies": { "kind": ["name"], "name": ["kind"] },
+                "properties": {
+                  "namespace": { "type": "string", "minLength": 1 },
+                  "node": { "type": "string", "minLength": 1 },
+                  "kind": { "type": "string", "minLength": 1 },
+                  "name": { "type": "string", "minLength": 1 },
+                  "checks": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+                  "owner": { "type": "string", "minLength": 1, "maxLength": 500 },
+                  "expires": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+                }
+              }
+            }
+          }
+        },
+        "apiKeys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "ciScans": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "retentionDays": { "type": "integer", "minimum": 0 }
+          }
+        },
         "auth": {
           "type": "object",
           "properties": {
@@ -70,6 +218,33 @@
         "pressureThreshold": { "type": "integer", "minimum": 0, "maximum": 100 },
         "maxPressureDeferSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
         "readOnlyClone": { "type": "boolean" },
+        "nodePackages": { "type": "boolean" },
+        "malware": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "intervalSeconds": { "type": "integer", "minimum": 600, "maximum": 86400 },
+            "freshclam": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "repository": { "type": "string", "minLength": 1 },
+                    "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
+                    "tag": { "type": "string" },
+                    "sha": { "type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$" }
+                  }
+                },
+                "privateMirror": { "type": "string", "pattern": "^(https?://[A-Za-z0-9._:/-]+)?$" },
+                "resources": { "type": "object" }
+              }
+            }
+          }
+        },
         "worker": {
           "type": "object",
           "additionalProperties": false,

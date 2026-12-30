@@ -45,7 +45,16 @@ export interface CiliumEgressRule {
   toEndpoints?: EndpointSelector[];
   toCIDR?: string[];
   toEntities?: CiliumEntity[];
+  /** Names, each as a `matchName`. */
+  toFQDNs?: string[];
   toPorts?: CiliumPortRule[];
+  /** The peers (`peersKey`) whose DNS answers the user trusts. */
+  trustedDns?: string;
+  /** The addresses each name led to, for the comments. */
+  ledTo?: ReadonlyMap<string, string[]>;
+  /** Cilium reads the DNS answers on these ports, which `toFQDNs` needs. Set when
+   *  the YAML is written. */
+  dnsLookups?: boolean;
   comments?: string[];
 }
 

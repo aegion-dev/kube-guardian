@@ -115,7 +115,7 @@ The worker rejects:
 | `MSG_CTRUNC` set and no fd received (an LSM refused `fd use`, e.g. SELinux) | `failed`, `lsm_denied` |
 | No fd, or more than one fd (all are closed) | `failed`, `bad_request` |
 | Any non-`SCM_RIGHTS` control message | `failed`, `bad_request` |
-| The fd is not a directory (`fstat`) | `failed`, `bad_request` |
+| The fd is not a directory (`fstat`), or for `signatures` not a regular file | `failed`, `bad_request` |
 
 ### 3.2 Payload
 
@@ -147,7 +147,7 @@ The worker rejects:
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `protocol_version` | int | yes | `1`. Anything else: `failed`, `unsupported_protocol`. |
-| `op` | string | yes | `scan`, or `ping` (§3.3). |
+| `op` | string | yes | `scan`, `ping` (§3.3), `signatures` (§3.4) or `malware` (§3.5). |
 | `scan_id` | string | yes | Controller-chosen id, 1..128 chars of `[A-Za-z0-9._:-]`. Echoed back. |
 | `epoch` | int64 | yes | Catalog epoch the grant was made under. Echoed back unchanged; the worker does not interpret it. |
 | `container_start_unix_nanos` | int64 | yes | Container start, `CLOCK_REALTIME` unix nanoseconds (from `/proc/<pid>/stat` field 22 + boot time). A non-directory whose `ctime` is strictly later is runtime drift: it is never catalogued and never credited to a package (§4.3), and it makes the SBOM partial only when it could have been package evidence (§4.2). `0` disables the check (tests only; the Controller always sends it). |
@@ -188,6 +188,27 @@ answers every request, ping included, with `status: failed`,
 (the fd is closed unused). It retries the failed step on its own and
 answers `ok` again once it succeeds. Any ping reply other than `status: ok`
 means the Controller does not claim.
+
+### 3.4 `signatures`
+
+Hands the worker the set of malware signatures. Same frame as a scan; the fd
+is a regular file of 1 to 64 MiB instead of a directory, open for reading. The
+worker keeps it until the next `signatures` or until it restarts, and opens it
+anew for each scan. It is not checked here: a set the worker cannot read makes
+the `malware` requests fail. The answer is `ok` without `components`.
+
+### 3.5 `malware`
+
+Compares the container's files with that set. The payload is that of `scan`,
+without `epoch` and `profile`, and with:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `changed_only` | bool | no | Only files that changed after `container_start_unix_nanos`. |
+
+Without a set the answer is `failed`, `no_signatures`: send it and ask again.
+One scan of either kind runs at a time; the other is `busy`. The answer has
+`malware` (§4.6) and no `components`.
 
 ## 4. Response
 
@@ -256,6 +277,7 @@ Top level:
 | `os` | object | `{family, name}`: os-release `ID` and `VERSION_ID` (or `PRETTY_NAME` without one). Maps to the broker's `WireOs`. Omitted when no os-release was found, or when either value is over 64 bytes (the broker's limit) or holds control characters. |
 | `stats` | object | Always present, also on failure (what was measured before it). The runtime-drift fields are in §4.2. `reclaims` / `reclaim_ms`: heap collections the scan ran before handing a cataloger a file of 32 MiB or more (only when the process held 192 MiB or more), and their total time. |
 | `components` | object[] | §4.3. |
+| `secrets` | object | Only on `ok`. Files of the image that hold a key, token or password: `{found: [{path, what}], more?, complete}`. `path` follows the rules of `ctime_dropped_sample`; `what` is one of a fixed list (`internal/secrets.Kinds`), and the parent rejects anything else, so no value can leave this way. At most 50 are listed, `more` counts the rest. `complete: false`: some files could not be searched, so an empty `found` does not mean there are none. Files over 1 MiB, encrypted keys, runtime drift, package directories, documentation, examples and tests are not searched and do not make it incomplete. The search never changes `completeness` or `partial_reasons`. |
 
 ### 4.2 Completeness
 
@@ -450,6 +472,7 @@ Unknown response fields must be ignored by the Controller.
 | `busy` | Another scan is running. | retry soon, not a failure |
 | `worker_unavailable` | The worker is degraded (§3.3): up, but its environment does not let it scan. Also the answer to every ping while degraded. | per node, non-blocking |
 | `bad_request` | Malformed frame or JSON, invalid field, fd missing/extra/not a directory. | Controller bug |
+| `no_signatures` | `malware` before `signatures`, or after the worker restarted. | send them and ask again |
 | `unsupported_protocol` | `protocol_version` is not supported. | Controller/worker version skew |
 | `output_too_large` | Even without file paths the response exceeds `max_response_bytes`. | backoff (`error`) |
 
@@ -479,6 +502,7 @@ the `X-Kguardian-Claim` header carrying the claim token:
 | `completeness` | response `completeness` |
 | `partial_reasons` | response `partial_reasons` (the broker keeps at most 16) |
 | `stats` | response `stats` (the broker keeps at most 16 KiB serialised). The Controller forwards scalar entries only (at most 64; strings up to 128 bytes), so nested `budgets` and the `ctime_dropped_sample` list stay in the worker's response. |
+| `secrets` | optional: response `secrets`, with files the Controller could not keep counted in `more`. Absent means not searched. |
 | `platform` | optional: the platform the SBOM was catalogued for (`os/arch[/variant]`) |
 
 Send `epoch`, `completeness`, `partial_reasons`, `stats` and `platform` at
@@ -506,6 +530,34 @@ Broker answers the Controller must handle:
 
 The response's `os` is for the Controller's logs; the SBOM carries the
 distro as its `operating-system` component.
+
+### 4.6 `malware`
+
+```json
+{
+  "signatures": "daily 28224, main 63",
+  "found": [{"path": "/tmp/x", "name": "Unix.Trojan.Mirai-1", "added": true}],
+  "more": 0,
+  "compared": 412,
+  "unread": 0,
+  "complete": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `signatures` | The set's version. |
+| `found` | At most 50 files that match, with the name of one signature. `added`: the file changed after the container started, so it is not the image's. |
+| `more` | Matching files left out of `found`. |
+| `compared` | Files that were read. ELF files, scripts that start with `#!`, files that may be executed, and files of a size that the set has a hash for. |
+| `unread` | Files that should have been read and were not: no permission, over 1 GiB, over the 32 GiB for one container, or too many steps for one file. |
+| `complete` | False when `unread` is not 0, or when not every directory was looked at. An empty `found` then does not mean that there is none. |
+
+Mounts are never entered, so `complete` says nothing about volumes; the
+Controller names them. Nothing is unpacked: malware in an archive, or packed
+with UPX, is found only when a signature is for the packed form. A process
+that moves files between directories during the scan can keep one from being
+seen.
 
 ## 5. Versioning
 

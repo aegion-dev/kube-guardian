@@ -45,11 +45,13 @@ export const DIMENSION_LABEL: Record<DimensionName, string> = {
   podSecurity: 'Pod security',
   images: 'Images',
   compute: 'Compute',
+  rbac: 'RBAC',
 };
 
-/** Label of a finding's dimension, including drift (not a core dimension). */
+/** Label of a finding's dimension, including drift and runtime (not core dimensions). */
 export function findingDimensionLabel(d: string): string {
   if (d === 'drift') return 'Drift';
+  if (d === 'runtime') return 'Runtime';
   return (DIMENSION_LABEL as Record<string, string>)[d] ?? d;
 }
 

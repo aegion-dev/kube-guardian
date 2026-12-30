@@ -43,6 +43,7 @@
 //! The observed union is never edited here; an "override" is an edit to
 //! the CR. One file per CR on a node: `kguardian/<namespace>/<cr>.json`.
 
+use crate::namespace_limit::Only;
 use crate::read_budget::{
     cost_kib, ReadBudget, SCAN_THRESHOLD_DEN, SCAN_THRESHOLD_NUM, SECCOMP_BLOB_COST_BYTES,
     SECCOMP_DETAIL_ROWS_CHARGED, SECCOMP_WORKLOAD_COST_BYTES,
@@ -1623,6 +1624,7 @@ pub async fn list_seccomp_profiles(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     cache: web::Data<SeccompProfilesCache>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     // The v1 `?state=published` filter is gone. Fail loudly rather than
     // return everything: a distributor that predates CR-driven
@@ -1673,10 +1675,35 @@ pub async fn list_seccomp_profiles(
     let body = cache
         .get_or_build(|| rebuild_profiles_body(pool, budget))
         .await?;
+    let body = if only.list().is_some() {
+        web::block(move || only_profiles(&body, &only))
+            .await?
+            .map_err(crate::db_error_response)?
+    } else {
+        body
+    };
 
     Ok(HttpResponse::Ok()
         .content_type(actix_web::http::header::ContentType::json())
         .body(body))
+}
+
+/// The entries of the cached list in the namespaces of `only`, as they are.
+fn only_profiles(body: &[u8], only: &Only) -> serde_json::Result<web::Bytes> {
+    #[derive(serde::Deserialize)]
+    struct Entry<'a> {
+        #[serde(borrow)]
+        namespace: std::borrow::Cow<'a, str>,
+    }
+    let all: Vec<&serde_json::value::RawValue> = serde_json::from_slice(body)?;
+    let mut kept = Vec::new();
+    for raw in all {
+        let e: Entry = serde_json::from_str(raw.get())?;
+        if only.allows(Some(&e.namespace)) {
+            kept.push(raw);
+        }
+    }
+    Ok(serde_json::to_vec(&kept)?.into())
 }
 
 /// One full rebuild of the `GET /seccomp/profiles` body: count, charge and
