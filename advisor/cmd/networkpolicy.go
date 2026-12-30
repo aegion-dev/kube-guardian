@@ -52,13 +52,9 @@ var networkPolicyCmd = &cobra.Command{
 			log.Info().Msg("Running in apply mode - policies will be applied to the cluster")
 		}
 
-		log.Debug().Msg("Setting up Kubernetes configuration")
-		config, err := k8s.GetConfig(dryRun)
-		if err != nil {
-			log.Error().Err(err).Msg("Error retrieving Kubernetes configuration")
-			fmt.Fprintf(os.Stderr, "Failed to get Kubernetes configuration: %v\n", err)
-			fmt.Fprintf(os.Stderr, "If running directly as 'advisor', try using kubectl plugin mode: kubectl guardian gen networkpolicy\n")
-			os.Exit(1)
+		config, ok := cmd.Context().Value(k8s.ConfigKey).(*k8s.Config)
+		if !ok {
+			log.Fatal().Msg("Failed to retrieve Kubernetes configuration")
 		}
 
 		// Set output directory in config
@@ -69,17 +65,9 @@ var networkPolicyCmd = &cobra.Command{
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		// Get namespace from flag or current context
-		targetNamespace, _ := cmd.Flags().GetString("namespace")
-		if targetNamespace == "" && !allNamespaces {
-			// If namespace flag wasn't specified and we're not targeting all namespaces,
-			// get the namespace from the current context
-			targetNamespace, err = k8s.GetCurrentNamespace(config)
-			if err != nil {
-				log.Error().Err(err).Msg("Error getting current namespace from context")
-				fmt.Fprintf(os.Stderr, "Failed to get current namespace: %v\n", err)
-				os.Exit(1)
-			}
+		targetNamespace, _, err := kubeConfigFlags.ToRawKubeConfigLoader().Namespace()
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to get namespace")
 		}
 
 		log.Debug().Msg("Starting port forwarding")
@@ -93,7 +81,6 @@ var networkPolicyCmd = &cobra.Command{
 		case err := <-errChan:
 			log.Error().Err(err).Msg("Port forwarding failed")
 			fmt.Fprintf(os.Stderr, "Failed to setup port forwarding: %v\n", err)
-			fmt.Fprintf(os.Stderr, "If running directly as 'advisor', try using kubectl plugin mode: kubectl guardian gen networkpolicy\n")
 			os.Exit(1)
 		case <-ctx.Done():
 			log.Error().Msg("Timeout waiting for port forwarding")

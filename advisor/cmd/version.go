@@ -46,7 +46,7 @@ var versionCmd = &cobra.Command{
 		fmt.Printf("\nServer Version:\n")
 
 		// Get Kubernetes config
-		config, err := k8s.GetConfig(true) // Use dry-run mode
+		config, err := k8s.NewConfig(kubeConfigFlags)
 		if err != nil {
 			log.Debug().Err(err).Msg("Failed to get Kubernetes configuration")
 			fmt.Printf("  Unable to connect to Kubernetes server: %v\n", err)

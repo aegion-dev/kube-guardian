@@ -170,6 +170,11 @@ const (
 	maxPodTrafficResponseBytes = brokerPerPodTrafficRowCeiling * maxPodTrafficRowJSONBytes
 )
 
+// maxPodListBytes bounds GET /pod/info. The list keeps every pod that ran
+// during the retention window, so CronJobs make it long: 43,000 rows, about
+// 39 MB, on a cluster with 160 running pods.
+const maxPodListBytes = 128 * 1024 * 1024
+
 // brokerHTTPClient bounds every broker call with a timeout so a hung broker
 // can't pin a goroutine until the serve WriteTimeout fires.
 var brokerHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -379,7 +384,18 @@ func getRealPodSpec(ip string) (*PodDetail, error) {
 }
 
 func getRealPods() ([]PodDetail, error) {
-	resp, err := brokerGet("/pod/info")
+	pods, err := getPodList("/pod/info", maxPodListBytes)
+	if errors.Is(err, ErrResponseTooLarge) {
+		// Peers that no longer run stay unattributed; without any list every
+		// peer would, and be pinned to its address.
+		log.Warn().Msg("The broker's list of pods is too long to read; using only the pods that run now")
+		return getPodList("/pod/info?include_dead=false", maxPodListBytes)
+	}
+	return pods, err
+}
+
+func getPodList(path string, limit int64) ([]PodDetail, error) {
+	resp, err := brokerGet(path)
 	if err != nil {
 		log.Error().Err(err).Msg("GetPods: Error making GET request")
 		return nil, err
@@ -396,8 +412,7 @@ func getRealPods() ([]PodDetail, error) {
 		return nil, fmt.Errorf("GetPods: received non-OK HTTP status code: %v", resp.StatusCode)
 	}
 	var pods []PodDetail
-	if err := json.NewDecoder(limitBody(resp.Body, maxBrokerResponseBytes)).Decode(&pods); err != nil {
-		log.Error().Err(err).Msg("GetPods: Error decoding JSON")
+	if err := json.NewDecoder(limitBody(resp.Body, limit)).Decode(&pods); err != nil {
 		return nil, err
 	}
 	return pods, nil
