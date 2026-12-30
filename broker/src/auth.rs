@@ -1241,6 +1241,13 @@ mod tests {
         };
     }
 
+    /// What actix answers itself when no route takes a request: 405 where the
+    /// path has a route with another method, else 404. No handler here answers
+    /// 405.
+    fn no_route(s: StatusCode) -> bool {
+        s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED
+    }
+
     fn request(method: &str, path: &str, token: Option<&str>) -> atest::TestRequest {
         let mut req = atest::TestRequest::default()
             .method(Method::from_bytes(method.as_bytes()).unwrap())
@@ -1434,11 +1441,11 @@ mod tests {
         for (method, path) in cases {
             for token in [Some(READ_TOK), Some(INGEST_TOK), Some(ADMIN_TOK)] {
                 let s = status_of!(app, method, path, token);
-                assert_eq!(s, StatusCode::NOT_FOUND, "{method} {path} token={token:?}");
+                assert!(no_route(s), "{method} {path} token={token:?}: {s}");
             }
             let anon = status_of!(app, method, path, None);
             assert!(
-                anon == StatusCode::NOT_FOUND || anon == StatusCode::UNAUTHORIZED,
+                no_route(anon) || anon == StatusCode::UNAUTHORIZED,
                 "{method} {path} anonymous: {anon}"
             );
         }
@@ -1513,7 +1520,7 @@ mod tests {
             );
             let with_token = status_of!(app, "OPTIONS", path, Some(ADMIN_TOK));
             assert!(
-                with_token == StatusCode::NOT_FOUND || with_token == StatusCode::FORBIDDEN,
+                no_route(with_token) || with_token == StatusCode::FORBIDDEN,
                 "bare OPTIONS {path} with admin: {with_token}"
             );
         }
