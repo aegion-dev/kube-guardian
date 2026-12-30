@@ -23,7 +23,7 @@ func metav1ObjectMeta(labels map[string]string) metav1.ObjectMeta {
 func mustPorts(ports ...int) []networkingv1.NetworkPolicyPort {
 	out := make([]networkingv1.NetworkPolicyPort, 0, len(ports))
 	for _, p := range ports {
-		port := intstr.FromInt(p)
+		port := intstr.FromInt32(int32(p))
 		out = append(out, networkingv1.NetworkPolicyPort{Port: &port, Protocol: protocolPtr("TCP")})
 	}
 	return out

@@ -35,7 +35,7 @@ func stubPeer(t *testing.T) func() {
 func TestProcessIngressRules_RejectsMalformedSrcPodPort(t *testing.T) {
 	defer stubPeer(t)()
 
-	for _, bad := range []string{"", "8.5", "80junk", " 80", "abc", "0xff"} {
+	for _, bad := range []string{"4294967376", "65536", "", "8.5", "80junk", " 80", "abc", "0xff"} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := processIngressRules(api.PodTraffic{
 				SrcPodPort: bad,
@@ -70,7 +70,7 @@ func TestProcessIngressRules_AcceptsValidPort(t *testing.T) {
 func TestProcessEgressRules_RejectsMalformedDstPort(t *testing.T) {
 	defer stubPeer(t)()
 
-	for _, bad := range []string{"", "5432.0", "5432 ", "fivethousand"} {
+	for _, bad := range []string{"4294967376", "65536", "", "5432.0", "5432 ", "fivethousand"} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := processEgressRules(api.PodTraffic{
 				DstPort:  bad,

@@ -25,13 +25,13 @@ func TestServicePortFor(t *testing.T) {
 		want   intstr.IntOrString
 		mapped bool
 	}{
-		{"not a service", resolvedPeer{IP: "10.0.0.9"}, 80, "TCP", intstr.FromInt(80), true},
-		{"numeric targetPort", svcPeer(corev1.ServicePort{Port: 80, Protocol: "TCP", TargetPort: intstr.FromInt(8080)}), 80, "TCP", intstr.FromInt(8080), true},
+		{"not a service", resolvedPeer{IP: "10.0.0.9"}, 80, "TCP", intstr.FromInt32(80), true},
+		{"numeric targetPort", svcPeer(corev1.ServicePort{Port: 80, Protocol: "TCP", TargetPort: intstr.FromInt32(8080)}), 80, "TCP", intstr.FromInt32(8080), true},
 		{"named targetPort", svcPeer(corev1.ServicePort{Port: 80, Protocol: "TCP", TargetPort: intstr.FromString("http")}), 80, "TCP", intstr.FromString("http"), true},
-		{"targetPort omitted", svcPeer(corev1.ServicePort{Port: 80, Protocol: "TCP"}), 80, "TCP", intstr.FromInt(80), true},
-		{"protocol omitted is TCP", svcPeer(corev1.ServicePort{Port: 80, TargetPort: intstr.FromInt(8080)}), 80, "TCP", intstr.FromInt(8080), true},
-		{"protocol must match", svcPeer(corev1.ServicePort{Port: 53, Protocol: "TCP", TargetPort: intstr.FromInt(5353)}), 53, "UDP", intstr.FromInt(53), false},
-		{"no spec.ports", svcPeer(), 80, "TCP", intstr.FromInt(80), false},
+		{"targetPort omitted", svcPeer(corev1.ServicePort{Port: 80, Protocol: "TCP"}), 80, "TCP", intstr.FromInt32(80), true},
+		{"protocol omitted is TCP", svcPeer(corev1.ServicePort{Port: 80, TargetPort: intstr.FromInt32(8080)}), 80, "TCP", intstr.FromInt32(8080), true},
+		{"protocol must match", svcPeer(corev1.ServicePort{Port: 53, Protocol: "TCP", TargetPort: intstr.FromInt32(5353)}), 53, "UDP", intstr.FromInt32(53), false},
+		{"no spec.ports", svcPeer(), 80, "TCP", intstr.FromInt32(80), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -47,8 +47,8 @@ func TestServicePortFor(t *testing.T) {
 func TestServiceTargetPort_DedupAndIngressUntouched(t *testing.T) {
 	svc := &api.SvcDetail{SvcName: "api", SvcNamespace: "prod", SvcIp: "10.96.0.10",
 		Service: corev1.Service{Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "api"}, Ports: []corev1.ServicePort{
-			{Port: 80, Protocol: "TCP", TargetPort: intstr.FromInt(8080)},
-			{Port: 8080, Protocol: "TCP", TargetPort: intstr.FromInt(8080)},
+			{Port: 80, Protocol: "TCP", TargetPort: intstr.FromInt32(8080)},
+			{Port: 8080, Protocol: "TCP", TargetPort: intstr.FromInt32(8080)},
 		}}}}
 	gen := NewStandardPolicyGenerator()
 	gen.setBrokerData(stubBrokerData{pods: map[string]*api.PodDetail{}, svcs: map[string]*api.SvcDetail{"10.96.0.10": svc}})
@@ -63,8 +63,8 @@ func TestServiceTargetPort_DedupAndIngressUntouched(t *testing.T) {
 	np := out.(*networkingv1.NetworkPolicy)
 	require.Len(t, np.Spec.Egress, 1)
 	require.Len(t, np.Spec.Egress[0].Ports, 1)
-	assert.Equal(t, intstr.FromInt(8080), *np.Spec.Egress[0].Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(8080), *np.Spec.Egress[0].Ports[0].Port)
 	require.Len(t, np.Spec.Ingress, 1)
-	assert.Equal(t, intstr.FromInt(80), *np.Spec.Ingress[0].Ports[0].Port)
+	assert.Equal(t, intstr.FromInt32(80), *np.Spec.Ingress[0].Ports[0].Port)
 	assert.True(t, comments.IsEmpty())
 }

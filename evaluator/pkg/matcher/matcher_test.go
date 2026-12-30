@@ -690,7 +690,7 @@ func TestMatchCluster_IngressRuleAllow(t *testing.T) {
 	lookup.addPodAt("prod", "client-1", "10.0.0.2", map[string]string{"app": "client"})
 
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt(8080)
+	port := intstr.FromInt32(8080)
 	cp := &v1alpha1.AuditClusterNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-allow-clients", UID: "uid-cp-allow"},
 		Spec: v1alpha1.ClusterNetworkPolicySpec{
@@ -729,7 +729,7 @@ func TestMatchCluster_IngressRuleNonMatchYieldsWouldDeny(t *testing.T) {
 	lookup.addPod("prod", "stranger", map[string]string{"app": "stranger"})
 
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt(8080)
+	port := intstr.FromInt32(8080)
 	cp := &v1alpha1.AuditClusterNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-allow-clients-only"},
 		Spec: v1alpha1.ClusterNetworkPolicySpec{
@@ -769,7 +769,7 @@ func TestMatchCluster_EgressRuleAllow(t *testing.T) {
 	lookup.addPodAt("prod", "db-1", "10.0.0.3", map[string]string{"app": "db"})
 
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt(5432)
+	port := intstr.FromInt32(5432)
 	cp := &v1alpha1.AuditClusterNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-egress-to-db"},
 		Spec: v1alpha1.ClusterNetworkPolicySpec{
