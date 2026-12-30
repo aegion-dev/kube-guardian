@@ -32,7 +32,7 @@ export const sawAllNames = (profile: WorkloadProfile) => {
  */
 export function ciliumRuleHasPeers(rule: CiliumIngressRule | CiliumEgressRule): boolean {
   const r = rule as CiliumIngressRule & CiliumEgressRule;
-  return [r.fromEndpoints, r.fromCIDR, r.fromEntities, r.toEndpoints, r.toCIDR, r.toEntities, r.toFQDNs].some((peers) => (peers?.length ?? 0) > 0);
+  return [r.fromEndpoints, r.fromCIDR, r.fromCIDRSet, r.fromEntities, r.toEndpoints, r.toCIDR, r.toCIDRSet, r.toEntities, r.toFQDNs].some((peers) => (peers?.length ?? 0) > 0);
 }
 
 /** The cluster's DNS server, which can listen on another port than its Service. */

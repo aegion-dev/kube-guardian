@@ -79,6 +79,7 @@ pub async fn watch_pods(
     // time it fired.
     let lookups = lookup_client().await?;
     let lookup_pods: Api<Pod> = Api::all(lookups.clone());
+    crate::traffic_mode::follow_namespaces(c.clone()).await;
     #[cfg(not(debug_assertions))]
     let wc = watcher::Config::default().fields(&format!("spec.nodeName={}", node_name));
     #[cfg(debug_assertions)]
@@ -1106,7 +1107,7 @@ fn ignore_map_action(
 }
 
 /// `spec.hostNetwork`, absent ⇒ false.
-fn is_host_network(pod: &Pod) -> bool {
+pub(crate) fn is_host_network(pod: &Pod) -> bool {
     pod.spec
         .as_ref()
         .and_then(|s| s.host_network)
@@ -1365,6 +1366,7 @@ async fn update_pods_details(
             workload_kind,
             workload_name,
             capture_level: Some(capture_level.as_str().to_string()),
+            traffic_mode: Some(crate::traffic_mode::of(pod).as_str().to_string()),
             host_network: is_host_network(pod),
             // Typed image identity + securityContext subset. `pod_obj` has
             // neither, so this is the only path for them.
@@ -1517,6 +1519,7 @@ fn netns_registration(pod: &Pod, pod_ip: &str, identity: Metadata) -> PodInspect
         // this is settled for the life of the pod and cannot drift from
         // the netns the runtime actually put it in.
         host_network: is_host_network(pod),
+        traffic: crate::traffic_mode::of(pod),
         ..Default::default()
     }
 }
@@ -1565,7 +1568,14 @@ async fn register_netns(
                 if host_network {
                     crate::early_capture::note_host_network_pod(Arc::clone(&pod_inspect));
                 }
-                container_map.insert(inode_num, pod_inspect);
+                let (uid, traffic) = (identity.uid.as_str(), pod_inspect.traffic);
+                let before = container_map.insert(inode_num, pod_inspect);
+                let less =
+                    |p: &Arc<PodInspect>| p.info.config.metadata.uid == uid && p.traffic > traffic;
+                if before.as_ref().is_some_and(less) {
+                    // What was left out so far counts as reported.
+                    crate::network::report_all_again();
+                }
                 return Some(PodRegistration {
                     alias_gen: static_pod_alias_generation(pod),
                     host_network,

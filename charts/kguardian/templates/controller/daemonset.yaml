@@ -89,6 +89,10 @@ spec:
           {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "ingest") | nindent 10 }}
           - name: EXCLUDED_NAMESPACES
             value: "{{ .Values.controller.excludedNamespaces | join "," }}"
+          - name: TRAFFIC_MODE
+            value: {{ .Values.controller.traffic.mode | quote }}
+          - name: TRAFFIC_ANNOTATIONS
+            value: {{ .Values.controller.traffic.annotations | quote }}
           - name: IGNORE_DAEMONSET_TRAFFIC
             value: "{{ .Values.controller.ignoreDaemonSet }}"
           - name: CONTAINERD_SOCK

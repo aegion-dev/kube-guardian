@@ -2606,7 +2606,14 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
         ));
         "unknown"
     } else if let Some(a) = &audit {
-        if a.would_deny > 0 {
+        if a.would_deny == 0 && s.traffic_mode != Mode::Full {
+            reasons.push(reason(
+                "audit_partial",
+                format!(
+                    "Audit policy saw no would-deny in the last {AUDIT_WINDOW_HOURS} h, but not all traffic with the internet was checked"
+                ),
+            ));
+        } else if a.would_deny > 0 {
             findings.push(mk_finding(
                 "network",
                 "network.wouldDeny".into(),
@@ -2624,7 +2631,11 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
                 format!("Audit policy saw no would-deny in the last {AUDIT_WINDOW_HOURS} h"),
             ));
         }
-        status_from_findings(&findings)
+        if findings.is_empty() && s.traffic_mode != Mode::Full {
+            "unknown"
+        } else {
+            status_from_findings(&findings)
+        }
     } else {
         reasons.push(reason(
             "policy_state_unknown",

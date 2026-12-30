@@ -46,6 +46,7 @@
               "guides/resource-requests",
               "guides/compute-gauges",
               "guides/outside-access",
+              "guides/traffic-recording",
               "guides/managed-clusters"
             ]
           },

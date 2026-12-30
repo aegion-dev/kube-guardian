@@ -3,7 +3,7 @@ import { Plus, Trash2, X, ChevronDown, ChevronRight, AlertCircle, RefreshCw } fr
 import type { PodNodeData } from '../types';
 import type { SeccompAction } from '../types/seccompProfile';
 import { EntitiesPeer, HostNetworkWarningBanner, RuleComments } from './HostNetworkNotes';
-import { CILIUM_NAMESPACE_LABEL } from '../types/ciliumPolicy';
+import { CILIUM_NAMESPACE_LABEL, type CiliumCIDRSet } from '../types/ciliumPolicy';
 import { isValidFqdn, nameComments } from '../utils/ciliumNames';
 import { CiliumNames } from './PolicyEditor/CiliumNames';
 import { useClusterEnvironment } from '../hooks/useClusterEnvironment';
@@ -75,6 +75,19 @@ const EmptySelectorBadge: React.FC<{ text: string }> = ({ text }) => (
 );
 
 /** On a rule with peers but no ports: an empty port list matches every port. */
+/** Networks without parts of them, as the Broker writes them. */
+const CidrSets: React.FC<{ sets?: CiliumCIDRSet[]; label: string }> = ({ sets, label }) => sets?.length ? (
+  <div>
+    <span className="text-xs font-medium text-secondary">{label}</span>
+    {sets.map((s) => (
+      <p key={s.cidr} className="mt-1 text-xs text-tertiary">
+        <span className="font-mono text-secondary">{s.cidr}</span>
+        {s.except?.length ? <> except <span className="font-mono break-words">{s.except.join(', ')}</span></> : null}
+      </p>
+    ))}
+  </div>
+) : null;
+
 const AllPortsNote = () => <p className="text-xs text-tertiary italic">All ports: no port restriction</p>;
 
 /** Shown in place of a kguardian CR its CRD would reject (kguardianCrIssues). */
@@ -1756,6 +1769,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                                     )}
                                   </div>
 
+                                  <CidrSets sets={rule.fromCIDRSet} label="From the internet" />
+
                                   {/* fromCIDR */}
                                   <div>
                                     <div className="flex items-center justify-between mb-2">
@@ -2014,6 +2029,8 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                                       <p className="text-xs text-tertiary italic">No endpoints defined</p>
                                     )}
                                   </div>
+
+                                  <CidrSets sets={rule.toCIDRSet} label="To the internet" />
 
                                   {/* toCIDR */}
                                   <div>

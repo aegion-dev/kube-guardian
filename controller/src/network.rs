@@ -1,4 +1,5 @@
 use crate::models::{lookup_pod, ContainerMap};
+use crate::traffic_mode::TrafficMode;
 use crate::{api_post_call, Error, PodInspect, PodTraffic};
 use chrono::Utc;
 use moka::future::Cache;
@@ -178,10 +179,15 @@ pub async fn handle_network_events(
         // deadlocked the whole controller against the pod watcher's insert.
         // See ContainerMap in models.rs.
         let pod = lookup_pod(&container_map, event.inum);
-        async move { build_traffic_event(&event, &*pod?).await }
+        async move { build_traffic_event(&event, &*recorded(pod)?).await }
     };
     deliver(event_receiver, build, post_flows, Duration::from_secs(1)).await;
     Ok(())
+}
+
+/// The pod, if its traffic is recorded at all.
+fn recorded(pod: Option<Arc<PodInspect>>) -> Option<Arc<PodInspect>> {
+    pod.filter(|p| p.traffic != TrafficMode::Off)
 }
 
 /// Flows per POST.
@@ -352,7 +358,7 @@ async fn deliver<E, B, BF, P, PF>(
 
 /// Forget which flows were reported, here first and then in the kernel: the
 /// other way round, one that comes in between is taken for a duplicate.
-fn report_all_again() {
+pub(crate) fn report_all_again() {
     TRAFFIC_CACHE.invalidate_all();
     REPORT_AGAIN.store(true, Ordering::Relaxed);
 }
@@ -456,7 +462,7 @@ pub async fn handle_policy_drop_events(
     let build = |event: PolicyDropEvent| {
         // Before awaiting, as in handle_network_events.
         let pod = lookup_pod(&container_map, event.inum);
-        async move { build_policy_drop_event(&event, &*pod?).await }
+        async move { build_policy_drop_event(&event, &*recorded(pod)?).await }
     };
     deliver(event_receiver, build, post_flows, Duration::from_secs(2)).await;
     Ok(())

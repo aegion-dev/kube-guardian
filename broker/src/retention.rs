@@ -633,11 +633,20 @@ fn pod_traffic_batch_size() -> i64 {
 }
 
 /// The pod_traffic prune loop. Its own task and cadence, like the others.
-/// It runs with pruning off as well, for the pods with a traffic mode.
+/// Unlike them it has nothing to do when pruning is off, so `days == 0`
+/// starts no task at all.
 fn spawn_pod_traffic(pool: DbPool) {
     let days = pod_traffic_retention_days();
     let max_rows = pod_traffic_max_rows_per_pod();
     let interval = pod_traffic_retention_interval();
+    let combine = crate::traffic_mode::combines_older();
+    if days == 0 && max_rows == 0 && !combine {
+        info!(
+            "pod_traffic retention disabled (POD_TRAFFIC_RETENTION_DAYS=0, no per-pod cap); \
+             table grows unbounded"
+        );
+        return;
+    }
     info!(
         days,
         max_rows_per_pod = max_rows,
@@ -653,7 +662,9 @@ fn spawn_pod_traffic(pool: DbPool) {
         loop {
             if crate::leader::is_leader() {
                 // First: the cap below should not count these.
-                fold_traffic(&pool).await;
+                if combine {
+                    fold_traffic(&pool).await;
+                }
                 if days > 0 {
                     cursor = run_pod_traffic_pass(&pool, days, cursor).await;
                 }

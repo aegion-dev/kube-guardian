@@ -170,6 +170,7 @@ export function policyReadFailure(error: unknown): string {
   }
   if (status === 401 || status === 403) return 'You may not read what this policy is made from.';
   if (status === 503) return 'The Broker is busy.';
+  if (status === 422 && typeof data === 'string' && data) return data;
   const said = typeof data === 'string' && data ? data.slice(0, 200) : error instanceof Error ? error.message : 'unknown error';
   return `The Broker did not answer with a policy: ${said}`;
 }

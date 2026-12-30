@@ -186,6 +186,10 @@ spec:
             - name: POD_TRAFFIC_MAX_ROWS_PER_POD
               value: {{ $trafficRetention.maxRowsPerPod | quote }}
             {{- end }}
+            {{- if $trafficRetention.combineOlder }}
+            - name: POD_TRAFFIC_COMBINE_OLDER
+              value: "true"
+            {{- end }}
             {{/*
               seccomp_denials retention (values.yaml `broker.seccomp.denials.retention`).
               Same hasKey reasoning as AUDIT_VERDICTS_RETENTION_DAYS above:

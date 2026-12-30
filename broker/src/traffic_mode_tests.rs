@@ -245,12 +245,26 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
 
     let made = make(PolicyKind::Cilium, &[to("443")], &target);
     assert_eq!(
-        made.policy["spec"]["egress"][0]["toEntities"],
-        json!(["world"])
+        made.policy["spec"]["egress"][0]["toCIDRSet"],
+        json!([{"cidr": INTERNET_V4, "except": NOT_INTERNET_V4}])
     );
     assert!(!made.yaml.contains("WARNING"));
 
     target.traffic_mode = Mode::InCluster;
     let made = make(PolicyKind::Standard, &[], &target);
     assert!(made.yaml.contains("WARNING: kguardian does not record"));
+    // Only one direction was seen: the other is not left open.
+    let from = netpol::PodTraffic {
+        pod_port: "8080".into(),
+        traffic_type: "INGRESS".into(),
+        traffic_in_out_ip: "10.77.0.5".into(),
+        ip_protocol: "TCP".into(),
+        ..Default::default()
+    };
+    let made = make(PolicyKind::Standard, std::slice::from_ref(&from), &target);
+    let spec = &made.policy["spec"];
+    assert_eq!(spec["policyTypes"], json!(["Ingress", "Egress"]));
+    assert!(spec.get("egress").is_none());
+    let made = make(PolicyKind::Cilium, &[from], &target);
+    assert_eq!(made.policy["spec"]["egress"], json!([{}]));
 }

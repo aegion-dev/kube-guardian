@@ -53,5 +53,6 @@ pub mod runtime_inventory;
 /// one stopping means. Replaces the `try_join!` fabric main used to
 /// have; see the module docs for what that fused together.
 pub mod supervisor;
+pub mod traffic_mode;
 /// The pods the exec guard and file changes watch, and their reports.
 pub mod watched_pods;

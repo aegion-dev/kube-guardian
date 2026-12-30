@@ -1607,14 +1607,9 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         }
     };
     if peer.internet {
-        let mut block = Map::new();
-        block.insert("cidr".into(), Value::from(ip));
-        if ip == INTERNET_V4 {
-            block.insert("except".into(), Value::from(NOT_INTERNET_V4.to_vec()));
-        }
         return (
-            vec![obj([("ipBlock", Value::Object(block))])],
-            Some("addresses on the internet, which kguardian records together for this pod".into()),
+            vec![obj([("ipBlock", internet_block(ip))])],
+            Some(INTERNET_NOTE.into()),
         );
     }
     if peer.unattributed {
@@ -1657,6 +1652,19 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         }
     }
     ip_block_peer(None)
+}
+
+const INTERNET_NOTE: &str =
+    "addresses on the internet, which kguardian records together for this pod";
+
+/// The same for both kinds of policy: `cidr` without what is not the internet.
+fn internet_block(cidr: &str) -> Value {
+    let mut block = Map::new();
+    block.insert("cidr".into(), Value::from(cidr));
+    if cidr == INTERNET_V4 {
+        block.insert("except".into(), Value::from(NOT_INTERNET_V4.to_vec()));
+    }
+    Value::Object(block)
 }
 
 fn standard_ports(ports: &[Port]) -> Value {
@@ -1733,14 +1741,16 @@ fn standard_policy(
     let mut policy_types = Vec::new();
     let mut spec = Map::new();
     spec.insert("podSelector".into(), label_selector(&target.labels));
-    if !ingress.is_empty() {
+    // What was left out may be all there was of a direction.
+    let both = target.traffic_mode == Mode::InCluster;
+    if both || !ingress.is_empty() {
         policy_types.push("Ingress");
         let rules = standard_rules(&ingress, "from", &mut comments.ingress);
         if !rules.is_empty() {
             spec.insert("ingress".into(), Value::Array(rules));
         }
     }
-    if !egress.is_empty() {
+    if both || !egress.is_empty() {
         policy_types.push("Egress");
         let rules = standard_rules(&egress, "to", &mut comments.egress);
         if !rules.is_empty() {
@@ -1812,8 +1822,7 @@ enum CiliumPeer {
     /// The nodes.
     Entities,
     ApiServer,
-    /// Everything outside the cluster.
-    World,
+    Internet(Value),
     Cidr(String),
     None,
 }
@@ -1829,8 +1838,10 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
         }
     };
     if peer.internet {
-        let note = "addresses on the internet, which kguardian records together for this pod; `world` is private addresses outside the cluster as well";
-        return (CiliumPeer::World, Some(note.into()));
+        return (
+            CiliumPeer::Internet(internet_block(ip)),
+            Some(INTERNET_NOTE.into()),
+        );
     }
     if peer.unattributed {
         return cidr(Some(peer.unattributed_comment(at)));
@@ -1936,8 +1947,8 @@ fn cilium_rules(
             CiliumPeer::ApiServer => {
                 m.insert(entities_f.into(), Value::from(vec![KUBE_APISERVER]));
             }
-            CiliumPeer::World => {
-                m.insert(entities_f.into(), Value::from(vec!["world"]));
+            CiliumPeer::Internet(block) => {
+                m.insert(format!("{cidr_f}Set"), Value::Array(vec![block]));
             }
             CiliumPeer::Entities => {
                 if let Some(&idx) = entity_rule_by_ports.get(&ports_key) {
@@ -2034,11 +2045,16 @@ fn cilium_policy(
             target.pod_name
         )),
     );
-    if !ingress_rules.is_empty() {
-        spec.insert("ingress".into(), Value::Array(ingress_rules));
-    }
-    if !egress_rules.is_empty() {
-        spec.insert("egress".into(), Value::Array(egress_rules));
+    for (direction, rules) in [("ingress", ingress_rules), ("egress", egress_rules)] {
+        if !rules.is_empty() {
+            spec.insert(direction.into(), Value::Array(rules));
+        } else if target.traffic_mode == Mode::InCluster {
+            // What was left out may be all there was. One empty rule denies.
+            spec.insert(
+                direction.into(),
+                Value::Array(vec![Value::Object(Map::new())]),
+            );
+        }
     }
     let policy = obj([
         ("apiVersion", Value::from("cilium.io/v2")),

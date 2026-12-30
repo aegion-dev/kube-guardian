@@ -3,6 +3,19 @@
   "$comment": "Partial schema: it constrains only the keys listed here and leaves every other value unchecked (no additionalProperties at the top level). Extend it block by block.",
   "type": "object",
   "properties": {
+    "controller": {
+      "type": "object",
+      "properties": {
+        "traffic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["full", "summary", "in-cluster", "off"] },
+            "annotations": { "enum": ["pod", "namespace", "none"] }
+          }
+        }
+      }
+    },
     "admissionPolicies": {
       "type": "object",
       "additionalProperties": false,

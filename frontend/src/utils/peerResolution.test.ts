@@ -5,12 +5,14 @@ import {
   isPlaceholderPod,
   localPodForRow,
   parseBrokerTime,
+  peerAddress,
   peerGroupIdentity,
   peerKey,
   peerSelectorLabels,
   podEligibleAt,
   rankPods,
   resolvePeer,
+  resolvePeerForView,
   selectPodByIp,
   workloadKey,
 } from './peerResolution';
@@ -409,5 +411,14 @@ describe('listings of some namespaces only', () => {
     const stored = row({ traffic_in_out_ip: '10.96.0.9', peer_kind: 'service', peer_namespace: 'pay', peer_name: 'api' });
     expect(resolvePeer(stored, partial)).toMatchObject({ kind: 'service', svc: { svc_ip: '10.96.0.9', svc_name: 'api', svc_namespace: 'pay' }, stored: true });
     expect(resolvePeer(stored, buildPeerIndex(pods, []))).toMatchObject({ svc: null });
+  });
+});
+
+describe('a pod whose peers on the internet are recorded as one', () => {
+  const row = { peer_kind: 'internet', traffic_in_out_ip: '0.0.0.0/0' } as NetworkTraffic;
+  test('shows them as the internet, not as an unattributed address', () => {
+    expect(resolvePeerForView(row, buildPeerIndex([], []), false)).toEqual({ kind: 'unknown' });
+    expect(peerAddress(row)).toBe('any address');
+    expect(peerAddress({ ...row, peer_kind: null, traffic_in_out_ip: '1.1.1.1' })).toBe('1.1.1.1');
   });
 });

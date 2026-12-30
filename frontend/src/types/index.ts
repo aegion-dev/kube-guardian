@@ -54,11 +54,12 @@ export interface PodInfo {
 /**
  * What the broker resolved `traffic_in_out_ip` to AT INGEST (`peer_kind`).
  * `pod` = a pod-network pod held the IP at `time_stamp`; `node` = a
- * host-network pod (the IP is a node IP); `service` = a ClusterIP. null =
+ * host-network pod (the IP is a node IP); `service` = a ClusterIP; `internet` =
+ * all of them together, for a pod with `kguardian.dev/traffic: summary`. null =
  * unresolved (legacy row, external IP, or the peer's spec never arrived) ⇒
  * consumers fall back to a by-IP lookup guarded by the flow time.
  */
-export type PeerKind = 'pod' | 'node' | 'service';
+export type PeerKind = 'pod' | 'node' | 'service' | 'internet';
 
 // Matches broker's PodTraffic type
 export interface NetworkTraffic {

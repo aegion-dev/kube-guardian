@@ -236,7 +236,7 @@ fn internet(address: Option<&str>, own: &HashSet<[u8; 7]>) -> Option<&'static st
 /// `row` with the internet as its peer.
 fn summarised(row: &PodTraffic, key: Key) -> PodTraffic {
     let mut out = row.clone();
-    crate::peer::PeerIdentity::apply(None, &mut out, out.time_stamp);
+    crate::peer::PeerIdentity::apply(None, &mut out, row.time_stamp);
     out.traffic_in_out_ip = Some(key.5.into());
     out.traffic_in_out_port = Some(key.4);
     out.peer_kind = Some(PEER_KIND_INTERNET.into());
@@ -319,6 +319,12 @@ impl Batch {
 
 /// How many rows are read at once by [`fold`].
 const FOLD_ROWS: i64 = 5_000;
+
+/// `POD_TRAFFIC_COMBINE_OLDER`, off unless the chart says so: an annotation is
+/// the pod owner's, and this forgets which addresses the pod talked to.
+pub fn combines_older() -> bool {
+    std::env::var("POD_TRAFFIC_COMBINE_OLDER").is_ok_and(|v| v.trim() == "true")
+}
 
 /// Brings what was stored before a pod's mode was set in line with it. Returns
 /// how many rows went and how many came for them.
@@ -421,7 +427,10 @@ pub fn notes(mode: Mode, other_ports: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     if mode == Mode::InCluster {
         out.push("WARNING: kguardian does not record this pod's traffic with the internet (kguardian.dev/traffic: in-cluster),".into());
-        out.push("so there are no rules for it here, and it is denied unless you add them.".into());
+        out.push(
+            "so there are no rules for it here, and this policy denies it unless you add them."
+                .into(),
+        );
     }
     for direction in other_ports {
         out.push(format!(

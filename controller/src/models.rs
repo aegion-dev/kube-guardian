@@ -184,6 +184,8 @@ pub struct PodInspect {
     /// to the cgroup id, which is per container whatever the pod's
     /// network namespace is.
     pub host_network: bool,
+    #[serde(skip)]
+    pub traffic: crate::traffic_mode::TrafficMode,
     /// The `pod_flags` value this pod was registered with (the same value
     /// written into the eBPF `inode_num` map). Startup capture
     /// (`early_capture`) reads the capture tier out of it, because the
@@ -339,6 +341,9 @@ pub struct PodDetail {
     /// never as complete. Always `Some` when this controller posts.
     #[serde(default)]
     pub capture_level: Option<String>,
+    /// How much of its traffic is recorded (`TrafficMode::as_str`).
+    #[serde(default)]
+    pub traffic_mode: Option<String>,
     /// `spec.hostNetwork`. A host-network pod's address IS the node
     /// address, so a peer that resolves to one cannot be expressed as
     /// a `podSelector` (the CNI sees node identity, not pod identity);
@@ -509,6 +514,7 @@ mod tests {
             workload_kind: None,
             workload_name: None,
             capture_level: Some("full".into()),
+            traffic_mode: None,
             host_network,
             containers: None,
             pod_security: None,
