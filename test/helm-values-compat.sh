@@ -2431,6 +2431,8 @@ render alerts-null-routes "${AR[@]}" --set broker.alerts.existingSecret=main,bro
 assert_render_fails alerts-shared-secret "shares the key" "${AR_ONE[@]}" --set broker.alerts.existingSecret=pd
 render alerts-shared-keys "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=pd-key' && assert_has alerts-shared-keys 'key: pd-key'
 assert_render_fails alerts-shared-token "shares the key" "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=token'
+render alerts-dimensions "${AR_ONE[@]}" --set 'broker.alerts.routes[0].dimensions={runtime,images}' && assert_has alerts-dimensions 'dimensions\\":\[\\"runtime\\",\\"images'
+assert_render_fails alerts-dimension-unknown "dimensions" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].dimensions={cost}'
 assert_render_fails alerts-route-pattern "namespaces" "${AR_ONE[@]}" --set 'broker.alerts.routes[0].namespaces={team-*}'
 assert_render_fails alerts-no-secret "existingSecret is required" "${AR[@]}"
 assert_render_fails alerts-old-broker "broker.alerts" "${AR_ONE[@]}" --set broker.image.tag=1.20.1

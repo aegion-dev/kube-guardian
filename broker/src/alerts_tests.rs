@@ -645,7 +645,8 @@ fn a_finding_goes_to_everyone_it_is_for() {
             "d".into(),
         ),
     );
-    let to = |all: &[Config], ns: &str, f: &Finding| destinations(all, ns, &f.id, f.tier);
+    let to =
+        |all: &[Config], ns: &str, f: &Finding| destinations(all, ns, f.dimension, &f.id, f.tier);
     let mut all = routes();
     assert_eq!(to(&all, "shop", &p0), [DEFAULT, "shop team", "on call"]);
     assert_eq!(to(&all, "pay", &p0), [DEFAULT, "on call"]);
@@ -654,7 +655,16 @@ fn a_finding_goes_to_everyone_it_is_for() {
     all[0].unrouted_only = true;
     assert_eq!(to(&all, "shop", &p0), ["shop team", "on call"]);
     assert_eq!(to(&all, "shop", &p1), [DEFAULT]);
+    // By what it is about, and then it is not left over.
+    all[1].p0_only = false;
+    all[1].dimensions = Some(vec!["images".into()]);
+    assert_eq!(to(&all, "shop", &p0), ["on call"]);
+    assert_eq!(to(&all, "shop", &p1), [DEFAULT]);
+    all[1].dimensions = Some(vec!["images".into(), "rbac".into()]);
+    assert_eq!(to(&all, "shop", &p1), ["shop team"]);
+    assert_eq!(to(&all, "pay", &p1), [DEFAULT]);
     all.remove(0);
+    all[0].p0_only = true;
     assert!(to(&all, "shop", &p1).is_empty());
 }
 
@@ -668,6 +678,8 @@ fn a_mistake_in_a_route_is_an_error_without_the_address() {
         (r#"[{"name":"a","namespaces":["team-*"]}]"#, url),
         (r#"[{"name":"a","namespaces":["Shop"]}]"#, url),
         (r#"[{"name":"a","namespace":["x"]}]"#, url),
+        (r#"[{"name":"a","dimensions":[]}]"#, url),
+        (r#"[{"name":"a","dimensions":["images","cost"]}]"#, url),
         (r#"[{"name":"a","format":"fax"}]"#, url),
         (r#"[{"name":"a","minTier":"P2"}]"#, url),
         (r#"[{"name":"a","format":"pagerduty"}]"#, url),
@@ -959,7 +971,7 @@ fn live_database_says_what_is_gone_once_it_is_sure() {
         let list: Vec<_> = f.into_iter().map(|f| (f, 1)).collect();
         record_with(c, &web, &found(&list), &to, t).unwrap();
         let look = match (f, known) {
-            (Some(f), _) => Look::There(destinations(&to, NS, &f.id, f.tier)),
+            (Some(f), _) => Look::There(destinations(&to, NS, f.dimension, &f.id, f.tier)),
             (None, true) => Look::Gone,
             (None, false) => Look::Unknown,
         };
