@@ -978,7 +978,7 @@ pub(crate) fn count_all(
 }
 
 /// What [`failures_of`] needs from the read budget.
-pub(crate) fn page_cost() -> u64 {
+pub(crate) fn page_cost() -> u32 {
     cost_kib(PAGE, ROW_COST_BYTES)
 }
 

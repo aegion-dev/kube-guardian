@@ -257,6 +257,13 @@ Usage: {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
       name: {{ $secret }}
       key: {{ $keys.followups | default "followups" }}
 {{- end }}
+{{- if include "kguardian.approvalsInUi" . }}
+- name: BROKER_TOKEN_EXCEPTIONS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.exceptions | default "exceptions" }}
+{{- end }}
 {{- if include "kguardian.scimOn" . }}
 - name: BROKER_TOKEN_SCIM
   valueFrom:
@@ -362,6 +369,28 @@ does it and nothing else.
 {{- if $asked -}}
 {{- include "kguardian.scopedForRole" (dict "root" . "what" "followUps") -}}
 {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "followUps in frontend.roles.rules" "effect" "have no follow-ups") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a role in the UI may decide on exceptions of the compliance
+report, else "". The Broker and the UI server then both get the token that does
+it and nothing else.
+*/}}
+{{- define "kguardian.approvalsInUi" -}}
+{{- $r := .Values.frontend.roles | default dict -}}
+{{- $asked := false -}}
+{{- if and (eq (toString $r.enabled) "true") (kindIs "slice" $r.rules) -}}
+{{- range $r.rules -}}{{- if and (kindIs "map" .) (eq (toString .approveExceptions) "true") -}}{{- $asked = true -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $asked -}}
+{{- include "kguardian.scopedForRole" (dict "root" . "what" "approveExceptions") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.frontend.image "key" "frontend.image" "name" "frontend" "max" "1.21.1" "value" "approveExceptions in frontend.roles.rules" "effect" "do not know this setting and would not start") -}}
+{{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "approveExceptions in frontend.roles.rules" "effect" "have nothing to approve") -}}
+{{- if not (include "kguardian.followUpsInUi" .) -}}
+{{- fail "frontend.roles.rules has a role with approveExceptions, but none with followUps, so nobody could ask for an exception" -}}
+{{- end -}}
 true
 {{- end -}}
 {{- end -}}
@@ -1640,7 +1669,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if has $name $seen -}}{{- fail (printf "frontend.roles.rules[%d].name %q is taken" $n $name) -}}{{- end -}}
 {{- $seen = append $seen $name -}}
 {{- range $k, $v := $rule -}}
-{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys" "followUps" "editRoles")) -}}
+{{- if not (has $k (list "name" "groups" "users" "everyone" "clusters" "namespaces" "assistant" "accessLog" "apiKeys" "followUps" "approveExceptions" "editRoles")) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): unknown setting %q" $n $name $k) -}}
 {{- end -}}
 {{- if and (has $k (list "groups" "users" "clusters" "namespaces")) (not (kindIs "invalid" $v)) -}}
@@ -1653,7 +1682,7 @@ not start on a mistake; failing here keeps the running UI up.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys" "followUps" "editRoles")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
+{{- if and (has $k (list "everyone" "assistant" "accessLog" "apiKeys" "followUps" "approveExceptions" "editRoles")) (not (kindIs "invalid" $v)) (not (kindIs "bool" $v)) -}}
 {{- fail (printf "frontend.roles.rules[%d].%s (%s) must be true or false" $n $k $name) -}}
 {{- end -}}
 {{- end -}}
@@ -1694,6 +1723,9 @@ not start on a mistake; failing here keeps the running UI up.
 {{- if and $rule.followUps $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): followUps are set in the cluster \"primary\", which this role does not include" $n $name) -}}
 {{- end -}}
+{{- if and $rule.approveExceptions $rule.clusters (not (has "primary" $rule.clusters)) (not (has "*" $rule.clusters)) -}}
+{{- fail (printf "frontend.roles.rules[%d] (%s): approveExceptions is about the cluster \"primary\", which this role does not include" $n $name) -}}
+{{- end -}}
 {{- range $c := $rule.clusters | default list -}}
 {{- if not (has (toString $c) $known) -}}
 {{- fail (printf "frontend.roles.rules[%d] (%s): there is no cluster %q in frontend.clusters" $n $name (toString $c)) -}}
@@ -1720,6 +1752,13 @@ not start on a mistake; failing here keeps the running UI up.
     secretKeyRef:
       name: {{ include "kguardian.brokerAuthSecret" . }}
       key: {{ .Values.broker.auth.keys.followups | default "followups" }}
+{{- end }}
+{{- if include "kguardian.approvalsInUi" . }}
+- name: BROKER_EXCEPTIONS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kguardian.brokerAuthSecret" . }}
+      key: {{ .Values.broker.auth.keys.exceptions | default "exceptions" }}
 {{- end }}
 {{- if include "kguardian.scimOn" . }}
 - name: SCIM

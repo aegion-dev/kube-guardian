@@ -50,6 +50,7 @@ export function madeRoles(env: Env, fixed: readonly Role[], clusterIds: readonly
     accessLog: Boolean(env.BROKER_AUDIT_TOKEN?.trim()),
     apiKeys: Boolean(env.BROKER_APIKEYS_TOKEN?.trim()),
     followUps: Boolean(env.BROKER_FOLLOWUPS_TOKEN?.trim()),
+    approveExceptions: Boolean(env.BROKER_EXCEPTIONS_TOKEN?.trim()),
   }
   const taken = new Set(fixed.map((r) => r.name))
 

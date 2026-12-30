@@ -7,7 +7,7 @@ import {
 } from './clusters.ts'
 import { scimRoute } from './people.ts'
 import { forPrograms, fromOwnPage, NOT_ELSEWHERE, noV1, v1Clusters, v1KeyOf, v1Proxy } from './apiKeys.ts'
-import { accessOf, applyKeyClusters, applyNamespaces, keptToNamespaces, KEY_CLUSTERS_HEADER, mayCluster, mayFollowUp, mayManageKeys, NAMESPACES_HEADER, readsAccessLog, roleGate } from './roles.ts'
+import { accessOf, applyKeyClusters, applyNamespaces, keptToNamespaces, KEY_CLUSTERS_HEADER, mayCluster, mayManageKeys, mayWrite, NAMESPACES_HEADER, readsAccessLog, roleGate } from './roles.ts'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
@@ -33,6 +33,9 @@ export const keysAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | u
 
 /** And for the one that sets owners and dates and comments on findings (roles.ts). */
 export const followUpsAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_FOLLOWUPS_TOKEN')
+
+/** And for the one that decides on exceptions (roles.ts). */
+export const exceptionsAuthHeader = (env: NodeJS.ProcessEnv = process.env): string | undefined => bearerFrom(env, 'BROKER_EXCEPTIONS_TOKEN')
 
 function bearerFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const token = env[name]?.trim()
@@ -159,11 +162,12 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
   const authHeader = brokerAuthHeader(env)
   const auditHeader = auditAuthHeader(env)
   const keysHeader = keysAuthHeader(env)
-  const followUpsHeader = followUpsAuthHeader(env)
+  const writeHeaders = { followUps: followUpsAuthHeader(env), approveExceptions: exceptionsAuthHeader(env) }
   const others = clustersFromEnv(env).map((c) => c.id)
   const tokenFor = (req: IncomingMessage, url = req.url): string | undefined => {
     if (mayManageKeys(req, url)) return keysHeader
-    if (mayFollowUp(req, url)) return followUpsHeader
+    const right = mayWrite(req, url)
+    if (right) return writeHeaders[right]
     if (!brokerProxyDecision(req.method, url).allow) return undefined
     return readsAccessLog(req, url) ? auditHeader : authHeader
   }
@@ -184,7 +188,7 @@ export function brokerProxy(env: NodeJS.ProcessEnv = process.env): ProxyOptions 
       delete req.headers[KEY_CLUSTERS_HEADER]
       if (mayManageKeys(req, url)) applyKeyClusters(req, others)
       // The only writes from the UI.
-      if (mayManageKeys(req, url) || (mayFollowUp(req, url) && plainPath(url))) {
+      if (mayManageKeys(req, url) || (mayWrite(req, url) && plainPath(url))) {
         if (req.method === 'GET' || fromOwnPage(req.headers)) return undefined
         if (!res) return false
         res.statusCode = 403

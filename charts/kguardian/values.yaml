@@ -1209,7 +1209,9 @@ broker:
     # as passing, and count as failing again once expired. Leave out kind and
     # name to cover a whole namespace. For the checks on nodes, set `node`
     # instead of `namespace`: a node's name, or "*" for every node. An edit
-    # needs no restart.
+    # needs no restart. `treatment` is accepted (default), mitigated, which
+    # needs `mitigations`, or notApplicable. With frontend.roles people can also
+    # ask for exceptions and approve them in the UI: docs/guides/exceptions.mdx.
     # Example:
     #   - namespace: monitoring
     #     kind: DaemonSet
@@ -1219,6 +1221,11 @@ broker:
     #     owner: platform-team
     #     expires: "2027-03-31"
     exceptions: []
+    # -- How many days ahead the last day of an exception asked for in the UI may be, 1 to 3650.
+    maxExceptionDays: 365
+    # -- Let people approve in the UI what they asked for themselves. For a
+    # team of one; otherwise two people have to look at it.
+    selfApproval: false
 
   imageInventory:
     # -- How long, in seconds, an image digest keeps counting as running
@@ -1479,7 +1486,8 @@ broker:
     # when a role in frontend.roles has accessLog, and must then exist; apikeys
     # manages API keys and nothing else, the same way for a role with apiKeys;
     # followups sets owners and due dates and comments on findings, the same way
-    # for a role with followUps; roles reads and changes the roles made in the UI,
+    # for a role with followUps, and asks for exceptions; exceptions decides on
+    # those, the same way for a role with approveExceptions; roles reads and changes the roles made in the UI,
     # the same way for a role with editRoles; scim is what your identity provider
     # sends people and groups with (frontend.roles.scim).
     keys:
@@ -1493,6 +1501,7 @@ broker:
       audit: audit
       apikeys: apikeys
       followups: followups
+      exceptions: exceptions
       roles: roles
       scim: scim
     # -- Key of the single shared token (mode=shared only).
@@ -2133,7 +2142,9 @@ frontend:
     # `broker.apiKeys.enabled` and an `apikeys` key in that Secret, and not
     # `namespaces`. `followUps` lets them give findings an owner, a due date, a
     # ticket and comments, in the namespaces of that role; it needs a `followups`
-    # key in that Secret. `editRoles` lets them make more roles in the UI, and so
+    # key in that Secret. With it they can also ask for exceptions of the
+    # compliance report; `approveExceptions` lets them decide on those, and needs
+    # an `exceptions` key in that Secret. `editRoles` lets them make more roles in the UI, and so
     # decide who sees what; it needs a `roles` key in that Secret.
     rules: []
     #  - name: Operators
