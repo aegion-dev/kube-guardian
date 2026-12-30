@@ -64,7 +64,7 @@ pub async fn watch_pods(
     tx: mpsc::Sender<PodRegistration>,
     container_map: ContainerMap,
     excluded_namespaces: Vec<String>,
-    sender_ip: mpsc::Sender<String>,
+    sender_ip: mpsc::Sender<IgnoreAddress>,
     ignore_daemonset_traffic: bool,
     cluster_capture_level: CaptureLevel,
     compute: Option<ComputeContext>,
@@ -727,7 +727,7 @@ async fn resync_pods(
     tx: mpsc::Sender<PodRegistration>,
     container_map: ContainerMap,
     excluded_namespaces: Arc<[String]>,
-    sender_ip: mpsc::Sender<String>,
+    sender_ip: mpsc::Sender<IgnoreAddress>,
     ignore_daemonset_traffic: bool,
     client: Client,
     cluster_capture_level: CaptureLevel,
@@ -872,7 +872,7 @@ async fn process_pod(
     pod: &Pod,
     container_map: ContainerMap,
     excluded_namespaces: &[String],
-    sender_ip: mpsc::Sender<String>,
+    sender_ip: mpsc::Sender<IgnoreAddress>,
     ignore_daemonset_traffic: bool,
     node_name: &str,
     client: &Client,
@@ -987,18 +987,23 @@ async fn process_pod(
                     debug!("Ignoring daemonset pod: {}, {}", pod.name_any(), pod_ip);
                     progress.set_stage(Stage::Send);
                     for ip in ips {
-                        match send_bounded(&sender_ip, ip, SEND_BUDGET).await {
-                            SendOutcome::Sent => {}
-                            SendOutcome::TimedOut => warn!(
-                                budget_secs = SEND_BUDGET.as_secs(),
-                                "eBPF loader did not take an ignore-map address within the budget"
-                            ),
-                            SendOutcome::Closed => error!("ignore-map channel closed"),
-                        }
+                        note_ignored(&ip, true);
+                        send_ignore(&sender_ip, IgnoreAddress { ip, ignore: true }).await;
                     }
                 }
                 IgnoreMapAction::HostNetwork => log_host_network_skip_once(pod, &pod_ip),
-                IgnoreMapAction::None => {}
+                IgnoreMapAction::None if is_host_network(pod) => {}
+                IgnoreMapAction::None => {
+                    // An address is used again: what was a DaemonSet pod's may
+                    // now be this one's.
+                    let ips = collect_pod_ips(
+                        pod.status.as_ref().and_then(|s| s.pod_ips.as_deref()),
+                        &pod_ip,
+                    );
+                    for ip in ips.into_iter().filter(|ip| note_ignored(ip, false)) {
+                        send_ignore(&sender_ip, IgnoreAddress { ip, ignore: false }).await;
+                    }
+                }
             }
             let plan = registration_plan(
                 should_process_pod(&pod.metadata.namespace, excluded_namespaces),
@@ -1038,6 +1043,47 @@ async fn process_pod(
         registration: None,
         post,
     }
+}
+
+/// An address for the eBPF `ignore_ips` map, or one to take out of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoreAddress {
+    pub ip: String,
+    pub ignore: bool,
+}
+
+async fn send_ignore(to: &mpsc::Sender<IgnoreAddress>, address: IgnoreAddress) {
+    match send_bounded(to, address, SEND_BUDGET).await {
+        SendOutcome::Sent => {}
+        SendOutcome::TimedOut => warn!(
+            budget_secs = SEND_BUDGET.as_secs(),
+            "eBPF loader did not take an ignore-map address within the budget"
+        ),
+        SendOutcome::Closed => error!("ignore-map channel closed"),
+    }
+}
+
+/// What is in the `ignore_ips` map, for what does not come through the kernel's
+/// programs.
+static IGNORED: std::sync::RwLock<std::collections::BTreeSet<std::net::IpAddr>> =
+    std::sync::RwLock::new(std::collections::BTreeSet::new());
+
+/// True when this changed something.
+fn note_ignored(ip: &str, ignore: bool) -> bool {
+    let Ok(ip) = ip.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let mut all = IGNORED.write().unwrap_or_else(|e| e.into_inner());
+    if ignore {
+        all.insert(ip)
+    } else {
+        all.remove(&ip)
+    }
+}
+
+pub(crate) fn is_ignored_address(ip: std::net::IpAddr) -> bool {
+    let all = IGNORED.read().unwrap_or_else(|e| e.into_inner());
+    all.contains(&ip.to_canonical())
 }
 
 /// What `process_pod` does to the eBPF `ignore_ips` map for a pod.
@@ -2400,6 +2446,19 @@ mod tests {
 
     /// Pins the kube-client default that let a hung apiserver reply stall
     /// the resync forever, and that the lookup client overrides it.
+    #[test]
+    fn an_address_is_no_longer_ignored_once_another_pod_has_it() {
+        let at = |s: &str| s.parse().unwrap();
+        assert!(note_ignored("10.77.0.1", true));
+        assert!(!note_ignored("10.77.0.1", true));
+        assert!(is_ignored_address(at("10.77.0.1")));
+        assert!(is_ignored_address(at("::ffff:10.77.0.1")));
+        assert!(!is_ignored_address(at("10.77.0.2")));
+        assert!(note_ignored("10.77.0.1", false));
+        assert!(!note_ignored("10.77.0.1", false), "nothing to take out");
+        assert!(!is_ignored_address(at("10.77.0.1")));
+    }
+
     #[test]
     fn lookup_client_config_gets_a_read_timeout_the_default_lacks() {
         let inferred = kube::Config::new(Default::default());

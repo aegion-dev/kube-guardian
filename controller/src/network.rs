@@ -24,8 +24,8 @@ use uuid::Uuid;
 // Adding it requires a new udp_recvmsg-side tracepoint in the eBPF
 // program — out of scope for this comment, but pin the gap so a
 // future contributor doesnt assume INGRESS_UDP exists silently.
-const KIND_EGRESS_TCP: u16 = 1;
-const KIND_INGRESS_TCP: u16 = 2;
+pub(crate) const KIND_EGRESS_TCP: u16 = 1;
+pub(crate) const KIND_INGRESS_TCP: u16 = 2;
 const KIND_EGRESS_UDP: u16 = 3;
 const KIND_INGRESS_UDP: u16 = 4;
 
@@ -75,12 +75,12 @@ pub const WIRE_ADDR_LEN: usize = 16;
 #[derive(Clone, Copy)]
 pub struct NetworkEventData {
     pub inum: u64,
-    saddr: [u8; WIRE_ADDR_LEN],
-    daddr: [u8; WIRE_ADDR_LEN],
-    sport: u16,
-    dport: u16,
+    pub(crate) saddr: [u8; WIRE_ADDR_LEN],
+    pub(crate) daddr: [u8; WIRE_ADDR_LEN],
+    pub(crate) sport: u16,
+    pub(crate) dport: u16,
     pub kind: u16,
-    _pad: u16,
+    pub(crate) _pad: u16,
 }
 
 /// Mirror of `struct policy_drop_event` in

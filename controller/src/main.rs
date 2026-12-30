@@ -208,11 +208,13 @@ async fn main() -> Result<(), Error> {
     let container_map: ContainerMap = Arc::new(DashMap::new());
     let pod_c = Arc::clone(&container_map);
     let network_map = Arc::clone(&container_map);
+    let open_map = Arc::clone(&container_map);
     let syscall_map = Arc::clone(&container_map);
 
     info!("Ignoring namespaces: {:?}", excluded_namespaces);
 
     let (network_event_sender, network_event_receiver) = mpsc::channel::<NetworkEventData>(1000);
+    let open_sender = network_event_sender.clone();
     let (syscall_event_sender, syscall_event_receiver) = mpsc::channel::<SyscallEventData>(1000);
     let (netpolicy_drop_sender, netpolicy_drop_receiver) = mpsc::channel::<PolicyDropEvent>(1000);
     // Startup capture (early_capture): cgroup creations from the kernel,
@@ -332,6 +334,10 @@ async fn main() -> Result<(), Error> {
     supervisor.spawn(
         Subsystem::NetworkEvents,
         handle_network_events(network_event_receiver, network_map),
+    );
+    supervisor.spawn(
+        Subsystem::OpenConnections,
+        kguardian::open_connections::run(open_map, open_sender),
     );
     supervisor.spawn(
         Subsystem::SyscallEvents,
