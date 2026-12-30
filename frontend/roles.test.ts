@@ -248,9 +248,11 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     seen.length = 0
     expect((await get('/api/access-log')).status).toBe(401)
     expect(seen).toEqual([])
-    // node sends no proxyReq hook for this one; it must not get either token by accident.
-    await get('/api/access-log', 'sess=ops', { expect: '100-continue' })
-    expect(JSON.stringify(seen)).not.toContain('audit-tok')
+    // vite calls no proxyReq hook for these. Each gets the token it would have had, never the caller's.
+    for (const [who, token] of [['sess=ops', 'read-tok'], ['sess=audit', 'audit-tok']]) {
+      await get('/api/access-log', who, { expect: '100-continue', authorization: 'Bearer mine' })
+      expect(seen.pop()?.auth, who).toBe(`Bearer ${token}`)
+    }
     seen.length = 0
   })
   it('manages API keys with their own token, only for a role that has them', async () => {
@@ -285,8 +287,9 @@ describe.each(['preview', 'dev'] as const)('the UI server with roles (%s)', (kin
     seen.length = 0
     // Nor of another cluster.
     await get('/clusters/staging/api/api-keys', 'sess=ops')
-    await get('/api/api-keys', 'sess=keys', { expect: '100-continue' })
     expect(JSON.stringify(seen)).not.toContain('keys-tok')
+    await get('/api/api-keys', 'sess=keys', { expect: '100-continue' })
+    expect(seen.pop()?.auth).toBe('Bearer keys-tok')
     seen.length = 0
   })
   it('writes follow-ups only where the role that allows it reaches', async () => {

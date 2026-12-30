@@ -12,7 +12,6 @@ vmlinux = { version = "0.0", git = "https://github.com/libbpf/vmlinux.h.git", re
 anyhow = "1.0.102"
 libbpf-rs = "0.28.0"
 libbpf-sys = "2.0.0"
-plain = "0.2"
 time = { version = "0.3.47", features = ["formatting", "local-offset", "macros"]}
 tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "fs", "time"] }
 kube = { version = "5.0.0", features = ["runtime", "derive"] }

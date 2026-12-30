@@ -832,6 +832,21 @@ async fn get_entries(
     Ok(HttpResponse::Ok().json(json!({ "items": items })))
 }
 
+/// With auth off anyone who reaches the Broker would get here, and what is
+/// written cannot be taken back.
+fn auth_off(req: &HttpRequest) -> Option<HttpResponse> {
+    let on = req
+        .app_data::<web::Data<crate::auth::AuthConfig>>()
+        .is_some_and(|a| a.enabled());
+    (!on).then(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "auth_disabled",
+            "writing needs the followups or admin token, and broker auth is off",
+        )
+    })
+}
+
 async fn write(
     req: HttpRequest,
     pool: web::Data<DbPool>,
@@ -839,6 +854,9 @@ async fn write(
     key: Key,
     what: Act,
 ) -> actix_web::Result<HttpResponse> {
+    if let Some(r) = auth_off(&req) {
+        return Ok(r);
+    }
     let by = crate::access_log::reported_user(&req);
     let what = std::sync::Arc::new(what);
     let (k, w, b) = (key.clone(), what.clone(), by.clone());
@@ -947,6 +965,9 @@ async fn post_ticket(
     path: Path,
     body: web::Json<ForTicket>,
 ) -> actix_web::Result<HttpResponse> {
+    if let Some(r) = auth_off(&req) {
+        return Ok(r);
+    }
     let Some(key) = key_of(path) else {
         return Ok(bad_key());
     };

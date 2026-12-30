@@ -2,12 +2,11 @@
 ---
 # Ingress NetworkPolicy for the broker.
 #
-# The broker HTTP API is unauthenticated (it relies on being an
-# in-cluster-only service), so we restrict who may reach it to the
-# kguardian components that legitimately call it. Without this, any pod
-# that can route to the broker Service could read collected
-# pod/traffic/syscall telemetry or inject forged rows that poison the
-# audit verdicts.
+# Unless broker.auth.enabled is set, the broker HTTP API asks nobody who they
+# are, so we restrict who may reach it to the kguardian components that
+# legitimately call it. Without this policy or auth, any pod that can route to
+# the broker Service could read collected pod/traffic/syscall telemetry or
+# inject forged rows that poison the audit verdicts.
 #
 # Ingress-only by design: egress (PostgreSQL, DNS, the evaluator
 # round-trip) is intentionally left unrestricted so this policy can never

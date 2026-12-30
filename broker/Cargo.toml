@@ -6,7 +6,6 @@ description = """
 API server for kguardian - stores telemetry data from eBPF controller
 """
 documentation = "https://github.com/kguardian-dev/kguardian"
-homepage = "https://github.com/kguardian-dev/kguardian"
 repository = "https://github.com/kguardian-dev/kguardian"
 readme = "README.md"
 keywords = ["kubernetes", "k8s"]
