@@ -428,13 +428,16 @@ const PORTS_NAMED: usize = 10;
 /// What to know of a policy that does not allow all that was seen. `left_out`:
 /// what `in-cluster` keeps out of it, as "to port 443/TCP"; `other_ports`: the
 /// directions with more ports than have a row.
-pub fn notes(left_out: &std::collections::BTreeSet<String>, other_ports: &[&str]) -> Vec<String> {
+pub fn notes(
+    left_out: &std::collections::BTreeSet<(u32, String)>,
+    other_ports: &[&str],
+) -> Vec<String> {
     let mut out = Vec::new();
     if !left_out.is_empty() {
         let mut named: Vec<&str> = left_out
             .iter()
             .take(PORTS_NAMED)
-            .map(String::as_str)
+            .map(|(_, said)| said.as_str())
             .collect();
         let more = format!("{} more", left_out.len().saturating_sub(PORTS_NAMED));
         if left_out.len() > PORTS_NAMED {

@@ -271,7 +271,7 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
     let spec = &made.policy["spec"];
     assert_eq!(spec["policyTypes"], json!(["Ingress", "Egress"]));
     assert!(spec.get("egress").is_none());
-    let said = "(to other ports/TCP, to port 443/TCP, to port 53/TCP)";
+    let said = "(to port 53/TCP, to port 443/TCP, to other ports/TCP)";
     assert!(made.yaml.contains(said), "{}", made.yaml);
     let made = make(PolicyKind::Cilium, &flows, &target);
     assert_eq!(made.policy["spec"]["egress"], json!([{}]));

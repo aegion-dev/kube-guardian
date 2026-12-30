@@ -598,17 +598,24 @@ pub fn generate(
         all.iter().any(other).then_some(said)
     });
     let others: Vec<&str> = others.into_iter().flatten().collect();
-    let left_out = left_out.iter().map(|r| {
-        let egress = r.traffic_type.eq_ignore_ascii_case("EGRESS");
-        let way = if egress { "to" } else { "from it to" };
-        match allowed_port(r) {
-            OTHER_PORTS => format!("{way} other ports/{}", r.ip_protocol),
-            port => format!("{way} port {port}/{}", r.ip_protocol),
-        }
-    });
+    // By port, so that 443 comes before what a peer chose at random.
+    let left_out: std::collections::BTreeSet<(u32, String)> = left_out
+        .iter()
+        .map(|r| {
+            let egress = r.traffic_type.eq_ignore_ascii_case("EGRESS");
+            let way = if egress { "to" } else { "from it to" };
+            match allowed_port(r) {
+                OTHER_PORTS => (u32::MAX, format!("{way} other ports/{}", r.ip_protocol)),
+                port => (
+                    port.parse().unwrap_or(u32::MAX),
+                    format!("{way} port {port}/{}", r.ip_protocol),
+                ),
+            }
+        })
+        .collect();
     comments
         .header
-        .extend(crate::traffic_mode::notes(&left_out.collect(), &others));
+        .extend(crate::traffic_mode::notes(&left_out, &others));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
