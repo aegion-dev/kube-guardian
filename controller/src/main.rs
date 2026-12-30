@@ -29,6 +29,9 @@ use kguardian::{
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    // Deprecated for having no post-quantum key exchange, not for being unsafe.
+    // It only serves the connection to the Kubernetes API.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");

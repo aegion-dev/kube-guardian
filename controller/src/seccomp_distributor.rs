@@ -2026,6 +2026,7 @@ mod tests {
         // What `main` does at startup; kube's client construction needs a
         // rustls provider even for a plain-http server. `Err` means another
         // test got there first.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let kubeconfig = kube::config::Kubeconfig::from_yaml(
             "apiVersion: v1\nkind: Config\ncurrent-context: dead\n\
