@@ -2519,7 +2519,7 @@ fn applied_text(v: Option<&crate::netpolicy_inventory::View>) -> String {
 }
 
 /// The code of the reason that a policy would be missing rules.
-pub const INTERNET_UNRECORDED: &str = "internet_unrecorded";
+pub const INTERNET_LEFT_OUT: &str = "internet_left_out";
 
 fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) {
     let enforced = s
@@ -2643,10 +2643,15 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
         ));
         "unknown"
     };
+    let reaches_internet = peers.iter().any(|p| p.peer.kind == "external");
     match s.traffic_mode {
         Mode::InCluster => reasons.push(reason(
-            INTERNET_UNRECORDED,
-            "Traffic with the internet is not recorded (kguardian.dev/traffic: in-cluster)",
+            if reaches_internet {
+                INTERNET_LEFT_OUT
+            } else {
+                "internet_summarised"
+            },
+            "Peers on the internet are recorded together, and policies leave them out (kguardian.dev/traffic: in-cluster)",
         )),
         Mode::Summary => reasons.push(reason(
             "internet_summarised",

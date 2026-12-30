@@ -6,7 +6,8 @@
 //! - `summary`: peers on the internet become one row for each direction,
 //!   protocol and port, with [`INTERNET_V4`] or [`INTERNET_V6`] as the address
 //!   and [`PEER_KIND_INTERNET`] as the peer. Everything else is as in `full`.
-//! - `in-cluster`: as `summary`, without those rows.
+//! - `in-cluster`: recorded as in `summary`, so that the map shows it, but the
+//!   generated policies leave the internet out and say so.
 //! - `off`: nothing. The Controller does not send any.
 //!
 //! Private addresses are always kept: one may be a pod the Broker has not heard
@@ -306,7 +307,7 @@ impl Batch {
             return false;
         };
         let pod = flow.pod_namespace.clone().zip(flow.pod_name.clone());
-        if let (Mode::Summary, Some(pod)) = (mode, pod) {
+        if let Some(pod) = pod {
             let stored = self.stored.entry(pod).or_default();
             if let Some(key) = stored.place(key_of(flow, net)) {
                 self.rows.push(summarised(flow, key));
@@ -329,22 +330,18 @@ pub fn combines_older() -> bool {
 /// Brings what was stored before a pod's mode was set in line with it. Returns
 /// how many rows went and how many came for them.
 pub fn fold(conn: &mut PgConnection) -> Result<(usize, usize), DbError> {
-    let pods: Vec<(Option<String>, String, Option<String>)> = pod_details::table
+    let pods: Vec<(Option<String>, String)> = pod_details::table
         .filter(pod_details::traffic_mode.eq_any(["summary", "in-cluster"]))
-        .select((
-            pod_details::pod_namespace,
-            pod_details::pod_name,
-            pod_details::traffic_mode,
-        ))
+        .select((pod_details::pod_namespace, pod_details::pod_name))
         .load(conn)?;
     if pods.is_empty() {
         return Ok((0, 0));
     }
     let own = read_own_networks(conn)?;
     let (mut gone, mut made) = (0, 0);
-    for (ns, name, mode) in pods {
+    for (ns, name) in pods {
         let Some(ns) = ns else { continue };
-        let (g, m) = fold_pod(conn, &(ns, name), Mode::of(mode.as_deref()), &own)?;
+        let (g, m) = fold_pod(conn, &(ns, name), &own)?;
         gone += g;
         made += m;
     }
@@ -354,7 +351,6 @@ pub fn fold(conn: &mut PgConnection) -> Result<(usize, usize), DbError> {
 fn fold_pod(
     conn: &mut PgConnection,
     pod: &(String, String),
-    mode: Mode,
     own: &HashSet<[u8; 7]>,
 ) -> Result<(usize, usize), DbError> {
     use crate::schema::pod_traffic::dsl as pt;
@@ -388,13 +384,11 @@ fn fold_pod(
                 continue;
             };
             old.push(row.uuid.as_str());
-            if mode == Mode::Summary {
-                let place = stored.place(key_of(row, net));
-                new.extend(place.map(|key| PodTraffic {
-                    uuid: uuid::Uuid::new_v4().to_string(),
-                    ..summarised(row, key)
-                }));
-            }
+            let place = stored.place(key_of(row, net));
+            new.extend(place.map(|key| PodTraffic {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                ..summarised(row, key)
+            }));
         }
         if !old.is_empty() {
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
@@ -422,14 +416,36 @@ pub fn no_policy(namespace: &str, pod: &str) -> String {
     )
 }
 
-/// What to know of a policy made from less than all traffic.
-pub fn notes(mode: Mode, other_ports: &[&str]) -> Vec<String> {
+/// Whether a row's peer is on the internet, however it was recorded.
+pub fn with_internet(peer_kind: &str, address: &str) -> bool {
+    peer_kind == PEER_KIND_INTERNET
+        || (peer_kind.is_empty() && address.parse().is_ok_and(is_public))
+}
+
+/// The ports [`notes`] names for one direction.
+const PORTS_NAMED: usize = 10;
+
+/// What to know of a policy that does not allow all that was seen. `left_out`:
+/// what `in-cluster` keeps out of it, as "to port 443/TCP"; `other_ports`: the
+/// directions with more ports than have a row.
+pub fn notes(left_out: &std::collections::BTreeSet<String>, other_ports: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    if mode == Mode::InCluster {
-        out.push("WARNING: kguardian does not record this pod's traffic with the internet (kguardian.dev/traffic: in-cluster),".into());
+    if !left_out.is_empty() {
+        let mut named: Vec<&str> = left_out
+            .iter()
+            .take(PORTS_NAMED)
+            .map(String::as_str)
+            .collect();
+        let more = format!("{} more", left_out.len().saturating_sub(PORTS_NAMED));
+        if left_out.len() > PORTS_NAMED {
+            named.push(&more);
+        }
+        out.push(format!(
+            "WARNING: this pod talks to the internet ({}), which is left out of this policy",
+            named.join(", ")
+        ));
         out.push(
-            "so there are no rules for it here, and this policy denies it unless you add them."
-                .into(),
+            "(kguardian.dev/traffic: in-cluster). It is denied unless you add rules for it.".into(),
         );
     }
     for direction in other_ports {

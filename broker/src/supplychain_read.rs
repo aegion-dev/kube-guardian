@@ -2286,7 +2286,7 @@ struct NetRow {
     unresolved_ips: Vec<String>,
     #[diesel(sql_type = BigInt)]
     unresolved: i64,
-    /// Pods whose traffic with the internet is not recorded.
+    /// Pods whose traffic is not recorded.
     #[diesel(sql_type = BigInt)]
     unrecorded: i64,
 }
@@ -2482,7 +2482,7 @@ WITH w AS ( \
 SELECT w.idx, \
     (SELECT count(*) FROM pods WHERE pods.idx = w.idx) AS pods, \
     (SELECT count(*) FROM pods WHERE pods.idx = w.idx \
-        AND pods.traffic_mode IN ('in-cluster', 'off')) AS unrecorded, \
+        AND pods.traffic_mode = 'off') AS unrecorded, \
     count(i.idx) AS flows, \
     count(i.idx) FILTER (WHERE i.ingress) AS ingress_flows, \
     count(DISTINCT i.peer_namespace || '/' || i.peer) FILTER ( \

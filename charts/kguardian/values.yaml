@@ -206,8 +206,9 @@ controller:
   # https://docs.kguardian.dev/guides/traffic-recording.
   traffic:
     # -- For pods that nothing else is said about. `full` records every peer by
-    # its address, `summary` the peers on the internet together, by port,
-    # `in-cluster` leaves those out, and `off` records nothing.
+    # its address, `summary` those on the internet together, by port. With
+    # `in-cluster` that is recorded the same way, and policies leave the internet
+    # out. `off` records nothing.
     mode: full
     # -- Whose annotation `kguardian.dev/traffic` may choose another mode:
     # `pod` is that of a pod or its namespace, `namespace` that of the namespace

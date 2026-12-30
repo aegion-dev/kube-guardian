@@ -15,15 +15,15 @@ spec:
         kguardian.dev/traffic: summary
 ```
 
-| Value | Peers in the cluster and private addresses | Peers on the internet |
+| Value | Recorded and in the network map | In a generated policy |
 |---|---|---|
-| `full` (default) | each one | each one |
-| `summary` | each one | together: one record for each direction, protocol and port |
-| `in-cluster` | each one | not recorded |
-| `off` | not recorded | not recorded |
+| `full` (default) | every peer by its address | every peer |
+| `summary` | the internet as one peer, by port; every other peer by its address | the internet by port, and every other peer |
+| `in-cluster` | the same as `summary` | every peer but the internet, with a warning that names the ports left out |
+| `off` | nothing | no policy |
 
 Start with `summary`. The policy then has one rule such as "the internet on port 443" in place of a rule for
-each address, and nothing the pod needs is missing from it.
+each address. Use `in-cluster` when you want to see that a pod talks to the internet but decide about it yourself.
 
 On a namespace, the annotation is for all pods in it:
 
@@ -55,7 +55,8 @@ annotation is enough to remove them.
 
 ## Who may choose
 
-Anyone who can edit a pod can set this annotation, and so can keep what the pod does on the network out of sight. In a cluster where
+Anyone who can edit a pod can set this annotation. With `off` they keep what the pod does on the network out of sight, and
+with the others which addresses it talks to. In a cluster where
 that matters, let only the namespace decide, or nobody:
 
 ```yaml
@@ -71,8 +72,8 @@ The workload's page says under **Network** when not everything is recorded.
 - `summary`: a NetworkPolicy gets an `ipBlock` with `0.0.0.0/0`, without private addresses and the cloud's metadata address, and
   a CiliumNetworkPolicy the same as `toCIDRSet`. For ports from 1024 on, the first 20 get a rule. When there are more, a warning at the top of the policy says so,
   and you decide whether to allow them.
-- `in-cluster`: a warning at the top says that rules for the internet are missing. Applied as it is, the policy
-  cuts the pod off from it, in both directions.
+- `in-cluster`: a warning at the top names the ports used with the internet, which the policy denies. Add rules for those
+  you want before you apply it.
 - `off`: there is no policy. One made from no traffic would deny everything the pod does.
 
 ## Good to know
@@ -80,7 +81,7 @@ The workload's page says under **Network** when not everything is recorded.
 - Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and so on) are always recorded one by one: one
   may be a pod that just started, or a database in your network. If your pods have public addresses, those near them are too.
 - With less than `full`, you cannot look up afterwards which address on the internet a pod talked to.
-- [Audit policies](/concepts/audit-network-policy) check the first address for each port with `summary`, and none on the internet with `in-cluster`.
+- [Audit policies](/concepts/audit-network-policy) check only the first address on the internet for each port with `summary` and `in-cluster`.
 - System calls, CPU and memory, the [exec guard](/concepts/exec-guard) and the [connection guard](/concepts/connection-guard) work as before.
 - Other pods still record what they exchange with this one.
 - A pod on its node's network (`hostNetwork: true`) shares its address with others there, so its annotation and that of its

@@ -722,7 +722,7 @@ pub fn network_partial(p: &Profile) -> Option<String> {
         .env
         .reasons
         .iter()
-        .find(|r| r.code == wp::INTERNET_UNRECORDED)
+        .find(|r| r.code == wp::INTERNET_LEFT_OUT)
     {
         return Some(r.message.clone());
     }

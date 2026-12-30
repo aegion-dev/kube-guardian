@@ -542,6 +542,15 @@ pub struct GeneratedPolicy {
     pub comment_set: PolicyComments,
 }
 
+/// The port a rule for this row allows, as recorded.
+fn allowed_port(r: &PodTraffic) -> &str {
+    if r.traffic_type.eq_ignore_ascii_case("EGRESS") {
+        &r.traffic_in_out_port
+    } else {
+        &r.pod_port
+    }
+}
+
 /// Generate a policy for `target` from its observed `traffic`.
 ///
 /// `pod_name` is used for logging only; names and
@@ -562,31 +571,49 @@ pub fn generate(
         labels: selector.0,
         ..target.clone()
     };
+    let all = traffic;
+    let (left_out, kept): (Vec<PodTraffic>, Vec<PodTraffic>) =
+        traffic.iter().cloned().partition(|r| {
+            target.traffic_mode == Mode::InCluster
+                && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)
+        });
+    let traffic = &kept[..];
+    let left = |way| {
+        left_out
+            .iter()
+            .any(|r| r.traffic_type.eq_ignore_ascii_case(way))
+    };
     let data = &Noted {
         data,
         notes: notes.is_some(),
+        left_out: [left("INGRESS"), left("EGRESS")],
     };
     let (policy, mut comments) = match kind {
         PolicyKind::Standard => standard_policy(pod_name, traffic, target, data),
         PolicyKind::Cilium => cilium_policy(pod_name, traffic, target, data),
     };
+    let summary = target.traffic_mode != Mode::InCluster;
     let others = [("EGRESS", "traffic to"), ("INGRESS", "traffic from")].map(|(way, said)| {
         let other = |r: &PodTraffic| {
-            let port = if way == "EGRESS" {
-                &r.traffic_in_out_port
-            } else {
-                &r.pod_port
-            };
-            r.peer_kind == PEER_KIND_INTERNET
+            summary
+                && r.peer_kind == PEER_KIND_INTERNET
                 && r.traffic_type.eq_ignore_ascii_case(way)
-                && port == OTHER_PORTS
+                && allowed_port(r) == OTHER_PORTS
         };
-        traffic.iter().any(other).then_some(said)
+        all.iter().any(other).then_some(said)
     });
     let others: Vec<&str> = others.into_iter().flatten().collect();
+    let left_out = left_out.iter().map(|r| {
+        let egress = r.traffic_type.eq_ignore_ascii_case("EGRESS");
+        let way = if egress { "to" } else { "from it to" };
+        match allowed_port(r) {
+            OTHER_PORTS => format!("{way} other ports/{}", r.ip_protocol),
+            port => format!("{way} port {port}/{}", r.ip_protocol),
+        }
+    });
     comments
         .header
-        .extend(crate::traffic_mode::notes(target.traffic_mode, &others));
+        .extend(crate::traffic_mode::notes(&left_out.collect(), &others));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
@@ -1020,6 +1047,9 @@ impl ResolvedPeer {
 struct Noted<'a> {
     data: &'a dyn BrokerData,
     notes: bool,
+    /// The directions traffic was left out of. The policy covers them, also
+    /// when nothing else was seen there.
+    left_out: [bool; 2],
 }
 
 /// Resolves rows to identities for one generation, memoising every broker
@@ -1741,16 +1771,14 @@ fn standard_policy(
     let mut policy_types = Vec::new();
     let mut spec = Map::new();
     spec.insert("podSelector".into(), label_selector(&target.labels));
-    // What was left out may be all there was of a direction.
-    let both = target.traffic_mode == Mode::InCluster;
-    if both || !ingress.is_empty() {
+    if data.left_out[0] || !ingress.is_empty() {
         policy_types.push("Ingress");
         let rules = standard_rules(&ingress, "from", &mut comments.ingress);
         if !rules.is_empty() {
             spec.insert("ingress".into(), Value::Array(rules));
         }
     }
-    if both || !egress.is_empty() {
+    if data.left_out[1] || !egress.is_empty() {
         policy_types.push("Egress");
         let rules = standard_rules(&egress, "to", &mut comments.egress);
         if !rules.is_empty() {
@@ -2045,11 +2073,15 @@ fn cilium_policy(
             target.pod_name
         )),
     );
-    for (direction, rules) in [("ingress", ingress_rules), ("egress", egress_rules)] {
+    let [left_in, left_eg] = data.left_out;
+    for (direction, rules, left_out) in [
+        ("ingress", ingress_rules, left_in),
+        ("egress", egress_rules, left_eg),
+    ] {
         if !rules.is_empty() {
             spec.insert(direction.into(), Value::Array(rules));
-        } else if target.traffic_mode == Mode::InCluster {
-            // What was left out may be all there was. One empty rule denies.
+        } else if left_out {
+            // One empty rule denies.
             spec.insert(
                 direction.into(),
                 Value::Array(vec![Value::Object(Map::new())]),

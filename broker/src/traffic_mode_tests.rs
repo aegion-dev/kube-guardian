@@ -149,7 +149,7 @@ fn live_each_mode_keeps_what_it_says() {
         "INGRESS 0.0.0.0/0(internet) 8080 0",
     ];
     assert_eq!(rows(c, "sum"), summary);
-    assert_eq!(rows(c, "in"), ["EGRESS 10.77.0.5 0 5432"]);
+    assert_eq!(rows(c, "in"), summary, "the map shows it all the same");
     assert!(rows(c, "off").is_empty());
 
     // Again, with other addresses: nothing new. The audit policies get the
@@ -188,7 +188,7 @@ fn live_each_mode_keeps_what_it_says() {
     // An older Controller does not say: the mode stays.
     upsert_pod_details(c, Json(pod("in", None))).unwrap();
     send(c, some("in"));
-    assert_eq!(rows(c, "in").len(), 1);
+    assert_eq!(rows(c, "in"), summary);
 }
 
 struct Nobody;
@@ -250,10 +250,9 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
     );
     assert!(!made.yaml.contains("WARNING"));
 
+    // Seen and left out: the policy says so, and closes that direction, also
+    // when nothing else was seen in it.
     target.traffic_mode = Mode::InCluster;
-    let made = make(PolicyKind::Standard, &[], &target);
-    assert!(made.yaml.contains("WARNING: kguardian does not record"));
-    // Only one direction was seen: the other is not left open.
     let from = netpol::PodTraffic {
         pod_port: "8080".into(),
         traffic_type: "INGRESS".into(),
@@ -261,10 +260,23 @@ fn a_policy_allows_the_internet_by_port_and_says_what_is_missing() {
         ip_protocol: "TCP".into(),
         ..Default::default()
     };
-    let made = make(PolicyKind::Standard, std::slice::from_ref(&from), &target);
+    // As it was recorded before the pod had its mode.
+    let old = netpol::PodTraffic {
+        traffic_in_out_ip: "1.1.1.1".into(),
+        peer_kind: String::new(),
+        ..to("53")
+    };
+    let flows = [from.clone(), to("443"), old, to(OTHER_PORTS)];
+    let made = make(PolicyKind::Standard, &flows, &target);
     let spec = &made.policy["spec"];
     assert_eq!(spec["policyTypes"], json!(["Ingress", "Egress"]));
     assert!(spec.get("egress").is_none());
-    let made = make(PolicyKind::Cilium, &[from], &target);
+    let said = "(to other ports/TCP, to port 443/TCP, to port 53/TCP)";
+    assert!(made.yaml.contains(said), "{}", made.yaml);
+    let made = make(PolicyKind::Cilium, &flows, &target);
     assert_eq!(made.policy["spec"]["egress"], json!([{}]));
+
+    let made = make(PolicyKind::Standard, &[from], &target);
+    assert!(!made.yaml.contains("WARNING"), "nothing was left out");
+    assert_eq!(made.policy["spec"]["policyTypes"], json!(["Ingress"]));
 }
