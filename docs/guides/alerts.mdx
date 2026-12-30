@@ -26,6 +26,18 @@ The Broker can post to Slack, Microsoft Teams and PagerDuty, or to any webhook t
         uiUrl: https://kguardian.example.com # optional, adds links
     ```
   </Step>
+  <Step title="Send a test message">
+    ```bash
+    kubectl -n kguardian rollout status deploy/kguardian-broker
+    kubectl -n kguardian exec deploy/kguardian-broker -c broker -- /broker test-alert
+    ```
+
+    It goes to every destination, from a Broker pod with the same settings, and prints how each one answered. Name one to try only that: `test-alert "on call"`. The main destination is called `default`. The exit code is 0 only if all of them took it.
+
+    In PagerDuty it opens an alert with severity `info` and resolves it right away. Whether that notifies anyone depends on your service's urgency settings.
+
+    If you see the Broker starting up and then "address in use" instead, this Broker is older than the command, and nothing was sent.
+  </Step>
 </Steps>
 
 For the first hour the Broker records what your workloads already have and sends nothing. The same happens if alerts were off for more than a day.
@@ -182,7 +194,7 @@ Set `format: webhook` to receive JSON. If the Secret has a `token` key, it is se
 }
 ```
 
-A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. With `sendResolved`, a finding that is gone comes with `status` `resolved` and the time in `resolvedAt`, in a message of its own. A Slack or Teams message names up to 20 and counts the rest.
+A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. With `sendResolved`, a finding that is gone comes with `status` `resolved` and the time in `resolvedAt`, in a message of its own. A [test message](#turn-it-on) has the `status`, `id` and `dimension` `test`, and no `tier`. A Slack or Teams message names up to 20 and counts the rest.
 
 ## When delivery fails
 

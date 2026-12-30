@@ -1127,3 +1127,89 @@ fn to_off(c: &mut PgConnection, t: DateTime<Utc>) {
         .unwrap();
     assert_eq!(n.n, 0);
 }
+
+#[actix_web::test]
+async fn a_test_message_says_what_it_is_and_how_it_went() {
+    let now = Utc::now().naive_utc();
+    let a = Alert::test(now);
+    let one = std::slice::from_ref(&a);
+    let slack = slack_body(one, 1, None).to_string();
+    assert!(slack.contains("kguardian: test message") && slack.contains("Nothing was found"));
+    assert!(!slack.contains("finding"));
+    let w = webhook_body(one, 1, None, Utc::now());
+    assert_eq!(w["alerts"][0]["status"], "test");
+    assert_eq!(w["alerts"][0]["tier"], Value::Null);
+    let p = pagerduty_body(&a, "k3y", None);
+    assert_eq!(
+        (&p["event_action"], &p["payload"]["severity"]),
+        (&json!("trigger"), &json!("info"))
+    );
+
+    let (url, h) = receiver(vec!["200 OK", "403 Forbidden", "200 OK"]);
+    let (all, wrong) = usable(&[
+        ("ALERT_WEBHOOK_URL", &url),
+        ("ALERT_FORMAT", "webhook"),
+        ("ALERT_UI_URL", "https://kg.example.com"),
+        (
+            "ALERT_ROUTES",
+            r#"[{"name":"team"},{"name":"on call","format":"pagerduty"}]"#,
+        ),
+        ("ALERT_ROUTE_0_URL", &url),
+    ])
+    .unwrap();
+    let http = client().unwrap();
+    let mut lines = Vec::new();
+    let mut say = |l: String| lines.push(l);
+    assert!(!send_tests(&http, &all, &wrong, &[], &mut say)
+        .await
+        .unwrap());
+    assert!(send_tests(&http, &all, &wrong, &["team".into()], &mut say)
+        .await
+        .unwrap());
+    let e = send_tests(&http, &all, &wrong, &["nobody".into()], &mut say).await;
+    assert!(e.unwrap_err().contains("team, on call"));
+    assert!(send_tests(&http, &[], &[], &[], &mut say).await.is_err());
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines[0].starts_with("default: accepted"));
+    assert_eq!(lines[1], "team: the receiver answered 403");
+    assert!(lines[2].starts_with("on call: ") && lines[2].contains("integration key"));
+    assert!(lines[3].starts_with("team: accepted"));
+    let got = h.join().unwrap();
+    // No link to a workload that is not there.
+    assert!(got.iter().all(|g| !g.contains("kg.example.com")));
+
+    // PagerDuty gets it resolved again, so that nothing stays open.
+    let pd = |url: &str| Config {
+        url: Some(reqwest::Url::parse(url).unwrap()),
+        format: Format::PagerDuty,
+        token: Some("k3y".into()),
+        ..Config::off("pd", None)
+    };
+    let (url, h) = receiver(vec![
+        "202 Accepted",
+        "202 Accepted",
+        "202 Accepted",
+        "500 Oops",
+    ]);
+    assert!(test_one(&http, &pd(&url))
+        .await
+        .unwrap()
+        .contains("resolved again"));
+    let e = test_one(&http, &pd(&url)).await.unwrap_err();
+    assert!(e.contains("close it by hand"), "{e}");
+    let got = h.join().unwrap();
+    assert!(got[0].contains("trigger") && got[1].contains("resolve"));
+    // Refused: nothing is open. Not reached: nobody knows, and it says why.
+    let (url, h) = receiver(vec!["400 Bad Request"]);
+    assert_eq!(
+        test_one(&http, &pd(&url)).await.unwrap_err(),
+        "the receiver answered 400"
+    );
+    h.join().unwrap();
+    let e = test_one(&http, &pd(&url)).await.unwrap_err();
+    assert!(
+        e.contains("refused") && e.contains("If the test alert did arrive"),
+        "{e}"
+    );
+    assert!(!e.contains("s3cret") && !e.contains("k3y"), "{e}");
+}

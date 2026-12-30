@@ -238,6 +238,19 @@ fn db_migration_max_retries() -> u32 {
 #[actix_web::main]
 async fn main() -> Result<(), std::io::Error> {
     init_logging();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        None => {}
+        Some((what, names)) if what == "test-alert" => {
+            let ok = api::test_alert(names).await;
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        // Not a second Broker beside the first one.
+        Some((what, _)) => {
+            eprintln!("unknown command {what:?}; there is: test-alert [destination...]");
+            std::process::exit(2);
+        }
+    }
     let manager = establish_connection();
     let max_size = effective_pool_size();
     let stmt_timeout_ms = db_statement_timeout_ms();
