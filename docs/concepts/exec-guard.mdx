@@ -98,8 +98,8 @@ everything is allowed again until it is back.
 
 ## Requirements
 
-Linux 5.17 or later with BTF, and on arm64 Linux 6.4 or later. It is tested on 6.1, 6.6,
-6.12 and 6.18. The kernel does not need `bpf` in its list of security modules.
+Linux 6.2 or later with BTF, as for all of kguardian, and on arm64 Linux 6.4 or later. It is
+tested on 6.6, 6.12 and 6.18. The kernel does not need `bpf` in its list of security modules.
 
 On a node where the guard cannot be loaded the Controller logs `exec guard not available on
 this node` and carries on without it. The page of each workload it runs then says so.

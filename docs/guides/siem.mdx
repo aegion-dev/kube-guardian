@@ -10,6 +10,10 @@ change, next to your other logs.
 
 ## Turn it on
 
+The access log needs [scoped Broker authentication](/api-reference/introduction#authentication), because
+it tells callers apart by their token. The chart refuses to render `broker.accessLog.enabled` without it.
+Set that up first.
+
 Put the address and the token of the receiver into a Secret:
 
 ```bash
@@ -20,6 +24,9 @@ kubectl -n kguardian create secret generic kguardian-siem \
 
 ```yaml
 broker:
+  auth:
+    enabled: true
+    existingSecret: kguardian-broker-auth
   accessLog:
     enabled: true
     forward:

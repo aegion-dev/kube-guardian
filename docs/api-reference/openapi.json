@@ -3,7 +3,7 @@
  "info": {
   "title": "kguardian API",
   "version": "1",
-  "description": "What kguardian knows about a cluster. Field lists were taken from a running cluster: a field may be missing here, and new ones can be added at any time, so ignore those you do not know.",
+  "description": "What kguardian knows about a cluster. Field lists were taken from a running cluster: a field may be missing here, and new ones can be added at any time, so ignore those you do not know. With an API key only reads work, and not the access log, the list of keys or the roles. Operations that need an `admin`, `ci`, `audit`, `apikeys`, `followups` or `roles` token work only against the Broker inside the cluster.",
   "license": {
    "name": "Business Source License 1.1",
    "identifier": "BUSL-1.1"

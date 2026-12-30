@@ -10,7 +10,8 @@ the UI. It needs no access to Kubernetes and no sign-in.
 curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/workloads
 ```
 
-Everything the [API reference](/api-reference/introduction) lists as a read is there, under `/v1`.
+Everything the [API reference](/api-reference/introduction) lists as a read is there, under `/v1`,
+except the access log, the list of API keys and the roles. `/v1/clusters` is [in addition to it](#other-clusters).
 
 ## What a key can do
 
