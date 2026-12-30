@@ -175,6 +175,10 @@ pub struct PodDetail {
     /// it stays last.
     #[serde(default)]
     pub started_at: Option<NaiveDateTime>,
+    /// How much of its traffic is kept ([`crate::traffic_mode`]). `None` from a
+    /// Controller before 1.18.0, and the same as `full`.
+    #[serde(default)]
+    pub traffic_mode: Option<String>,
 }
 
 /// The syscall capture tiers, exactly as the controller and chart spell

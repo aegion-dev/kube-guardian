@@ -60,6 +60,7 @@ use crate::pod_security::{self, Analysis, Level};
 use crate::read_budget::{
     cost_kib, ReadBudget, SECCOMP_DETAIL_ROWS_CHARGED, SECCOMP_WORKLOAD_COST_BYTES,
 };
+use crate::traffic_mode::{Mode, PEER_KIND_INTERNET};
 use actix_web::{get, http::StatusCode, web, HttpResponse, Responder};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -256,6 +257,8 @@ struct PodRow {
     pod_name: String,
     #[diesel(sql_type = diesel::sql_types::Bool)]
     is_dead: bool,
+    #[diesel(sql_type = Nullable<Text>)]
+    traffic_mode: Option<String>,
 }
 
 /// One aggregated flow group.
@@ -306,7 +309,7 @@ WITH t AS ( \
                 ELSE traffic_in_out_port END AS port, \
            peer_kind, peer_namespace, peer_workload_kind, peer_workload_name, \
            CASE WHEN peer_workload_name IS NULL THEN peer_name END AS grp_name, \
-           CASE WHEN peer_kind IS NULL OR peer_kind = 'node' THEN traffic_in_out_ip END AS grp_ip, \
+           CASE WHEN peer_kind IS NULL OR peer_kind IN ('node', 'internet') THEN traffic_in_out_ip END AS grp_ip, \
            peer_name, traffic_in_out_ip, time_stamp \
     FROM t \
 ) \
@@ -361,7 +364,9 @@ impl From<&NetRow> for NetRuleRow {
                 .is_none()
                 .then(|| r.peer_name.clone())
                 .flatten(),
-            ip: r.peer_kind.is_none().then(|| r.ip.clone()).flatten(),
+            ip: matches!(r.peer_kind.as_deref(), None | Some(PEER_KIND_INTERNET))
+                .then(|| r.ip.clone())
+                .flatten(),
         }
     }
 }
@@ -382,7 +387,7 @@ SELECT DISTINCT upper(trim(coalesce(t.traffic_type, ''))) AS dir, \
        t.peer_kind, t.peer_namespace, t.peer_workload_kind, t.peer_workload_name, \
        CASE WHEN t.peer_workload_name IS NULL AND t.peer_kind IS NOT NULL AND t.peer_kind <> 'node' \
             THEN t.peer_name END AS peer_name, \
-       CASE WHEN t.peer_kind IS NULL THEN t.traffic_in_out_ip END AS ip \
+       CASE WHEN t.peer_kind IS NULL OR t.peer_kind = 'internet' THEN t.traffic_in_out_ip END AS ip \
 FROM pod_traffic t JOIN pod_details pd ON pd.pod_name = t.pod_name \
      AND pd.pod_namespace = t.pod_namespace \
 WHERE t.pod_namespace = $1 AND pd.pod_namespace = $1 \
@@ -672,6 +677,8 @@ pub struct Sources {
     /// Why the flow aggregates were not read (their statement timeout ran
     /// out): `network` and `network_rules` are then empty and say nothing.
     pub network_unread: Option<String>,
+    /// The least that is recorded of a live pod's traffic.
+    pub traffic_mode: Mode,
     /// `None` = no verdict in the window mentions the pods.
     pub audit: Vec<AuditRow>,
     /// Applied network policies over the live pods; `None` = not reported.
@@ -844,7 +851,7 @@ pub fn load_sources_bounded(
         };
 
     let pods: Vec<PodRow> = sql_query(
-        "SELECT pod_name, is_dead FROM pod_details WHERE pod_namespace = $1 \
+        "SELECT pod_name, is_dead, traffic_mode FROM pod_details WHERE pod_namespace = $1 \
          AND ((workload_kind = $2 AND workload_name = $3) \
               OR ($2 = 'Pod' AND pod_name = $3 AND workload_kind IS NULL)) \
          ORDER BY is_dead, pod_name LIMIT $4",
@@ -860,6 +867,12 @@ pub fn load_sources_bounded(
         .filter(|p| !p.is_dead)
         .map(|p| p.pod_name.clone())
         .collect();
+    let traffic_mode = pods
+        .iter()
+        .filter(|p| !p.is_dead)
+        .map(|p| Mode::of(p.traffic_mode.as_deref()))
+        .max()
+        .unwrap_or_default();
 
     // The rules query joins through pod_details too: no pods, no rows.
     let (network, network_truncated, network_rules, network_unread) = if all_pods.is_empty() {
@@ -1006,6 +1019,7 @@ pub fn load_sources_bounded(
         network_truncated,
         network_rules,
         network_unread,
+        traffic_mode,
         audit,
         policies,
         outside_access,
@@ -2365,6 +2379,7 @@ impl PeerView {
             Some("pod") => "pod",
             Some("service") => "service",
             Some("node") => "node",
+            Some(PEER_KIND_INTERNET) => "external",
             Some(_) => "unresolved",
             None => classify_unknown_ip(r.ip.as_deref()),
         };
@@ -2383,6 +2398,7 @@ impl PeerView {
             Some("pod") => "pod",
             Some("service") => "service",
             Some("node") => "node",
+            Some(PEER_KIND_INTERNET) => "external",
             Some(_) => "unresolved",
             None => classify_unknown_ip(r.ip.as_deref()),
         };
@@ -2502,6 +2518,9 @@ fn applied_text(v: Option<&crate::netpolicy_inventory::View>) -> String {
     )
 }
 
+/// The code of the reason that a policy would be missing rules.
+pub const INTERNET_UNRECORDED: &str = "internet_unrecorded";
+
 fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) {
     let enforced = s
         .policies
@@ -2574,6 +2593,12 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
     let status = if let Some(why) = &s.network_unread {
         reasons.push(reason("network_unread", why.clone()));
         "unknown"
+    } else if s.traffic_mode == Mode::Off {
+        reasons.push(reason(
+            "traffic_off",
+            "Traffic of this workload is not recorded (kguardian.dev/traffic: off)",
+        ));
+        "unknown"
     } else if peers.is_empty() {
         reasons.push(reason(
             "no_flows",
@@ -2607,6 +2632,17 @@ fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) 
         ));
         "unknown"
     };
+    match s.traffic_mode {
+        Mode::InCluster => reasons.push(reason(
+            INTERNET_UNRECORDED,
+            "Traffic with the internet is not recorded (kguardian.dev/traffic: in-cluster)",
+        )),
+        Mode::Summary => reasons.push(reason(
+            "internet_summarised",
+            "Peers on the internet are recorded together, not by address (kguardian.dev/traffic: summary)",
+        )),
+        Mode::Full | Mode::Off => {}
+    }
     if s.network_truncated {
         reasons.push(reason(
             "truncated",

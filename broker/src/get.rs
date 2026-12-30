@@ -666,6 +666,8 @@ pub enum Found<T> {
     Nothing,
     /// The first namespaces that have a pod of the name.
     Several(Vec<String>),
+    /// It is there, and this cannot be made of it; why.
+    Cannot(String),
 }
 
 impl<T: serde::Serialize> Found<T> {
@@ -673,6 +675,7 @@ impl<T: serde::Serialize> Found<T> {
         match self {
             Found::One(t) => HttpResponse::Ok().json(t),
             Found::Nothing => HttpResponse::NotFound().body("No data found"),
+            Found::Cannot(why) => HttpResponse::UnprocessableEntity().body(why),
             Found::Several(ns) => HttpResponse::Conflict().body(format!(
                 "several namespaces have a pod of this name ({}): add ?namespace=",
                 ns.join(", ")

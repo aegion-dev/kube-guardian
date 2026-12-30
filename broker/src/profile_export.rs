@@ -46,6 +46,7 @@ use crate::netpol::{
     self, BrokerData, PodDetail as NpPod, PodTraffic as NpTraffic, PolicyKind, SvcDetail as NpSvc,
 };
 use crate::read_budget::{cost_kib, ReadBudget, TRAFFIC_ROW_COST_BYTES};
+use crate::traffic_mode::Mode;
 use crate::workload_profile::{self as wp, error, not_found_workload, Key, Profile};
 use actix_web::{get, http::StatusCode, post, web, HttpResponse};
 use chrono::{NaiveDateTime, Utc};
@@ -329,6 +330,7 @@ fn np_pod(p: crate::PodDetail) -> NpPod {
         workload_selector_labels: p.workload_selector_labels.unwrap_or_default(),
         host_network: p.host_network,
         is_dead: p.is_dead,
+        traffic_mode: Mode::of(p.traffic_mode.as_deref()),
         started_at: p.started_at.map(fmt_ts).unwrap_or_default(),
         time_stamp: fmt_ts(p.time_stamp),
         ..Default::default()
@@ -660,9 +662,16 @@ fn pod_policy(
         Found::One(p) => p,
         Found::Nothing => return Ok(Found::Nothing),
         Found::Several(ns) => return Ok(Found::Several(ns)),
+        Found::Cannot(why) => return Ok(Found::Cannot(why)),
     };
     let (workload_kind, workload_name) = (pod.workload_kind.clone(), pod.workload_name.clone());
     let mut target = np_pod(pod);
+    if target.traffic_mode == Mode::Off {
+        return Ok(Found::Cannot(crate::traffic_mode::no_policy(
+            &target.pod_namespace,
+            &target.pod_name,
+        )));
+    }
     let mut pods = vec![target.pod_name.clone()];
     if !others.is_empty() {
         use crate::schema::pod_details::dsl as pd;
@@ -708,6 +717,14 @@ pub fn network_partial(p: &Profile) -> Option<String> {
     }
     if n.peers.is_empty() {
         return Some("no flows have been observed for this workload".into());
+    }
+    if let Some(r) = n
+        .env
+        .reasons
+        .iter()
+        .find(|r| r.code == wp::INTERNET_UNRECORDED)
+    {
+        return Some(r.message.clone());
     }
     if n.truncated {
         return Some(
@@ -783,6 +800,10 @@ fn network_doc(
             "no pod of this workload is known to the broker",
         );
     };
+    if from.target.traffic_mode == Mode::Off {
+        let why = crate::traffic_mode::no_policy(&from.target.pod_namespace, &from.target.pod_name);
+        return unavailable(artifact, mode, &why);
+    }
     let gen = match netpol::generate(
         kind,
         &key.name,

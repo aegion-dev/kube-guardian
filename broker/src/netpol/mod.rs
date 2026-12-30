@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
+use crate::traffic_mode::{Mode, INTERNET_V4, NOT_INTERNET_V4, OTHER_PORTS, PEER_KIND_INTERNET};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -154,6 +155,8 @@ pub struct PodDetail {
     /// targetPort to a number for host-network backends.
     #[serde(deserialize_with = "null_default")]
     pub container_ports: Vec<ContainerPort>,
+    #[serde(skip)]
+    pub traffic_mode: Mode,
 }
 
 /// One `containers[].ports[]` entry of a pod manifest.
@@ -567,6 +570,23 @@ pub fn generate(
         PolicyKind::Standard => standard_policy(pod_name, traffic, target, data),
         PolicyKind::Cilium => cilium_policy(pod_name, traffic, target, data),
     };
+    let others = [("EGRESS", "traffic to"), ("INGRESS", "traffic from")].map(|(way, said)| {
+        let other = |r: &PodTraffic| {
+            let port = if way == "EGRESS" {
+                &r.traffic_in_out_port
+            } else {
+                &r.pod_port
+            };
+            r.peer_kind == PEER_KIND_INTERNET
+                && r.traffic_type.eq_ignore_ascii_case(way)
+                && port == OTHER_PORTS
+        };
+        traffic.iter().any(other).then_some(said)
+    });
+    let others: Vec<&str> = others.into_iter().flatten().collect();
+    comments
+        .header
+        .extend(crate::traffic_mode::notes(target.traffic_mode, &others));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
@@ -927,6 +947,8 @@ struct ResolvedPeer {
     /// Host-network pods backing `svc` (empty for an ordinary Service).
     backends: Vec<PodDetail>,
     unattributed: bool,
+    /// Everything outside, as one ([`crate::traffic_mode`]); `ip` is its CIDR.
+    internet: bool,
     /// It is, or may be, in a namespace the reader may not see.
     elsewhere: bool,
     /// Say what a selector is made of.
@@ -1153,6 +1175,10 @@ impl<'a> PeerResolver<'a> {
                     );
                     ResolvedPeer::unattributed(peer_ip)
                 }
+            },
+            PEER_KIND_INTERNET => ResolvedPeer {
+                internet: true,
+                ..ResolvedPeer::cidr(peer_ip)
             },
             other => {
                 // An unknown kind resolves by IP WITHOUT
@@ -1388,6 +1414,10 @@ fn process_traffic(
         if peer.is_empty() || peer == target.pod_ip || peer == row.pod_ip {
             continue;
         }
+        if row.peer_kind == PEER_KIND_INTERNET && port_str == OTHER_PORTS {
+            // No rule for all ports: see `traffic_mode::notes`.
+            continue;
+        }
         let Some(port) = parse_port(port_str) else {
             tracing::warn!("Skipping traffic record with invalid port: {port_str}");
             continue;
@@ -1576,6 +1606,17 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
             (Vec::new(), None)
         }
     };
+    if peer.internet {
+        let mut block = Map::new();
+        block.insert("cidr".into(), Value::from(ip));
+        if ip == INTERNET_V4 {
+            block.insert("except".into(), Value::from(NOT_INTERNET_V4.to_vec()));
+        }
+        return (
+            vec![obj([("ipBlock", Value::Object(block))])],
+            Some("addresses on the internet, which kguardian records together for this pod".into()),
+        );
+    }
     if peer.unattributed {
         return ip_block_peer(Some(peer.unattributed_comment(at)));
     }
@@ -1771,6 +1812,8 @@ enum CiliumPeer {
     /// The nodes.
     Entities,
     ApiServer,
+    /// Everything outside the cluster.
+    World,
     Cidr(String),
     None,
 }
@@ -1785,6 +1828,10 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
             (CiliumPeer::None, None)
         }
     };
+    if peer.internet {
+        let note = "addresses on the internet, which kguardian records together for this pod; `world` is private addresses outside the cluster as well";
+        return (CiliumPeer::World, Some(note.into()));
+    }
     if peer.unattributed {
         return cidr(Some(peer.unattributed_comment(at)));
     }
@@ -1888,6 +1935,9 @@ fn cilium_rules(
             }
             CiliumPeer::ApiServer => {
                 m.insert(entities_f.into(), Value::from(vec![KUBE_APISERVER]));
+            }
+            CiliumPeer::World => {
+                m.insert(entities_f.into(), Value::from(vec!["world"]));
             }
             CiliumPeer::Entities => {
                 if let Some(&idx) = entity_rule_by_ports.get(&ports_key) {
