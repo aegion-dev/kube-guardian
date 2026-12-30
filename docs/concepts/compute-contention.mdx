@@ -209,6 +209,5 @@ and are what decides whether `contention.enabled` defaults to on.
   VPA-style actuation.
 - It does not profile (no stack sampling) and does not measure I/O, network
   softirq or memory-bandwidth contention.
-- It does not generate `resources:` recommendations yet. The history it
-  keeps is the input a recommendation would need; that is a
-  [roadmap](/roadmap/future-resources) item.
+- It does not change `resources:` for you. [Suggested requests](/guides/resource-requests)
+  are there to copy into your manifests.
