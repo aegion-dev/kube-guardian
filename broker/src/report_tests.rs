@@ -88,6 +88,7 @@ fn a_mail_says_what_is_new_what_is_late_and_what_it_may_miss() {
             due: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
         }],
         soon: 1,
+        exceptions: (1, 2),
         problems: vec![("Vulnerability scans".into(), "node-1 is silent".into())],
         ..Facts::default()
     };
@@ -111,6 +112,8 @@ fn a_mail_says_what_is_new_what_is_late_and_what_it_may_miss() {
         "- shop/web: Runs as root (due 1 December, nobody)",
         "1 is due in the next 7 days.",
         "CIS: 3 of 20 controls failing (was 5), 2 not known",
+        "1 exception waits for a decision.",
+        "2 exceptions end in the next 14 days.",
         "Vulnerability scans: node-1 is silent",
         "https://ui.example/#/risks",
     ] {

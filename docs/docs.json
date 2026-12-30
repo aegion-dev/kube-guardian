@@ -68,6 +68,7 @@
               "guides/alerts",
               "guides/reports",
               "guides/follow-ups",
+              "guides/exceptions",
               "guides/api-keys",
               "guides/siem",
               "guides/mcp-endpoint"

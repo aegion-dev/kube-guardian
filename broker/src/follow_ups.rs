@@ -138,11 +138,14 @@ struct Entry {
     body: String,
 }
 
-fn utc<S: serde::Serializer>(t: &NaiveDateTime, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn utc<S: serde::Serializer>(t: &NaiveDateTime, s: S) -> Result<S::Ok, S::Error> {
     t.and_utc().serialize(s)
 }
 
-fn maybe_utc<S: serde::Serializer>(t: &Option<NaiveDateTime>, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn maybe_utc<S: serde::Serializer>(
+    t: &Option<NaiveDateTime>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
     t.map(|t| t.and_utc()).serialize(s)
 }
 
@@ -168,12 +171,32 @@ pub struct Comment {
     text: String,
 }
 
-fn too_long(s: &str, max: usize) -> bool {
+/// Text with line breaks, and without what cannot be seen.
+pub(crate) fn plain_text(s: &str) -> String {
+    let mut s = s.replace("\r\n", "\n");
+    s.retain(|c| !odd(c) || c == '\t');
+    s.trim().to_string()
+}
+
+/// An address people can open, without a password in it.
+pub(crate) fn usable_link(t: &str) -> bool {
+    // The parser skips line breaks; a page would show them.
+    t.len() <= MAX_URL
+        && !t.chars().any(|c| odd(c) || c == '\n')
+        && reqwest::Url::parse(t).is_ok_and(|u| {
+            matches!(u.scheme(), "https" | "http")
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+}
+
+pub(crate) fn too_long(s: &str, max: usize) -> bool {
     s.chars().count() > max
 }
 
 /// Characters that make text look like something it is not.
-fn odd(c: char) -> bool {
+pub(crate) fn odd(c: char) -> bool {
     (c.is_control() && c != '\n')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
@@ -215,14 +238,7 @@ impl Wanted {
             }
         }
         if let Some(t) = self.ticket_url.as_deref().filter(|t| !t.is_empty()) {
-            let good = reqwest::Url::parse(t).is_ok_and(|u| {
-                matches!(u.scheme(), "https" | "http")
-                    && u.has_host()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-            });
-            // The parser skips line breaks; the history would show them.
-            if !good || t.len() > MAX_URL || odd_line(t) {
+            if !usable_link(t) {
                 return Err("ticketUrl is an http(s) address of at most 1000 characters, without a password in it");
             }
         }
@@ -232,9 +248,7 @@ impl Wanted {
 
 impl Comment {
     fn check(mut self) -> Result<Self, &'static str> {
-        self.text = self.text.replace("\r\n", "\n");
-        self.text.retain(|c| !odd(c) || c == '\t');
-        self.text = self.text.trim().to_string();
+        self.text = plain_text(&self.text);
         self.finding_id = finding_id(&self.finding_id)?;
         if self.text.is_empty() || too_long(&self.text, MAX_COMMENT) {
             return Err("text is 1 to 4000 characters");
@@ -753,11 +767,11 @@ fn key_of(path: Path) -> Option<Key> {
     Key::parse(ns, kind, name)
 }
 
-fn bad(why: &str) -> HttpResponse {
+pub(crate) fn bad(why: &str) -> HttpResponse {
     error(StatusCode::BAD_REQUEST, "bad_request", why)
 }
 
-async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     pool: web::Data<DbPool>,
     f: impl FnOnce(&mut PgConnection) -> QueryResult<T> + Send + 'static,
 ) -> actix_web::Result<T> {
@@ -834,7 +848,7 @@ async fn get_entries(
 
 /// With auth off anyone who reaches the Broker would get here, and what is
 /// written cannot be taken back.
-fn auth_off(req: &HttpRequest) -> Option<HttpResponse> {
+pub(crate) fn auth_off(req: &HttpRequest) -> Option<HttpResponse> {
     let on = req
         .app_data::<web::Data<crate::auth::AuthConfig>>()
         .is_some_and(|a| a.enabled());
@@ -842,7 +856,7 @@ fn auth_off(req: &HttpRequest) -> Option<HttpResponse> {
         error(
             StatusCode::FORBIDDEN,
             "auth_disabled",
-            "writing needs the followups or admin token, and broker auth is off",
+            "writing needs a token that allows it, and broker auth is off",
         )
     })
 }

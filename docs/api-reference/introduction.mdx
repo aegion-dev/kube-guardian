@@ -51,7 +51,8 @@ valid token without the required scope gets `403`.
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
 | `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
-| `followups` | frontend, when a role in the UI has `followUps` | setting [owners and due dates and commenting](/guides/follow-ups) on findings, and nothing else |
+| `followups` | frontend, when a role in the UI has `followUps` | setting [owners and due dates and commenting](/guides/follow-ups) on findings, asking for [exceptions](/guides/exceptions), and nothing else |
+| `exceptions` | frontend, when a role in the UI has `approveExceptions` | `POST /compliance/exceptions/{id}/decision` and nothing else |
 | `roles` | frontend, when a role in the UI has `editRoles` | `/ui-roles`, the [roles made in the UI](/guides/roles#make-roles-in-the-ui), and nothing else |
 | `scim` | your identity provider, and the frontend with `frontend.roles.scim.enabled` | `/scim`, [people and groups](/guides/scim), and nothing else |
 | `admin` | operators (optional) | everything |
@@ -70,9 +71,9 @@ proxy forwards only `GET`, `HEAD` and the seccomp export `POST`. It
 answers other methods with `405`, and any path with `%`, `..` or empty
 segments with `400`, without forwarding either. The exceptions are
 managing [API keys](/guides/api-keys) and writing
-[follow-ups](/guides/follow-ups): for people whose [role](/guides/roles)
+[follow-ups](/guides/follow-ups) and [exceptions](/guides/exceptions): for people whose [role](/guides/roles)
 allows it, and only from the UI's own page, the proxy forwards those
-writes with the `apikeys` or `followups` token.
+writes with the `apikeys`, `followups` or `exceptions` token.
 
 <Warning>
 With auth on, **anyone who can reach the frontend Service can read
@@ -104,7 +105,7 @@ kubectl -n kguardian create secret generic kguardian-broker-auth \
   --from-literal=read="$(openssl rand -hex 32)" \
   --from-literal=ingest="$(openssl rand -hex 32)"
 # add --from-literal=supplychain=..., catalog=..., rbac=..., ci=..., audit=..., apikeys=...,
-# followups=..., roles=..., scim=... and/or admin=... when you need them
+# followups=..., exceptions=..., roles=..., scim=... and/or admin=... when you need them
 ```
 
 A Secret of another name goes into `broker.auth.existingSecret`. To run the
@@ -116,7 +117,8 @@ llm-bridge get `read`, supplychain gets `supplychain`, the frontend also `audit`
 when a role in the UI includes the
 [access log](/guides/roles#the-access-log-in-the-ui) and `apikeys` when one
 includes [API keys](/guides/api-keys), `followups` when one includes
-[follow-ups](/guides/follow-ups) and `roles` when one may
+[follow-ups](/guides/follow-ups), `exceptions` when one may
+[approve exceptions](/guides/exceptions) and `roles` when one may
 [make roles](/guides/roles#make-roles-in-the-ui) and `scim` with
 [`frontend.roles.scim.enabled`](/guides/scim), the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
@@ -179,6 +181,7 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_AUDIT` | `audit` |
 | `BROKER_TOKEN_APIKEYS` | `apikeys` |
 | `BROKER_TOKEN_FOLLOWUPS` | `followups` |
+| `BROKER_TOKEN_EXCEPTIONS` | `exceptions` |
 | `BROKER_TOKEN_ROLES` | `roles` |
 | `BROKER_TOKEN_SCIM` | `scim` |
 | `BROKER_TOKEN_ADMIN` | all |

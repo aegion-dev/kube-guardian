@@ -680,7 +680,12 @@ fn settle<'e>(
 
 /// An exception as a result carries it.
 fn said((_, e): (usize, &Exception)) -> Value {
-    json!({ "reason": e.reason, "owner": e.owner, "expires": e.expires })
+    json!({
+        "reason": e.reason, "owner": e.owner, "expires": e.expires,
+        "treatment": e.treatment, "mitigations": e.mitigations,
+        "id": e.record.as_ref().map(|r| r.id),
+        "approvedBy": e.record.as_ref().map(|r| r.approved_by.as_str()),
+    })
 }
 
 #[derive(Debug, Clone, QueryableByName)]
@@ -972,6 +977,39 @@ pub(crate) fn count_all(
     Ok((cluster, by_ns))
 }
 
+/// What [`failures_of`] needs from the read budget.
+pub(crate) fn page_cost() -> u32 {
+    cost_kib(PAGE, ROW_COST_BYTES)
+}
+
+/// The failures an exception covers now, or would once it is in force.
+pub(crate) fn failures_of(
+    conn: &mut PgConnection,
+    e: &Exception,
+    now: DateTime<Utc>,
+) -> Result<Value, DbError> {
+    let ex = Exceptions::only(e.clone());
+    let (mut failures, mut on) = (0, 0);
+    let mut truncated = false;
+    if e.node.is_some() {
+        let nodes = compliance_nodes::read(conn, now)?;
+        let checks: Vec<&'static str> = compliance_nodes::all().map(|c| c.id).collect();
+        for r in node_results(&checks, &nodes, &ex, now).values() {
+            let hits = r.iter().filter(|x| x.3.is_some()).count();
+            failures += hits;
+            on += usize::from(hits > 0);
+        }
+    } else {
+        truncated = walk(conn, e.namespace.as_deref(), MAX_WORKLOADS, |r| {
+            let mut used = [0];
+            statuses(r, &ex, now, &mut used);
+            failures += used[0];
+            on += usize::from(used[0] > 0);
+        })?;
+    }
+    Ok(json!({ "failures": failures, "on": on, "truncated": truncated }))
+}
+
 fn report_within(
     conn: &mut PgConnection,
     ns: Option<&str>,
@@ -1237,7 +1275,7 @@ pub async fn get_compliance(
     };
     let v = web::block(move || {
         let mut conn = pool.get()?;
-        let mut ex = Exceptions::load();
+        let mut ex = Exceptions::all(&mut conn, Utc::now())?;
         if limit.list().is_some() {
             ex.hide_problems();
         }
@@ -1405,6 +1443,7 @@ pub async fn get_compliance_results(
     };
     let v = web::block(move || {
         let mut conn = pool.get()?;
+        let ex = Exceptions::all(&mut conn, Utc::now())?;
         all_results(
             &mut conn,
             ns.as_deref(),
@@ -1413,7 +1452,7 @@ pub async fn get_compliance_results(
             as_one,
             after,
             limit,
-            &Exceptions::load(),
+            &ex,
             Utc::now(),
         )
     })
@@ -1424,4 +1463,4 @@ pub async fn get_compliance_results(
 
 #[cfg(test)]
 #[path = "compliance_tests.rs"]
-mod tests;
+pub(crate) mod tests;

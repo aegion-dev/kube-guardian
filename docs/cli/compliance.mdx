@@ -249,10 +249,13 @@ broker:
 - A new or changed exception applies within a minute or two, without a
   restart. The first one adds a volume, so the Broker restarts once.
 
-Exceptions can only be set in the chart, so your usual review of configuration
-changes covers them and Git keeps who changed what. The report lists them,
-with any that have expired or cannot be used, and the CSV names the reason,
-the owner and the date next to each accepted result.
+An entry can also have `treatment`: `accepted` (the default), `mitigated` or `notApplicable`. With `mitigated`,
+say in `mitigations` what is done about it instead.
+
+Exceptions in the chart go through your usual review of configuration changes, and Git keeps who changed
+what. People can also [ask for one in the UI](/guides/exceptions), and someone else approves it there. Both
+kinds count the same. The report lists them all, with any that have expired or cannot be used, and the CSV
+names the reason, the owner, the last day, what is done instead and who approved it next to each accepted result.
 
 ## See what changed
 

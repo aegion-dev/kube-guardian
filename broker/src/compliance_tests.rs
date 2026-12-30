@@ -42,6 +42,13 @@ fn profile(ns: &str, pod: Value, c: Value) -> Profile {
     p
 }
 
+/// One that fails `privileged`, for risk_acceptance_tests.rs.
+pub(crate) fn privileged_profile(ns: &str) -> Profile {
+    let mut s = hardened();
+    s["privileged"] = json!(true);
+    profile(ns, json!({ "volumeTypes": [], "sysctls": [] }), s)
+}
+
 fn with_role(p: &mut Profile, verbs: &[&str], groups: &[&str], resources: &[&str], wide: bool) {
     let roles: Vec<BoundRole> = serde_json::from_value(json!([{
         "role": "r", "kind": "clusterRole", "binding": "ClusterRoleBinding/b", "clusterWide": wide,
@@ -552,6 +559,16 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
     let e = one(json!({ "expires": day(-1) }));
     assert!(!hit(&e, "shop", "Deployment", "web", "privileged"));
     assert_eq!(e.listed(None, &[0], now)[0]["status"], "expired");
+    // The mail counts those that end soon, where its reader may look.
+    let ends = |e: &Exceptions, only: Option<&[String]>| e.ending(only, day(0), day(14));
+    let shop = ["shop".to_string()];
+    assert_eq!(ends(&one(json!({ "expires": day(14) })), Some(&shop)), 1);
+    assert_eq!(
+        ends(&one(json!({ "expires": day(14) })), Some(&["pay".into()])),
+        0
+    );
+    assert_eq!(ends(&one(json!({ "expires": day(15) })), None), 0);
+    assert_eq!(ends(&e, None), 0, "that one is over");
     let e = one(json!({ "kind": null, "name": null }));
     assert!(hit(&e, "shop", "Job", "any", "privileged"));
     // Unusable entries are shown and accept nothing.
@@ -566,6 +583,9 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
         json!({ "kind": null }),
         json!({ "workload": "web" }),
         json!({ "node": "n1" }),
+        json!({ "treatment": "mitigated" }),
+        json!({ "treatment": "waved through" }),
+        json!({ "record": {"id": 1} }),
         json!({ "namespace": null, "node": "n1" }),
         json!({ "checks": ["kubeletAnonymousAuth"] }),
     ] {

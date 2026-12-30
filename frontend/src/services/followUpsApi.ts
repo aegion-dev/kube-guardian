@@ -14,10 +14,10 @@ export interface FollowUpsApi {
   ticket(w: WorkloadRef, findingId: string): Promise<FollowUp>;
 }
 
-/** The Broker is from before follow-ups. */
+/** The Broker is from before this. */
 export class NoFollowUps extends Error {}
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function call<T>(method: string, path: string, body?: unknown, what = 'follow-ups'): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${(apiClient.baseURL ?? '/api').replace(/\/$/, '')}${path}`, {
@@ -39,7 +39,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     const m = JSON.parse(text) as { message?: unknown };
     if (typeof m.message === 'string') { message = m.message; coded = true; }
   } catch { /* it is plain text */ }
-  if (res.status === 404 && !coded) throw new NoFollowUps('This Broker does not have follow-ups yet. Upgrade it.');
+  if (res.status === 404 && !coded) throw new NoFollowUps(`This Broker does not have ${what} yet. Upgrade it.`);
   if (res.status === 401) throw new Error('You are signed out, or the UI and the Broker do not have the same token for this.');
   throw new Error(message || `The Broker answered ${res.status}.`);
 }

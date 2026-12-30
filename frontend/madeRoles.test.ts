@@ -74,7 +74,7 @@ it('a role made in the UI counts at once, and no longer once it is removed', asy
   const { items, fixed, can } = (await call('/roles.json', 'admin')).json()
   expect(items).toMatchObject([{ name: 'Pay team', role: pay }])
   expect(fixed.map((r: { name: string }) => r.name)).toEqual(['Admins', 'Shop'])
-  expect(can).toEqual({ accessLog: false, apiKeys: false, followUps: true })
+  expect(can).toEqual({ accessLog: false, apiKeys: false, followUps: true, approveExceptions: false })
   // One somebody else changed meanwhile.
   expect(await call(...put(pay, 1))).toMatchObject({ status: 409, text: 'somebody else changed this role' })
   expect((await call(`/roles.json?name=Pay%20team&was=${items[0].id}`, 'admin', 'DELETE')).status).toBe(200)

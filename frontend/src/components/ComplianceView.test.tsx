@@ -5,6 +5,8 @@ import { ComplianceView } from './ComplianceView';
 import { replayVulnApi } from '../fixtures/vulns';
 import { answer } from '../fixtures/replay';
 import { complianceCsv } from '../utils/complianceCsv';
+import type { ExceptionsApi } from '../services/exceptionsApi';
+import type { RiskAcceptance } from '../types/exceptions';
 import type { ComplianceControl, ComplianceHistory, ComplianceReport, ComplianceResult } from '../types/compliance';
 
 afterEach(cleanup);
@@ -23,8 +25,17 @@ const report = (over: Partial<ComplianceReport> = {}): ComplianceReport => ({
   ...over,
 });
 const result = (name: string, evidence: string | null): ComplianceResult => ({ namespace: 'shop', kind: 'Deployment', name, computedAt: '2026-12-28T09:59:00Z', results: [{ check: 'privileged', status: 'fail', evidence, exception: null }] });
+const asked = (over: Partial<RiskAcceptance> = {}): RiskAcceptance => ({
+  id: 7, namespace: 'shop', node: null, kind: 'Deployment', name: 'web', checks: ['privileged'], treatment: 'mitigated', reason: 'Loads a module', mitigations: 'Runs on its own node',
+  evidenceUrl: '', owner: 'platform', expires: '2027-03-31', state: 'requested', requestedBy: 'ann@example.com', requestedAt: '2026-12-28T09:00:00Z', approvedBy: '', approvedAt: null, endedAt: null, ...over,
+});
+const asks = (items: RiskAcceptance[] = [], over: Partial<ExceptionsApi> = {}): ExceptionsApi => ({
+  all: async () => ({ items, truncated: false, rules: { maxDays: 365, selfApproval: false } }),
+  one: async (id) => ({ item: items.find((i) => i.id === id)!, entries: [{ id: 1, at: '2026-12-28T09:00:00Z', author: 'ann@example.com', kind: 'change', body: 'Asked for it' }], covers: { failures: 1, on: 1, truncated: false } }),
+  ask: vi.fn(async () => asked()), comment: vi.fn(async () => asked()), withdraw: vi.fn(async () => asked()), decide: vi.fn(async () => asked()), ...over,
+});
 const show = (answers: ReturnType<typeof answer>[], props: Partial<Parameters<typeof ComplianceView>[0]> = {}) =>
-  render(<ComplianceView namespace="shop" allNamespaces onFrameworkChange={() => {}} onOpenWorkload={() => {}} api={replayVulnApi(answers).api} {...props} />);
+  render(<ComplianceView namespace="shop" allNamespaces onFrameworkChange={() => {}} onOpenWorkload={() => {}} api={replayVulnApi(answers).api} exceptions={asks()} {...props} />);
 
 describe('Compliance', () => {
   test('failing first, passing last, gaps and missing evidence said, and no score', async () => {
@@ -73,10 +84,93 @@ describe('Compliance', () => {
     show([answer('GET /compliance', r), answer('GET /compliance/results?framework=cis&control=5.2.2&status=accepted&limit=50', { items: [accepted], nextAfter: null })]);
     expect(within(await screen.findByTestId('control-row')).getByText('Accepted')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /No privileged containers/ }));
-    expect(await screen.findByText(/Accepted by platform until 2027-03-31/)).toBeTruthy();
+    expect(await screen.findByText(/Until 2027-03-31. Owner: platform/)).toBeTruthy();
     const list = within(screen.getByRole('region', { name: 'Exceptions' }));
     expect(list.getAllByRole('listitem').map((l) => l.textContent)).toEqual([expect.stringContaining('owner is empty'), expect.stringContaining('Expired 2026-01-01'), expect.stringContaining('accepts 1 failing check'), expect.stringMatching(/^Every node .*accepts 3 failing checks/)]);
     expect(complianceCsv(r.frameworks[0], [accepted])).toContain('accepted,container app,2026-12-28T09:59:00Z,Needs the device,platform,2027-03-31');
+  });
+
+  test('someone asks from a failing row, and only where they may', async () => {
+    const answers = () => [answer('GET /compliance', report()), answer('GET /compliance/results?framework=cis&control=5.2.2&status=fail&limit=50', { items: [result('web', 'app')], nextAfter: null })];
+    const api = asks();
+    const rights = (ns: string) => ({ ask: (n: string | null) => n === ns, approve: () => false, me: 'ann@example.com' });
+    show(answers(), { exceptions: api, rights: rights('other') });
+    fireEvent.click(await screen.findByRole('button', { name: /No privileged containers/ }));
+    await screen.findByText('app');
+    expect(screen.queryByRole('button', { name: /Ask for an exception/ })).toBeNull();
+    cleanup();
+    show(answers(), { exceptions: api, rights: rights('shop') });
+    fireEvent.click(await screen.findByRole('button', { name: /No privileged containers/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for an exception: shop/web' }));
+    const form = within(await screen.findByRole('dialog'));
+    const send = form.getByRole('button', { name: 'Ask for it' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'Loads a module' } });
+    fireEvent.change(form.getByLabelText('Owner'), { target: { value: 'platform' } });
+    expect(send.disabled).toBe(false);
+    fireEvent.click(form.getByLabelText(/It is dealt with another way/));
+    expect(send.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('What is done about it instead'), { target: { value: 'Runs on its own node' } });
+    fireEvent.click(send);
+    await vi.waitFor(() => expect(api.ask).toHaveBeenCalledWith(expect.objectContaining({ namespace: 'shop', kind: 'Deployment', name: 'web', checks: ['privileged'], treatment: 'mitigated', mitigations: 'Runs on its own node' })));
+  });
+
+  test('who asked cannot approve it; someone else can, and has to say why not', async () => {
+    const all = { ask: () => true, approve: () => true };
+    const api = asks([asked()]);
+    show([answer('GET /compliance', report())], { exceptions: api, rights: { ...all, me: 'Ann@example.com' } });
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
+    const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+    expect(await screen.findByText('1 failing check on 1 workload')).toBeTruthy();
+    expect(button('Approve').disabled).toBe(true);
+    expect(screen.getByText(/someone else has to approve it/)).toBeTruthy();
+    fireEvent.click(button('Withdraw'));
+    await vi.waitFor(() => expect(api.withdraw).toHaveBeenCalledWith(7));
+    cleanup();
+    show([answer('GET /compliance', report())], { exceptions: api, rights: { ...all, me: 'bob@example.com' } });
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
+    expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
+    expect(button('Decline').disabled).toBe(true);
+    fireEvent.click(button('Approve'));
+    await vi.waitFor(() => expect(api.decide).toHaveBeenCalledWith(7, 'approve', ''));
+    cleanup();
+    show([answer('GET /compliance', report())], { exceptions: api });
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
+    expect(await screen.findByText('Asked for it')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Approve|Decline|Add comment|Withdraw/ })).toBeNull();
+  });
+
+  test('a decision someone else made first is said, and what is shown follows it', async () => {
+    let state: RiskAcceptance['state'] = 'requested';
+    const api = asks([], {
+      all: async () => ({ items: [asked({ state })], truncated: false, rules: { maxDays: 365, selfApproval: false } }),
+      one: async () => ({ item: asked({ state }), entries: [], covers: { failures: 1, on: 1, truncated: false } }),
+      decide: async () => { state = 'declined'; throw new Error('it does not wait for a decision any more'); },
+    });
+    show([answer('GET /compliance', report())], { exceptions: api, rights: { ask: () => false, approve: () => true, me: 'bob@example.com' } });
+    fireEvent.click(await screen.findByRole('button', { name: /^Review: shop\/web/ }));
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText(/shop\/web: it does not wait/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /Show 1 that ended/ }));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Details: shop\/web/ }));
+    await screen.findByText('Runs on its own node');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  test('a request that waits is said on the row, and can be decided on with nothing running', async () => {
+    const answers = [answer('GET /compliance', report()), answer('GET /compliance/results?framework=cis&control=5.2.2&status=fail&limit=50', { items: [result('web', 'app')], nextAfter: null })];
+    const rights = { ask: () => true, approve: () => true, me: 'bob@example.com' };
+    show(answers, { exceptions: asks([asked()]), rights });
+    fireEvent.click(await screen.findByRole('button', { name: /No privileged containers/ }));
+    await screen.findByText('app');
+    expect(screen.queryByRole('button', { name: /Ask for an exception/ })).toBeNull();
+    cleanup();
+    show([answer('GET /compliance', report({ workloads: { total: 0, evaluated: 0, truncated: false } }))], { exceptions: asks([asked()]), rights });
+    await screen.findByText('No running workloads');
+    expect(screen.getByText(/1 request for an exception waits for a decision/)).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /^Review: shop\/web/ })).toBeTruthy();
   });
 
   test('nothing running, a cut-off report and an old Broker each say so', async () => {

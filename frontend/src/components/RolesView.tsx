@@ -13,7 +13,8 @@ const RIGHTS = [
   ['assistant', 'Use the AI assistant'],
   ['accessLog', 'Read the access log'],
   ['apiKeys', 'Make and revoke API keys'],
-  ['followUps', 'Set owners, due dates and comments'],
+  ['followUps', 'Set owners, due dates and comments, and ask for exceptions'],
+  ['approveExceptions', 'Approve exceptions of the compliance report'],
 ] as const;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -24,17 +25,17 @@ const list = (s: string) => [...new Set(s.split(/[,\s]/).map((x) => x.trim()).fi
 interface Draft {
   name: string; groups: string; users: string; everyone: boolean;
   all: boolean; clusters: string[]; namespaces: string;
-  assistant: boolean; accessLog: boolean; apiKeys: boolean; followUps: boolean;
+  assistant: boolean; accessLog: boolean; apiKeys: boolean; followUps: boolean; approveExceptions: boolean;
 }
 const EMPTY: Draft = {
   name: '', groups: '', users: '', everyone: false, all: false, clusters: [LOCAL_CLUSTER], namespaces: '',
-  assistant: false, accessLog: false, apiKeys: false, followUps: false,
+  assistant: false, accessLog: false, apiKeys: false, followUps: false, approveExceptions: false,
 };
 const draftOf = (r: RoleRule): Draft => ({
   name: r.name, groups: (r.groups ?? []).join('\n'), users: (r.users ?? []).join('\n'), everyone: r.everyone === true,
   all: r.clusters?.includes('*') ?? false, clusters: r.clusters?.length ? r.clusters.filter((c) => c !== '*') : [LOCAL_CLUSTER],
   namespaces: (r.namespaces ?? []).join(', '),
-  assistant: r.assistant === true, accessLog: r.accessLog === true, apiKeys: r.apiKeys === true, followUps: r.followUps === true,
+  assistant: r.assistant === true, accessLog: r.accessLog === true, apiKeys: r.apiKeys === true, followUps: r.followUps === true, approveExceptions: r.approveExceptions === true,
 });
 function ruleOf(d: Draft): RoleRule {
   const [groups, users, namespaces] = [lines(d.groups), lines(d.users), list(d.namespaces)];
@@ -185,7 +186,7 @@ export function RolesView({ refreshTick, api = rolesApi }: { refreshTick?: numbe
                 {RIGHTS.map(([k, label]) => {
                   const why = k !== 'assistant' && !data.can[k] ? 'no role in the chart has it, so it is not set up'
                     : !local ? `only in ${nameOf(LOCAL_CLUSTER)}`
-                    : limited && k !== 'followUps' ? 'not with single namespaces' : '';
+                    : limited && k !== 'followUps' && k !== 'approveExceptions' ? 'not with single namespaces' : '';
                   return (
                     <label key={k} className={`inline-flex items-center gap-1.5 ${why ? 'text-tertiary' : ''}`}>
                       <input type="checkbox" disabled={why !== '' && !draft[k]} checked={draft[k]} onChange={(e) => set({ [k]: e.target.checked })} />{label}{why && ` (${why})`}

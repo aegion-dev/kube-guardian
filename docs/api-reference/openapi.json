@@ -12477,6 +12477,485 @@
      }
     }
    }
+  },
+  "/compliance/exceptions": {
+   "get": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "List exceptions",
+    "description": "Everything someone asked for under Compliance, those that wait for a decision first. At most 1000. The exceptions in the chart's values are in `GET /compliance`.",
+    "operationId": "getComplianceExceptions",
+    "parameters": [
+     {
+      "name": "namespace",
+      "in": "query",
+      "required": false,
+      "description": "Only this namespace.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RiskAcceptance"
+           }
+          },
+          "truncated": {
+           "type": "boolean"
+          },
+          "rules": {
+           "type": "object",
+           "properties": {
+            "maxDays": {
+             "type": "integer",
+             "description": "How far ahead the last day may be."
+            },
+            "selfApproval": {
+             "type": "boolean",
+             "description": "Whether someone may approve what they asked for."
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "Ask for an exception",
+    "description": "Changes nothing in the report until someone approves it. Needs the `followups` token and a name in the header that carries the user.",
+    "operationId": "postComplianceExceptions",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "checks",
+         "reason",
+         "owner",
+         "expires"
+        ],
+        "properties": {
+         "namespace": {
+          "type": "string",
+          "description": "The workloads it is about. This or `node`."
+         },
+         "node": {
+          "type": "string",
+          "description": "For checks on nodes: a name, or `*` for every node."
+         },
+         "kind": {
+          "type": "string",
+          "description": "With `name`, one workload. Without both, all of the namespace."
+         },
+         "name": {
+          "type": "string"
+         },
+         "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+           "type": "string"
+          },
+          "description": "Ids of checks in the report."
+         },
+         "treatment": {
+          "type": "string",
+          "enum": [
+           "accepted",
+           "mitigated",
+           "notApplicable"
+          ],
+          "default": "accepted"
+         },
+         "reason": {
+          "type": "string",
+          "maxLength": 500
+         },
+         "mitigations": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "What is done about it instead. Required when `treatment` is `mitigated`."
+         },
+         "evidenceUrl": {
+          "type": "string",
+          "maxLength": 1000
+         },
+         "owner": {
+          "type": "string",
+          "maxLength": 100
+         },
+         "expires": {
+          "type": "string",
+          "format": "date",
+          "description": "The last day it applies, in UTC."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/RiskAcceptance"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "409": {
+      "description": "It is in another state than this needs, or there are too many."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/compliance/exceptions/{id}": {
+   "get": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "Read an exception",
+    "description": "With its history, and the failures it covers now or would cover once approved.",
+    "operationId": "getComplianceExceptionsById",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "The number of the exception.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/RiskAcceptance"
+          },
+          "entries": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FollowUpEntry"
+           }
+          },
+          "covers": {
+           "type": "object",
+           "properties": {
+            "failures": {
+             "type": "integer"
+            },
+            "on": {
+             "type": "integer",
+             "description": "Workloads, or nodes, that have them."
+            },
+            "truncated": {
+             "type": "boolean"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/compliance/exceptions/{id}/comments": {
+   "post": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "Comment on an exception",
+    "description": "Needs the `followups` token.",
+    "operationId": "postComplianceExceptionsByIdComments",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "The number of the exception.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "text"
+        ],
+        "properties": {
+         "text": {
+          "type": "string",
+          "maxLength": 4000
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/RiskAcceptance"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "It is in another state than this needs, or there are too many."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/compliance/exceptions/{id}/withdraw": {
+   "post": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "Withdraw a request",
+    "description": "Only who asked can, and only while it waits. Needs the `followups` token.",
+    "operationId": "postComplianceExceptionsByIdWithdraw",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "The number of the exception.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/RiskAcceptance"
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "It is in another state than this needs, or there are too many."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/compliance/exceptions/{id}/decision": {
+   "post": {
+    "tags": [
+     "Compliance"
+    ],
+    "summary": "Decide on an exception",
+    "description": "`approve` and `decline` are for one that waits, `revoke` for one in force. Someone else than who asked has to approve, unless `broker.compliance.selfApproval` is on. Needs the `exceptions` token.",
+    "operationId": "postComplianceExceptionsByIdDecision",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "The number of the exception.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "decision"
+        ],
+        "properties": {
+         "decision": {
+          "type": "string",
+          "enum": [
+           "approve",
+           "decline",
+           "revoke"
+          ]
+         },
+         "note": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Why. Required unless it is approved."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "item": {
+           "$ref": "#/components/schemas/RiskAcceptance"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "409": {
+      "description": "It is in another state than this needs, or there are too many."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
   }
  },
  "components": {
@@ -12688,6 +13167,113 @@
      "changedAt": {
       "type": "string",
       "format": "date-time"
+     }
+    }
+   },
+   "RiskAcceptance": {
+    "type": "object",
+    "properties": {
+     "namespace": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "node": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "kind": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string"
+      },
+      "description": "Ids of checks in the report."
+     },
+     "treatment": {
+      "type": "string",
+      "enum": [
+       "accepted",
+       "mitigated",
+       "notApplicable"
+      ]
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "mitigations": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "What is done about it instead. Required when `treatment` is `mitigated`."
+     },
+     "evidenceUrl": {
+      "type": "string",
+      "maxLength": 1000
+     },
+     "owner": {
+      "type": "string",
+      "maxLength": 100
+     },
+     "expires": {
+      "type": "string",
+      "format": "date",
+      "description": "The last day it applies, in UTC."
+     },
+     "id": {
+      "type": "integer"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "requested",
+       "approved",
+       "declined",
+       "withdrawn",
+       "revoked",
+       "expired"
+      ]
+     },
+     "requestedBy": {
+      "type": "string"
+     },
+     "requestedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "approvedBy": {
+      "type": "string",
+      "description": "Empty until someone approves it."
+     },
+     "approvedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "endedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "When it was declined, withdrawn or revoked."
      }
     }
    }

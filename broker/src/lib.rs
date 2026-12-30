@@ -61,6 +61,7 @@ mod read_budget;
 pub mod report;
 mod retention;
 pub mod right_sizing;
+mod risk_acceptance;
 pub mod routes;
 pub mod runtime_capabilities;
 pub mod runtime_inventory;

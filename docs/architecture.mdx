@@ -375,7 +375,7 @@ The Controller **must** run on every node you want to monitor. Use node selector
 
   <Accordion icon="key" title="Data Access">
     - The Broker API asks for [scoped bearer tokens](/api-reference/introduction#authentication) (`broker.auth`, on by default). Every route declares the scope it needs. `/health` and `/metrics` stay open
-    - The scopes are `read` (UI server, LLM Bridge, CLI), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `roles`, `scim` and `admin`. You only make those you use
+    - The scopes are `read` (UI server, LLM Bridge, CLI), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `exceptions`, `roles`, `scim` and `admin`. You only make those you use
     - Programs outside the cluster use [API keys](/guides/api-keys), which only read
     - `broker.networkPolicy` restricts who can reach the Broker. Set `allowedNodeCIDRs` with it, or it blocks the Controller
     - The LLM Bridge's chat route is **unauthenticated by default** too. `ai.chat.auth.existingSecret` makes it [require a bearer token](/installation#require-a-token-on-the-chat-route), which the UI server adds to the chat requests it proxies. That needs LLM Bridge and UI images newer than v1.13.2 and v1.21.1, and the chart refuses to render the value on older version tags
@@ -394,7 +394,7 @@ The Controller **must** run on every node you want to monitor. Use node selector
     - The DNS names containers looked up (`controller.dnsNames.enabled`)
     - Paths of programs and files, and the processes that used them (`controller.runtimeInventory.mode`, `controller.execGuard.mode`, `controller.fileChanges.enabled`, `nodeCatalog.malware.enabled`)
     - Names or email addresses of people, their client addresses and what they looked at (`broker.accessLog.enabled`, `frontend.roles.scim.enabled`)
-    - Owners and comments on findings (`followUps` in a role)
+    - Owners and comments on findings, and exceptions with their reasons (`followUps` in a role)
     - Hashes of API keys (`broker.apiKeys.enabled`)
 
     It does not hold the content of connections or files. Where kguardian finds a secret in plain text, it stores the name of the setting or file and not the value. The addresses and names still describe your cluster well, so treat the database and its [backups](/guides/backup-and-upgrade) as confidential.

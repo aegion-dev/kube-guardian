@@ -272,6 +272,10 @@ spec:
             {{- $compliance := .Values.broker.compliance | default dict }}
             - name: COMPLIANCE_HISTORY_DAYS
               value: {{ (hasKey $compliance "historyDays") | ternary $compliance.historyDays 400 | quote }}
+            - name: COMPLIANCE_EXCEPTION_MAX_DAYS
+              value: {{ $compliance.maxExceptionDays | default 365 | quote }}
+            - name: COMPLIANCE_SELF_APPROVAL
+              value: {{ if eq (toString $compliance.selfApproval) "true" }}"true"{{ else }}"false"{{ end }}
             {{- if $compliance.exceptions }}
             - name: COMPLIANCE_EXCEPTIONS_FILE
               value: /etc/kguardian/compliance/exceptions.json

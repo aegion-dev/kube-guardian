@@ -14,7 +14,8 @@
 //! | `ci`          | CI pipelines (`images scan --record`) | post CI scans              |
 //! | `audit`       | frontend proxy, for a role that has it | read the access log      |
 //! | `apikeys`     | frontend proxy, for a role that has it | manage API keys          |
-//! | `followups`   | frontend proxy, for a role that has it | owners and comments on findings |
+//! | `followups`   | frontend proxy, for a role that has it | owners and comments on findings, and asking for exceptions |
+//! | `exceptions`  | frontend proxy, for a role that has it | deciding on exceptions of the compliance report |
 //! | `roles`       | frontend proxy                       | read and change UI roles |
 //! | `scim`        | the identity provider, frontend      | people and groups          |
 //! | `admin`       | operators, break-glass               | everything                 |
@@ -39,7 +40,8 @@
 //! Those are no tokens of these: they come from the database, only read, and
 //! can be limited to some namespaces.
 //!
-//! `followups` sets owners and due dates and comments on findings (follow_ups.rs).
+//! `followups` sets owners and due dates and comments on findings (follow_ups.rs),
+//! and asks for exceptions; `exceptions` decides on those (risk_acceptance.rs).
 //!
 //! `roles` reads and changes the roles made in the UI (ui_roles.rs). Whoever has
 //! it decides who sees what there.
@@ -53,7 +55,7 @@
 //! - `BROKER_TOKEN_READ`, `BROKER_TOKEN_INGEST`,
 //!   `BROKER_TOKEN_SUPPLYCHAIN`, `BROKER_TOKEN_CATALOG`, `BROKER_TOKEN_RBAC`,
 //!   `BROKER_TOKEN_CI`, `BROKER_TOKEN_AUDIT`, `BROKER_TOKEN_APIKEYS`,
-//!   `BROKER_TOKEN_FOLLOWUPS`, `BROKER_TOKEN_ROLES`,
+//!   `BROKER_TOKEN_FOLLOWUPS`, `BROKER_TOKEN_EXCEPTIONS`, `BROKER_TOKEN_ROLES`,
 //!   `BROKER_TOKEN_SCIM`,
 //!   `BROKER_TOKEN_ADMIN`
 //! - `BROKER_AUTH_TOKEN`: the pre-scopes single shared token. Grants
@@ -105,6 +107,8 @@ pub enum Scope {
     ApiKeys,
     /// Owners, due dates and comments on findings (follow_ups.rs).
     FollowUps,
+    /// Deciding on exceptions of the compliance report (risk_acceptance.rs).
+    Exceptions,
     /// Roles made in the UI (ui_roles.rs).
     Roles,
     /// People and groups from the identity provider (scim.rs).
@@ -126,6 +130,7 @@ impl Scope {
             Scope::FollowUps => 512,
             Scope::Roles => 1024,
             Scope::Scim => 2048,
+            Scope::Exceptions => 4096,
         }
     }
 
@@ -143,6 +148,7 @@ impl Scope {
             Scope::FollowUps => "followups",
             Scope::Roles => "roles",
             Scope::Scim => "scim",
+            Scope::Exceptions => "exceptions",
         }
     }
 }
@@ -184,6 +190,7 @@ const CI: Access = Access::Requires(Scope::Ci);
 const AUDIT: Access = Access::Requires(Scope::Audit);
 const APIKEYS: Access = Access::Requires(Scope::ApiKeys);
 const FOLLOWUPS: Access = Access::Requires(Scope::FollowUps);
+const EXCEPTIONS: Access = Access::Requires(Scope::Exceptions);
 const ROLES: Access = Access::Requires(Scope::Roles);
 const SCIM: Access = Access::Requires(Scope::Scim);
 
@@ -383,6 +390,13 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/scim/v2/ResourceTypes", SCIM),
     rule("GET", "/scim/v2/Schemas", SCIM),
     rule("GET", "/scim/people", SCIM),
+    // Accepting failures of the compliance report.
+    rule("GET", "/compliance/exceptions", READ),
+    rule("POST", "/compliance/exceptions", FOLLOWUPS),
+    rule("GET", "/compliance/exceptions/{id}", READ),
+    rule("POST", "/compliance/exceptions/{id}/comments", FOLLOWUPS),
+    rule("POST", "/compliance/exceptions/{id}/withdraw", FOLLOWUPS),
+    rule("POST", "/compliance/exceptions/{id}/decision", EXCEPTIONS),
     // Who sees to a finding, and what was said about it.
     rule("GET", "/follow-ups", READ),
     rule(
@@ -434,6 +448,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
     ("BROKER_TOKEN_AUDIT", &[Scope::Audit]),
     ("BROKER_TOKEN_APIKEYS", &[Scope::ApiKeys]),
     ("BROKER_TOKEN_FOLLOWUPS", &[Scope::FollowUps]),
+    ("BROKER_TOKEN_EXCEPTIONS", &[Scope::Exceptions]),
     ("BROKER_TOKEN_ROLES", &[Scope::Roles]),
     ("BROKER_TOKEN_SCIM", &[Scope::Scim]),
     (
@@ -449,6 +464,7 @@ const TOKEN_SOURCES: &[(&str, &[Scope])] = &[
             Scope::Audit,
             Scope::ApiKeys,
             Scope::FollowUps,
+            Scope::Exceptions,
             Scope::Roles,
             Scope::Scim,
         ],
@@ -572,6 +588,7 @@ fn credential_name(var: &str) -> &'static str {
         "BROKER_TOKEN_AUDIT" => "audit",
         "BROKER_TOKEN_APIKEYS" => "apikeys",
         "BROKER_TOKEN_FOLLOWUPS" => "followups",
+        "BROKER_TOKEN_EXCEPTIONS" => "exceptions",
         "BROKER_TOKEN_ROLES" => "roles",
         "BROKER_TOKEN_SCIM" => "scim",
         "BROKER_TOKEN_ADMIN" => "admin",
@@ -928,6 +945,7 @@ mod tests {
     const AUDIT_TOK: &str = "audit-token-0123456789";
     const KEYS_TOK: &str = "apikeys-token-0123456789";
     const FOLLOW_TOK: &str = "followups-token-0123456789";
+    const EXCEPT_TOK: &str = "exceptions-token-0123456789";
     const ROLES_TOK: &str = "roles-token-0123456789";
     const SCIM_TOK: &str = "scim-token-0123456789";
 
@@ -942,6 +960,7 @@ mod tests {
             ("BROKER_TOKEN_AUDIT", AUDIT_TOK),
             ("BROKER_TOKEN_APIKEYS", KEYS_TOK),
             ("BROKER_TOKEN_FOLLOWUPS", FOLLOW_TOK),
+            ("BROKER_TOKEN_EXCEPTIONS", EXCEPT_TOK),
             ("BROKER_TOKEN_ROLES", ROLES_TOK),
             ("BROKER_TOKEN_SCIM", SCIM_TOK),
             ("BROKER_TOKEN_ADMIN", ADMIN_TOK),
@@ -983,9 +1002,10 @@ mod tests {
         assert_eq!(s(AUDIT_TOK), Scope::Audit.bit());
         assert_eq!(s(KEYS_TOK), Scope::ApiKeys.bit());
         assert_eq!(s(FOLLOW_TOK), Scope::FollowUps.bit());
+        assert_eq!(s(EXCEPT_TOK), Scope::Exceptions.bit());
         assert_eq!(s(ROLES_TOK), Scope::Roles.bit());
         assert_eq!(s(SCIM_TOK), Scope::Scim.bit());
-        assert_eq!(s(ADMIN_TOK), 0b1111_1111_1111);
+        assert_eq!(s(ADMIN_TOK), 0b1_1111_1111_1111);
         assert!(cfg.configures(Scope::Catalog));
         assert!(cfg.configured_by("BROKER_TOKEN_CATALOG"));
         assert_eq!(cfg.scopes_for(b"nope"), None);

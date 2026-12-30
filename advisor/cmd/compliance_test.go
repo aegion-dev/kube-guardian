@@ -80,14 +80,14 @@ func TestComplianceExceptions(t *testing.T) {
 {"namespace":null,"checks":[],"status":"invalid","accepted":0,"problem":"exception 2: owner is empty"},
 {"namespace":null,"node":"n1","checks":["kubeletAnonymousAuth"],"reason":"r","owner":"infra","expires":"2026-02-01","status":"expired","accepted":0,"problem":null}]`, 1)
 	res := strings.Replace(complianceResultsJSON, `"status":"fail","evidence":"=cmd()"`,
-		`"status":"accepted","evidence":"container app","exception":{"reason":"host metrics","owner":"platform","expires":"2027-03-31"}`, 1)
+		`"status":"accepted","evidence":"container app","exception":{"reason":"host metrics","owner":"platform","expires":"2027-03-31","id":7,"approvedBy":"bob","treatment":"mitigated","mitigations":"runs on\nits own node"}`, 1)
 	startFakeBroker(t, map[string]string{"/compliance": rep, "/compliance/results": res})
 	var out, errOut bytes.Buffer
 	if err := complianceReport("cis", "", "", "csv", &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := csv.NewReader(&out).ReadAll()
-	if err != nil || strings.Join(rows[2][8:], "|") != "accepted|container app|2026-12-28T09:59:00Z|host metrics|platform|2027-03-31" {
+	if err != nil || strings.Join(rows[2][8:], "|") != "accepted|container app|2026-12-28T09:59:00Z|host metrics|platform|2027-03-31|mitigated|runs on its own node|bob" {
 		t.Errorf("%v %v", err, rows)
 	}
 	for _, want := range []string{"shop/Deployment/web owned by platform expired on 2026-01-01", "exception 2: owner is empty", "node n1 owned by infra expired on 2026-02-01"} {
@@ -96,7 +96,7 @@ func TestComplianceExceptions(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := complianceReport("cis", "5.2.2", "", "table", &out, &errOut); err != nil || !strings.Contains(out.String(), "accepted by platform until 2027-03-31: host metrics") {
+	if err := complianceReport("cis", "5.2.2", "", "table", &out, &errOut); err != nil || !strings.Contains(out.String(), "accepted until 2027-03-31, owner platform, approved by bob: host metrics; instead: runs on its own node)") {
 		t.Errorf("%v\n%s", err, out.String())
 	}
 }

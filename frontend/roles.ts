@@ -30,6 +30,8 @@ export interface Role {
   accessLog: boolean
   apiKeys: boolean
   followUps: boolean
+  /** Decide on exceptions of the compliance report. Asking for one comes with `followUps`. */
+  approveExceptions: boolean
   /** Make and change roles in the UI. Only for a role in the chart's values (madeRoles.ts). */
   editRoles: boolean
 }
@@ -37,7 +39,7 @@ export interface Role {
 export interface Access {
   roles: string[]
   /** One per role: these namespaces (null: all) of these clusters (ids, or `*` among them for all). */
-  grants: { clusters: string[]; namespaces: string[] | null; followUps: boolean }[]
+  grants: { clusters: string[]; namespaces: string[] | null; followUps: boolean; approveExceptions: boolean }[]
   assistant: boolean
   /** The Broker's access log, of the cluster this UI runs in. */
   accessLog: boolean
@@ -53,7 +55,7 @@ export interface Identity {
   groups: string[]
 }
 
-const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog', 'apiKeys', 'followUps', 'editRoles'])
+const KEYS = new Set(['name', 'groups', 'users', 'everyone', 'clusters', 'namespaces', 'assistant', 'accessLog', 'apiKeys', 'followUps', 'approveExceptions', 'editRoles'])
 
 /** Tells a Broker which namespaces the person asking may see. Set here only (broker/src/namespace_limit.rs). */
 export const NAMESPACES_HEADER = 'x-kguardian-namespaces'
@@ -141,6 +143,7 @@ export function parseRole(raw: unknown, known: ReadonlySet<string>, at: string):
     accessLog: flag(r.accessLog, `${at}accessLog`),
     apiKeys: flag(r.apiKeys, `${at}apiKeys`),
     followUps: flag(r.followUps, `${at}followUps`),
+    approveExceptions: flag(r.approveExceptions, `${at}approveExceptions`),
     editRoles: flag(r.editRoles, `${at}editRoles`),
   }
   if (role.assistant && role.namespaces) throw new Error(`${at}the assistant reads the whole cluster; a role with namespaces cannot have it`)
@@ -156,6 +159,9 @@ export function parseRole(raw: unknown, known: ReadonlySet<string>, at: string):
   }
   if (role.followUps && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
     throw new Error(`${at}follow-ups are set in the cluster "${LOCAL_CLUSTER}" only, which this role does not include`)
+  }
+  if (role.approveExceptions && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
+    throw new Error(`${at}exceptions are those of the cluster "${LOCAL_CLUSTER}", which this role does not include`)
   }
   if (role.editRoles && !role.clusters.includes('*') && !role.clusters.includes(LOCAL_CLUSTER)) {
     throw new Error(`${at}roles are those of the UI in the cluster "${LOCAL_CLUSTER}", which this role does not include`)
@@ -174,7 +180,7 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
     r.everyone || r.groups.some((g) => id.groups.includes(g)) || r.users.some((u) => id.names.includes(u)))
   return {
     roles: mine.map((r) => r.name),
-    grants: mine.map(({ clusters, namespaces, followUps }) => ({ clusters, namespaces, followUps })),
+    grants: mine.map(({ clusters, namespaces, followUps, approveExceptions }) => ({ clusters, namespaces, followUps, approveExceptions })),
     assistant: mine.some((r) => r.assistant),
     accessLog: mine.some((r) => r.accessLog),
     apiKeys: mine.some((r) => r.apiKeys),
@@ -184,19 +190,30 @@ export function accessFor(id: Identity, roles: readonly Role[]): Access {
 
 const FOLLOW_UPS = /^\/workloads\/[^/]+\/[^/]+\/[^/]+\/follow-ups(\/(?:comments|ticket))?$/
 
-/** Whether a request (its URL as the Broker gets it) sets an owner or date, comments or creates a ticket (broker/src/follow_ups.rs). */
-function writesFollowUp(method: string | undefined, url: string | undefined): boolean {
-  const m = FOLLOW_UPS.exec((url ?? '').split('?')[0])
-  return m !== null && method === (m[1] ? 'POST' : 'PUT')
+const EXCEPTIONS = /^\/compliance\/exceptions(?:\/\d+\/(comments|withdraw|decision))?$/
+
+type Write = 'followUps' | 'approveExceptions'
+
+/**
+ * The right a request (its URL as the Broker gets it) needs: to set an owner or
+ * date, comment or create a ticket (broker/src/follow_ups.rs), or to ask for an
+ * exception or decide on one (broker/src/risk_acceptance.rs). null: neither.
+ */
+function writes(method: string | undefined, url: string | undefined): Write | null {
+  const path = (url ?? '').split('?')[0]
+  const f = FOLLOW_UPS.exec(path)
+  if (f) return method === (f[1] ? 'POST' : 'PUT') ? 'followUps' : null
+  const e = method === 'POST' ? EXCEPTIONS.exec(path) : null
+  return e && (e[1] === 'decision' ? 'approveExceptions' : 'followUps')
 }
 
 /**
- * Where a person may write follow-ups, in the UI's own cluster: null for all of
- * it. Only by the roles that let them: seeing more with another role does not
+ * Where a person has one of these rights, in the UI's own cluster: null for all
+ * of it. Only by the roles that let them: seeing more with another role does not
  * widen it.
  */
-export function followUpNamespaces(a: Access): string[] | null {
-  return namespacesIn({ ...a, grants: a.grants.filter((g) => g.followUps) }, LOCAL_CLUSTER)
+export function namespacesFor(a: Access, right: Write): string[] | null {
+  return namespacesIn({ ...a, grants: a.grants.filter((g) => g[right]) }, LOCAL_CLUSTER)
 }
 
 const grantsFor = (a: Access, id: string) => a.grants.filter((g) => g.clusters.includes('*') || g.clusters.includes(id))
@@ -327,12 +344,13 @@ export function mayManageKeys(req: { method?: string; url?: string }, url = req.
   return managesKeys(req.method, url) && accessOf(req)?.apiKeys === true
 }
 
-/** Whether a request writes a follow-up and the person may, somewhere. {@link applyNamespaces} says where. */
-export function mayFollowUp(req: { method?: string; url?: string }, url = req.url): boolean {
+/** The right a request writes with, if the person has it somewhere. {@link applyNamespaces} says where. */
+export function mayWrite(req: { method?: string; url?: string }, url = req.url): Write | null {
   const a = accessOf(req)
-  if (!a || !writesFollowUp(req.method, url)) return false
-  const where = followUpNamespaces(a)
-  return where === null || where.length > 0
+  const right = writes(req.method, url)
+  if (!a || !right) return null
+  const where = namespacesFor(a, right)
+  return where === null || where.length > 0 ? right : null
 }
 
 /**
@@ -342,7 +360,8 @@ export function mayFollowUp(req: { method?: string; url?: string }, url = req.ur
 export function applyNamespaces(req: { method?: string; url?: string; headers: Headers }, clusterId: string, url = req.url): void {
   delete req.headers[NAMESPACES_HEADER]
   const access = accessOf(req)
-  const list = access && (clusterId === LOCAL_CLUSTER && writesFollowUp(req.method, url) ? followUpNamespaces(access) : namespacesIn(access, clusterId))
+  const right = clusterId === LOCAL_CLUSTER ? writes(req.method, url) : null
+  const list = access && (right ? namespacesFor(access, right) : namespacesIn(access, clusterId))
   // An empty one is refused by the Broker.
   if (list) req.headers[NAMESPACES_HEADER] = list.join(',')
 }
@@ -384,6 +403,9 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
   if (roles?.some((r) => r.followUps) && !env.BROKER_FOLLOWUPS_TOKEN?.trim()) {
     throw new Error('ROLES lets someone set follow-ups, which needs BROKER_FOLLOWUPS_TOKEN')
   }
+  if (roles?.some((r) => r.approveExceptions) && !env.BROKER_EXCEPTIONS_TOKEN?.trim()) {
+    throw new Error('ROLES lets someone approve exceptions, which needs BROKER_EXCEPTIONS_TOKEN')
+  }
   const sent = roles && scimOn(env) ? people(env) : undefined
   const made = roles?.some((r) => r.editRoles) ? madeRoles(env, roles, clusterIds, fetch, sent && (() => sent.counts())) : undefined
   const userHeader = env.SSO_USER_HEADER?.trim().toLowerCase()
@@ -414,7 +436,7 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
       }
       return say(503, 'could not check who is signed in')
     }
-    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false, followUps: false, editRoles: false }) : say(401, 'not signed in')
+    if (!id) return own ? say(200, { enabled: true, signedIn: false, roles: [], assistant: false, accessLog: false, apiKeys: false, followUps: false, approveExceptions: false, editRoles: false }) : say(401, 'not signed in')
 
     // Not even a role for everyone is for somebody who is gone.
     const access = person ? accessFor(person, made ? [...roles, ...made.roles()] : roles) : accessFor(id, [])
@@ -422,7 +444,7 @@ export function roleGate(env: Env, clusterIds: readonly string[], who?: (h: Head
     const assistant = access.assistant && mayCluster(access, LOCAL_CLUSTER) && namespacesIn(access, LOCAL_CLUSTER) === null
     if (own) {
       const limited = [LOCAL_CLUSTER, ...clusterIds].filter((c) => mayCluster(access, c)).map((c) => [c, namespacesIn(access, c)]).filter(([, n]) => n)
-      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, apiKeys: access.apiKeys, editRoles: access.editRoles, followUps: followUpNamespaces(access) ?? true, namespaces: Object.fromEntries(limited) })
+      return say(200, { enabled: true, signedIn: true, user: id.user, roles: access.roles, assistant, accessLog: access.accessLog, apiKeys: access.apiKeys, editRoles: access.editRoles, followUps: namespacesFor(access, 'followUps') ?? true, approveExceptions: namespacesFor(access, 'approveExceptions') ?? true, namespaces: Object.fromEntries(limited) })
     }
     const ok =
       need.kind === 'role' ? access.roles.length > 0

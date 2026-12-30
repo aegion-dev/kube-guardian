@@ -36,6 +36,12 @@ type ComplianceException struct {
 	Status   string   `json:"status"` // active | expired | invalid
 	Accepted int      `json:"accepted"`
 	Problem  *string  `json:"problem"`
+	// ID and ApprovedBy are set for those approved in the UI. Older Brokers
+	// send neither, nor the two below.
+	ID          *int64  `json:"id"`
+	ApprovedBy  *string `json:"approvedBy"`
+	Treatment   *string `json:"treatment"` // accepted | mitigated | notApplicable
+	Mitigations *string `json:"mitigations"`
 }
 
 // ComplianceGap is a control kguardian has no evidence for.
@@ -91,6 +97,10 @@ type ComplianceResult struct {
 			Reason  string `json:"reason"`
 			Owner   string `json:"owner"`
 			Expires string `json:"expires"`
+			// Older Brokers send none of these.
+			ApprovedBy  *string `json:"approvedBy"`
+			Treatment   *string `json:"treatment"`
+			Mitigations *string `json:"mitigations"`
 		} `json:"exception"`
 	} `json:"results"`
 }
