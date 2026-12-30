@@ -2245,7 +2245,7 @@ async fn get_deployment_selector(
 
     match deploy_api.get(deployment_name).await {
         Ok(deployment) => {
-            let selectors = deployment.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = deployment.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "Deployment {} has no match_labels in selector",
@@ -2276,7 +2276,7 @@ async fn get_statefulset_selector(
 
     match sts_api.get(statefulset_name).await {
         Ok(statefulset) => {
-            let selectors = statefulset.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = statefulset.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "StatefulSet {} has no match_labels in selector",
@@ -2307,7 +2307,7 @@ async fn get_daemonset_selector(
 
     match ds_api.get(daemonset_name).await {
         Ok(daemonset) => {
-            let selectors = daemonset.spec.and_then(|spec| spec.selector.match_labels);
+            let selectors = daemonset.spec.selector.match_labels;
             if selectors.is_none() {
                 debug!(
                     "DaemonSet {} has no match_labels in selector",
