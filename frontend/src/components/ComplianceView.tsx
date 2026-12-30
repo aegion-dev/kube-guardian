@@ -43,6 +43,8 @@ interface Props {
 const READ_ONLY: ExceptionRights = { ask: () => false, approve: () => false };
 /** Opens the form for a row. */
 type Ask = (of: Failed) => void;
+/** Whether a request about this failure waits for a decision. */
+type Waits = (w: ComplianceResult, check: string) => boolean;
 
 type Shown = Exclude<CheckStatus, 'pass'>;
 const SHOWN: Array<{ id: Shown; label: string; why: string }> = [
@@ -55,7 +57,7 @@ const SHOWN: Array<{ id: Shown; label: string; why: string }> = [
 const counted = (c: ComplianceControl, n: number) => `${c.counts === 'nodes' ? 'node' : 'workload'}${n === 1 ? '' : 's'}`;
 
 /** Workloads, or nodes, behind a control: failing first, then unknown, then accepted. */
-function Workloads({ framework, control, namespace, titles, api, onOpenWorkload, mayAsk, onAsk }: { mayAsk: ExceptionRights['ask']; onAsk: Ask; framework: string; control: ComplianceControl; namespace?: string; titles: Map<string, string>; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
+function Workloads({ framework, control, namespace, titles, api, onOpenWorkload, mayAsk, onAsk, waits }: { mayAsk: ExceptionRights['ask']; onAsk: Ask; waits: Waits; framework: string; control: ComplianceControl; namespace?: string; titles: Map<string, string>; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
   const [status, setStatus] = useState<Shown>(SHOWN.find((s) => control[s.id] > 0)?.id ?? 'unknown');
   const [items, setItems] = useState<ComplianceResult[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
@@ -123,13 +125,13 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload,
                       )}
                     </td>
                     <td className="pr-4 py-1.5 text-secondary">{titles.get(r.check) ?? r.check}</td>
-                    <td className="py-1.5 text-primary [overflow-wrap:anywhere]">{r.evidence ?? '-'}{r.exception && <span className="block text-tertiary">{r.exception.treatment && r.exception.treatment !== 'accepted' && `${treatmentLabel(r.exception.treatment)}. `}{r.exception.reason}. Accepted by {r.exception.owner} until {r.exception.expires}.</span>}</td>
+                    <td className="py-1.5 text-primary [overflow-wrap:anywhere]">{r.evidence ?? '-'}{r.exception && <span className="block text-tertiary">{r.exception.treatment && r.exception.treatment !== 'accepted' && `${treatmentLabel(r.exception.treatment)}. `}{r.exception.reason}. Until {r.exception.expires}. Owner: {r.exception.owner}{r.exception.approvedBy && `, approved by ${r.exception.approvedBy}`}.</span>}</td>
                     {asks && (
                       <td className="py-1.5 pl-2 text-right">
-                        {i === 0 && mayAsk(w.namespace || null) && (
+                        {i === 0 && w.results.every((x) => waits(w, x.check)) ? <span className="text-tertiary">Waiting for a decision</span> : i === 0 && mayAsk(w.namespace || null) && (
                           <Button size="sm" aria-label={`Ask for an exception: ${w.namespace ? `${w.namespace}/` : ''}${w.name}`} onClick={() => onAsk({
                             namespace: w.namespace || null, kind: w.kind, name: w.name,
-                            checks: w.results.map((x) => ({ id: x.check, title: titles.get(x.check) ?? x.check, chosen: true })),
+                            checks: w.results.map((x) => ({ id: x.check, title: titles.get(x.check) ?? x.check, chosen: !waits(w, x.check) })),
                           })}>Ask for an exception</Button>
                         )}
                       </td>
@@ -146,7 +148,7 @@ function Workloads({ framework, control, namespace, titles, api, onOpenWorkload,
   );
 }
 
-function Controls({ f, report, namespace, api, onOpenWorkload, mayAsk, onAsk }: { mayAsk: ExceptionRights['ask']; onAsk: Ask; f: ComplianceFramework; report: ComplianceReport; namespace?: string; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
+function Controls({ f, report, namespace, api, onOpenWorkload, mayAsk, onAsk, waits }: { mayAsk: ExceptionRights['ask']; onAsk: Ask; waits: Waits; f: ComplianceFramework; report: ComplianceReport; namespace?: string; api: VulnApi; onOpenWorkload: Props['onOpenWorkload'] }) {
   const [open, setOpen] = useState<string | null>(null);
   const titles = new Map(report.checks.map((c) => [c.id, c.title]));
   const rows = [...f.controls].sort((a, b) => RANK[a.status] - RANK[b.status]);
@@ -175,7 +177,7 @@ function Controls({ f, report, namespace, api, onOpenWorkload, mayAsk, onAsk }: 
                     <span className="text-tertiary">{counted(c, c.fail + c.unknown + c.accepted + c.pass)}</span>
                   </td>
                 </tr>
-                {open === c.id && <tr><td colSpan={3} className="bg-hubble-darker/40 p-0"><Workloads framework={f.id} control={c} namespace={namespace} titles={titles} api={api} onOpenWorkload={onOpenWorkload} mayAsk={mayAsk} onAsk={onAsk} /></td></tr>}
+                {open === c.id && <tr><td colSpan={3} className="bg-hubble-darker/40 p-0"><Workloads framework={f.id} control={c} namespace={namespace} titles={titles} api={api} onOpenWorkload={onOpenWorkload} mayAsk={mayAsk} onAsk={onAsk} waits={waits} /></td></tr>}
               </Fragment>
             ))}
           </tbody>
@@ -219,7 +221,7 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
   }, [api, ns]);
   // The numbers of another namespace must not stay up while this one loads.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on a scope change
-  useEffect(() => setReport(null), [ns]);
+  useEffect(() => { setReport(null); setAsked(null); setAsking(null); }, [ns]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount, scope change and Refresh
     void load();
@@ -243,8 +245,10 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
       setAskedProblem(null);
     } catch (e) {
       if (id !== askedSeq.current) return;
-      setAsked(null);
-      setAskedProblem(e instanceof NoFollowUps ? null : e instanceof Error ? e.message : String(e));
+      const tooOld = e instanceof NoFollowUps;
+      // What was read before stays, with what someone is typing in it.
+      setAsked((was) => (tooOld ? null : was));
+      setAskedProblem(tooOld ? null : e instanceof Error ? e.message : String(e));
     }
   }, [exceptions, ns]);
   useEffect(() => {
@@ -259,6 +263,9 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
     void load();
     setStep((n) => n + 1);
   };
+
+  const waits: Waits = (w, check) => (asked?.items ?? []).some((i) => i.state === 'requested' && i.checks.includes(check)
+    && (w.namespace ? i.namespace === w.namespace && (i.name === null || (i.name === w.name && i.kind === w.kind)) : i.node === '*' || i.node === w.name));
 
   const active = report?.frameworks.find((f) => f.id === framework) ?? report?.frameworks[0];
   const reference = safeHttpUrl(active?.reference);
@@ -318,13 +325,14 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
                   : active.name}: {active.summary.failing} failing, {active.summary.unknown} unknown, {active.summary.accepted > 0 && `${active.summary.accepted} accepted, `}{active.summary.passing} passing, {active.summary.notAssessed} not assessed.
               </p>
               <ComplianceTrend key={`trend/${active.id}/${ns ?? ''}`} framework={active.id} namespace={ns} api={api} refreshTick={refreshTick} />
-              <Controls key={`${active.id}/${ns ?? ''}/${step}`} f={active} report={report} namespace={ns} api={api} onOpenWorkload={onOpenWorkload} mayAsk={asked ? rights.ask : READ_ONLY.ask} onAsk={setAsking} />
+              <Controls key={`${active.id}/${ns ?? ''}/${step}`} f={active} report={report} namespace={ns} api={api} onOpenWorkload={onOpenWorkload} mayAsk={asked ? rights.ask : READ_ONLY.ask} onAsk={setAsking} waits={waits} />
             </div>
-            {report.exceptionsError && <p role="alert" className="text-xs text-severity-critical">No exception was applied: {report.exceptionsError}.</p>}
-            <ExceptionsPanel reported={report.exceptions} asked={asked} problem={askedProblem} titles={new Map(report.checks.map((c) => [c.id, c.title]))} rights={rights} api={exceptions} onChange={changed} />
-            {asking && asked && <ExceptionForm of={asking} rules={asked.rules} api={exceptions} onClose={() => setAsking(null)} onAsked={() => { setAsking(null); void loadAsked(); }} />}
           </>
         )}
+        {/* Also when nothing runs or the report failed: an exception can still be decided on. */}
+        {report?.exceptionsError && <p role="alert" className="text-xs text-severity-critical">No exception was applied: {report.exceptionsError}.</p>}
+        <ExceptionsPanel reported={report?.exceptions ?? []} asked={asked} problem={askedProblem} titles={new Map((report?.checks ?? []).map((c) => [c.id, c.title]))} rights={rights} api={exceptions} onChange={changed} refreshTick={refreshTick} />
+        {asking && asked && <ExceptionForm of={asking} rules={asked.rules} api={exceptions} onClose={() => setAsking(null)} onAsked={() => { setAsking(null); void loadAsked(); }} />}
       </div>
     </div>
   );

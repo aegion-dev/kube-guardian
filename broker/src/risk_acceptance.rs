@@ -44,7 +44,11 @@ const MAX_ENTRIES: i64 = 200;
 /// So that a full one can still be decided on and revoked.
 const DECISION_ENTRIES: i64 = 10;
 /// At once. Each failure is compared with every one in force.
-const MAX_WAITING: i64 = 200;
+const MAX_WAITING: i64 = 500;
+/// In one namespace, or about nodes: one team cannot keep the others from asking.
+const MAX_WAITING_THERE: i64 = 50;
+/// Asked for there in a day, whatever became of them: withdrawn ones are kept for long.
+const MAX_A_DAY: i64 = 100;
 const MAX_IN_FORCE: i64 = 1000;
 const BODY_LIMIT: usize = 64 * 1024;
 /// How long one that was declined or withdrawn stays. One that was approved is
@@ -135,7 +139,8 @@ struct Acceptance {
 
 impl Acceptance {
     fn on_day(mut self, today: NaiveDate) -> Self {
-        if self.state == "approved" && self.expires < today {
+        // One nobody decided on in time has no use any more either.
+        if matches!(self.state.as_str(), "approved" | "requested") && self.expires < today {
             self.state = "expired".into();
         }
         self
@@ -519,7 +524,7 @@ fn list(conn: &mut PgConnection, ns: Option<&str>, only: &Only) -> QueryResult<V
         "SELECT {COLUMNS} FROM risk_acceptances a WHERE a.cluster_id = $1 \
              AND ($2 IS NULL OR a.pod_namespace = $2) \
              AND ($3 IS NULL OR a.pod_namespace = ANY($3)) \
-         ORDER BY CASE WHEN a.state = 'requested' THEN 0 \
+         ORDER BY CASE WHEN a.state = 'requested' AND a.expires >= $4 THEN 0 \
                  WHEN a.state = 'approved' AND a.expires >= $4 THEN 1 ELSE 2 END, \
              CASE WHEN a.state = 'approved' AND a.expires >= $4 THEN a.expires END, a.id DESC \
          LIMIT $5"
@@ -590,12 +595,14 @@ struct N {
     n: i64,
 }
 
-fn count(conn: &mut PgConnection, what: &str) -> QueryResult<i64> {
-    // Held until the end of the transaction, so that two at once both count.
+/// How many are in force. Held until the end of the transaction, so that two
+/// approvals at once both count.
+fn in_force(conn: &mut PgConnection) -> QueryResult<i64> {
     sql_query("SELECT pg_advisory_xact_lock(hashtext('risk_acceptances'))").execute(conn)?;
-    sql_query(format!(
-        "SELECT COUNT(*) AS n FROM risk_acceptances WHERE cluster_id = $1 AND {what}"
-    ))
+    sql_query(
+        "SELECT COUNT(*) AS n FROM risk_acceptances \
+         WHERE cluster_id = $1 AND state = 'approved' AND expires >= CURRENT_DATE - 1",
+    )
     .bind::<Text, _>(DEFAULT_CLUSTER_ID)
     .get_result::<N>(conn)
     .map(|n| n.n)
@@ -603,8 +610,53 @@ fn count(conn: &mut PgConnection, what: &str) -> QueryResult<i64> {
 
 fn ask(conn: &mut PgConnection, w: &Wanted, by: &str) -> QueryResult<Done> {
     conn.transaction(|conn| {
-        if count(conn, "state = 'requested'")? >= MAX_WAITING {
-            return Ok(Done::Conflict("too many requests are waiting already"));
+        // Held until the end, so that two at once both count.
+        sql_query("SELECT pg_advisory_xact_lock(hashtext('risk_acceptances'))").execute(conn)?;
+        #[derive(QueryableByName)]
+        struct Waiting {
+            #[diesel(sql_type = BigInt)]
+            all: i64,
+            #[diesel(sql_type = BigInt)]
+            there: i64,
+            #[diesel(sql_type = BigInt)]
+            same: i64,
+            #[diesel(sql_type = BigInt)]
+            today: i64,
+        }
+        let n: Waiting = sql_query(
+            "SELECT COUNT(*) FILTER (WHERE waits) AS all, \
+                 COUNT(*) FILTER (WHERE waits AND there) AS there, \
+                 COUNT(*) FILTER (WHERE waits AND there AND node IS NOT DISTINCT FROM $3 \
+                     AND workload_kind IS NOT DISTINCT FROM $4 \
+                     AND workload_name IS NOT DISTINCT FROM $5 AND checks = $6) AS same, \
+                 COUNT(*) FILTER (WHERE there AND requested_at > \
+                     timezone('UTC', NOW()) - INTERVAL '1 day') AS today \
+             FROM (SELECT *, state = 'requested' AND expires >= $7 AS waits, \
+                       pod_namespace IS NOT DISTINCT FROM $2 AS there \
+                   FROM risk_acceptances WHERE cluster_id = $1) r",
+        )
+        .bind::<Text, _>(DEFAULT_CLUSTER_ID)
+        .bind::<Nullable<Text>, _>(w.namespace.as_deref())
+        .bind::<Nullable<Text>, _>(w.node.as_deref())
+        .bind::<Nullable<Text>, _>(w.kind.as_deref())
+        .bind::<Nullable<Text>, _>(w.name.as_deref())
+        .bind::<Array<Text>, _>(&w.checks)
+        .bind::<Date, _>(Utc::now().date_naive())
+        .get_result(conn)?;
+        if n.same > 0 {
+            return Ok(Done::Conflict(
+                "the same request already waits for a decision",
+            ));
+        }
+        if n.all >= MAX_WAITING || n.there >= MAX_WAITING_THERE {
+            return Ok(Done::Conflict(
+                "too many requests wait for a decision already",
+            ));
+        }
+        if n.today >= MAX_A_DAY {
+            return Ok(Done::Conflict(
+                "too many were asked for there in the last day",
+            ));
         }
         #[derive(QueryableByName)]
         struct Id {
@@ -714,9 +766,6 @@ fn decide(
                         "someone else has to approve what you asked for",
                     ));
                 }
-                if a.expires < today {
-                    return Ok(Done::Conflict("its last day is over; ask again"));
-                }
                 // The limit may have been lowered since.
                 if a.expires > today + chrono::Duration::days(rules.max_days) {
                     return Ok(Done::Conflict(
@@ -728,9 +777,7 @@ fn decide(
                         "it names a check this version does not have; ask again",
                     ));
                 }
-                if count(conn, "state = 'approved' AND expires >= CURRENT_DATE - 1")?
-                    >= MAX_IN_FORCE
-                {
+                if in_force(conn)? >= MAX_IN_FORCE {
                     return Ok(Done::Conflict("too many exceptions are in force already"));
                 }
                 sql_query(
@@ -746,6 +793,7 @@ fn decide(
                 }
                 again(conn, id)
             }
+            (Step::Approve, "expired") => Ok(Done::Conflict("its last day is over; ask again")),
             _ => Ok(Done::Conflict("it does not wait for a decision any more")),
         }
     })
@@ -778,7 +826,7 @@ pub(crate) fn outstanding(
         soon: i64,
     }
     let n: Two = sql_query(
-        "SELECT COUNT(*) FILTER (WHERE state = 'requested') AS waiting, \
+        "SELECT COUNT(*) FILTER (WHERE state = 'requested' AND expires >= $3) AS waiting, \
              COUNT(*) FILTER (WHERE state = 'approved' AND expires BETWEEN $3 AND $4) AS soon \
          FROM risk_acceptances WHERE cluster_id = $1 AND ($2 IS NULL OR pod_namespace = ANY($2))",
     )
@@ -792,8 +840,9 @@ pub(crate) fn outstanding(
 
 pub(crate) fn prune(conn: &mut PgConnection) -> QueryResult<usize> {
     sql_query(
-        "DELETE FROM risk_acceptances WHERE state IN ('declined', 'withdrawn') \
-             AND ended_at < timezone('UTC', NOW()) - make_interval(days => $1)",
+        "DELETE FROM risk_acceptances WHERE (state IN ('declined', 'withdrawn') \
+                 AND ended_at < timezone('UTC', NOW()) - make_interval(days => $1)) \
+             OR (state = 'requested' AND expires < CURRENT_DATE - $1)",
     )
     .bind::<Integer, _>(KEEP_DAYS)
     .execute(conn)

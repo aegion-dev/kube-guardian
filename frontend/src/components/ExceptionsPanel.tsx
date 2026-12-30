@@ -29,11 +29,15 @@ interface PanelProps {
   rights: ExceptionRights;
   api: ExceptionsApi;
   onChange: () => void;
+  /** Counts up with Refresh, so that what is open is read again too. */
+  refreshTick?: number;
 }
 
 /** Every accepted failure in one place, whoever recorded it, and those that wait for a decision. */
-export function ExceptionsPanel({ reported, asked, problem, titles, rights, api, onChange }: PanelProps) {
+export function ExceptionsPanel({ reported, asked, problem, titles, rights, api, onChange, refreshTick }: PanelProps) {
   const [ended, setEnded] = useState(false);
+  // Why a step was refused. The item itself may be in another group by then.
+  const [refused, setRefused] = useState('');
   const chart = reported.filter((e) => e.id == null).sort((a, b) => RANK[a.status] - RANK[b.status]);
   const items = asked?.items ?? [];
   const waiting = items.filter((i) => i.state === 'requested');
@@ -41,11 +45,12 @@ export function ExceptionsPanel({ reported, asked, problem, titles, rights, api,
   const over = items.filter((i) => i.state !== 'requested' && i.state !== 'approved');
   if (!chart.length && !items.length && !problem) return null;
   const accepts = new Map(reported.map((e) => [e.id, e.accepted]));
-  const one = (i: RiskAcceptance) => <Asked key={i.id} item={i} accepts={accepts.get(i.id)} rules={asked!.rules} titles={titles} rights={rights} api={api} onChange={onChange} />;
+  const one = (i: RiskAcceptance) => <Asked key={i.id} item={i} accepts={accepts.get(i.id)} rules={asked!.rules} titles={titles} rights={rights} api={api} refreshTick={refreshTick} onChange={() => { setRefused(''); onChange(); }} onRefused={(why) => { setRefused(`${scopeOf(i)}: ${why}`); onChange(); }} />;
   return (
     <section aria-label="Exceptions" className="rounded-surface border border-hubble-border bg-hubble-card px-4 py-3 space-y-4">
       <h3 className="text-sm font-medium text-primary">Exceptions</h3>
-      {problem && <p role="alert" className="text-xs text-severity-critical">Those asked for here could not be read: {problem}</p>}
+      {refused && <p role="alert" className="text-xs text-severity-critical">{refused}</p>}
+      {problem && <p role="alert" className="text-xs text-severity-critical">{asked ? 'Could not refresh those asked for here' : 'Those asked for here could not be read'}: {problem}</p>}
       {waiting.length > 0 && <Group title="Waiting for a decision">{waiting.map(one)}</Group>}
       {active.length > 0 && <Group title="In force">{active.map(one)}</Group>}
       {chart.length > 0 && (
@@ -91,13 +96,17 @@ function stateOf(i: RiskAcceptance, accepts?: number): string {
   switch (i.state) {
     case 'requested': return `Asked for by ${i.requestedBy} ${formatAgo(i.requestedAt)}, until ${i.expires}`;
     case 'approved': return `Until ${i.expires}${accepts === undefined ? '' : `, accepts ${plural(accepts, 'failing check')}`}`;
-    case 'expired': return `Expired ${i.expires}`;
+    case 'expired': return i.approvedBy ? `Expired ${i.expires}` : `Nobody decided before its last day, ${i.expires}`;
     default: return `${i.state[0].toUpperCase()}${i.state.slice(1)}${i.endedAt ? ` ${formatAgo(i.endedAt)}` : ''}`;
   }
 }
 
-function Asked({ item: i, accepts, rules, titles, rights, api, onChange }: { item: RiskAcceptance; accepts?: number; rules: ExceptionRules; titles: ReadonlyMap<string, string>; rights: ExceptionRights; api: ExceptionsApi; onChange: () => void }) {
+interface StepProps { item: RiskAcceptance; rules: ExceptionRules; rights: ExceptionRights; api: ExceptionsApi; onChange: () => void; onRefused: (why: string) => void; refreshTick?: number }
+
+function Asked({ accepts, titles, ...step }: StepProps & { accepts?: number; titles: ReadonlyMap<string, string> }) {
+  const { item: i, rights } = step;
   const [open, setOpen] = useState(false);
+  const label = open ? 'Close' : i.state === 'requested' && rights.approve(i.namespace) ? 'Review' : 'Details';
   return (
     <li className="[overflow-wrap:anywhere] border-t border-hubble-border/50 pt-2 first:border-0 first:pt-0">
       <div className="flex items-start justify-between gap-3">
@@ -107,14 +116,14 @@ function Asked({ item: i, accepts, rules, titles, rights, api, onChange }: { ite
           <span className="block text-secondary">{treatmentLabel(i.treatment)}. {i.reason}</span>
           <span className="block text-tertiary">{i.checks.map((c) => titles.get(c) ?? c).join(', ')}</span>
         </div>
-        <Button size="sm" aria-expanded={open} aria-label={`${open ? 'Close' : 'Details'}: ${scopeOf(i)}`} onClick={() => setOpen(!open)}>{open ? 'Close' : i.state === 'requested' && rights.approve(i.namespace) ? 'Review' : 'Details'}</Button>
+        <Button size="sm" aria-expanded={open} aria-label={`${label}: ${scopeOf(i)}, ${i.checks.map((c) => titles.get(c) ?? c).join(', ')}`} onClick={() => setOpen(!open)}>{label}</Button>
       </div>
-      {open && <Details item={i} rules={rules} rights={rights} api={api} onChange={onChange} />}
+      {open && <Details {...step} />}
     </li>
   );
 }
 
-function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptance; rules: ExceptionRules; rights: ExceptionRights; api: ExceptionsApi; onChange: () => void }) {
+function Details({ item: i, rules, rights, api, onChange, onRefused, refreshTick }: StepProps) {
   const [detail, setDetail] = useState<ExceptionDetail | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -133,7 +142,7 @@ function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptan
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch when it opens, and after each step
     void load();
     return () => { seq.current += 1; };
-  }, [load, i.state]);
+  }, [load, i.state, refreshTick]);
 
   const run = async (what: () => Promise<unknown>, reload: boolean) => {
     setBusy(true);
@@ -144,7 +153,11 @@ function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptan
       if (reload) onChange();
       else void load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const why = e instanceof Error ? e.message : String(e);
+      // Someone else may have been first: then what is shown here is old.
+      const now = await api.one(i.id).catch(() => null);
+      if (now && now.item.state !== i.state) onRefused(why);
+      else setError(why);
     } finally {
       setBusy(false);
     }
@@ -154,6 +167,7 @@ function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptan
   const mayApprove = rights.approve(i.namespace);
   const mayAsk = rights.ask(i.namespace);
   const waiting = i.state === 'requested';
+  const mayDecide = mayApprove && (waiting || i.state === 'approved');
   const said = text.trim() !== '';
   const link = safeLink(i.evidenceUrl);
   const covers = detail?.covers;
@@ -179,9 +193,9 @@ function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptan
           ))}
         </ol>
       )}
-      {(mayAsk || mayApprove) && (
+      {(mayAsk || mayDecide) && (
         <form onSubmit={(e: FormEvent) => { e.preventDefault(); if (mayAsk) void run(() => api.comment(i.id, text), false); }} className="space-y-2">
-          <label className="block text-xs text-secondary">{mayApprove && (waiting || i.state === 'approved') ? 'Comment, or why you decide so' : 'Comment'}
+          <label className="block text-xs text-secondary">{!mayAsk ? 'Why you decide so' : mayDecide ? 'Comment, or why you decide so' : 'Comment'}
             <textarea value={text} maxLength={4000} rows={2} readOnly={busy} onChange={(e) => setText(e.target.value)} className={CONTROL} />
           </label>
           <div className="flex flex-wrap items-center gap-2">
@@ -192,7 +206,7 @@ function Details({ item: i, rules, rights, api, onChange }: { item: RiskAcceptan
             {mayAsk && mine && waiting && <Button size="sm" type="button" disabled={busy} onClick={() => void run(() => api.withdraw(i.id), true)}>Withdraw</Button>}
           </div>
           {mayApprove && mine && waiting && !rules.selfApproval && <p className="text-tertiary">You asked for this, so someone else has to approve it.</p>}
-          {mayApprove && !said && (waiting ? !mine : i.state === 'approved') && <p className="text-tertiary">To {waiting ? 'decline' : 'revoke'} it, write why.</p>}
+          {mayDecide && !said && !(waiting && mine) && <p className="text-tertiary">To {waiting ? 'decline' : 'revoke'} it, write why.</p>}
         </form>
       )}
       {error && <p role="alert" className="text-xs text-severity-critical">{error}</p>}

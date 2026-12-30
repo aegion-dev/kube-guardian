@@ -8,7 +8,7 @@ or something else already keeps the risk small. An exception records that: what 
 instead, who answers for it and until when.
 
 An exception never changes what was measured. The result shows as `accepted`, with the reason next to
-it. It does not become passing, and it counts as failing again the day after its last day.
+it. It does not become passing, and it counts as failing again the day after its last day, in UTC.
 
 ## How it goes
 
@@ -47,6 +47,9 @@ in those only. Exceptions about nodes belong to no namespace, so they need a rol
 Someone with both rights still cannot approve what they asked for themselves. If you work alone, set
 `broker.compliance.selfApproval: true`. The history then shows the same name twice.
 
+People are told apart by the email address your identity provider sends, or the user name when there is none. If people
+can change that themselves there, they could approve their own request under another one.
+
 If you made the Broker's token Secret yourself, add the two keys to it. The `exceptions` token can decide
 and do nothing else, and the `followups` token cannot decide:
 
@@ -64,13 +67,14 @@ cannot be extended or edited: ask for a new one, so that someone looks at it aga
 
 - **Revoke** ends one that is in force, at once. Whoever does it has to write why.
 - **Withdraw** takes back a request that still waits. Only the person who asked can do that.
-- A [report by mail](/guides/reports) says how many exceptions wait for a decision and how many end in the next 14 days.
+- A request nobody decided on before its last day is over too, and has to be made again.
+- A [report by mail](/guides/reports) says how many requests wait for a decision and how many exceptions end in the next 14 days, those in the chart included.
 
 ## What is kept
 
 Every step and comment is listed with the person's name and the time, and nothing can be edited or
 deleted afterwards. Exceptions that were approved are kept, also after they end, so you can show later why a
-check was accepted and by whom. Requests that were declined or withdrawn are deleted after 400 days.
+check was accepted and by whom. Requests that were declined, withdrawn or never decided on are deleted after 400 days.
 With the [access log](/cli/access-log) on, it has an entry for each step too, without the text.
 
 Don't write passwords or tokens in a reason or a comment.
@@ -87,6 +91,7 @@ changed there.
   alerts and admission checks stay as they are.
 - It does not turn `unknown` into anything. A check without evidence stays unknown.
 - kguardian tells nobody that a request waits, apart from the report by mail.
+- In one namespace, 50 requests can wait at a time and 100 can be made in a day. 1000 exceptions can be in force.
 - It is kept per cluster, and can be asked for only in the cluster the UI runs in.
 
 To read exceptions from a script, use `GET /compliance/exceptions` in the [API reference](/api-reference/introduction).

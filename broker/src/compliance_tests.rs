@@ -559,6 +559,16 @@ fn exceptions_apply_only_to_what_they_name_and_until_they_expire() {
     let e = one(json!({ "expires": day(-1) }));
     assert!(!hit(&e, "shop", "Deployment", "web", "privileged"));
     assert_eq!(e.listed(None, &[0], now)[0]["status"], "expired");
+    // The mail counts those that end soon, where its reader may look.
+    let ends = |e: &Exceptions, only: Option<&[String]>| e.ending(only, day(0), day(14));
+    let shop = ["shop".to_string()];
+    assert_eq!(ends(&one(json!({ "expires": day(14) })), Some(&shop)), 1);
+    assert_eq!(
+        ends(&one(json!({ "expires": day(14) })), Some(&["pay".into()])),
+        0
+    );
+    assert_eq!(ends(&one(json!({ "expires": day(15) })), None), 0);
+    assert_eq!(ends(&e, None), 0, "that one is over");
     let e = one(json!({ "kind": null, "name": null }));
     assert!(hit(&e, "shop", "Job", "any", "privileged"));
     // Unusable entries are shown and accept nothing.

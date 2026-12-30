@@ -178,15 +178,31 @@ impl Exceptions {
     ) -> diesel::QueryResult<Self> {
         let mut all = Self::from_file();
         let approved = crate::risk_acceptance::approved(conn, now)?;
-        // One that names a check this version does not have is listed as such.
-        all.entries.extend(approved.into_iter().map(|e| {
-            let why = e.problem().map(|p| match &e.record {
-                Some(r) => format!("no. {}: {p}", r.id),
-                None => p,
-            });
-            why.map_or(Ok(e), Err)
-        }));
+        // One that names a check this version does not have covers nothing.
+        let usable = approved.into_iter().filter(|e| match e.problem() {
+            Some(p) => {
+                tracing::warn!(id = e.record.as_ref().map(|r| r.id), problem = %p, "exception not used");
+                false
+            }
+            None => true,
+        });
+        all.entries.extend(usable.map(Ok));
         Ok(all)
+    }
+
+    /// How many of the chart's have their last day from `today` to `until`, in these namespaces.
+    pub(crate) fn ending(
+        &self,
+        only: Option<&[String]>,
+        today: NaiveDate,
+        until: NaiveDate,
+    ) -> usize {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|e| e.record.is_none() && e.expires >= today && e.expires <= until)
+            .filter(|e| only.is_none_or(|l| e.namespace.as_ref().is_some_and(|n| l.contains(n))))
+            .count()
     }
 
     /// Only this one, as if it were in force.

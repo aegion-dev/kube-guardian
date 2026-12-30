@@ -244,6 +244,16 @@ async fn live_database_one_asks_another_approves_and_it_ends() {
         "{made}"
     );
     let id = made["item"]["id"].clone();
+    let (code, _) = call(
+        "POST",
+        all.clone(),
+        ASK,
+        "cat",
+        None,
+        Some(asked(json!({}))),
+    )
+    .await;
+    assert_eq!(code, 409, "the same one waits already");
     assert_eq!(status(&result().await.1), "fail", "asking changes nothing");
     let (_, seen) = call("GET", format!("{all}/{id}"), READ, "bob", Some(NS), None).await;
     assert_eq!(
@@ -416,12 +426,62 @@ async fn live_database_one_asks_another_approves_and_it_ends() {
         Done::Item(_)
     ));
 
+    // One nobody decided on in time no longer waits, nor keeps others from asking.
+    state(
+        c,
+        "state = 'requested', approved_by = '', expires = CURRENT_DATE - 2",
+    );
+    let there = [NS.to_string()];
+    assert_eq!(outstanding(c, Some(&there), today()).unwrap().0, 0);
+    let now_is = one(c, n, &any).unwrap().unwrap();
+    assert_eq!(
+        (now_is.state.as_str(), now_is.approved_by.as_str()),
+        ("expired", "")
+    );
+    let another = |reason: &str, name: &str| -> Wanted {
+        serde_json::from_value(asked(json!({"reason": reason, "name": name}))).unwrap()
+    };
+    let mut asked_for = 0;
+    while let Done::Item(_) = super::ask(c, &another("r", &format!("w{asked_for}")), "ann").unwrap()
+    {
+        asked_for += 1;
+        assert!(asked_for <= MAX_WAITING_THERE);
+    }
+    assert_eq!(asked_for, MAX_WAITING_THERE);
+    let mut elsewhere = another("r", "web");
+    elsewhere.namespace = Some("kgr-other".into());
+    assert!(
+        matches!(super::ask(c, &elsewhere, "ann").unwrap(), Done::Item(_)),
+        "others still can"
+    );
+    // Asking and withdrawing over and over ends too.
+    let empty = |c: &mut PgConnection| {
+        c.batch_execute(&format!(
+            "UPDATE risk_acceptances SET state = 'withdrawn', ended_at = now() \
+             WHERE pod_namespace = '{NS}' AND state = 'requested' AND id <> {n}"
+        ))
+        .unwrap();
+    };
+    empty(c);
+    while let Done::Item(_) = super::ask(c, &another("r", &format!("w{asked_for}")), "ann").unwrap()
+    {
+        asked_for += 1;
+        assert!(asked_for <= MAX_A_DAY);
+        empty(c);
+    }
+    assert!(asked_for > MAX_WAITING_THERE);
+    c.batch_execute(&format!(
+        "DELETE FROM risk_acceptances WHERE pod_namespace = '{NS}' AND workload_name ~ '^w[0-9]+$'; \
+         UPDATE risk_acceptances SET expires = CURRENT_DATE - 401 WHERE pod_namespace = 'kgr-other'"
+    ))
+    .unwrap();
+
     // What was approved is kept; what never counted goes in the end.
     state(
         c,
         "state = 'withdrawn', ended_at = now() - INTERVAL '500 days'",
     );
-    prune(c).unwrap();
+    assert_eq!(prune(c).unwrap(), 2);
     let left = list(c, Some(NS), &any).unwrap();
     assert_eq!(
         left.iter().map(|a| a.state.as_str()).collect::<Vec<_>>(),

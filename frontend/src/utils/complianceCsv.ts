@@ -8,7 +8,7 @@ function cell(v: string): string {
   return /[",]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-const HEAD = ['framework', 'control', 'title', 'control_status', 'namespace', 'kind', 'workload', 'check', 'result', 'evidence', 'checked_at', 'accepted_reason', 'accepted_by', 'accepted_until', 'treatment', 'mitigations', 'approved_by'];
+const HEAD = ['framework', 'control', 'title', 'control_status', 'namespace', 'kind', 'workload', 'check', 'result', 'evidence', 'checked_at', 'accepted_reason', 'owner', 'accepted_until', 'treatment', 'mitigations', 'approved_by'];
 
 /** The same rows as `kubectl kguardian compliance -o csv`: the controls not assessed, then one per control and workload check. */
 export function complianceCsv(f: ComplianceFramework, results: ComplianceResult[]): string {

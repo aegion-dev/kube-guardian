@@ -84,7 +84,7 @@ describe('Compliance', () => {
     show([answer('GET /compliance', r), answer('GET /compliance/results?framework=cis&control=5.2.2&status=accepted&limit=50', { items: [accepted], nextAfter: null })]);
     expect(within(await screen.findByTestId('control-row')).getByText('Accepted')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /No privileged containers/ }));
-    expect(await screen.findByText(/Accepted by platform until 2027-03-31/)).toBeTruthy();
+    expect(await screen.findByText(/Until 2027-03-31. Owner: platform/)).toBeTruthy();
     const list = within(screen.getByRole('region', { name: 'Exceptions' }));
     expect(list.getAllByRole('listitem').map((l) => l.textContent)).toEqual([expect.stringContaining('owner is empty'), expect.stringContaining('Expired 2026-01-01'), expect.stringContaining('accepts 1 failing check'), expect.stringMatching(/^Every node .*accepts 3 failing checks/)]);
     expect(complianceCsv(r.frameworks[0], [accepted])).toContain('accepted,container app,2026-12-28T09:59:00Z,Needs the device,platform,2027-03-31');
@@ -119,7 +119,7 @@ describe('Compliance', () => {
     const all = { ask: () => true, approve: () => true };
     const api = asks([asked()]);
     show([answer('GET /compliance', report())], { exceptions: api, rights: { ...all, me: 'Ann@example.com' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Details: shop/web' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
     const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
     expect(await screen.findByText('1 failing check on 1 workload')).toBeTruthy();
     expect(button('Approve').disabled).toBe(true);
@@ -128,16 +128,48 @@ describe('Compliance', () => {
     await vi.waitFor(() => expect(api.withdraw).toHaveBeenCalledWith(7));
     cleanup();
     show([answer('GET /compliance', report())], { exceptions: api, rights: { ...all, me: 'bob@example.com' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Details: shop/web' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
     expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
     expect(button('Decline').disabled).toBe(true);
     fireEvent.click(button('Approve'));
     await vi.waitFor(() => expect(api.decide).toHaveBeenCalledWith(7, 'approve', ''));
     cleanup();
     show([answer('GET /compliance', report())], { exceptions: api });
-    fireEvent.click(await screen.findByRole('button', { name: 'Details: shop/web' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Details|Review): shop\/web/ }));
     expect(await screen.findByText('Asked for it')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Approve|Decline|Add comment|Withdraw/ })).toBeNull();
+  });
+
+  test('a decision someone else made first is said, and what is shown follows it', async () => {
+    let state: RiskAcceptance['state'] = 'requested';
+    const api = asks([], {
+      all: async () => ({ items: [asked({ state })], truncated: false, rules: { maxDays: 365, selfApproval: false } }),
+      one: async () => ({ item: asked({ state }), entries: [], covers: { failures: 1, on: 1, truncated: false } }),
+      decide: async () => { state = 'declined'; throw new Error('it does not wait for a decision any more'); },
+    });
+    show([answer('GET /compliance', report())], { exceptions: api, rights: { ask: () => false, approve: () => true, me: 'bob@example.com' } });
+    fireEvent.click(await screen.findByRole('button', { name: /^Review: shop\/web/ }));
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText(/shop\/web: it does not wait/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /Show 1 that ended/ }));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Details: shop\/web/ }));
+    await screen.findByText('Runs on its own node');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  test('a request that waits is said on the row, and can be decided on with nothing running', async () => {
+    const answers = [answer('GET /compliance', report()), answer('GET /compliance/results?framework=cis&control=5.2.2&status=fail&limit=50', { items: [result('web', 'app')], nextAfter: null })];
+    const rights = { ask: () => true, approve: () => true, me: 'bob@example.com' };
+    show(answers, { exceptions: asks([asked()]), rights });
+    fireEvent.click(await screen.findByRole('button', { name: /No privileged containers/ }));
+    await screen.findByText('app');
+    expect(screen.queryByRole('button', { name: /Ask for an exception/ })).toBeNull();
+    cleanup();
+    show([answer('GET /compliance', report({ workloads: { total: 0, evaluated: 0, truncated: false } }))], { exceptions: asks([asked()]), rights });
+    await screen.findByText('No running workloads');
+    expect(await screen.findByRole('button', { name: /^Review: shop\/web/ })).toBeTruthy();
   });
 
   test('nothing running, a cut-off report and an old Broker each say so', async () => {

@@ -159,6 +159,13 @@ func insteadOf(mitigations *string) string {
 	return "; instead: " + strings.Join(strings.Fields(*mitigations), " ")
 }
 
+func approvedBy(who *string) string {
+	if who == nil || *who == "" {
+		return ""
+	}
+	return ", approved by " + *who
+}
+
 func orEmpty(s *string) string {
 	if s == nil {
 		return ""
@@ -245,7 +252,7 @@ func complianceWorkloads(f api.ComplianceFramework, c api.ComplianceControl, nam
 		for _, x := range r.Results {
 			ev := orDash(x.Evidence)
 			if e := x.Exception; e != nil {
-				ev += fmt.Sprintf(" (accepted by %s until %s: %s%s)", e.Owner, e.Expires, e.Reason, insteadOf(e.Mitigations))
+				ev += fmt.Sprintf(" (accepted until %s, owner %s%s: %s%s)", e.Expires, e.Owner, approvedBy(e.ApprovedBy), e.Reason, insteadOf(e.Mitigations))
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", resultName(r), cell(x.Check), cell(x.Status), cell(ev))
 		}
@@ -289,7 +296,7 @@ func complianceCSV(rep *api.ComplianceReport, only *api.ComplianceControl, names
 		}
 		return w.Write(cols)
 	}
-	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at", "accepted_reason", "accepted_by", "accepted_until", "treatment", "mitigations", "approved_by"); err != nil {
+	if err := row("framework", "control", "title", "control_status", "namespace", "kind", "workload", "check", "result", "evidence", "checked_at", "accepted_reason", "owner", "accepted_until", "treatment", "mitigations", "approved_by"); err != nil {
 		return err
 	}
 	for _, f := range rep.Frameworks {

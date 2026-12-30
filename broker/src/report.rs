@@ -331,7 +331,10 @@ fn facts(
         .filter(|f| f.total > 0)
         .collect();
     let (late, soon) = crate::follow_ups::due(conn, only, now.date_naive())?;
-    let exceptions = crate::risk_acceptance::outstanding(conn, only, now.date_naive())?;
+    let today = now.date_naive();
+    let (waiting, ending) = crate::risk_acceptance::outstanding(conn, only, today)?;
+    let until = today + chrono::Duration::days(crate::risk_acceptance::SOON_DAYS);
+    let exceptions = (waiting, ending + ex.ending(only, today, until));
     Ok(Facts {
         workloads,
         urgent,

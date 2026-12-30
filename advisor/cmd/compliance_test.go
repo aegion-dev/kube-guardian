@@ -96,7 +96,7 @@ func TestComplianceExceptions(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := complianceReport("cis", "5.2.2", "", "table", &out, &errOut); err != nil || !strings.Contains(out.String(), "accepted by platform until 2027-03-31: host metrics; instead: runs on its own node)") {
+	if err := complianceReport("cis", "5.2.2", "", "table", &out, &errOut); err != nil || !strings.Contains(out.String(), "accepted until 2027-03-31, owner platform, approved by bob: host metrics; instead: runs on its own node)") {
 		t.Errorf("%v\n%s", err, out.String())
 	}
 }

@@ -2,7 +2,6 @@ import { useState, type FormEvent } from 'react';
 import type { ExceptionsApi } from '../services/exceptionsApi';
 import type { ExceptionRules, RiskAcceptance, Treatment } from '../types/exceptions';
 import { TREATMENTS } from '../utils/exceptions';
-import { today } from '../utils/followUps';
 import { Button } from './ui/Button';
 import { Modal } from './ui/Modal';
 
@@ -20,9 +19,8 @@ export interface Failed {
   checks: Array<{ id: string; title: string; chosen: boolean }>;
 }
 
-function ahead(days: number): string {
-  return today(Date.now() + days * 86_400_000);
-}
+/** A day from now, in UTC as the Broker counts them. */
+const ahead = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
 /** Asks for an exception. Nothing in the report changes until someone else approves it. */
 export function ExceptionForm({ of, rules, api, onClose, onAsked }: { of: Failed; rules: ExceptionRules; api: ExceptionsApi; onClose: () => void; onAsked: (a: RiskAcceptance) => void }) {
@@ -85,8 +83,8 @@ export function ExceptionForm({ of, rules, api, onClose, onAsked }: { of: Failed
           <label className={LABEL}>Owner
             <input value={owner} required maxLength={100} onChange={(e) => setOwner(e.target.value)} placeholder="The person or team that answers for it" className={CONTROL} />
           </label>
-          <label className={LABEL}>Last day
-            <input type="date" value={expires} required min={today()} max={ahead(rules.maxDays)} onChange={(e) => setExpires(e.target.value)} className={CONTROL} />
+          <label className={LABEL}>Last day (UTC)
+            <input type="date" value={expires} required min={ahead(0)} max={ahead(rules.maxDays)} onChange={(e) => setExpires(e.target.value)} className={CONTROL} />
           </label>
         </div>
         <label className={LABEL}>Link to evidence, if there is any
