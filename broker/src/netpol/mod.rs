@@ -1627,6 +1627,27 @@ fn standard_ports(ports: &[Port]) -> Value {
     )
 }
 
+/// The replicas of one workload are peers of their own but give the same rule.
+/// It is written once, with what was noted about any of them.
+fn once_each(rules: Vec<Value>, comments: &mut BTreeMap<usize, Vec<String>>) -> Vec<Value> {
+    let mut noted = std::mem::take(comments);
+    let mut place: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, rule) in rules.into_iter().enumerate() {
+        let at = *place.entry(rule.to_string()).or_insert(out.len());
+        if at == out.len() {
+            out.push(rule);
+        }
+        for line in noted.remove(&i).unwrap_or_default() {
+            let lines = comments.entry(at).or_default();
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    out
+}
+
 fn standard_rules(
     rules: &[PeerRule],
     peer_field: &str,
@@ -1646,7 +1667,7 @@ fn standard_rules(
         m.insert("ports".to_string(), standard_ports(&rule.ports));
         out.push(Value::Object(m));
     }
-    out
+    once_each(out, comments)
 }
 
 fn standard_policy(
@@ -1887,7 +1908,7 @@ fn cilium_rules(
         }
         out.push(sorted(m));
     }
-    out
+    once_each(out, comments)
 }
 
 fn cilium_default_deny(target: &PodDetail) -> Value {

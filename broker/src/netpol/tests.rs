@@ -1746,3 +1746,48 @@ fn a_name_with_a_line_break_stays_inside_its_comment() {
         .iter()
         .all(|l| !l.contains(breaks_line)));
 }
+
+#[test]
+fn the_replicas_of_one_workload_give_one_rule() {
+    let mut stub = Stub::default();
+    let dns = [("k8s-app", "kube-dns")];
+    for (name, ip) in [
+        ("coredns-a", "10.0.1.1"),
+        ("coredns-b", "10.0.1.2"),
+        ("coredns-c", "10.0.1.4"),
+    ] {
+        stub.pods
+            .insert(ip.into(), pod(name, "kube-system", ip, &dns));
+    }
+    stub.pods.insert(
+        "10.0.1.3".into(),
+        pod("other", "kube-system", "10.0.1.3", &[("app", "other")]),
+    );
+    let target = pod("web", "prod", "10.0.0.1", &[("app", "web")]);
+    let rows = [
+        egress("10.0.0.1", "10.0.1.1", "53"),
+        egress("10.0.0.1", "10.0.1.2", "53"),
+        egress("10.0.0.1", "10.0.1.3", "53"),
+        // Other ports are another rule.
+        egress("10.0.0.1", "10.0.1.4", "9153"),
+    ];
+    for kind in [PolicyKind::Standard, PolicyKind::Cilium] {
+        let made = generate(kind, "web", &rows, &target, &stub, None).unwrap();
+        let rules = made.policy["spec"]["egress"].as_array().unwrap();
+        assert_eq!(rules.len(), 3, "{kind:?}: {}", made.yaml);
+    }
+
+    let same = serde_json::json!({"to": []});
+    let mut notes = BTreeMap::from([
+        (0, vec!["a".to_string()]),
+        (1, vec!["b".to_string()]),
+        (2, vec!["a".to_string(), "c".to_string()]),
+    ]);
+    let rules = once_each(
+        vec![same.clone(), serde_json::json!({"to": [1]}), same],
+        &mut notes,
+    );
+    assert_eq!(rules.len(), 2);
+    assert_eq!(notes[&0], ["a", "c"]);
+    assert_eq!(notes[&1], ["b"]);
+}
