@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import { loadFleetCluster } from '../utils/fleet';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { findVulnerability, isVulnerabilityId, loadFleetCluster } from '../utils/fleet';
 import { ClustersView } from './ClustersView';
 
 vi.mock('../contexts/ClusterContext', () => {
@@ -10,7 +10,7 @@ vi.mock('../contexts/ClusterContext', () => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-const w = (status: string, critical = 0, high = 0) => ({ computedAt: 'x', posture: { status }, findingCounts: { critical, high, medium: 0, low: 0, info: 0 } });
+const w = (status: string, critical = 0, high = 0) => ({ namespace: 'shop', kind: 'Deployment', name: status, computedAt: 'x', posture: { status }, findingCounts: { critical, high, medium: 0, low: 0, info: 0 } });
 const summary = { failing: 2, unknown: 3, accepted: 0, passing: 5, notAssessed: 9 };
 const good: Record<string, unknown> = {
   '/version': { chart: '1.30.0', broker: '1.21.0' },
@@ -86,4 +86,58 @@ test('a role with some namespaces: their workloads added up, and nothing asked o
   expect(asked.sort()).toEqual(['/api/version', '/api/workloads?limit=500&namespace=pay', '/api/workloads?limit=500&namespace=shop', '/api/workloads?limit=500&namespace=shop&after=x']);
   const many = Array.from({ length: 30 }, (_, i) => `n${i}`);
   expect((await loadFleetCluster('/api', async () => ({ items: [w('ok')], nextAfter: null }), many)).workloads).toMatchObject({ value: { total: 30, complete: true } });
+});
+
+const hit = (name: string, running: boolean, o = {}) => ({ namespace: 'shop', kind: 'Deployment', name, container: 'app', running, ...o });
+const exposure = { images: [{}, {}], workloads: [hit('old', false), hit('web', false), hit('web', true, { container: 'side' })], fixable: true, truncated: false };
+
+test('a vulnerability is looked for in every cluster, and no scan is not no vulnerability', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/vulnerabilities/CVE-2024-3094/exposure') return Response.json(exposure);
+    if (url.endsWith('/exposure')) return new Response('No affected image in the inventory', { status: 404 });
+    if (url.startsWith('/clusters/staging/api/vulnerabilities?limit=1')) return Response.json({ items: [] });
+    return new Response('', { status: 503 });
+  });
+  render(<ClustersView />);
+  const find = screen.getByRole('button', { name: 'Find' }) as HTMLButtonElement;
+  expect(find.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Find a vulnerability in every cluster'), { target: { value: ' CVE-2024-3094 ' } });
+  fireEvent.click(find);
+  const list = await screen.findByLabelText('Where CVE-2024-3094 is');
+  await waitFor(() => expect(list.textContent).not.toContain('Looking…'));
+  expect(list.textContent).toBe('Production1 running workload, 2 images. A fix is out.shop/webshop/old (not running)StagingNot known: no vulnerability scan has reported there');
+  expect(within(list).getByRole('link', { name: 'shop/web' }).getAttribute('href')).toBe('/#/workload?ns=shop&kind=Deployment&name=web');
+});
+
+test('it is in no scanned image only where something was scanned', async () => {
+  const answer = (scanned: unknown[], asked: string[] = []) => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      asked.push(url);
+      return url.includes('/exposure') ? new Response('No affected image in the inventory', { status: 404 }) : Response.json({ items: url.includes('namespace=a') ? [] : scanned });
+    });
+    return asked;
+  };
+  answer([{}]);
+  expect(await findVulnerability('/api', 'CVE-1-1')).toEqual({ ok: true, value: null });
+  const asked = answer([{}]);
+  expect(await findVulnerability('/api', 'CVE-1-1', undefined, ['b', 'c'])).toEqual({ ok: true, value: null });
+  expect(await findVulnerability('/api', 'CVE-1-1', undefined, ['a', 'b'])).toEqual({ ok: false, why: 'no vulnerability scan has reported anything in a' });
+  expect(asked.slice(1, 3)).toEqual(['/api/vulnerabilities?limit=1&namespace=b', '/api/vulnerabilities?limit=1&namespace=c']);
+  vi.stubGlobal('fetch', async () => new Response('no such page', { status: 404 }));
+  expect(await findVulnerability('/api', 'CVE-1-1')).toEqual({ ok: false, why: 'this Broker is too old for it' });
+  expect(['CVE-2024-3094', 'GHSA-5cgq-3rg8-m6cv'].every(isVulnerabilityId)).toBe(true);
+  expect(['', 'xz', 'CVE-', '../CVE-1', 'CVE 2024 1'].some(isVulnerabilityId)).toBe(false);
+});
+
+test('the worst workloads of all clusters are in one list, and it says what is missing', async () => {
+  const local = at('/api', { ...good, '/workloads': { items: [{ ...w('risk', 1, 9), name: 'cart' }, { ...w('ok'), name: 'fine' }], nextAfter: null } });
+  const staging = at('/clusters/staging/api', { ...good, '/workloads': { items: [{ ...w('risk', 3, 0), name: 'login' }, { computedAt: null }], nextAfter: null } });
+  const { rerender } = render(<ClustersView get={(url) => (url.startsWith('/api') ? local(url) : staging(url))} />);
+  const name = 'Workloads with the most serious findings';
+  await waitFor(() => expect(within(screen.getByRole('table', { name })).getAllByRole('row')).toHaveLength(3));
+  const rows = within(screen.getByRole('table', { name })).getAllByRole('row').slice(1);
+  expect(rows.map((r) => r.textContent)).toEqual(['shop/loginDeploymentStaging3 critical0 high', 'shop/cartDeploymentProduction1 critical9 high']);
+  expect(screen.getByRole('table', { name }).textContent).toContain('have no profile yet');
+  rerender(<ClustersView refreshTick={1} get={async (url) => { if (url.startsWith('/api')) return local(url); throw new TypeError('fetch failed'); }} />);
+  await waitFor(() => expect(screen.getByRole('table', { name }).textContent).toContain('Without Staging, which did not answer.'));
 });
