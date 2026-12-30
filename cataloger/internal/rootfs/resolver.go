@@ -194,6 +194,25 @@ func (r *Resolver) AllLocations(ctx context.Context) <-chan file.Location {
 	return out
 }
 
+// EachFile calls f for every indexed regular file until it returns false. It
+// is not a cataloger's query: runtime drift is not judged by it.
+func (r *Resolver) EachFile(f func(p string, md file.Metadata) bool) {
+	for _, ref := range r.tree.AllFiles(stereofile.TypeRegular) {
+		entry, err := r.index.Get(ref)
+		if err != nil {
+			continue
+		}
+		if !f(string(ref.RealPath), entry.Metadata) {
+			return
+		}
+	}
+}
+
+// Open opens a file EachFile named.
+func (r *Resolver) Open(p string) (io.ReadCloser, error) {
+	return r.root.OpenFile(p)
+}
+
 // FileMetadataByLocation returns the indexed metadata.
 func (r *Resolver) FileMetadataByLocation(loc file.Location) (file.Metadata, error) {
 	entry, err := r.index.Get(loc.Reference())

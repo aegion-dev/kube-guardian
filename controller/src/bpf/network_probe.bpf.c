@@ -187,8 +187,8 @@ static __always_inline bool connection_already_seen(struct conn_key *key)
 //   - pod_traffic has no unique constraint on its content columns (only
 //     `uuid VARCHAR PRIMARY KEY`, and the controller mints a fresh uuid
 //     per event), so the database is no backstop.
-//   - TRAFFIC_CACHE in network.rs is check-then-act across an await
-//     (contains_key at :341, insert at :366), tracked as #1504.
+//   - TRAFFIC_CACHE in network.rs forgets flows when it is full, and all
+//     of them after some were lost on their way to the Broker.
 //   - add.rs dedups per batch and against a pre-commit read, so two
 //     concurrent in-flight POSTs can both miss; its own comment at :135
 //     names the cost, which is a double insert AND a double audit fire

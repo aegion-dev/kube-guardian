@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { ACTIVE_CLUSTER, apiBaseOf } from './cluster';
 import type { AxiosInstance } from 'axios';
 import type { PodInfo, NetworkTraffic, SyscallInfo, ServiceInfo, AuditVerdict, ClusterEnvironment } from '../types';
 import { UNKNOWN_CLUSTER_ENVIRONMENT } from '../types';
@@ -436,5 +437,5 @@ class BrokerAPIClient {
 }
 
 // Export a singleton instance
-export const apiClient = new BrokerAPIClient();
+export const apiClient = new BrokerAPIClient(apiBaseOf(ACTIVE_CLUSTER));
 export default apiClient;

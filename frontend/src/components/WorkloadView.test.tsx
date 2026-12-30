@@ -143,6 +143,57 @@ test('pod security restricted is an upper bound: the pill is No data, the level 
   expect(strip().querySelector('[data-dimension="podSecurity"]')!.textContent).toContain('Restricted (at most)');
 });
 
+function withRbac(rbac: WorkloadProfile['dimensions']['rbac']) {
+  const p: WorkloadProfile = structuredClone(partialProfile);
+  p.dimensions.rbac = rbac;
+  return replayApi([answer('GET /workloads/flux-system/Deployment/source-controller/profile', p)]).api;
+}
+
+const RBAC_RISK: NonNullable<WorkloadProfile['dimensions']['rbac']> = {
+  status: 'risk',
+  coverage: { level: 'full', fraction: null, observedSince: null, note: '' },
+  reasons: [{ code: 'rbac_high_risk', message: 'The ServiceAccount holds high-risk permissions' }],
+  truncated: false,
+  analysis: {
+    serviceAccount: 'source-controller', status: 'risk', boundRoleCount: 2, clusterWide: true,
+    findings: [{ id: 'rbac.secretsAccess', severity: 'high', title: 'Can read Secrets', detail: 'get on secrets.', role: 'reader', binding: 'reader-binding', clusterWide: true }],
+  },
+};
+
+test('RBAC: the pill opens its tab and says it is outside the rollup', async () => {
+  const { onParamsChange } = renderPage(withRbac(RBAC_RISK), SOURCE_CONTROLLER);
+  await screen.findByRole('list', { name: 'Posture by dimension' });
+  expect(dimensionPill('rbac').dataset.status).toBe('risk');
+  const pill = strip().querySelector('[data-dimension="rbac"] button') as HTMLElement;
+  expect(pill.textContent).toContain('1 finding');
+  expect(pill.title).toContain('not part of the rollup');
+  fireEvent.click(pill);
+  expect(onParamsChange).toHaveBeenLastCalledWith({ tab: 'rbac', from: undefined, to: undefined });
+});
+
+test('RBAC tab: each finding names the role, the binding and the scope', async () => {
+  renderPage(withRbac(RBAC_RISK), SOURCE_CONTROLLER, { tab: 'rbac' });
+  const list = await screen.findByRole('list', { name: 'Permission findings' });
+  expect(within(list).getByText('Can read Secrets')).not.toBeNull();
+  expect(list.textContent).toContain('role reader, bound by reader-binding, cluster-wide');
+});
+
+test('RBAC tab: missing or partial data never reads as clean', async () => {
+  const none = { ...RBAC_RISK, status: 'unknown' as const, analysis: null, reasons: [{ code: 'rbac_not_reported', message: 'RBAC has not been reported' }] };
+  renderPage(withRbac(none), SOURCE_CONTROLLER, { tab: 'rbac' });
+  expect(await screen.findByText('RBAC has not been reported')).not.toBeNull();
+  expect(dimensionPill('rbac').dataset.status).toBe('unknown');
+  cleanup();
+  const cut = { ...RBAC_RISK, status: 'unknown' as const, truncated: true, analysis: { ...RBAC_RISK.analysis!, status: 'ok' as const, findings: [] } };
+  renderPage(withRbac(cut), SOURCE_CONTROLLER, { tab: 'rbac' });
+  expect(await screen.findByText(/not a pass/)).not.toBeNull();
+  cleanup();
+  // An older broker: no pill, and the tab says why.
+  renderPage(withRbac(undefined), SOURCE_CONTROLLER, { tab: 'rbac' });
+  expect(await screen.findByText(/This Broker does not report RBAC/)).not.toBeNull();
+  expect(strip().querySelector('[data-dimension="rbac"]')).toBeNull();
+});
+
 test('a freshly seen workload: every pill is No data and "no findings" is not a clean bill', async () => {
   const { api } = replayApi();
   renderPage(api, OTEL);
@@ -403,7 +454,7 @@ test('Syscalls: no seccomp button when nothing has been observed', async () => {
   expect(screen.queryByRole('button', { name: 'Open seccomp profile' })).toBeNull();
 });
 
-test.each(PROFILE_CAPTURES.flatMap((c) => ['overview', 'network', 'syscalls', 'images', 'podSecurity', 'versions'].map((tab) => [c.request, tab] as const)))(
+test.each(PROFILE_CAPTURES.flatMap((c) => ['overview', 'network', 'syscalls', 'images', 'podSecurity', 'rbac', 'versions'].map((tab) => [c.request, tab] as const)))(
   'captured %s renders the %s tab without errors',
   async (request, tab) => {
     const errors = vi.spyOn(console, 'error');

@@ -18,18 +18,24 @@ import { CatalogPendingChip, CoverageBanner, NotAssessableState, ProvenanceChips
 import { catalogPending, notAssessable } from '../utils/nodeCatalog';
 import { ImageDrawer } from './Vulns/ImageDrawer';
 import { SupplyChainTab } from './Vulns/SupplyChainTab';
+import { CiScansTab } from './Vulns/CiScansTab';
+import { NodesTab } from './Vulns/NodesTab';
 
-export type ImagesTab = 'vulns' | 'images' | 'supply';
+export type ImagesTab = 'vulns' | 'images' | 'supply' | 'ci' | 'nodes';
 const TABS: readonly { id: ImagesTab; label: string }[] = [
   { id: 'vulns', label: 'Vulnerabilities' },
   { id: 'images', label: 'Images' },
   { id: 'supply', label: 'Supply chain' },
+  { id: 'ci', label: 'CI scans' },
+  { id: 'nodes', label: 'Nodes' },
 ];
 
 interface ImagesViewProps {
   /** Header namespace; applied only when not showing all namespaces. */
   namespace: string;
   allNamespaces: boolean;
+  /** This person sees some namespaces only: what is about the cluster as a whole is left out. */
+  limited?: boolean;
   /** URL params this view owns. */
   tab?: string;
   cve?: string;
@@ -37,7 +43,8 @@ interface ImagesViewProps {
   onParamsChange: (patch: Record<string, string | undefined>) => void;
   onOpenWorkload: (ns: string, kind: string, name: string) => void;
   onShowOnMap: (ns: string) => void;
-  onAskAI: (prompt: string) => void;
+  /** Absent where the assistant cannot answer: on another cluster. */
+  onAskAI?: (prompt: string) => void;
   refreshTick?: number;
   api?: VulnApi;
   profileApi?: ProfileApi;
@@ -64,8 +71,9 @@ const SEVERITY_FILTERS: Array<{ id: string; label: string; value: VulnSeverity[]
  * who signed each running digest (the supplychain component's verdicts). Cluster-wide by default: the
  * namespace selector filters, it does not scope.
  */
-export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cveParam, digest: digestParam, onParamsChange, onOpenWorkload, onShowOnMap, onAskAI, refreshTick, api = vulnApi, profileApi }: ImagesViewProps) {
-  const tab: ImagesTab = TABS.some((t) => t.id === tabParam) ? (tabParam as ImagesTab) : 'vulns';
+export function ImagesView({ namespace, allNamespaces, limited = false, tab: tabParam, cve: cveParam, digest: digestParam, onParamsChange, onOpenWorkload, onShowOnMap, onAskAI, refreshTick, api = vulnApi, profileApi }: ImagesViewProps) {
+  const tabs = limited ? TABS.filter((t) => t.id !== 'ci' && t.id !== 'nodes') : TABS;
+  const tab: ImagesTab = tabs.some((t) => t.id === tabParam) ? (tabParam as ImagesTab) : 'vulns';
   // URL params are typed or pasted: read them as the Broker spells ids and digests.
   const cve = cveParam ? canonicalCveId(cveParam) : undefined;
   const digest = digestParam ? canonicalDigest(digestParam) : undefined;
@@ -89,7 +97,7 @@ export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cvePa
   const [openedFrom, setOpenedFrom] = useState<CveSummary | undefined>(undefined);
   // The inventory row an image was opened from: its SBOM sources and node catalog state (the image read does not carry them).
   const [openedImage, setOpenedImage] = useState<ImageSummary | undefined>(undefined);
-  const coverage = useCatalogCoverage(refreshTick, api);
+  const coverage = useCatalogCoverage(refreshTick, api, !limited);
   // Rows keep `nodeCatalog` from claims left when the catalog is disabled: its pending and "not assessable" states show only while it is on (a catalog token), never while coverage is unknown or failed.
   const catalogOn = coverage?.tokenConfigured === true;
 
@@ -191,7 +199,7 @@ export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cvePa
 
         <CoverageBanner coverage={coverage} />
 
-        <Tabs tabs={TABS} active={tab} onChange={(t) => onParamsChange({ tab: t === 'vulns' ? undefined : t })} label="Images sections" idPrefix="images" />
+        <Tabs tabs={tabs} active={tab} onChange={(t) => onParamsChange({ tab: t === 'vulns' ? undefined : t })} label="Images sections" idPrefix="images" />
 
         <div role="tabpanel" id={`images-panel-${tab}`} aria-labelledby={`images-tab-${tab}`} tabIndex={0} className="focus-visible:outline-none">
           {tab === 'vulns' && (
@@ -313,6 +321,10 @@ export function ImagesView({ namespace, allNamespaces, tab: tabParam, cve: cvePa
           {tab === 'images' && <ImagesTable namespace={ns} scopeLabel={scopeLabel} refreshTick={refreshTick} api={api} catalogOn={catalogOn} onOpen={(img) => { setOpenedImage(img); onParamsChange({ digest: img.digest, cve: undefined }); }} />}
 
           {tab === 'supply' && <SupplyChainTab namespace={ns} scopeLabel={scopeLabel} refreshTick={refreshTick} api={api} onOpenWorkload={onOpenWorkload} />}
+
+          {tab === 'ci' && <CiScansTab refreshTick={refreshTick} api={api} />}
+
+          {tab === 'nodes' && <NodesTab refreshTick={refreshTick} api={api} />}
         </div>
       </div>
 

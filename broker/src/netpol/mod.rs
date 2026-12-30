@@ -338,6 +338,11 @@ pub trait BrokerData {
     /// the current holder of the IP, if any.
     fn pod_by_ip(&self, ip: &str) -> Option<PodDetail>;
 
+    /// Whether the reader may be told what is in this namespace.
+    fn shows(&self, _namespace: &str) -> bool {
+        true
+    }
+
     /// The Service whose ClusterIP is `ip` (advisor `GetSvcSpec`).
     fn service_by_ip(&self, ip: &str) -> Option<SvcDetail>;
 
@@ -774,6 +779,8 @@ struct ResolvedPeer {
     /// Host-network pods backing `svc` (empty for an ordinary Service).
     backends: Vec<PodDetail>,
     unattributed: bool,
+    /// It is, or may be, in a namespace the reader may not see.
+    elsewhere: bool,
 }
 
 fn canonical_labels(labels: &BTreeMap<String, String>) -> String {
@@ -796,6 +803,14 @@ impl ResolvedPeer {
             unattributed: true,
             ..Default::default()
         }
+    }
+
+    fn unattributed_comment(&self, at: &str) -> String {
+        let mut c = unattributed_peer_comment(&self.ip, at);
+        if self.elsewhere {
+            c += " (may be in a namespace your role does not have)";
+        }
+        c
     }
 
     /// `identityKey`: groups rows and orders sibling rules for one IP.
@@ -906,6 +921,21 @@ impl<'a> PeerResolver<'a> {
             self.resolve_by_ip(peer_ip, &row.time_stamp)
         } else {
             self.resolve_stored(peer_ip, row)
+        };
+        // Resolved first, so that a pod that is shown never stands in for the
+        // one that is not.
+        let ns = match (&p.pod, &p.svc) {
+            (Some(pod), _) => Some(pod.pod_namespace.as_str()),
+            (_, Some(svc)) => Some(svc.svc_namespace.as_str()),
+            _ => (!row.peer_name.is_empty()).then_some(row.peer_namespace.as_str()),
+        };
+        let p = if ns.is_some_and(|ns| !self.data.shows(ns)) {
+            ResolvedPeer {
+                elsewhere: true,
+                ..ResolvedPeer::unattributed(peer_ip)
+            }
+        } else {
+            p
         };
         self.cache.insert(key, p.clone());
         p
@@ -1350,7 +1380,7 @@ fn standard_peers(peer: &ResolvedPeer, at: &str) -> (Vec<Value>, Option<String>)
         }
     };
     if peer.unattributed {
-        return ip_block_peer(Some(unattributed_peer_comment(ip, at)));
+        return ip_block_peer(Some(peer.unattributed_comment(at)));
     }
     if let Some(svc) = &peer.svc {
         if !peer.backends.is_empty() {
@@ -1529,7 +1559,7 @@ fn cilium_peer(peer: &ResolvedPeer, at: &str, policy_ns: &str) -> (CiliumPeer, O
         }
     };
     if peer.unattributed {
-        return cidr(Some(unattributed_peer_comment(ip, at)));
+        return cidr(Some(peer.unattributed_comment(at)));
     }
     if let Some(svc) = &peer.svc {
         if !peer.backends.is_empty() {

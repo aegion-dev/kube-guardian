@@ -1,0 +1,9 @@
+{
+  "provider": "EKS",
+  "name": "prod",
+  "checks": {
+    "cloudApiEndpoint": {"status": "fail", "detail": "the endpoint is public and open to 0.0.0.0/0"},
+    "apiServerAuditLog": {"status": "pass", "detail": "the audit log is sent to CloudWatch"},
+    "apiServerEncryption": {"status": "unknown", "detail": "no KMS key is set"}
+  }
+}

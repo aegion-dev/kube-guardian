@@ -672,7 +672,7 @@ function mappedIPv4(groups: number[]): string | null {
 // the whole policy if one fails to parse, so a single bad observed row would
 // otherwise take every legitimate rule down with it. Dropping fails closed -
 // the peer we could not describe is simply not allowed.
-function peerCIDR(ip: string): string | null {
+export function peerCIDR(ip: string): string | null {
   const v4 = parseIPv4(ip);
   if (v4 !== null) return `${v4.join(".")}/32`;
 
@@ -1180,11 +1180,13 @@ export function makePeerResolver(lookup: PeerLookup, opts: SelectorNoteOptions =
 // y/yes/n/no/on/off are plain strings: a port name `on` would reach the API
 // server as `true`. The advisor (sigs.k8s.io/yaml) quotes them; so do we.
 const YAML11_WORDS = /^(y|yes|n|no|on|off|true|false|null|~)$/i;
+// Numbers there, though not in YAML 1.2: 1_000 and 0b1.
+const YAML11_NUMBERS = /^[-+]?(0b[01_]+|0x[\da-f_]+|\d[\d_]*(\.[\d_]*)?(e[-+]?\d+)?)$/i;
 
 function quoteYaml11Words(doc: Document): void {
   visit(doc, {
     Scalar(key, node) {
-      if (key !== "key" && typeof node.value === "string" && YAML11_WORDS.test(node.value)) node.type = "QUOTE_DOUBLE";
+      if (key !== "key" && typeof node.value === "string" && (YAML11_WORDS.test(node.value) || YAML11_NUMBERS.test(node.value))) node.type = "QUOTE_DOUBLE";
     },
   });
 }

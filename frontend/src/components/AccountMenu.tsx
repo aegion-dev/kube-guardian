@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import { User, Settings as SettingsIcon, Sun, Moon, LogOut, ShieldCheck, ChevronsUpDown } from 'lucide-react';
+import { useAccess } from '../contexts/AccessContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useDismissable } from '../hooks/useDismissable';
@@ -16,6 +17,7 @@ interface AccountMenuProps {
  */
 export function AccountMenu({ collapsed = false, onOpenSettings }: AccountMenuProps) {
   const { mode, user, signOut } = useAuth();
+  const access = useAccess();
   const { theme, toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -66,6 +68,11 @@ export function AccountMenu({ collapsed = false, onOpenSettings }: AccountMenuPr
               <ShieldCheck size={11} className={mode === 'oidc' ? 'text-hubble-success' : 'text-tertiary'} />
               <span>{mode === 'oidc' ? 'SSO session' : 'Local access · SSO not configured'}</span>
             </div>
+            {access.state === 'on' && (
+              <div className="mt-0.5 text-[10px] text-tertiary [overflow-wrap:anywhere]">
+                {access.roles.length === 1 ? 'Role' : 'Roles'}: {access.roles.join(', ')}
+              </div>
+            )}
           </div>
 
           <button

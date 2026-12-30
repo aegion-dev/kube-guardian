@@ -6,7 +6,7 @@ import { fieldValue, shortDigest } from './posture';
  * component files (fast refresh) and unit-tested on their own.
  */
 
-export type ProfileTab = 'overview' | 'network' | 'syscalls' | 'images' | 'podSecurity' | 'versions';
+export type ProfileTab = 'overview' | 'network' | 'syscalls' | 'images' | 'podSecurity' | 'rbac' | 'versions';
 
 export const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
@@ -14,6 +14,7 @@ export const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
   { id: 'syscalls', label: 'Syscalls' },
   { id: 'images', label: 'Image & packages' },
   { id: 'podSecurity', label: 'Pod security' },
+  { id: 'rbac', label: 'RBAC' },
   { id: 'versions', label: 'Versions' },
 ];
 
@@ -115,7 +116,7 @@ export function peerLabel(p: NetworkPeer['peer']): { primary: string; secondary:
     case 'external':
       return { primary: p.ip ?? 'external', secondary: 'external (outside the cluster)' };
     default:
-      return { primary: p.ip ?? 'unresolved', secondary: 'in-cluster, identity not resolved' };
+      return { primary: p.ip ?? 'unresolved', secondary: 'private address, not identified' };
   }
 }
 

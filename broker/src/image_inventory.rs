@@ -43,6 +43,7 @@
 //!   the write unless something changed or the row is more than
 //!   [`REFRESH_SECS`] old.
 
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::schema;
 use actix_web::{get, web, HttpResponse, Responder};
@@ -153,6 +154,13 @@ pub const MAX_CONTAINERS_PER_POD: usize = 64;
 pub const MAX_TAGS_PER_IMAGE: i32 = 32;
 /// Capability names kept per add/drop list.
 const MAX_CAPABILITIES: usize = 64;
+/// Longest capability name kept. The longest real Linux capability name is
+/// `NET_BIND_SERVICE` (16 chars, the `CAP_` prefix stripped by Kubernetes), so
+/// 32 is generous headroom; an over-long junk name is truncated (still failing
+/// the check), not stored at full width. This caps the dominant term in both
+/// the per-row and the snapshot size: two 64-entry lists at `MAX_SHORT_LEN`
+/// alone are ~8 KiB a container.
+const MAX_CAP_LEN: usize = 32;
 /// Longest Kubernetes object name (DNS subdomain).
 const MAX_NAME_LEN: usize = 253;
 /// Longest image reference accepted.
@@ -163,6 +171,17 @@ const MAX_REPOSITORY_LEN: usize = 512;
 const MAX_TAG_LEN: usize = 128;
 /// Short enum-like strings (seccomp type, capability names).
 const MAX_SHORT_LEN: usize = 64;
+/// Distinct volume source types kept (more than the ~30 that exist).
+const MAX_VOLUME_TYPES: usize = 32;
+/// Sysctl names kept per pod.
+const MAX_SYSCTLS: usize = 16;
+/// Host ports kept per container (the check only needs one to fail).
+const MAX_HOST_PORTS: usize = 64;
+/// Probe hosts kept per container: three probes and two lifecycle handlers,
+/// each with an httpGet and a tcpSocket host.
+const MAX_PROBE_HOSTS: usize = 10;
+/// Settings named per container; the controller sends no more.
+const MAX_PLAIN_SECRETS: usize = 5;
 
 // ---------------------------------------------------------------------
 // Ingest types
@@ -192,6 +211,46 @@ pub struct ContainerSecurity {
     pub capabilities_drop: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seccomp_profile_type: Option<String>,
+    /// `ports[].hostPort` values in use. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ports: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    /// `appArmorProfile.type`: `RuntimeDefault` | `Localhost` | `Unconfined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    /// `procMount`: `Default` | `Unmasked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc_mount: Option<String>,
+    /// `windowsOptions.hostProcess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
+    /// Non-empty `host` values of probe and lifecycle handlers. `Some`
+    /// (possibly empty) when reported; `None` from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_hosts: Option<Vec<String>>,
+    /// Settings that hold a password, key or token in plain text, by name.
+    /// Never the value. `None` from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_secrets: Option<Vec<String>>,
+    /// A Secret is given to the container as environment variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_in_env: Option<bool>,
+}
+
+/// A container or pod `seLinuxOptions`, reduced to the fields the PSS
+/// SELinux control evaluates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeLinuxOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 /// Pod securityContext subset.
@@ -219,6 +278,10 @@ pub struct PodSecurity {
     pub service_account_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automount_service_account_token: Option<bool>,
+    /// A container has the ServiceAccount's token. Decides when the field
+    /// above is unset. Absent from an older controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account_token_mounted: Option<bool>,
     #[serde(default, rename = "hostPID", skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<bool>,
     #[serde(default, rename = "hostIPC", skip_serializing_if = "Option::is_none")]
@@ -229,6 +292,26 @@ pub struct PodSecurity {
     pub host_users: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_context: Option<PodSecurityFields>,
+    /// Distinct pod volume source types (e.g. `hostPath`, `emptyDir`). `Some`
+    /// (possibly empty) from a controller that reports the extended fields;
+    /// `None` from an older one, which is how `pod_security` decides whether
+    /// to evaluate the extended checks or report them unevaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_types: Option<Vec<String>>,
+    /// Pod `securityContext.sysctls[].name`. `Some` (possibly empty) from a
+    /// controller that reports the extended PSS fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sysctls: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_options: Option<SeLinuxOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_process: Option<bool>,
+    /// Containers in the pod spec, all kinds. More than the inventory holds
+    /// means some were never seen (still pulling, or past the cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_count: Option<u32>,
 }
 
 /// One entry of the posted `containers` list (controller
@@ -303,6 +386,120 @@ fn bounded(s: Option<String>, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= max)
 }
 
+/// Like [`bounded`] (drop when over `max`), but neutralises control characters
+/// first, so a NUL — which Postgres rejects in a `text`/`jsonb` value and which
+/// would otherwise abort the whole inventory-ingest transaction — or a
+/// line/paragraph separator can never reach the database through an enum-like
+/// or identity string (`seccompProfileType`, `serviceAccountName`,
+/// `stateReason`). Image references keep the stricter [`bounded_ref`], which
+/// rejects a control character outright rather than replacing it.
+fn bounded_text(s: Option<String>, max: usize) -> Option<String> {
+    bounded(s.map(|s| neutralise_controls(&s)), max)
+}
+
+/// Replace control characters (NUL included) and the Unicode line/paragraph
+/// separators (U+2028/U+2029) with U+FFFD. Postgres rejects NUL in a `text`
+/// or `jsonb` value, so an un-neutralised NUL anywhere in the inventory would
+/// abort the whole ingest transaction and the pod's row (and its PSS checks)
+/// would never be stored; a line break would also split a value across lines
+/// in generated YAML. The character is replaced, never dropped, so a
+/// disallowed value cannot be silently turned into "unset" (fail open) — the
+/// replacement still fails its allow-list check. [`bounded_ref`] keeps its own
+/// drop-and-flag handling, since it must still recognise a malformed value.
+fn neutralise_controls(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                '\u{FFFD}'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Truncate a string field to `max` BYTES (at a char boundary) WITHOUT
+/// dropping it: an over-long value is trimmed to a (still non-allowed) value
+/// that fails its check, unlike [`bounded`] which returns `None` and could
+/// turn a disallowed value into "unset" (fail open). Control characters are
+/// neutralised, not dropped, for the same reason. Bounding by bytes (not
+/// characters) keeps the stored jsonb within its read-budget cost even for
+/// multi-byte input, where one character can be up to four bytes. An empty
+/// result is treated as unset.
+fn clamped(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|s| {
+        let mut out = String::new();
+        // Bound by JSON-*serialised* width, not raw bytes: `"` and `\` each
+        // escape to two bytes, and that serialised form is what a row/snapshot
+        // costs against the read budget. Counting raw bytes would let a value
+        // of all quotes serialise to twice its cap and defeat the cost bound.
+        // Control characters are already mapped to U+FFFD (3 raw bytes, which
+        // serde emits verbatim), so `"` and `\` are the only expanding cases.
+        let mut width = 0usize;
+        for c in neutralise_controls(s.trim()).chars() {
+            let w = if c == '"' || c == '\\' {
+                2
+            } else {
+                c.len_utf8()
+            };
+            if width + w > max {
+                break;
+            }
+            out.push(c);
+            width += w;
+        }
+        out
+    })
+    .filter(|s| !s.is_empty())
+}
+
+/// Deduplicate, clamp and cap a security-relevant type list (volume types,
+/// sysctls), keeping entries that are NOT in `allowed` first so the cap can
+/// never drop a disallowed value (fail closed). `Some` (even empty) is
+/// preserved so the caller's "reported" signal survives.
+fn bound_type_list(
+    v: Option<Vec<String>>,
+    allowed: &[&str],
+    max: usize,
+    entry_len: usize,
+) -> Option<Vec<String>> {
+    v.map(|v| {
+        let mut items: Vec<String> = v
+            .into_iter()
+            .filter_map(|s| clamped(Some(s), entry_len))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        // false (disallowed) sorts before true (allowed); within each group
+        // the BTreeSet order (sorted) is preserved by the stable sort.
+        items.sort_by_key(|s| allowed.contains(&s.as_str()));
+        items.truncate(max);
+        items
+    })
+}
+
+/// Deduplicate and cap a host-port list. The check fails if any port is set,
+/// so keeping any subset when non-empty preserves the failure.
+fn bound_ports(v: Option<Vec<i32>>, max: usize) -> Option<Vec<i32>> {
+    v.map(|mut v| {
+        v.retain(|&p| p > 0);
+        v.sort_unstable();
+        v.dedup();
+        v.truncate(max);
+        v
+    })
+}
+
+/// A container or pod `seLinuxOptions` with each field clamped.
+fn sanitise_selinux(o: SeLinuxOptions) -> SeLinuxOptions {
+    SeLinuxOptions {
+        user: clamped(o.user, MAX_SHORT_LEN),
+        role: clamped(o.role, MAX_SHORT_LEN),
+        r#type: clamped(o.r#type, MAX_SHORT_LEN),
+        level: clamped(o.level, MAX_SHORT_LEN),
+    }
+}
+
 /// [`bounded`] for an image reference, repository or tag: also refused
 /// when it holds a control character or a Unicode line/paragraph separator
 /// (U+2028/U+2029). No valid reference has one, and these values are
@@ -373,33 +570,72 @@ pub fn render_malformed_metrics() -> String {
     out
 }
 
-fn bounded_list(v: Option<Vec<String>>) -> Option<Vec<String>> {
-    let mut out: Vec<String> = v?
-        .into_iter()
-        .filter_map(|s| bounded(Some(s), MAX_SHORT_LEN))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    out.truncate(MAX_CAPABILITIES);
-    (!out.is_empty()).then_some(out)
+/// Deduplicate, clamp and cap a capability list. Uses [`bound_type_list`] so a
+/// disallowed capability is never dropped: `clamped` truncates each name to
+/// `MAX_CAP_LEN` bytes (it never drops one for being long, even after a control
+/// character expands to U+FFFD), and capabilities outside the baseline
+/// allow-list are kept first so the `MAX_CAPABILITIES` cap cannot drop a
+/// disallowed one (fail closed). "ALL" (the drop sentinel) is not in the
+/// allow-list, so it too survives the cap.
+fn bound_capabilities(v: Option<Vec<String>>) -> Option<Vec<String>> {
+    bound_type_list(
+        v,
+        &crate::pod_security::BASELINE_ALLOWED_CAPS,
+        MAX_CAPABILITIES,
+        MAX_CAP_LEN,
+    )
+}
+
+/// Clamp and cap probe hosts and named secrets. Any entry fails the check, so one that clamps to
+/// nothing is kept as `?` rather than dropped (fail closed).
+fn bound_named(v: Option<Vec<String>>, max: usize) -> Option<Vec<String>> {
+    v.map(|v| {
+        v.into_iter()
+            .take(max)
+            .map(|h| clamped(Some(h), MAX_SHORT_LEN).unwrap_or_else(|| "?".into()))
+            .collect()
+    })
 }
 
 fn sanitise_container_security(sc: ContainerSecurity) -> ContainerSecurity {
+    // Every wire-controlled list and string is hard-bounded here (the trust
+    // boundary), fail closed, so a row's jsonb stays within
+    // WORKLOAD_CONTAINER_ROW_COST_BYTES regardless of what a controller posts.
     ContainerSecurity {
-        capabilities_add: bounded_list(sc.capabilities_add),
-        capabilities_drop: bounded_list(sc.capabilities_drop),
-        seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
+        capabilities_add: bound_capabilities(sc.capabilities_add),
+        capabilities_drop: bound_capabilities(sc.capabilities_drop),
+        seccomp_profile_type: bounded_text(sc.seccomp_profile_type, MAX_SHORT_LEN),
+        host_ports: bound_ports(sc.host_ports, MAX_HOST_PORTS),
+        se_linux_options: sc.se_linux_options.map(sanitise_selinux),
+        app_armor_profile: clamped(sc.app_armor_profile, MAX_SHORT_LEN),
+        proc_mount: clamped(sc.proc_mount, MAX_SHORT_LEN),
+        probe_hosts: bound_named(sc.probe_hosts, MAX_PROBE_HOSTS),
+        plain_secrets: bound_named(sc.plain_secrets, MAX_PLAIN_SECRETS),
         ..sc
     }
 }
 
 fn sanitise_pod_security(ps: PodSecurity) -> PodSecurity {
     PodSecurity {
-        service_account_name: bounded(ps.service_account_name, MAX_NAME_LEN),
+        service_account_name: bounded_text(ps.service_account_name, MAX_NAME_LEN),
         security_context: ps.security_context.map(|sc| PodSecurityFields {
-            seccomp_profile_type: bounded(sc.seccomp_profile_type, MAX_SHORT_LEN),
+            seccomp_profile_type: bounded_text(sc.seccomp_profile_type, MAX_SHORT_LEN),
             ..sc
         }),
+        volume_types: bound_type_list(
+            ps.volume_types,
+            &crate::pod_security::RESTRICTED_ALLOWED_VOLUME_TYPES,
+            MAX_VOLUME_TYPES,
+            MAX_SHORT_LEN,
+        ),
+        sysctls: bound_type_list(
+            ps.sysctls,
+            &crate::pod_security::SAFE_SYSCTLS,
+            MAX_SYSCTLS,
+            MAX_SHORT_LEN,
+        ),
+        se_linux_options: ps.se_linux_options.map(sanitise_selinux),
+        app_armor_profile: clamped(ps.app_armor_profile, MAX_SHORT_LEN),
         ..ps
     }
 }
@@ -587,7 +823,7 @@ pub fn inventory_from_post(
         // A reason only means something next to a known state.
         let state_reason = state
             .as_ref()
-            .and_then(|_| bounded(c.state_reason, MAX_SHORT_LEN));
+            .and_then(|_| bounded_text(c.state_reason, MAX_SHORT_LEN));
         out.containers.push(ContainerRow {
             state,
             state_reason,
@@ -803,10 +1039,19 @@ pub fn upsert_inventory(conn: &mut PgConnection, inv: &Inventory) -> Result<usiz
 /// well under 1 KiB serialised; charged at 1 KiB, the same figure as
 /// the similarly narrow audit rows (`read_budget::AUDIT_ROW_COST_BYTES`).
 pub const IMAGE_ROW_COST_BYTES: u64 = 1_024;
-/// Per `workload_containers` row: the two jsonb subsets are bounded by
-/// the sanitisers above (a few hundred bytes each in practice), so 2 KiB
-/// covers the row, its serialised form and the doubling transient.
-pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 2_048;
+/// Peak in-flight heap per `workload_containers` row. Both jsonb subsets are
+/// hard-bounded by the sanitisers above, and every string is capped by BYTES
+/// (not characters), so the worst case is deterministic even for multi-byte
+/// input. It is dominated by the two capability lists (`capabilitiesAdd` and
+/// `capabilitiesDrop`, each <=`MAX_CAPABILITIES` names of <=`MAX_SHORT_LEN`
+/// bytes); with `security_context`'s host ports / SELinux / AppArmor /
+/// procMount / host-process fields and `pod_security`'s volume types (<=32),
+/// sysctls (<=16) and SELinux / AppArmor / host-process fields, a maximal row
+/// serialises to ~14 KiB. 32 KiB covers that and the doubling transient (the
+/// previous 4 KiB did not — two full capability lists alone are ~8 KiB — which
+/// under-charged adversarial rows against the read budget). A test
+/// (`a_maximal_sanitised_row_fits_the_read_budget_cost`) pins this.
+pub const WORKLOAD_CONTAINER_ROW_COST_BYTES: u64 = 32_768;
 
 /// `GET /images` page size: default and hard cap.
 pub const IMAGES_DEFAULT_LIMIT: i64 = 100;
@@ -853,7 +1098,7 @@ pub struct ImageSummary {
     #[diesel(sql_type = Timestamp)]
     pub last_seen: NaiveDateTime,
     /// Workload containers running this digest now (refreshed within
-    /// [`running_window_secs`]). 0 = no longer running; kept until
+    /// [`running_window_secs`]), in the namespace asked for if one was. 0 = no longer running; kept until
     /// retention prunes it.
     #[diesel(sql_type = BigInt)]
     pub running_containers: i64,
@@ -904,9 +1149,62 @@ pub struct ImagePage {
     pub next_after: Option<String>,
 }
 
+/// The repository a pod's image reference names. None for one that could not
+/// be read, or that is only a digest.
+pub fn repository_of(image_ref: &str) -> Option<String> {
+    let named = image_ref != MALFORMED_REFERENCE && !image_ref.starts_with("sha256:");
+    named.then(|| crate::admission::normalised(image_ref))
+}
+
+fn tag_of(image_ref: &str) -> Option<String> {
+    let r = image_ref.split('@').next()?;
+    let name = crate::admission::strip_ref(r);
+    r.get(name.len() + 1..).map(str::to_string)
+}
+
+/// The references by which containers of these namespaces name each image.
+/// `images` has one row for a digest, with the repository and the tags of
+/// everyone who runs it.
+pub fn own_refs(
+    conn: &mut PgConnection,
+    digests: &[&str],
+    namespaces: &[String],
+) -> QueryResult<BTreeMap<String, Vec<String>>> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        image_digest: String,
+        #[diesel(sql_type = Text)]
+        image_ref: String,
+    }
+    let rows: Vec<Row> = sql_query(
+        "SELECT DISTINCT image_digest, image_ref FROM workload_containers \
+         WHERE image_digest = ANY($1) AND pod_namespace = ANY($2) \
+         ORDER BY image_digest, image_ref",
+    )
+    .bind::<Array<Text>, _>(digests)
+    .bind::<Array<Text>, _>(namespaces)
+    .load(conn)?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in rows {
+        out.entry(r.image_digest).or_default().push(r.image_ref);
+    }
+    Ok(out)
+}
+
+/// The repository and tags in those references.
+pub fn own_names(refs: Option<&Vec<String>>) -> (Option<String>, Vec<String>) {
+    let refs = refs.map(Vec::as_slice).unwrap_or_default();
+    let mut tags: Vec<String> = refs.iter().filter_map(|r| tag_of(r)).collect();
+    tags.sort();
+    tags.dedup();
+    (refs.iter().find_map(|r| repository_of(r)), tags)
+}
+
 const IMAGES_LIST_SQL: &str = concat!(
     "SELECT i.digest, i.repository, i.tags, i.digest_kind, i.first_seen, i.last_seen, \
-    (SELECT count(*) FROM workload_containers wc WHERE wc.image_digest = i.digest AND ",
+    (SELECT count(*) FROM workload_containers wc WHERE wc.image_digest = i.digest \
+        AND ($2::text IS NULL OR wc.pod_namespace = $2) AND ",
     running_sql!("$5"),
     ") AS running_containers, \
     COALESCE((SELECT array_agg(DISTINCT l.source ORDER BY l.source) \
@@ -931,11 +1229,14 @@ pub fn list_images(
     repository: Option<&str>,
     after: Option<&str>,
     limit: i64,
+    only: &Only,
 ) -> Result<ImagePage, DbError> {
     let mut items: Vec<ImageSummary> = sql_query(IMAGES_LIST_SQL)
         .bind::<Nullable<Text>, _>(after)
         .bind::<Nullable<Text>, _>(namespace)
-        .bind::<Nullable<Text>, _>(repository)
+        // A limited reader's filter is on the names it may see, below. Here it
+        // would tell by the paging whether others use a name.
+        .bind::<Nullable<Text>, _>(repository.filter(|_| only.list().is_none()))
         .bind::<BigInt, _>(limit + 1)
         .bind::<Double, _>(running_window_secs() as f64)
         .load(conn)?;
@@ -945,6 +1246,16 @@ pub fn list_images(
     } else {
         None
     };
+    if let Some(ns) = only.list() {
+        let digests: Vec<&str> = items.iter().map(|i| i.digest.as_str()).collect();
+        let own = own_refs(conn, &digests, ns)?;
+        for i in &mut items {
+            (i.repository, i.tags) = own_names(own.get(&i.digest));
+        }
+        if repository.is_some() {
+            items.retain(|i| i.repository.as_deref() == repository);
+        }
+    }
     Ok(ImagePage { items, next_after })
 }
 
@@ -956,6 +1267,7 @@ pub async fn get_images(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     query: web::Query<ImagesQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let q = query.into_inner();
     let limit = clamp_images_limit(q.limit);
@@ -983,6 +1295,7 @@ pub async fn get_images(
             repository.as_deref(),
             after.as_deref(),
             limit,
+            &only,
         )
     })
     .await?
@@ -1061,13 +1374,19 @@ const IMAGE_USERS_SQL: &str = concat!(
     running_sql!("$2"),
     " AS running \
 FROM workload_containers wc WHERE wc.image_digest = $1 \
+  AND ($4::text[] IS NULL OR wc.pod_namespace = ANY($4)) \
 ORDER BY running DESC, wc.pod_namespace, wc.workload_kind, wc.workload_name, wc.container_name \
 LIMIT $3"
 );
 
-pub fn image_detail(conn: &mut PgConnection, d: &str) -> Result<Option<ImageDetail>, DbError> {
+/// `None` as well for an image nothing in the namespaces of `only` has.
+pub fn image_detail(
+    conn: &mut PgConnection,
+    d: &str,
+    only: &Only,
+) -> Result<Option<ImageDetail>, DbError> {
     use schema::images::dsl as im;
-    let Some(image) = im::images
+    let Some(mut image) = im::images
         .find(d)
         .select(Image::as_select())
         .first(conn)
@@ -1079,7 +1398,14 @@ pub fn image_detail(conn: &mut PgConnection, d: &str) -> Result<Option<ImageDeta
         .bind::<Text, _>(d)
         .bind::<Double, _>(running_window_secs() as f64)
         .bind::<BigInt, _>(IMAGE_WORKLOADS_MAX + 1)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
+    if let Some(ns) = only.list() {
+        if workloads.is_empty() {
+            return Ok(None);
+        }
+        (image.repository, image.tags) = own_names(own_refs(conn, &[d], ns)?.get(d));
+    }
     let truncated = workloads.len() as i64 > IMAGE_WORKLOADS_MAX;
     workloads.truncate(IMAGE_WORKLOADS_MAX as usize);
     Ok(Some(ImageDetail {
@@ -1097,6 +1423,7 @@ pub async fn get_image(
     pool: web::Data<DbPool>,
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1116,7 +1443,7 @@ pub async fn get_image(
     };
     let detail = web::block(move || {
         let mut conn = pool.get()?;
-        image_detail(&mut conn, &digest)
+        image_detail(&mut conn, &digest, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -1213,6 +1540,8 @@ pub struct WorkloadContainers {
     pub truncated: bool,
 }
 
+/// Running rows first, so when a workload has more rows than the limit it is
+/// history that is cut, not a digest running now.
 const WORKLOAD_CONTAINERS_SQL: &str = concat!(
     "SELECT wc.cluster_id, wc.container_name, wc.container_kind, wc.image_digest, wc.image_ref, \
     wc.security_context, wc.pod_security, wc.last_pod_name, wc.first_seen, wc.last_seen, \
@@ -1222,7 +1551,7 @@ const WORKLOAD_CONTAINERS_SQL: &str = concat!(
     " AS running \
 FROM workload_containers wc \
 WHERE wc.pod_namespace = $1 AND wc.workload_kind = $2 AND wc.workload_name = $3 \
-ORDER BY wc.cluster_id, wc.container_name, wc.last_seen DESC, wc.image_digest \
+ORDER BY running DESC, wc.last_seen DESC, wc.container_name, wc.image_digest \
 LIMIT $5"
 );
 
@@ -1283,6 +1612,14 @@ pub fn workload_containers(
         .load(conn)?;
     let truncated = rows.len() as i64 > WORKLOAD_CONTAINERS_MAX;
     rows.truncate(WORKLOAD_CONTAINERS_MAX as usize);
+    // Cut first, then order for grouping: the row past the limit has to be
+    // the least current one.
+    rows.sort_by(|a, b| {
+        (&a.cluster_id, &a.container_name)
+            .cmp(&(&b.cluster_id, &b.container_name))
+            .then_with(|| b.last_seen.cmp(&a.last_seen))
+            .then_with(|| a.image_digest.cmp(&b.image_digest))
+    });
     Ok(WorkloadContainers {
         namespace: ns.to_string(),
         kind: kind.to_string(),
@@ -1410,6 +1747,162 @@ mod tests {
         let inv = inventory_from_post(&p, Some(&long), None);
         assert_eq!(inv.containers.len(), 1);
         assert_eq!(inv.containers[0].image_ref, MALFORMED_REFERENCE);
+    }
+
+    #[test]
+    fn control_characters_in_security_fields_are_neutralised_not_dropped() {
+        // A NUL cannot be stored in a Postgres text/jsonb value: left in place
+        // it would abort the whole inventory-ingest transaction. It (and other
+        // control characters / line separators) is replaced with U+FFFD, never
+        // dropped, so the value is stored and still fails its allow-list check.
+        assert_eq!(
+            clamped(Some("a\u{0}b\nc".into()), 64).as_deref(),
+            Some("a\u{FFFD}b\u{FFFD}c")
+        );
+        // An all-control value survives as replacement characters, not None.
+        assert_eq!(
+            clamped(Some("\u{0}\u{7}".into()), 64).as_deref(),
+            Some("\u{FFFD}\u{FFFD}")
+        );
+        let out = clamped(Some("x\u{0}\u{2028}y".into()), 64).unwrap();
+        assert!(!out
+            .chars()
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'));
+
+        // Through the SELinux sanitiser: the field is kept (so the check runs)
+        // with no control character left to abort the insert.
+        let sc = ContainerSecurity {
+            se_linux_options: Some(SeLinuxOptions {
+                user: Some("sysadm_u\u{0}".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let user = sanitise_container_security(sc)
+            .se_linux_options
+            .unwrap()
+            .user
+            .unwrap();
+        assert!(!user.contains('\u{0}') && user.contains('\u{FFFD}'));
+
+        // And through the capability sanitiser: an over-long disallowed
+        // capability is truncated (to MAX_CAP_LEN bytes) and kept, never
+        // dropped, so it still fails the capabilities check — it does not
+        // silently vanish from the add list.
+        let long_disallowed = format!("{}\u{0}", "A".repeat(MAX_SHORT_LEN));
+        let caps =
+            bound_capabilities(Some(vec!["NET_ADMIN\u{0}".into(), long_disallowed])).unwrap();
+        assert_eq!(caps.len(), 2);
+        assert!(caps.iter().all(|c| !c.contains('\u{0}')));
+        assert!(caps.iter().all(|c| c.len() <= MAX_CAP_LEN));
+        assert!(caps
+            .iter()
+            .all(|c| !crate::pod_security::BASELINE_ALLOWED_CAPS.contains(&c.as_str())));
+    }
+
+    #[test]
+    fn bounded_text_neutralises_controls_but_still_drops_over_long() {
+        // A NUL would abort the whole Postgres ingest; bounded_text replaces it
+        // with U+FFFD and KEEPS the value, so e.g. a non-RuntimeDefault seccomp
+        // profile still fails its check instead of vanishing (fail closed).
+        let v = bounded_text(Some("Unconfined\u{0}".into()), MAX_SHORT_LEN).unwrap();
+        assert!(!v.contains('\u{0}') && v.contains('\u{FFFD}'), "{v:?}");
+        // Over-long is still dropped, unchanged from bounded().
+        assert_eq!(
+            bounded_text(Some("x".repeat(MAX_SHORT_LEN + 1)), MAX_SHORT_LEN),
+            None
+        );
+    }
+
+    #[test]
+    fn a_blank_probe_host_is_kept() {
+        assert_eq!(bound_named(None, MAX_PROBE_HOSTS), None);
+        assert_eq!(bound_named(Some(vec![]), MAX_PROBE_HOSTS), Some(vec![]));
+        assert_eq!(
+            bound_named(Some(vec![" ".into(), "10.0.0.1".into()]), MAX_PROBE_HOSTS),
+            Some(vec!["?".to_string(), "10.0.0.1".into()])
+        );
+    }
+
+    #[test]
+    fn a_maximal_sanitised_row_fits_the_read_budget_cost() {
+        // A deliberately oversized securityContext / pod security: every string
+        // is longer than MAX_SHORT_LEN and every list longer than its cap, so
+        // after sanitising the row is at its true worst case. Its serialised
+        // size (times the doubling transient) must fit the per-row budget cost,
+        // or the read budget under-charges and an adversarial inventory can OOM
+        // the broker (cf. the /pod/traffic incident).
+        // Every value is made of `"` and `\`, which each escape to two bytes in
+        // JSON: if clamped() bounded raw bytes instead of serialised width, the
+        // sanitised row would serialise to twice its cap and blow the budget.
+        let long = format!("\u{0}{}", "\"\\".repeat(MAX_SHORT_LEN * 3));
+        // Distinct names: the index prefix survives the cap, so they do not
+        // collapse under dedup; the tail is all escaping characters.
+        let many = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("c{i:06}{}", "\"\\".repeat(MAX_SHORT_LEN)))
+                .collect()
+        };
+        let sel = || SeLinuxOptions {
+            user: Some(long.clone()),
+            role: Some(long.clone()),
+            r#type: Some(long.clone()),
+            level: Some(long.clone()),
+        };
+        let sc = ContainerSecurity {
+            privileged: Some(true),
+            allow_privilege_escalation: Some(true),
+            run_as_non_root: Some(false),
+            run_as_user: Some(i64::MIN),
+            run_as_group: Some(i64::MIN),
+            read_only_root_filesystem: Some(false),
+            capabilities_add: Some(many(MAX_CAPABILITIES * 2)),
+            capabilities_drop: Some(many(MAX_CAPABILITIES * 2)),
+            seccomp_profile_type: Some(long.clone()),
+            host_ports: Some((0..MAX_HOST_PORTS as i32 * 2).map(|p| p + 1).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(long.clone()),
+            proc_mount: Some(long.clone()),
+            host_process: Some(true),
+            probe_hosts: Some(many(MAX_PROBE_HOSTS * 2)),
+            plain_secrets: Some(many(MAX_PLAIN_SECRETS * 2)),
+            secret_in_env: Some(true),
+        };
+        let ps = PodSecurity {
+            service_account_name: Some(long.clone()),
+            automount_service_account_token: Some(true),
+            service_account_token_mounted: Some(true),
+            host_pid: Some(true),
+            host_ipc: Some(true),
+            host_network: Some(true),
+            host_users: Some(false),
+            security_context: Some(PodSecurityFields {
+                run_as_non_root: Some(false),
+                run_as_user: Some(i64::MIN),
+                run_as_group: Some(i64::MIN),
+                fs_group: Some(i64::MIN),
+                seccomp_profile_type: Some(long.clone()),
+            }),
+            volume_types: Some(many(MAX_VOLUME_TYPES * 2)),
+            sysctls: Some(many(MAX_SYSCTLS * 2)),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(long.clone()),
+            host_process: Some(true),
+            container_count: Some(u32::MAX),
+        };
+        let sc_len = serde_json::to_vec(&sanitise_container_security(sc))
+            .unwrap()
+            .len();
+        let ps_len = serde_json::to_vec(&sanitise_pod_security(ps))
+            .unwrap()
+            .len();
+        let total = (sc_len + ps_len) as u64;
+        assert!(
+            total * 2 <= WORKLOAD_CONTAINER_ROW_COST_BYTES,
+            "maximal row is {total} B serialised ({} B with the 2x transient), over the {} B budget cost",
+            total * 2,
+            WORKLOAD_CONTAINER_ROW_COST_BYTES
+        );
     }
 
     #[test]
@@ -1544,9 +2037,12 @@ mod tests {
         assert_eq!(inv.containers[1].image_digest, None);
         assert_eq!(inv.containers[2].image_digest, None);
         assert_eq!(inv.images.len(), 1);
+        // An empty capability is dropped, but an over-long one is truncated (to
+        // MAX_CAP_LEN) and KEPT, not dropped: a disallowed capability must never
+        // silently vanish from the add list (fail closed).
         assert_eq!(
             inv.containers[3].security_context,
-            json!({"capabilitiesAdd": ["NET_ADMIN"]})
+            json!({"capabilitiesAdd": ["NET_ADMIN", "Y".repeat(MAX_CAP_LEN)]})
         );
         assert_eq!(inv.containers[0].pod_security, json!({}));
     }
@@ -1780,7 +2276,7 @@ mod tests {
         assert_eq!(upsert_inventory(&mut conn, &inv).unwrap(), 0);
         assert_eq!(upsert_inventory(&mut conn, &inv).unwrap(), 0);
 
-        let page = list_images(&mut conn, None, None, None, 10).unwrap();
+        let page = list_images(&mut conn, None, None, None, 10, &Only::default()).unwrap();
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.next_after, None);
         let nginx = page.items.iter().find(|i| i.digest == D).unwrap();
@@ -1794,7 +2290,9 @@ mod tests {
             "digest": D, "digest_kind": "repo", "tag": "mainline"}]);
         let inv2 = inventory_from_post(&p, Some(&more), None);
         assert_eq!(upsert_inventory(&mut conn, &inv2).unwrap(), 2);
-        let d = image_detail(&mut conn, D).unwrap().unwrap();
+        let d = image_detail(&mut conn, D, &Only::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(d.image.tags, vec!["1.27", "mainline", "stable"]);
         assert_eq!(row_count(&mut conn), 3);
 
@@ -1866,7 +2364,9 @@ mod tests {
         assert_eq!(refs, BTreeSet::from(["nginx:1.27", "nginx:1.28"]));
         // Both images read as in use.
         for d in [D, D2] {
-            let detail = image_detail(&mut conn, d).unwrap().unwrap();
+            let detail = image_detail(&mut conn, d, &Only::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(detail.workloads.len(), 1);
             assert!(detail.workloads[0].running);
         }
@@ -1888,7 +2388,7 @@ mod tests {
         assert_eq!(app.digests[0].digest, D2);
         assert_eq!(app.previous_digests.len(), 1);
         assert_eq!(app.previous_digests[0].digest, D);
-        let old = list_images(&mut conn, None, None, None, 10)
+        let old = list_images(&mut conn, None, None, None, 10, &Only::default())
             .unwrap()
             .items
             .into_iter()
@@ -1926,7 +2426,7 @@ mod tests {
             .unwrap();
         };
         let running_count = |conn: &mut PgConnection, d: &str| {
-            list_images(conn, None, None, None, 10)
+            list_images(conn, None, None, None, 10, &Only::default())
                 .unwrap()
                 .items
                 .into_iter()
@@ -1944,7 +2444,13 @@ mod tests {
         assert_eq!(app.digests.len(), 1, "live pod keeps its digest running");
         assert_eq!(app.digests[0].digest, D);
         assert_eq!(running_count(&mut conn, D), 1);
-        assert!(image_detail(&mut conn, D).unwrap().unwrap().workloads[0].running);
+        assert!(
+            image_detail(&mut conn, D, &Only::default())
+                .unwrap()
+                .unwrap()
+                .workloads[0]
+                .running
+        );
 
         // Marked dead: it drops out.
         conn.batch_execute(
@@ -1955,7 +2461,13 @@ mod tests {
         assert!(app.digests.is_empty());
         assert_eq!(app.previous_digests[0].digest, D);
         assert_eq!(running_count(&mut conn, D), 0);
-        assert!(!image_detail(&mut conn, D).unwrap().unwrap().workloads[0].running);
+        assert!(
+            !image_detail(&mut conn, D, &Only::default())
+                .unwrap()
+                .unwrap()
+                .workloads[0]
+                .running
+        );
 
         // Revived, then updated in place to D2: the backstop must not keep
         // the replaced digest running once the pod reports the new one.
@@ -2129,7 +2641,7 @@ mod tests {
     }
 
     fn running_count_of(conn: &mut PgConnection, d: &str) -> i64 {
-        list_images(conn, None, None, None, 100)
+        list_images(conn, None, None, None, 100, &Only::default())
             .unwrap()
             .items
             .into_iter()
@@ -2200,7 +2712,10 @@ mod tests {
         assert_eq!(running_count_of(&mut conn, &d(2)), 1);
         assert_eq!(running_count_of(&mut conn, &d(3)), 1);
         assert_eq!(running_count_of(&mut conn, &d(4)), 0);
-        let init_user = &image_detail(&mut conn, &d(1)).unwrap().unwrap().workloads[0];
+        let init_user = &image_detail(&mut conn, &d(1), &Only::default())
+            .unwrap()
+            .unwrap()
+            .workloads[0];
         assert!(init_user.ran_as_init && !init_user.running);
 
         // The pinned container starts: the same digest row flips to running.
@@ -2230,24 +2745,42 @@ mod tests {
                 "tag": "1"}]);
             upsert_inventory(&mut conn, &inventory_from_post(&p, Some(&list), None)).unwrap();
         }
-        let p1 = list_images(&mut conn, None, None, None, 2).unwrap();
+        let p1 = list_images(&mut conn, None, None, None, 2, &Only::default()).unwrap();
         assert_eq!(p1.items.len(), 2);
         let after = p1.next_after.clone().unwrap();
         assert_eq!(after, p1.items[1].digest);
-        let p2 = list_images(&mut conn, None, None, Some(&after), 2).unwrap();
+        let p2 = list_images(&mut conn, None, None, Some(&after), 2, &Only::default()).unwrap();
         assert_eq!(p2.items.len(), 2);
         assert!(p2.items[0].digest > after);
-        let p3 = list_images(&mut conn, None, None, p2.next_after.as_deref(), 2).unwrap();
+        let p3 = list_images(
+            &mut conn,
+            None,
+            None,
+            p2.next_after.as_deref(),
+            2,
+            &Only::default(),
+        )
+        .unwrap();
         assert_eq!(p3.items.len(), 1);
         assert_eq!(p3.next_after, None);
 
-        let even = list_images(&mut conn, Some("even"), None, None, 100).unwrap();
+        let even = list_images(&mut conn, Some("even"), None, None, 100, &Only::default()).unwrap();
         assert_eq!(even.items.len(), 3);
-        let repo = list_images(&mut conn, None, Some("docker.io/r/i1"), None, 100).unwrap();
+        let repo = list_images(
+            &mut conn,
+            None,
+            Some("docker.io/r/i1"),
+            None,
+            100,
+            &Only::default(),
+        )
+        .unwrap();
         assert_eq!(repo.items.len(), 1);
 
-        assert!(image_detail(&mut conn, D).unwrap().is_none());
-        let d = image_detail(&mut conn, &format!("sha256:{:064x}", 1))
+        assert!(image_detail(&mut conn, D, &Only::default())
+            .unwrap()
+            .is_none());
+        let d = image_detail(&mut conn, &format!("sha256:{:064x}", 1), &Only::default())
             .unwrap()
             .unwrap();
         assert_eq!(d.workloads.len(), 1);

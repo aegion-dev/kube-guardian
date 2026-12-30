@@ -439,7 +439,7 @@ fn mode(values: &[String]) -> String {
 /// treated as `unknown` rather than ignored: a fleet mid-upgrade should
 /// not be reported as confidently enforcing on the strength of the
 /// nodes that have already been upgraded.
-fn aggregate_policy_enforcement(values: &[Option<String>]) -> String {
+pub(crate) fn aggregate_policy_enforcement(values: &[Option<String>]) -> String {
     let mut enforced = false;
     let mut unenforced = false;
     let mut unsure = false;

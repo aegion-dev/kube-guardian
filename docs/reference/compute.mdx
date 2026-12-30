@@ -92,6 +92,7 @@ the `GET`s need a token with the `read` scope and the `POST`s need
 | `GET /compute/contention?namespace=<ns>&node=<node>&minutes=5` | `{ "pairs": [...] }` — victim→culprit pairs. One of `namespace` / `node` is required. Up to 50 pairs per victim. `minutes` is capped at 10080 with `node`, and at 60 with `namespace` alone. |
 | `GET /compute/findings?namespace=<ns>&node=<node>` | `{ "findings": [Finding], "truncated": bool, "victims_evaluated": int, "history_disabled": bool }` — see [findings response](#findings-response). Both filters optional; neither means the whole cluster. |
 | `GET /compute/nodes` | `{ "nodes": [...] }` — every node's latest sample: pressure, context-switch rate, capacity, BPF map occupancy, and the `compute_enabled` / `compute_supported` / `contention_loaded` flags. A node that has not reported for about an hour is pruned from the list; its pods then read `pending`. |
+| `GET /resources/recommendations?namespace=<ns>` | `{ "enabled": bool, "days": int, "computedAt": string or null, "stale": bool, "failed": bool, "totals": {...}, "items": [...], "truncated": bool }`: requests, use and suggestion per workload and container. See [CPU and Memory Requests](/guides/resource-requests). CPU is in millicores, memory in bytes. `state` is `low`, `throttled`, `unset`, `high`, `ok` or `unknown`. |
 | `POST /pod/compute/batch` | Controller → broker, every sample interval. |
 | `POST /pod/compute/history/batch` | Controller → broker, every 60 s. |
 

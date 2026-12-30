@@ -92,6 +92,13 @@ pub const POD_NAMES_LISTED: usize = 20;
 pub const COMPUTE_ROWS_MAX: i64 = 50;
 /// AuditNetworkPolicy groups returned.
 pub const AUDIT_POLICIES_MAX: i64 = 50;
+/// Read-budget cost of the one RBAC row a profile reads: the stored bytes at
+/// their bound, times 8 because the row is held as a JSON tree and again as
+/// typed rules, and its strings are short enough that their headers dominate.
+pub const RBAC_ROW_COST_BYTES: u64 = 8 * crate::rbac_inventory::MAX_ROW_BYTES as u64;
+/// An RBAC row older than this no longer proves the grants are clean. The
+/// evaluator reports at least every 15 minutes, so it has missed several.
+pub const RBAC_STALE_SECS: i64 = 3_600;
 /// Window for audit verdicts.
 pub const AUDIT_WINDOW_HOURS: i64 = 24;
 /// Findings surfaced in `attention`.
@@ -106,16 +113,27 @@ pub const VERSIONS_MAX_LIMIT: i64 = 200;
 pub const LIST_ROW_COST_BYTES: u64 = 2_048;
 /// Per version-list row (no snapshot body).
 pub const VERSION_ROW_COST_BYTES: u64 = 1_024;
-/// One stored snapshot: syscall names (hundreds), up to
-/// NETWORK_PEERS_MAX rules and the container securityContexts, well under
-/// 128 KiB serialised; charged at that with the parse transient.
-pub const SNAPSHOT_COST_BYTES: u64 = 128 * 1_024;
+/// One stored posture snapshot, all four dimensions: up to
+/// [`WORKLOAD_CONTAINERS_MAX`] container securityContexts (the dominant term,
+/// each with two bounded capability lists), the pod view, up to
+/// [`NETWORK_RULES_MAX`] network rules, and the syscall-name list. Sized for
+/// the adversarial worst case (every bounded field at its cap) with the ~2x
+/// serde parse transient; `a_maximal_snapshot_fits_the_read_budget_costs`
+/// pins it. The old 128 KiB figure assumed a handful of small containers and
+/// badly under-charged a snapshot full of maxed securityContexts (the same
+/// OOM class as the per-row cost raised in #2183).
+pub const SNAPSHOT_COST_BYTES: u64 = 4 * 1_024 * 1_024;
+/// Just the `podSecurity` dimension of a snapshot, which is all the drift
+/// baselines (`RecentVersion` and the export baseline) hold in memory — the
+/// container securityContexts and the pod view, without the network/syscall/
+/// image dimensions. Charged per baseline; the same worst-case test pins it.
+pub const POD_SECURITY_SNAPSHOT_COST_BYTES: u64 = 3_584 * 1_024;
 /// One aggregated peer row.
 pub const PEER_ROW_COST_BYTES: u64 = 1_024;
 /// One signature result row: verdict, reason and up to
 /// [`SIGNERS_PER_DIGEST`] verified signers (issuer and SAN cut to 512
-/// bytes each).
-pub const SIGNATURE_ROW_COST_BYTES: u64 = 12 * 1_024;
+/// bytes each) and as many builds (four such texts each).
+pub const SIGNATURE_ROW_COST_BYTES: u64 = 32 * 1_024;
 /// Verified signers listed per digest.
 pub const SIGNERS_PER_DIGEST: i64 = 8;
 /// Digests listed in `images.supplyChain.digests`; the counts and the
@@ -543,10 +561,23 @@ pub struct SignatureRow {
     /// How many distinct such signers there are (before the cap).
     #[diesel(sql_type = BigInt)]
     pub signer_count: i64,
+    /// `verified`, `invalid`, `none` or `unknown`; see [`SIGNATURES_SQL`].
+    #[diesel(sql_type = Text)]
+    pub provenance: String,
+    /// What the verified provenance says, at most [`SIGNERS_PER_DIGEST`]:
+    /// `{builderId, sourceRepo, sourceCommit, issuer, san, keyFingerprint}`.
+    #[diesel(sql_type = Jsonb)]
+    pub builds: Value,
 }
 
+/// Provenance counts when it was signed by someone with a name (the rule for
+/// signatures) and says what built the image. None found is only `none` when
+/// every place was read.
 const SIGNATURES_SQL: &str = "SELECT a.digest, a.verdict, a.reason, a.checked_at, \
-    COALESCE(ids.agg, '[]'::jsonb) AS signers, ids.n AS signer_count \
+    COALESCE(ids.agg, '[]'::jsonb) AS signers, ids.n AS signer_count, \
+    COALESCE(b.builds, '[]'::jsonb) AS builds, \
+    CASE WHEN b.builds IS NOT NULL THEN 'verified' WHEN b.bad THEN 'invalid' \
+         WHEN b.n = 0 AND a.provenance_complete THEN 'none' ELSE 'unknown' END AS provenance \
     FROM image_attestations a \
     LEFT JOIN LATERAL ( \
       SELECT jsonb_agg(x ORDER BY x::text) FILTER (WHERE rn <= $2) AS agg, count(*) AS n FROM ( \
@@ -563,6 +594,28 @@ const SIGNATURES_SQL: &str = "SELECT a.digest, a.verdict, a.reason, a.checked_at
         ) d \
       ) r \
     ) ids ON true \
+    LEFT JOIN LATERAL ( \
+      SELECT count(*) AS n, \
+        COALESCE(bool_or(t->>'error' IN ('bad_signature', 'digest_mismatch', 'malformed')), false) AS bad, \
+        (SELECT jsonb_agg(x ORDER BY x::text) FROM ( \
+          SELECT DISTINCT jsonb_strip_nulls(jsonb_build_object(\
+              'builderId', left(g->'provenance'->>'builderId', 512), \
+              'sourceRepo', left(g->'provenance'->>'sourceRepo', 512), \
+              'sourceCommit', left(g->'provenance'->>'sourceCommit', 128), \
+              'issuer', left(g->>'issuer', 512), 'san', left(g->>'san', 512), \
+              'keyFingerprint', left(g->>'keyFingerprint', 128))) AS x \
+          FROM jsonb_array_elements(a.attestations) g \
+          WHERE (g->>'verified')::boolean \
+            AND g->>'predicateType' IN ('https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2') \
+            AND btrim(COALESCE(g->'provenance'->>'builderId', '')) <> '' \
+            AND CASE WHEN g->>'signerKind' = 'key' \
+                     THEN btrim(COALESCE(g->>'keyFingerprint', '')) <> '' \
+                     ELSE btrim(COALESCE(g->>'issuer', '')) <> '' AND btrim(COALESCE(g->>'san', '')) <> '' END \
+          ORDER BY x LIMIT $2 \
+        ) k) AS builds \
+      FROM jsonb_array_elements(a.attestations) t \
+      WHERE t->>'predicateType' IN ('https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2') \
+    ) b ON true \
     WHERE a.digest = ANY($1) ORDER BY a.digest LIMIT $3";
 
 /// Whether image signature discovery is configured, from the chart-set
@@ -620,8 +673,29 @@ pub struct Sources {
     pub network_unread: Option<String>,
     /// `None` = no verdict in the window mentions the pods.
     pub audit: Vec<AuditRow>,
+    /// Applied network policies over the live pods; `None` = not reported.
+    pub policies: Option<crate::netpolicy_inventory::Read>,
+    /// How its live pods can be reached from outside the cluster.
+    pub outside_access: Option<crate::outside_access::Read>,
+    /// Workloads that connect to it, and whether an attacker could get into
+    /// them; `None` = the connections were not read.
+    pub neighbours: Option<crate::attack_path::Neighbours>,
+    /// Secrets in the ConfigMaps of the live pods; `None` = not reported.
+    pub config_secrets: Option<crate::config_secrets::Read>,
+    pub exec_guard: crate::exec_guard::Read,
+    pub connection_guard: crate::connection_guard::Read,
+    pub file_changes: crate::file_changes::Read,
+    /// Names its containers looked up.
+    pub dns_names: crate::dns_names::Read,
+    /// Secrets in the files of its images, by digest.
+    pub image_secrets: crate::image_secrets::Read,
+    /// Known malware in the files of its live pods.
+    pub malware: crate::malware::Read,
     pub compute: Vec<ComputeRow>,
     pub compute_truncated: bool,
+    /// The RBAC row of the workload's ServiceAccount; `None` when RBAC was
+    /// never reported for it, or the ServiceAccount is not known.
+    pub rbac: Option<crate::rbac_inventory::RbacReadRow>,
     pub stored: Option<StoredVersionHead>,
     /// Drift baselines (see `profile_drift.rs`): the latest export record
     /// and the newest stored versions, newest first.
@@ -632,6 +706,8 @@ pub struct Sources {
     /// Runtime inventory input of the `unshippedExecutable` drift check;
     /// `None` = not loaded (the check is then not evaluated).
     pub runtime: Option<crate::profile_drift::RuntimeDriftInput>,
+    /// Watched programs the current containers ran (runtime_threats.rs).
+    pub programs: Vec<crate::runtime_threats::Program>,
     /// Signature discovery results for the workload's digests, by digest.
     /// A digest missing here has not been checked.
     pub signatures: BTreeMap<String, SignatureRow>,
@@ -639,6 +715,8 @@ pub struct Sources {
     /// (SIGNATURE_DISCOVERY_ENABLED=false, set by the chart). `false`, the
     /// default, means configured: the broker assumes it is on unless told.
     pub signature_discovery_off: bool,
+    /// Vulnerability reports and tier counts of the current digests.
+    pub vulnerabilities: crate::profile_vulns::VulnRead,
     /// ImageTrustPolicy results for the workload (contract v1.9), read from
     /// the evaluator by the async profile handler; `None` where it is not
     /// read (snapshots, exports), shown as `null`.
@@ -712,7 +790,7 @@ fn read_network(
 
 /// `SET LOCAL statement_timeout`, never above the session's own: true
 /// when it applied, false when the session's tighter timeout stays.
-fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
+pub(crate) fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
     #[derive(QueryableByName)]
     struct Applied {
         #[diesel(sql_type = Text)]
@@ -734,7 +812,7 @@ fn bound_statement(conn: &mut PgConnection, ms: u64) -> QueryResult<bool> {
     .map(|rows| !rows.is_empty())
 }
 
-fn is_statement_timeout(e: &diesel::result::Error) -> bool {
+pub(crate) fn is_statement_timeout(e: &diesel::result::Error) -> bool {
     matches!(e, diesel::result::Error::DatabaseError(_, info)
         if info.message().contains("statement timeout"))
 }
@@ -838,6 +916,11 @@ pub fn load_sources_bounded(
         key,
         &crate::runtime_capabilities::current_pairs(&containers),
     )?);
+    let programs = crate::runtime_threats::load(
+        conn,
+        key,
+        &crate::runtime_capabilities::current_pairs(&containers),
+    )?;
 
     // Every digest the inventory holds for the workload (at most
     // WORKLOAD_CONTAINERS_MAX rows); the builder picks the current ones.
@@ -861,7 +944,57 @@ pub fn load_sources_bounded(
             .collect()
     };
 
-    Ok(Sources {
+    let vulnerabilities = crate::profile_vulns::load(
+        conn,
+        DEFAULT_CLUSTER_ID,
+        key,
+        &crate::runtime_capabilities::current_pairs(&containers),
+        crate::profile_vulns::read_timeout_ms(),
+    )?;
+
+    let policies = if live_pods.is_empty() {
+        None
+    } else {
+        crate::netpolicy_inventory::read(conn, &key.namespace, &live_pods)?
+    };
+    let outside_access = if live_pods.is_empty() {
+        None
+    } else {
+        crate::outside_access::read(conn, &key.namespace, &live_pods)?
+    };
+    // Only worth asking for a workload that gets an answer at all.
+    let neighbours = if outside_access.is_some() && network_unread.is_none() {
+        let truncated = network_rules.len() as i64 >= NETWORK_RULES_MAX;
+        Some(crate::attack_path::neighbours(
+            conn,
+            key,
+            &network_rules,
+            truncated,
+        )?)
+    } else {
+        None
+    };
+    let config_secrets = if live_pods.is_empty() {
+        None
+    } else {
+        crate::config_secrets::read(conn, &key.namespace, &live_pods)?
+    };
+    let exec_guard = crate::exec_guard::read(conn, key)?;
+    let connection_guard = crate::connection_guard::read(conn, key)?;
+    let file_changes = crate::file_changes::read(conn, key)?;
+    let dns_names = crate::dns_names::read(conn, key)?;
+    let image_secrets = crate::image_secrets::read(
+        conn,
+        &crate::runtime_capabilities::current_pairs(&containers),
+    )?;
+
+    let malware = if live_pods.is_empty() {
+        crate::malware::Read::default()
+    } else {
+        crate::malware::read(conn, &key.namespace, &live_pods)?
+    };
+
+    let mut sources = Sources {
         containers,
         containers_truncated: truncated,
         running_window_seconds,
@@ -873,17 +1006,35 @@ pub fn load_sources_bounded(
         network_rules,
         network_unread,
         audit,
+        policies,
+        outside_access,
+        neighbours,
+        config_secrets,
+        exec_guard,
+        connection_guard,
+        file_changes,
+        dns_names,
+        image_secrets,
+        malware,
         compute,
         compute_truncated,
+        rbac: None,
         stored,
         last_export,
         recent_versions,
         capabilities,
         runtime,
+        programs,
         signatures,
         signature_discovery_off: !signature_discovery_configured(),
+        vulnerabilities,
         image_trust: None,
-    })
+    };
+    if let Some(sa) = workload_service_account(&sources, Utc::now()) {
+        sources.rbac =
+            crate::rbac_inventory::read_one(conn, DEFAULT_CLUSTER_ID, &key.namespace, &sa)?;
+    }
+    Ok(sources)
 }
 
 /// Read-budget charge for one live profile: every bounded read above.
@@ -901,14 +1052,40 @@ pub fn profile_charge_kib() -> u32 {
     .saturating_add(cost_kib(PODS_MAX, 256))
     .saturating_add(cost_kib(NETWORK_RULES_MAX, 512))
     .saturating_add(crate::profile_drift::runtime_charge_kib())
+    .saturating_add(crate::runtime_threats::charge_kib())
     .saturating_add(cost_kib(COMPUTE_ROWS_MAX + 1, 1_024))
+    .saturating_add(cost_kib(1, RBAC_ROW_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::netpolicy_inventory::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::outside_access::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::config_secrets::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::exec_guard::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::connection_guard::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::file_changes::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::dns_names::READ_COST_BYTES))
+    .saturating_add(cost_kib(1, crate::malware::READ_COST_BYTES))
+    .saturating_add(cost_kib(
+        WORKLOAD_CONTAINERS_MAX,
+        crate::image_secrets::ROW_COST_BYTES,
+    ))
     .saturating_add(cost_kib(AUDIT_POLICIES_MAX, 512))
-    .saturating_add(cost_kib(2, SNAPSHOT_COST_BYTES))
+    // Drift holds every recent baseline plus the export baseline in memory at
+    // once (podSecurity dimension only), and build() materialises the one live
+    // full snapshot. The old flat "2 snapshots" ignored the RECENT_VERSIONS
+    // baselines entirely.
+    .saturating_add(cost_kib(
+        crate::profile_drift::RECENT_VERSIONS + 1,
+        POD_SECURITY_SNAPSHOT_COST_BYTES,
+    ))
+    .saturating_add(cost_kib(1, SNAPSHOT_COST_BYTES))
     .saturating_add(cost_kib(
         crate::runtime_capabilities::CAP_READ_COST_ROWS,
         512,
     ))
     .saturating_add(cost_kib(WORKLOAD_CONTAINERS_MAX, SIGNATURE_ROW_COST_BYTES))
+    .saturating_add(cost_kib(
+        WORKLOAD_CONTAINERS_MAX + 1,
+        crate::profile_vulns::ROW_COST_BYTES,
+    ))
 }
 
 // ---------------------------------------------------------------------
@@ -921,7 +1098,7 @@ pub struct Reason {
     pub message: String,
 }
 
-fn reason(code: &'static str, message: impl Into<String>) -> Reason {
+pub(crate) fn reason(code: &'static str, message: impl Into<String>) -> Reason {
     Reason {
         code,
         message: message.into(),
@@ -984,6 +1161,23 @@ pub(crate) fn mk_finding(
         title,
         detail,
         container,
+    }
+}
+
+/// The list for a title, the newest last in `said`. An alert sends the title
+/// only, cut to a length, and it is sent for the newest: that one goes first.
+/// The rest are the first two, as a list of the latest would change all the
+/// time.
+pub(crate) fn newest_first(said: &[String], before: &str) -> String {
+    match said {
+        [] => String::new(),
+        [only] => only.clone(),
+        [a, last] => format!("{last}, and before that {before}{a}"),
+        [a, b, last] => format!("{last}, and before that {before}{a} and {b}"),
+        [a, b, more @ .., last] => {
+            let n = more.len();
+            format!("{last}, and before that {before}{a}, {b} and {n} more")
+        }
     }
 }
 
@@ -1120,6 +1314,40 @@ fn parse_pod_security(v: &Value) -> Option<PodSecurity> {
     }
 }
 
+/// The ServiceAccount the workload runs as: the pod block of its most recently
+/// seen current row, the same block [`build_pod_security`] evaluates.
+fn workload_service_account(s: &Sources, now: DateTime<Utc>) -> Option<String> {
+    let mut newest: Option<&ContainerDigest> = None;
+    for (row, _) in s.containers.iter().filter_map(|c| current_row(c, s, now)) {
+        if newest.is_none_or(|n| row.last_seen > n.last_seen) {
+            newest = Some(row);
+        }
+    }
+    parse_pod_security(&newest?.pod_security)?
+        .service_account_name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
+/// What the PSS evaluation could not see, or "" when it saw everything.
+fn pss_gap(a: &pod_security::Analysis) -> String {
+    let mut out = Vec::new();
+    if !a.unevaluated_checks.is_empty() {
+        out.push(format!(
+            "{} check(s) were not reported by the controller",
+            a.unevaluated_checks.len()
+        ));
+    }
+    match a.unreported_containers {
+        Some(0) => {}
+        Some(n) => out.push(format!(
+            "{n} container(s) in the pod spec have not been reported"
+        )),
+        None => out.push("the number of containers in the pod is not known".into()),
+    }
+    out.join(" and ")
+}
+
 fn build_pod_security(
     key: &Key,
     s: &Sources,
@@ -1198,6 +1426,8 @@ fn build_pod_security(
             )
         })
         .collect();
+    let confirmed = analysis.level_confidence == Some("confirmed");
+    let gap = pss_gap(&analysis);
     let env = if inputs.is_empty() {
         Envelope {
             status: "unknown",
@@ -1251,17 +1481,22 @@ fn build_pod_security(
             )),
             Some(Level::Baseline) => reasons.push(reason(
                 "pss_fails_restricted",
-                format!(
-                    "At most baseline: {} fail(s) a restricted check; unevaluated checks may lower it further",
-                    failing_at(Level::Baseline)
-                ),
+                if confirmed {
+                    format!(
+                        "Baseline under PSS: {} fail(s) a restricted check",
+                        failing_at(Level::Baseline)
+                    )
+                } else {
+                    format!(
+                        "At most baseline: {} fail(s) a restricted check; {gap}, which may lower it further",
+                        failing_at(Level::Baseline)
+                    )
+                },
             )),
+            Some(Level::Restricted) if confirmed => {}
             Some(Level::Restricted) => reasons.push(reason(
                 "pss_unverified",
-                format!(
-                    "Every evaluated check passes restricted, but {} checks cannot be seen (e.g. hostPath), so restricted is not confirmed",
-                    analysis.unevaluated_checks.len()
-                ),
+                format!("Every evaluated check passes restricted, but {gap}, so restricted is not confirmed"),
             )),
             None => {}
         }
@@ -1298,15 +1533,16 @@ fn build_pod_security(
         Envelope {
             status: pod_security_status(level, analysis.level_confidence, &findings),
             coverage: Coverage {
-                level: "partial",
+                level: if gap.is_empty() { "full" } else { "partial" },
                 fraction: Some(
                     ((evaluated as f64 / pod_security::ALL_CHECKS.len() as f64) * 100.0).round()
                         / 100.0,
                 ),
                 observed_since: since.map(utc),
                 note: format!(
-                    "{evaluated} of {} PSS checks evaluated; volumes, ports, probes, AppArmor, SELinux, procMount, sysctls and hostProcess are not ingested",
-                    pod_security::ALL_CHECKS.len()
+                    "{evaluated} of {} PSS checks evaluated{}{gap}",
+                    pod_security::ALL_CHECKS.len(),
+                    if gap.is_empty() { "" } else { "; " }
                 ),
             },
             reasons,
@@ -1373,8 +1609,10 @@ pub struct ImagesDim {
     pub running_window_seconds: i64,
     pub containers: Vec<ImageContainerView>,
     pub truncated: bool,
-    /// Always null in v1: no vulnerability source is configured.
-    pub vulnerabilities: Option<Value>,
+    /// Tier counts of the current digests (contract v1.13, section 2.6).
+    /// `null` = not configured, not read, or nothing running; the first
+    /// reason says which.
+    pub vulnerabilities: Option<crate::profile_vulns::VulnView>,
     /// Signature discovery results for the current digests (contract
     /// v1.8, section 2.6); `null` when the workload has no current digest.
     pub supply_chain: Option<SupplyChainView>,
@@ -1392,6 +1630,10 @@ pub struct SignatureView {
     /// Signers beyond the [`SIGNERS_PER_DIGEST`] listed; omitted when 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub signers_omitted: usize,
+    /// Signed build provenance: `verified`, `invalid`, `none` or `unknown`
+    /// (contract v1.18). Verified is valid for its signer, not trusted.
+    pub provenance: String,
+    pub builds: Value,
     pub checked_at: Option<DateTime<Utc>>,
 }
 
@@ -1495,6 +1737,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                     reason: Some("no_signer_identity".into()),
                     signers: json!([]),
                     signers_omitted: 0,
+                    provenance: r.provenance.clone(),
+                    builds: r.builds.clone(),
                     checked_at: Some(utc(r.checked_at)),
                 }
             }
@@ -1518,6 +1762,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                     } else {
                         0
                     },
+                    provenance: r.provenance.clone(),
+                    builds: r.builds.clone(),
                     checked_at: Some(utc(r.checked_at)),
                 }
             }
@@ -1528,6 +1774,8 @@ fn build_supply_chain(s: &Sources, findings: &mut Vec<Finding>) -> Option<Supply
                 reason: None,
                 signers: json!([]),
                 signers_omitted: 0,
+                provenance: "unknown".into(),
+                builds: json!([]),
                 checked_at: None,
             },
         })
@@ -1754,6 +2002,13 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             }
         })
         .collect();
+    let vulns = crate::profile_vulns::assess(
+        &s.vulnerabilities,
+        &crate::runtime_capabilities::current_pairs(&s.containers),
+        s.containers_truncated,
+        now,
+        &mut findings,
+    );
     let env = if containers.is_empty() {
         Envelope {
             status: "unknown",
@@ -1769,31 +2024,22 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             )],
         }
     } else {
-        // Contract v1.3: the images dimension is about what the running
-        // digests contain. With no vulnerability data for them its status
-        // is unknown, whatever the inventory says; the inventory facts
-        // (digests, mixed rollouts, crash loops) stay as details, reasons
-        // and findings. Once vulnerability data exists the status is
-        // derived from findings.
-        let current: Vec<&ImageContainerView> = containers.iter().filter(|c| !c.stale).collect();
-        let running: BTreeSet<&str> = current
-            .iter()
-            .flat_map(|c| c.running.iter().map(|d| d.digest.as_str()))
-            .collect();
-        let vulnerability_data = false;
+        // Contract v1.13: the status is about what the running digests
+        // contain. P0/P1 findings on any scanned digest count; `ok` also
+        // needs a current, trustworthy report about every one of them. With no report at
+        // all it is unknown, and the inventory facts (mixed rollouts, crash
+        // loops) stay findings that do not set it.
+        //
         // Contract v1.8: a signature that does not verify is known-bad
         // evidence about the running content, so it makes the dimension
         // `risk` even without vulnerability data. Nothing about signatures
         // can make it `ok`: unsigned, key-signed, unknown and not-checked
         // leave it as it was, and a verified signature is not a pass.
-        let mut reasons = vec![reason(
-            "vulnerabilities_not_configured",
-            format!(
-                "{} running digest(s) across {} container(s); vulnerability data not configured",
-                running.len(),
-                current.len()
-            ),
-        )];
+        let status = match images_status(vulns.any, &findings, supply_chain.as_ref()) {
+            "ok" if !vulns.complete => "unknown",
+            st => st,
+        };
+        let mut reasons = vec![vulns.reason];
         if let Some(sc) = &supply_chain {
             reasons.push(reason(
                 if sc.configured() {
@@ -1805,14 +2051,20 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             ));
         }
         Envelope {
-            status: images_status(vulnerability_data, &findings, supply_chain.as_ref()),
+            status,
             coverage: Coverage {
-                level: "partial",
+                level: if vulns.complete { "full" } else { "partial" },
                 fraction: None,
                 observed_since: since.map(utc),
                 note: format!(
-                    "inventory only (running window {} s); no vulnerability data",
-                    s.running_window_seconds
+                    "inventory (running window {} s); {}",
+                    s.running_window_seconds,
+                    match &vulns.view {
+                        _ if vulns.complete => "every running digest has a vulnerability report",
+                        Some(v) if vulns.any && v.status == "partial" =>
+                            "some running digests have no usable vulnerability report",
+                        _ => "no vulnerability data",
+                    }
                 ),
             },
             reasons,
@@ -1824,7 +2076,7 @@ fn build_images(s: &Sources, now: DateTime<Utc>) -> (ImagesDim, Vec<Finding>) {
             running_window_seconds: s.running_window_seconds,
             containers,
             truncated: s.containers_truncated,
-            vulnerabilities: None,
+            vulnerabilities: vulns.view,
             supply_chain,
         },
         findings,
@@ -2165,6 +2417,10 @@ pub struct PeerRowView {
     pub protocol: String,
     pub port: Option<u32>,
     pub peer: PeerView,
+    /// Names it looked up that led to this address, for a peer it connects to
+    /// that is nothing known in the cluster. The latest few of `namesTotal`.
+    pub names: Vec<String>,
+    pub names_total: usize,
     pub flows: i64,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
@@ -2199,8 +2455,8 @@ pub struct AuditView {
 #[serde(rename_all = "camelCase")]
 pub struct PolicyView {
     pub audit: Option<AuditView>,
-    /// Always null in v1: applied NetworkPolicies are not mirrored.
-    pub enforced: Option<Value>,
+    /// Applied policies; null when the inventory never reported them.
+    pub enforced: Option<crate::netpolicy_inventory::View>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2212,6 +2468,11 @@ pub struct NetworkDim {
     pub peers: Vec<PeerRowView>,
     pub truncated: bool,
     pub policy: PolicyView,
+    /// How it can be reached from outside the cluster; null when that was never
+    /// reported.
+    pub outside_access: Option<crate::outside_access::View>,
+    /// Names its containers looked up; null when never watched for them.
+    pub dns_names: Option<crate::dns_names::View>,
 }
 
 fn direction(dir: &str) -> &'static str {
@@ -2222,18 +2483,52 @@ fn direction(dir: &str) -> &'static str {
     }
 }
 
-fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
+/// What is known of the applied policies, for a workload no audit policy covers.
+fn applied_text(v: Option<&crate::netpolicy_inventory::View>) -> String {
+    use crate::netpolicy_inventory::State;
+    let Some(v) = v else {
+        return "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker".into();
+    };
+    let word = |s: State| match s {
+        State::Restricted => "restricted",
+        State::Open => "open",
+        State::Unknown => "unknown",
+    };
+    format!(
+        "No audit policy covers this workload; with the applied policies its ingress is {} and its egress is {}",
+        word(v.ingress.state),
+        word(v.egress.state)
+    )
+}
+
+fn build_network(s: &Sources, now: DateTime<Utc>) -> (NetworkDim, Vec<Finding>) {
+    let enforced = s
+        .policies
+        .as_ref()
+        .map(|r| crate::netpolicy_inventory::view(r, now));
+    let by_address = crate::dns_names::ByAddress::of(&s.dns_names);
     let peers: Vec<PeerRowView> = s
         .network
         .iter()
-        .map(|r| PeerRowView {
-            direction: direction(&r.dir),
-            protocol: r.proto.clone(),
-            port: r.port.as_deref().and_then(|p| p.trim().parse().ok()),
-            peer: PeerView::from_row(r),
-            flows: r.flows,
-            first_seen: utc(r.first_seen),
-            last_seen: utc(r.last_seen),
+        .map(|r| {
+            let (direction, peer) = (direction(&r.dir), PeerView::from_row(r));
+            let outside = matches!(peer.kind, "external" | "unresolved");
+            let (names, names_total) = if direction == "egress" && outside {
+                by_address.names(peer.ip.as_deref())
+            } else {
+                Default::default()
+            };
+            PeerRowView {
+                direction,
+                protocol: r.proto.clone(),
+                port: r.port.as_deref().and_then(|p| p.trim().parse().ok()),
+                peer,
+                names,
+                names_total,
+                flows: r.flows,
+                first_seen: utc(r.first_seen),
+                last_seen: utc(r.last_seen),
+            }
         })
         .collect();
     let mut summary = BTreeMap::new();
@@ -2307,7 +2602,7 @@ fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
     } else {
         reasons.push(reason(
             "policy_state_unknown",
-            "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker",
+            applied_text(enforced.as_ref()),
         ));
         "unknown"
     };
@@ -2348,10 +2643,12 @@ fn build_network(s: &Sources) -> (NetworkDim, Vec<Finding>) {
             summary,
             peers,
             truncated: s.network_truncated,
-            policy: PolicyView {
-                audit,
-                enforced: None,
-            },
+            policy: PolicyView { audit, enforced },
+            outside_access: s
+                .outside_access
+                .as_ref()
+                .map(|r| crate::outside_access::view(r, now)),
+            dns_names: crate::dns_names::view(&s.dns_names),
         },
         findings,
     )
@@ -2479,6 +2776,214 @@ fn build_compute(s: &Sources) -> (ComputeDim, Vec<Finding>) {
     )
 }
 
+// ---- rbac ---------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RbacDim {
+    #[serde(flatten)]
+    pub env: Envelope,
+    /// The over-permission analysis for the workload's ServiceAccount, or
+    /// `null` when RBAC was not reported for it (the dimension is then
+    /// `unknown`, never a false `ok`).
+    pub analysis: Option<crate::rbac_analysis::RbacAnalysis>,
+    /// The ServiceAccount's grants exceeded the stored bounds, so some were
+    /// not evaluated.
+    pub truncated: bool,
+}
+
+/// Build the (informational) rbac dimension. The workload's ServiceAccount
+/// comes from the already-built podSecurity dimension (the pod block); the row
+/// must be for that same ServiceAccount. No row, no known ServiceAccount or a row
+/// that cannot be read is `unknown`; a row with no bound roles is a real,
+/// evaluable `ok`.
+fn build_rbac(
+    s: &Sources,
+    pod_security: &PodSecurityDim,
+    now: DateTime<Utc>,
+) -> (RbacDim, Vec<Finding>) {
+    let sa = pod_security
+        .analysis
+        .pod
+        .service_account_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let row = sa.and_then(|sa| s.rbac.as_ref().filter(|r| r.service_account == sa));
+    let Some(row) = row else {
+        let note = match sa {
+            Some(_) => "RBAC not reported for this workload's ServiceAccount".to_string(),
+            None => "The workload's ServiceAccount is not known".to_string(),
+        };
+        let why = match sa {
+            Some(_) => reason(
+                "rbac_not_reported",
+                "No RBAC inventory for this workload's ServiceAccount \
+                 (evaluator.rbacInventory is off, or it has not reported yet)",
+            ),
+            None => reason(
+                "rbac_no_service_account",
+                "The pod names no ServiceAccount. Static pods, such as the control plane, \
+                 have none; for any other pod it has not been reported yet",
+            ),
+        };
+        return (
+            RbacDim {
+                env: Envelope {
+                    status: "unknown",
+                    coverage: Coverage {
+                        level: "none",
+                        fraction: None,
+                        observed_since: None,
+                        note,
+                    },
+                    reasons: vec![why],
+                },
+                analysis: None,
+                truncated: false,
+            },
+            Vec::new(),
+        );
+    };
+    let bound_roles = match Vec::<crate::rbac_analysis::BoundRole>::deserialize(&row.bound_roles) {
+        Ok(roles) => roles,
+        // Not "no roles": reading it as an empty list would report `ok`.
+        Err(_) => {
+            return (
+                RbacDim {
+                    env: Envelope {
+                        status: "unknown",
+                        coverage: Coverage {
+                            level: "none",
+                            fraction: None,
+                            observed_since: None,
+                            note: "The stored RBAC inventory could not be read".into(),
+                        },
+                        reasons: vec![reason(
+                            "rbac_unreadable",
+                            "The stored RBAC inventory for this workload's ServiceAccount \
+                             could not be read",
+                        )],
+                    },
+                    analysis: None,
+                    truncated: row.truncated,
+                },
+                Vec::new(),
+            )
+        }
+    };
+    let analysis = crate::rbac_analysis::analyse(&crate::rbac_analysis::RbacInput {
+        service_account: row.service_account.clone(),
+        bound_roles,
+    });
+    // One profile finding per analyser finding. The id carries the binding and
+    // its scope as well as the role: one role can be bound more than once.
+    let findings: Vec<Finding> = analysis
+        .findings
+        .iter()
+        .map(|f| {
+            mk_finding(
+                "rbac",
+                format!(
+                    "{}/{}/{}/{}",
+                    f.id,
+                    if f.cluster_wide {
+                        "cluster"
+                    } else {
+                        "namespace"
+                    },
+                    f.role,
+                    f.binding
+                ),
+                f.severity,
+                None,
+                f.title.clone(),
+                format!(
+                    "{} (role {}, via {}{})",
+                    f.detail,
+                    f.role,
+                    f.binding,
+                    if f.cluster_wide { ", cluster-wide" } else { "" }
+                ),
+            )
+        })
+        .collect();
+    let high = analysis
+        .findings
+        .iter()
+        .filter(|f| f.severity == "high")
+        .count();
+    let medium = analysis
+        .findings
+        .iter()
+        .filter(|f| f.severity == "medium")
+        .count();
+    let mut reasons = Vec::new();
+    if high > 0 {
+        reasons.push(reason(
+            "rbac_high_risk",
+            format!("{high} high-severity over-permission grant(s)"),
+        ));
+    }
+    if medium > 0 {
+        reasons.push(reason(
+            "rbac_broad_grant",
+            format!("{medium} broad grant(s) worth review"),
+        ));
+    }
+    // The stored row was truncated at ingest (the ServiceAccount's grants
+    // exceeded the stored bounds): a dropped verb or resource could hide a
+    // dangerous grant, so a row that would otherwise be `ok` is reported
+    // `unknown` — never a false clean — and the coverage is `partial`. A row
+    // that already found a problem keeps its `warn`/`risk`.
+    let incomplete = row.truncated;
+    if incomplete {
+        reasons.push(reason(
+            "rbac_truncated",
+            "RBAC inventory for this ServiceAccount exceeded the stored bounds \
+             and was truncated; some grants were not evaluated",
+        ));
+    }
+    let stale = now - utc(row.updated_at) > chrono::Duration::seconds(RBAC_STALE_SECS);
+    if stale {
+        reasons.push(reason(
+            "rbac_stale",
+            "RBAC has not been reported for this ServiceAccount recently; grants made \
+             since then are not shown",
+        ));
+    }
+    let status = if (incomplete || stale) && analysis.status == "ok" {
+        "unknown"
+    } else {
+        analysis.status
+    };
+    let env = Envelope {
+        status,
+        coverage: Coverage {
+            level: if incomplete || stale {
+                "partial"
+            } else {
+                "full"
+            },
+            fraction: None,
+            observed_since: Some(utc(row.updated_at)),
+            note: format!(
+                "{} role(s) bound to ServiceAccount {}",
+                analysis.bound_role_count, analysis.service_account
+            ),
+        },
+        reasons,
+    };
+    (
+        RbacDim {
+            env,
+            analysis: Some(analysis),
+            truncated: incomplete,
+        },
+        findings,
+    )
+}
+
 // ---------------------------------------------------------------------
 // Profile
 // ---------------------------------------------------------------------
@@ -2570,6 +3075,7 @@ pub struct Dimensions {
     pub pod_security: PodSecurityDim,
     pub images: ImagesDim,
     pub compute: ComputeDim,
+    pub rbac: RbacDim,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2588,6 +3094,28 @@ pub struct Profile {
     pub exposure: Exposure,
     /// Drift against the last export / previous version (contract 2.8).
     pub drift: crate::profile_drift::DriftView,
+    /// Programs that point at an intrusion (contract 2.10). Never sets
+    /// posture.
+    pub detections: crate::runtime_threats::DetectionsView,
+    /// Programs its images did not ship, refused or reported as they started
+    /// (contract 2.11); null when the exec guard never covered it.
+    pub exec_guard: Option<crate::exec_guard::View>,
+    /// Connections its containers started that no guarded policy allows
+    /// (contract 2.14); null when the connection guard never covered it.
+    pub connection_guard: Option<crate::connection_guard::View>,
+    /// Changes its containers made to watched files (contract 2.12); null when
+    /// it was never watched for them.
+    pub file_changes: Option<crate::file_changes::View>,
+    /// Secrets in the ConfigMaps its pods use; null when never reported.
+    pub config_secrets: Option<crate::config_secrets::View>,
+    /// Secrets in the files of its images; null when none was searched.
+    pub image_secrets: Option<crate::image_secrets::View>,
+    /// Known malware in the files of its running containers; null when none
+    /// was looked at.
+    pub malware: Option<crate::malware::View>,
+    /// Whether a way in, a vulnerability and something to gain come together
+    /// (contract 2.15); null when nobody reported how it can be reached.
+    pub attack_path: Option<crate::attack_path::View>,
     /// Observed capability use and the evidence-based recommendation
     /// (contract 2.9). Not part of the snapshot: counts move constantly;
     /// the recommendation reaches the snapshot through podSecurity.
@@ -2696,8 +3224,9 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
     let (pod_security, f_ps) = build_pod_security(key, s, now, &capabilities);
     let (images, f_im) = build_images(s, now);
     let (syscalls, f_sc) = build_syscalls(s);
-    let (network, f_net) = build_network(s);
+    let (network, f_net) = build_network(s, now);
     let (compute, f_co) = build_compute(s);
+    let (rbac, f_rbac) = build_rbac(s, &pod_security, now);
 
     let core: [(&'static str, &Envelope); 4] = [
         ("network", &network.env),
@@ -2712,6 +3241,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         .chain(f_ps)
         .chain(f_im)
         .chain(f_co)
+        .chain(f_rbac)
         .collect();
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
@@ -2753,7 +3283,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
                     a.would_deny,
                     a.window_hours
                 ),
-                None => "No audit policy covers this workload; applied NetworkPolicies are not visible to the broker".into(),
+                None => applied_text(network.policy.enforced.as_ref()),
             },
             in_sync: audit.map(|a| a.would_deny == 0),
         },
@@ -2833,20 +3363,32 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         },
         image_signed_readiness(images.supply_chain.as_ref()),
         match pod_security.analysis.level {
+            Some(Level::Restricted)
+                if pod_security.analysis.level_confidence == Some("confirmed") =>
+            {
+                Readiness {
+                    id: "podSecurityRestricted",
+                    ok: Some(true),
+                    message: "Every check passes restricted".into(),
+                }
+            }
             // A restricted level that is only an upper bound cannot say
-            // yes: checks kguardian cannot see (hostPath...) may fail.
+            // yes: a check or container kguardian has not seen may fail.
             Some(Level::Restricted) => Readiness {
                 id: "podSecurityRestricted",
-                ok: (pod_security.analysis.level_confidence == Some("confirmed")).then_some(true),
+                ok: None,
                 message: format!(
-                    "Every evaluated check passes restricted; {} checks cannot be seen, so restricted is not confirmed",
-                    pod_security.analysis.unevaluated_checks.len()
+                    "Every evaluated check passes restricted, but {}, so restricted is not confirmed",
+                    pss_gap(&pod_security.analysis)
                 ),
             },
             Some(l) => Readiness {
                 id: "podSecurityRestricted",
                 ok: Some(false),
-                message: format!("At most {}", l.as_str()),
+                message: match pod_security.analysis.level_confidence {
+                    Some("confirmed") => format!("Level is {}", l.as_str()),
+                    _ => format!("At most {}", l.as_str()),
+                },
             },
             None => Readiness {
                 id: "podSecurityRestricted",
@@ -2879,6 +3421,7 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         pod_security,
         images,
         compute,
+        rbac,
     };
     let (snapshot, dimension_hashes, content_hash) = snapshot_of(&dims, s);
     // Drift (P2-5) compares the live snapshot with a baseline, so it runs
@@ -2892,6 +3435,75 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         s,
     );
     findings.extend(drift_findings);
+    // Detections are about programs, so libraries need not be tracked.
+    let (detections, detected) = crate::runtime_threats::detect(
+        &s.programs,
+        drift
+            .programs_not_evaluated
+            .iter()
+            .map(|n| crate::profile_drift::NotEvaluated {
+                kind: "runtime",
+                ..n.clone()
+            })
+            .collect(),
+        now,
+    );
+    findings.extend(detected);
+    let exec_guard = crate::exec_guard::view(&s.exec_guard, &drift.items, now);
+    findings.extend(crate::exec_guard::findings(
+        &s.exec_guard,
+        &drift.items,
+        now,
+    ));
+    let connection_guard = crate::connection_guard::view(&s.connection_guard, now);
+    findings.extend(crate::connection_guard::findings(&s.connection_guard, now));
+    let file_changes = crate::file_changes::view(&s.file_changes, now);
+    findings.extend(crate::file_changes::findings(&s.file_changes, now));
+    // Not in the snapshot either: a ConfigMap is not part of the pod's spec.
+    let config_secrets = s
+        .config_secrets
+        .as_ref()
+        .map(|r| crate::config_secrets::view(r, now));
+    findings.extend(
+        config_secrets
+            .as_ref()
+            .and_then(crate::config_secrets::finding),
+    );
+    let image_secrets = crate::image_secrets::view(
+        &s.image_secrets,
+        &crate::runtime_capabilities::current_pairs(&s.containers),
+        s.containers_truncated,
+    );
+    findings.extend(
+        image_secrets
+            .as_ref()
+            .and_then(crate::image_secrets::finding),
+    );
+    let malware = crate::malware::view(&s.malware, now);
+    findings.extend(malware.iter().flat_map(crate::malware::findings));
+    let attack_path = crate::attack_path::view(
+        dims.network.outside_access.as_ref(),
+        dims.images.vulnerabilities.as_ref(),
+        &findings,
+        crate::attack_path::Known {
+            vulnerabilities_unread: matches!(
+                s.vulnerabilities,
+                crate::profile_vulns::VulnRead::Unread(_)
+            ),
+            ..crate::attack_path::Known::of(
+                &dims.pod_security.analysis,
+                dims.rbac.analysis.is_some() && dims.rbac.env.coverage.level == "full",
+                config_secrets.as_ref().is_some_and(|v| v.gap.is_none())
+                    && image_secrets.as_ref().is_some_and(|v| v.gap.is_none()),
+            )
+        },
+        s.neighbours.as_ref(),
+    );
+    findings.extend(
+        attack_path
+            .as_ref()
+            .and_then(|a| crate::attack_path::finding(a, &key.namespace)),
+    );
     findings.sort_by(|a, b| {
         severity_rank(a.severity)
             .cmp(&severity_rank(b.severity))
@@ -2943,6 +3555,14 @@ pub fn build(key: &Key, s: &Sources, now: DateTime<Utc>) -> Profile {
         readiness,
         exposure,
         drift,
+        detections,
+        exec_guard,
+        connection_guard,
+        file_changes,
+        config_secrets,
+        image_secrets,
+        malware,
+        attack_path,
         capabilities,
         dimensions: dims,
         snapshot,
@@ -3280,10 +3900,20 @@ fn list_summary(p: &Profile) -> Value {
                 "runningDigests": if d.images.containers.is_empty() { Value::Null } else { json!(running.len()) },
                 "mixedDigests": if d.images.containers.is_empty() { Value::Null } else { json!(d.images.containers.iter().any(|c| c.mixed_digests)) },
                 "signature": d.images.supply_chain.as_ref().map(|sc| &sc.verdict),
+                "vulnerabilities": d.images.vulnerabilities.as_ref().and_then(|v| v.counts.as_ref()),
             },
             "compute": { "status": d.compute.env.status },
+            "rbac": {
+                "status": d.rbac.env.status,
+                "findings": d.rbac.analysis.as_ref().map(|a| a.findings.len()),
+            },
         },
         "findingCounts": counts,
+        // For the reports by mail.
+        "urgent": p.findings.iter().filter(|f| f.tier == Some("P0")).take(100)
+            .map(|f| json!({ "id": f.id, "title": f.title })).collect::<Vec<_>>(),
+        "urgentCut": p.findings.iter().filter(|f| f.tier == Some("P0")).count() > 100,
+        "attackPath": p.attack_path,
         "drift": {
             "count": p.drift.items.len(),
             "byType": p.drift.items.iter().fold(BTreeMap::<&str, usize>::new(), |mut m, i| {
@@ -3420,11 +4050,12 @@ fn store_with_head(
         sql_query(
             "INSERT INTO workload_profile_latest \
              (cluster_id, pod_namespace, workload_kind, workload_name, revision, content_hash, \
-              posture_status, summary, computed_at, last_changed_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, timezone('UTC', NOW()), timezone('UTC', NOW())) \
+              posture_status, summary, compliance, computed_at, last_changed_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, timezone('UTC', NOW()), timezone('UTC', NOW())) \
              ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name) DO UPDATE SET \
                revision = EXCLUDED.revision, content_hash = EXCLUDED.content_hash, \
                posture_status = EXCLUDED.posture_status, summary = EXCLUDED.summary, \
+               compliance = EXCLUDED.compliance, \
                computed_at = EXCLUDED.computed_at, \
                last_changed_at = CASE WHEN workload_profile_latest.content_hash = EXCLUDED.content_hash \
                                       THEN workload_profile_latest.last_changed_at \
@@ -3439,6 +4070,7 @@ fn store_with_head(
         .bind::<Text, _>(&p.content_hash)
         .bind::<Text, _>(&p.posture.head.status)
         .bind::<Jsonb, _>(list_summary(p))
+        .bind::<Jsonb, _>(crate::compliance::stored(p))
         .execute(conn)?;
         Ok(if changed {
             SnapshotOutcome::NewVersion(revision)
@@ -3478,6 +4110,7 @@ macro_rules! alive_sql {
         )
     };
 }
+pub(crate) use alive_sql;
 
 /// Workloads with any source data, minus `$3..$5` (visited this tick):
 /// those with alive pods first, then by last attempt (never attempted
@@ -3583,7 +4216,15 @@ pub fn snapshot_one(
         return Err(format!("network dimension not read; profile not snapshotted: {why}").into());
     }
     let p = build(key, &sources, Utc::now());
-    store_snapshot(conn, key, &p, cap).map(Some)
+    let outcome = store_snapshot(conn, key, &p, cap)?;
+    if !matches!(outcome, SnapshotOutcome::LostRace(_)) {
+        crate::alerts::record(conn, key, &p);
+        if let Err(e) = crate::follow_ups::note(conn, key, &p) {
+            warn!(namespace = %key.namespace, kind = %key.kind, name = %key.name, error = %e,
+                "could not note which findings are gone");
+        }
+    }
+    Ok(Some(outcome))
 }
 
 /// What one tick did.
@@ -3651,6 +4292,7 @@ pub fn snapshot_tick(
     sql_query(FAILURES_PRUNE_SQL)
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .execute(conn)?;
+    crate::follow_ups::prune(conn)?;
     Ok(stats)
 }
 
@@ -3759,7 +4401,8 @@ struct ListRow {
 }
 
 /// Computed and failed workloads, one row each; `$10` (include_gone) false
-/// keeps only workloads with an alive pod.
+/// keeps only workloads with an alive pod. Who an attack path leads through is
+/// left out: not every reader may know, and a page of them is long.
 const LIST_SQL: &str = concat!(
     "WITH k AS ( \
         SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_latest WHERE cluster_id = $1 \
@@ -3767,7 +4410,7 @@ const LIST_SQL: &str = concat!(
         SELECT pod_namespace, workload_kind, workload_name FROM workload_profile_failures WHERE cluster_id = $1 \
     ) \
     SELECT $1::text AS cluster_id, k.pod_namespace, k.workload_kind, k.workload_name, \
-           l.revision, l.content_hash, l.summary, l.computed_at, l.last_changed_at, \
+           l.revision, l.content_hash, (l.summary #- '{attackPath,through}') - ARRAY['urgent', 'urgentCut'] AS summary, l.computed_at, l.last_changed_at, \
            f.last_error, f.failed_at \
     FROM k \
     LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.pod_namespace \
@@ -3791,7 +4434,7 @@ fn empty_to_none(s: Option<String>) -> Option<String> {
 }
 
 /// Parse `after` (`ns/kind/name`).
-fn parse_after(s: &str) -> Option<(String, String, String)> {
+pub(crate) fn parse_after(s: &str) -> Option<(String, String, String)> {
     let mut it = s.splitn(3, '/');
     let (a, b, c) = (it.next()?, it.next()?, it.next()?);
     ([a, b, c].iter().all(|x| valid_segment(x))).then(|| (a.into(), b.into(), c.into()))
@@ -3929,18 +4572,38 @@ pub async fn get_workload_profile(
     budget: web::Data<ReadBudget>,
     audit: Option<web::Data<crate::audit::AuditClient>>,
     path: web::Path<(String, String, String)>,
+    only: crate::namespace_limit::Only,
 ) -> actix_web::Result<impl Responder> {
     let (ns, kind, name) = path.into_inner();
     let Some(key) = Key::parse(ns, kind, name) else {
         return Ok(bad_key());
     };
+    let audit = audit.as_ref().map(|a| a.get_ref());
+    Ok(match live_profile(&pool, &budget, audit, &key).await? {
+        Ok(mut p) => {
+            if let Some(a) = p.attack_path.as_mut() {
+                a.keep_to(&only);
+            }
+            HttpResponse::Ok().json(p)
+        }
+        Err(answer) => answer,
+    })
+}
+
+/// The profile as of now, or the answer for when there is none.
+pub(crate) async fn live_profile(
+    pool: &web::Data<DbPool>,
+    budget: &ReadBudget,
+    audit: Option<&crate::audit::AuditClient>,
+    key: &Key,
+) -> actix_web::Result<Result<Profile, HttpResponse>> {
     // 1. A cheap gate, without the profile's read permit: does the
     //    workload exist (the same test as `Sources::is_empty`), and does it
     //    run an image now? An unknown workload is 404 here, for one small
     //    query; only a running one reaches the evaluator.
     let gate = match budget.acquire(GATE_CHARGE_KIB).await {
         Ok(p) => p,
-        Err(shed) => return Ok(shed.into_response()),
+        Err(shed) => return Ok(Err(shed.into_response())),
     };
     let k = key.clone();
     let pool2 = pool.clone();
@@ -3952,21 +4615,15 @@ pub async fn get_workload_profile(
     .map_err(crate::db_error_response)?;
     drop(gate);
     if !known {
-        return Ok(not_found_workload());
+        return Ok(Err(not_found_workload()));
     }
     // 2. The evaluator read, holding only its own 1 MiB charge (on a real
     //    read): async, at most 2 s, shared by concurrent requests and
     //    cached per namespace.
     let image_trust = if running {
         Some(
-            crate::image_trust::for_workload(
-                audit.as_ref().map(|a| a.get_ref()),
-                &budget,
-                &key.namespace,
-                &key.kind,
-                &key.name,
-            )
-            .await,
+            crate::image_trust::for_workload(audit, budget, &key.namespace, &key.kind, &key.name)
+                .await,
         )
     } else {
         None
@@ -3974,8 +4631,9 @@ pub async fn get_workload_profile(
     // 3. Only now the profile's read permit, for the full read and build.
     let _permit = match budget.acquire(profile_charge_kib()).await {
         Ok(p) => p,
-        Err(shed) => return Ok(shed.into_response()),
+        Err(shed) => return Ok(Err(shed.into_response())),
     };
+    let (pool, key) = (pool.clone(), key.clone());
     let out = web::block(move || -> Result<Option<Profile>, DbError> {
         let mut conn = pool.get()?;
         let mut s = load_sources(&mut conn, &key)?;
@@ -3987,10 +4645,25 @@ pub async fn get_workload_profile(
     })
     .await?
     .map_err(crate::db_error_response)?;
-    Ok(match out {
-        Some(p) => HttpResponse::Ok().json(p),
-        None => not_found_workload(),
-    })
+    Ok(out.ok_or_else(not_found_workload))
+}
+
+/// A profile without any data behind it.
+#[cfg(test)]
+pub(crate) fn test_image(name: &str) -> ImageContainerView {
+    ImageContainerView {
+        name: name.into(),
+        kind: "container".into(),
+        mixed_digests: false,
+        stale: false,
+        running: Vec::new(),
+        previous: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_profile(key: &Key) -> Profile {
+    build(key, &Sources::default(), Utc::now())
 }
 
 /// Read-budget charge of the profile's existence gate: one boolean.
@@ -4487,6 +5160,142 @@ mod tests {
         })
     }
 
+    /// The read budget reserves the worst case, so SNAPSHOT_COST_BYTES and
+    /// POD_SECURITY_SNAPSHOT_COST_BYTES must cover a snapshot where every
+    /// bounded field is at its cap: WORKLOAD_CONTAINERS_MAX containers (the
+    /// visibility cap — a snapshot can hold as many as the workload-containers
+    /// read, so the snapshot cannot be bounded below that without drift going
+    /// blind to visible containers), each securityContext maxed, plus a maxed
+    /// pod view, NETWORK_RULES_MAX rules and a full syscall list. If these
+    /// under-charge, concurrent reads of adversarial snapshots can OOM the
+    /// broker (the under-count the "2 snapshots" charge used to hide).
+    #[test]
+    fn a_maximal_snapshot_fits_the_read_budget_costs() {
+        use crate::image_inventory::{
+            ContainerSecurity, PodSecurity, PodSecurityFields, SeLinuxOptions,
+        };
+        use crate::pod_security::{self, ContainerInput, SecurityContextView};
+        let s = |n: usize| "Z".repeat(n);
+        // Post-sanitise caps: MAX_CAPABILITIES (64) names at MAX_CAP_LEN (32 B).
+        let caps: Vec<String> = (0..64).map(|i| format!("C{i:02}{}", s(28))).collect();
+        let sel = || SeLinuxOptions {
+            user: Some(s(64)),
+            role: Some(s(64)),
+            r#type: Some(s(64)),
+            level: Some(s(64)),
+        };
+        let max_cs = ContainerSecurity {
+            privileged: Some(true),
+            allow_privilege_escalation: Some(true),
+            run_as_non_root: Some(false),
+            run_as_user: Some(i64::MIN),
+            run_as_group: Some(i64::MIN),
+            read_only_root_filesystem: Some(false),
+            capabilities_add: Some(caps.clone()),
+            capabilities_drop: Some(caps.clone()),
+            seccomp_profile_type: Some(s(64)),
+            host_ports: Some((1..=64).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(s(64)),
+            proc_mount: Some(s(64)),
+            host_process: Some(true),
+            probe_hosts: Some((0..10).map(|_| s(64)).collect()),
+            plain_secrets: Some((0..5).map(|_| s(64)).collect()),
+            secret_in_env: Some(true),
+        };
+        let view = SecurityContextView::from(&max_cs);
+        let container_entry = json!({ "kind": "regular", "securityContext": view });
+        let mut containers = serde_json::Map::new();
+        for i in 0..WORKLOAD_CONTAINERS_MAX {
+            containers.insert(format!("container-{i:04}"), container_entry.clone());
+        }
+        // The pod view exactly as snapshot_of builds it (failing stripped).
+        let max_pod = PodSecurity {
+            service_account_name: Some(s(253)),
+            automount_service_account_token: Some(true),
+            service_account_token_mounted: Some(true),
+            host_pid: Some(true),
+            host_ipc: Some(true),
+            host_network: Some(true),
+            host_users: Some(false),
+            security_context: Some(PodSecurityFields {
+                run_as_non_root: Some(false),
+                run_as_user: Some(i64::MIN),
+                run_as_group: Some(i64::MIN),
+                fs_group: Some(i64::MIN),
+                seccomp_profile_type: Some(s(64)),
+            }),
+            volume_types: Some((0..32).map(|i| format!("v{i:02}{}", s(60))).collect()),
+            sysctls: Some((0..16).map(|i| format!("s{i:02}{}", s(60))).collect()),
+            se_linux_options: Some(sel()),
+            app_armor_profile: Some(s(64)),
+            host_process: Some(true),
+            container_count: Some(u32::MAX),
+        };
+        let a = pod_security::analyse(
+            "Deployment",
+            Some(&max_pod),
+            &[ContainerInput {
+                name: "c".into(),
+                kind: "regular".into(),
+                source: "running",
+                digest: String::new(),
+                security: max_cs.clone(),
+                observed_capabilities: None,
+                probed_capabilities: Vec::new(),
+                probed_omitted: Vec::new(),
+            }],
+        );
+        let mut pod = serde_json::to_value(&a.pod).unwrap();
+        if let Value::Object(m) = &mut pod {
+            m.remove("failing");
+        }
+        let pod_security = json!({ "level": a.level, "pod": pod, "containers": containers });
+
+        // podSecurity dimension (what the drift baselines hold).
+        let ps_len = serde_json::to_vec(&pod_security).unwrap().len() as u64;
+        assert!(
+            ps_len * 2 <= POD_SECURITY_SNAPSHOT_COST_BYTES,
+            "maximal podSecurity is {ps_len} B ({} B with transient), over the {} B baseline cost",
+            ps_len * 2,
+            POD_SECURITY_SNAPSHOT_COST_BYTES
+        );
+
+        // Full snapshot: add maxed network, syscalls and images dimensions.
+        let network = json!({
+            "rules": (0..NETWORK_RULES_MAX).map(|_| json!({
+                "direction": "egress", "protocol": "TCP", "port": 65535u32,
+                // A peer identity string at a generous width.
+                "peer": format!("ns/{}/pod/{}", s(63), s(63)),
+            })).collect::<Vec<_>>(),
+        });
+        let syscalls = json!({
+            "syscalls": (0..512).map(|i| format!("syscall_{i:04}")).collect::<Vec<_>>(),
+            "captureLevel": "all",
+            "cr": { "name": s(253), "defaultAction": "SCMP_ACT_ERRNO", "hash": s(71) },
+        });
+        let mut images = serde_json::Map::new();
+        for i in 0..WORKLOAD_CONTAINERS_MAX {
+            images.insert(
+                format!("container-{i:04}"),
+                json!([format!("sha256:{}", s(64))]),
+            );
+        }
+        let snap = json!({
+            "podSecurity": pod_security,
+            "images": { "containers": images },
+            "syscalls": syscalls,
+            "network": network,
+        });
+        let snap_len = serde_json::to_vec(&snap).unwrap().len() as u64;
+        assert!(
+            snap_len * 2 <= SNAPSHOT_COST_BYTES,
+            "maximal snapshot is {snap_len} B ({} B with transient), over the {} B cost",
+            snap_len * 2,
+            SNAPSHOT_COST_BYTES
+        );
+    }
+
     fn net(dir: &str, port: &str, kind: Option<&str>, wl: Option<&str>, ip: &str) -> NetRow {
         NetRow {
             dir: dir.into(),
@@ -4679,6 +5488,8 @@ mod tests {
                 checked_at: ts(3),
                 signer_count: signers.as_array().map_or(0, |a| a.len() as i64),
                 signers,
+                provenance: "unknown".into(),
+                builds: json!([]),
             },
         )
     }
@@ -5438,6 +6249,41 @@ mod tests {
         assert_ne!(p.dimensions.pod_security.env.status, "ok");
     }
 
+    /// With every check and every container reported, restricted is `ok`; one
+    /// container still unseen and it is not.
+    #[test]
+    fn confirmed_restricted_is_ok_and_ready() {
+        let run = |count: u32| {
+            let mut sc = restricted();
+            sc["probeHosts"] = json!([]);
+            let mut app = container("app", sc);
+            app.digests[0].pod_security = json!({
+                "automountServiceAccountToken": false, "volumeTypes": [], "containerCount": count
+            });
+            let s = Sources {
+                containers: vec![app],
+                ..Default::default()
+            };
+            build(&key(), &s, now())
+        };
+        let p = run(1);
+        let env = &p.dimensions.pod_security.env;
+        assert_eq!(env.status, "ok");
+        assert_eq!(
+            (env.coverage.level, env.coverage.fraction),
+            ("full", Some(1.0))
+        );
+        assert_eq!(env.coverage.note, "18 of 18 PSS checks evaluated");
+        assert!(env.reasons.is_empty(), "{:?}", env.reasons);
+        assert_eq!(p.readiness[4].ok, Some(true));
+
+        let p = run(2);
+        let env = &p.dimensions.pod_security.env;
+        assert_eq!((env.status, env.coverage.level), ("unknown", "partial"));
+        assert!(env.reasons[0].message.contains("1 container(s)"));
+        assert_eq!(p.readiness[4].ok, None);
+    }
+
     /// Review item 1: only an ephemeral container fails -> no patch at all
     /// (a bare template would be a strategic-merge deletion), plus a reason.
     #[test]
@@ -5779,6 +6625,52 @@ mod tests {
     }
 
     #[test]
+    fn names_stand_beside_what_is_nothing_in_the_cluster() {
+        let out = "203.0.113.10";
+        let mut s = Sources {
+            network: vec![
+                net("EGRESS", "443", None, None, out),
+                net("EGRESS", "445", None, None, "192.168.1.5"),
+                net("INGRESS", "443", None, None, out),
+                net("EGRESS", "80", Some("pod"), Some("web"), out),
+                net("EGRESS", "443", None, None, "203.0.113.11"),
+            ],
+            ..Default::default()
+        };
+        let row = |name: &str, address: &str| crate::dns_names::Row {
+            name: name.into(),
+            address: address.into(),
+            first_seen: ts(1),
+            last_seen: ts(5),
+        };
+        let k = Key::parse("shop".into(), "Deployment".into(), "checkout".into()).unwrap();
+        let before = build(&k, &with_rules(s.clone()), Utc::now());
+        assert_eq!(before.dimensions.network.dns_names, None);
+        s.dns_names.names = vec![
+            row("api.example.com", out),
+            row("nas.example.com", "192.168.1.5"),
+        ];
+        let p = build(&k, &with_rules(s), Utc::now());
+        let n = &p.dimensions.network;
+        let names: Vec<Vec<String>> = n.peers.iter().map(|p| p.names.clone()).collect();
+        let none: Vec<String> = vec![];
+        assert_eq!(
+            names,
+            [
+                vec!["api.example.com".to_string()],
+                vec!["nas.example.com".to_string()],
+                none.clone(),
+                none.clone(),
+                none
+            ]
+        );
+        assert_eq!(n.dns_names.as_ref().unwrap().names_total, 2);
+        // A name says nothing about how safe it is, and is not news.
+        assert_eq!(p.findings, before.findings);
+        assert_eq!(p.snapshot, before.snapshot);
+    }
+
+    #[test]
     fn snapshot_hash_ignores_timestamps_and_counts() {
         let mut s = Sources {
             containers: vec![container("app", restricted())],
@@ -5877,6 +6769,41 @@ mod tests {
         assert_eq!(d0["network"]["added"].as_array().unwrap().len(), 2);
     }
 
+    #[test]
+    fn drift_detects_a_new_volume_type() {
+        // A hostPath volume added after the baseline must register as drift:
+        // the extended PSS fields now live in the snapshot (and its hash), so
+        // a change in one of them is no longer invisible.
+        let snap = |types: Value| {
+            let mut c = container("app", restricted());
+            c.digests[0].pod_security = json!({ "volumeTypes": types });
+            build(
+                &key(),
+                &Sources {
+                    containers: vec![c],
+                    ..Default::default()
+                },
+                now(),
+            )
+            .snapshot
+        };
+        let base = snap(json!(["emptyDir"]));
+        let live = snap(json!(["emptyDir", "hostPath"]));
+        assert_ne!(
+            base, live,
+            "snapshot must change when a volume type is added"
+        );
+        let d = diff(&base, &live);
+        assert_eq!(d["podSecurity"]["changed"], json!(true));
+        let pod_fields = d["podSecurity"]["pod"].as_array().unwrap();
+        assert!(
+            pod_fields
+                .iter()
+                .any(|f| f["field"].as_str().unwrap_or("").starts_with("volumeTypes")),
+            "volumeTypes change not reported: {pod_fields:?}"
+        );
+    }
+
     // ---- drift (P2-5) ----------------------------------------------------
 
     fn drift_types(p: &Profile) -> Vec<&'static str> {
@@ -5913,6 +6840,8 @@ mod tests {
             covered,
             observed_since: None,
             reason: reason.map(String::from),
+            programs_covered: covered,
+            programs_reason: reason.map(String::from),
             window_hours: 24,
         }
     }
@@ -6447,6 +7376,234 @@ mod tests {
         assert_eq!(cr_mode("SCMP_ACT_ERRNO"), "enforce");
         assert_eq!(cr_mode("SCMP_ACT_KILL_PROCESS"), "enforce");
     }
+
+    // ---- rbac dimension ------------------------------------------------
+
+    /// A container whose pod block reports a given ServiceAccount name, so the
+    /// rbac builder can match it to a stored RBAC row.
+    fn container_with_sa(sa: &str) -> ContainerImages {
+        let mut c = container("app", restricted());
+        c.digests[0].pod_security = json!({ "serviceAccountName": sa });
+        c
+    }
+
+    fn rbac_row(sa: &str, bound_roles: Value) -> crate::rbac_inventory::RbacReadRow {
+        crate::rbac_inventory::RbacReadRow {
+            service_account: sa.into(),
+            bound_roles,
+            truncated: false,
+            updated_at: now().naive_utc(),
+        }
+    }
+
+    #[test]
+    fn rbac_unknown_when_no_row_for_the_service_account() {
+        // A row exists for a different SA, so ingest is live, but not for ours.
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("other", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(p.dimensions.rbac.env.reasons[0].code, "rbac_not_reported");
+        assert!(p.dimensions.rbac.analysis.is_none());
+        assert_eq!(p.dimensions.rbac.env.coverage.level, "none");
+    }
+
+    #[test]
+    fn rbac_unknown_when_no_service_account_reported() {
+        let s = Sources {
+            containers: vec![container("app", restricted())],
+            rbac: Some(rbac_row("default", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(
+            p.dimensions.rbac.env.reasons[0].code,
+            "rbac_no_service_account"
+        );
+        assert!(p.dimensions.rbac.analysis.is_none());
+    }
+
+    #[test]
+    fn rbac_ok_when_service_account_has_no_bound_roles() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let rbac = &p.dimensions.rbac;
+        assert_eq!(rbac.env.status, "ok");
+        let a = rbac.analysis.as_ref().unwrap();
+        assert_eq!(a.service_account, "checkout");
+        assert_eq!(a.bound_role_count, 0);
+        assert!(a.findings.is_empty());
+    }
+
+    #[test]
+    fn rbac_risk_surfaces_a_high_finding_in_the_profile() {
+        let roles = json!([{
+            "kind": "clusterRole",
+            "role": "cluster-admin",
+            "binding": "cluster-admin-binding",
+            "clusterWide": true,
+            "rules": [{
+                "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"],
+                "resourceNames": [], "nonResourceUrls": []
+            }]
+        }]);
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", roles)),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "risk");
+        // The analyser's superuser finding reaches the profile findings list,
+        // tagged to the rbac dimension and carrying the role in its id.
+        let f = p
+            .findings
+            .iter()
+            .find(|f| f.dimension == "rbac")
+            .expect("an rbac finding");
+        assert!(f.id.starts_with("rbac.superuser/"), "{}", f.id);
+        assert_eq!(f.severity, "high");
+        // Informational: rbac does not move the overall posture rollup.
+        assert!(!p.posture.unknown_dimensions.contains(&"rbac"));
+    }
+
+    #[test]
+    fn rbac_finding_ids_are_unique_when_a_role_is_bound_twice() {
+        let bound = |binding: &str, cluster_wide: bool| {
+            json!({
+                "kind": "clusterRole", "role": "admin", "binding": binding,
+                "clusterWide": cluster_wide,
+                "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+            })
+        };
+        let roles = json!([bound("a", false), bound("a", true), bound("b", false)]);
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", roles)),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let ids: Vec<_> = p
+            .findings
+            .iter()
+            .filter(|f| f.dimension == "rbac")
+            .map(|f| f.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 3, "{ids:?}");
+    }
+
+    #[test]
+    fn rbac_stale_row_is_not_ok_and_keeps_its_findings() {
+        let status = |roles: Value, age_secs: i64| {
+            let mut row = rbac_row("checkout", roles);
+            row.updated_at -= chrono::Duration::seconds(age_secs);
+            let s = Sources {
+                containers: vec![container_with_sa("checkout")],
+                rbac: Some(row),
+                ..Default::default()
+            };
+            build(&key(), &s, now()).dimensions.rbac.env
+        };
+        assert_eq!(status(json!([]), RBAC_STALE_SECS).status, "ok");
+        let stale = status(json!([]), RBAC_STALE_SECS + 1);
+        assert_eq!(stale.status, "unknown");
+        assert_eq!(stale.coverage.level, "partial");
+        assert_eq!(stale.reasons[0].code, "rbac_stale");
+        let admin = json!([{
+            "kind": "clusterRole", "role": "admin", "binding": "b", "clusterWide": true,
+            "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+        }]);
+        assert_eq!(status(admin, RBAC_STALE_SECS + 1).status, "risk");
+    }
+
+    #[test]
+    fn rbac_unreadable_row_is_unknown_not_ok() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([{ "kind": "somethingNew" }]))),
+            ..Default::default()
+        };
+        let rbac = build(&key(), &s, now()).dimensions.rbac;
+        assert_eq!(rbac.env.status, "unknown");
+        assert_eq!(rbac.env.reasons[0].code, "rbac_unreadable");
+        assert!(rbac.analysis.is_none());
+    }
+
+    #[test]
+    fn rbac_truncated_row_with_no_findings_is_unknown_not_ok() {
+        // A truncated row that the analyser read as clean must not report `ok`:
+        // a dropped verb/resource could hide a dangerous grant.
+        let row = crate::rbac_inventory::RbacReadRow {
+            service_account: "checkout".into(),
+            bound_roles: json!([]),
+            truncated: true,
+            updated_at: now().naive_utc(),
+        };
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(row),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "unknown");
+        assert_eq!(p.dimensions.rbac.env.coverage.level, "partial");
+        assert!(p.dimensions.rbac.truncated);
+        assert!(p
+            .dimensions
+            .rbac
+            .env
+            .reasons
+            .iter()
+            .any(|r| r.code == "rbac_truncated"));
+    }
+
+    #[test]
+    fn rbac_truncated_row_keeps_a_real_risk_finding() {
+        // Truncation never downgrades a problem that was already found.
+        let roles = json!([{
+            "kind": "clusterRole", "role": "admin", "binding": "b", "clusterWide": true,
+            "rules": [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"],
+                       "resourceNames": [], "nonResourceUrls": []}]
+        }]);
+        let row = crate::rbac_inventory::RbacReadRow {
+            service_account: "checkout".into(),
+            bound_roles: roles,
+            truncated: true,
+            updated_at: now().naive_utc(),
+        };
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(row),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        assert_eq!(p.dimensions.rbac.env.status, "risk");
+    }
+
+    #[test]
+    fn rbac_dimension_serialises_under_dimensions() {
+        let s = Sources {
+            containers: vec![container_with_sa("checkout")],
+            rbac: Some(rbac_row("checkout", json!([]))),
+            ..Default::default()
+        };
+        let p = build(&key(), &s, now());
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["dimensions"]["rbac"]["status"], "ok");
+        assert_eq!(
+            v["dimensions"]["rbac"]["analysis"]["serviceAccount"],
+            "checkout"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -6521,6 +7678,716 @@ mod live_tests {
             kind: "Deployment".into(),
             name: "checkout".into(),
         }
+    }
+
+    /// `POST /rbac/spec` to the rbac dimension: only the workload's own
+    /// ServiceAccount is read, and nothing reported is `unknown`.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_rbac_post_reaches_the_profile() {
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-rbac";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '6', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM rbac_service_account_permissions WHERE namespace = '{ns}'; \
+             UPDATE workload_containers SET pod_security = '{{\"serviceAccountName\": \"web\"}}' \
+             WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(
+                    crate::auth::AuthConfig::from_lookup(|k| {
+                        (k == "BROKER_TOKEN_RBAC").then(|| "rbac-token-0123456789".to_string())
+                    })
+                    .unwrap(),
+                ))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::add_rbac_spec),
+        )
+        .await;
+        let status = |conn: &mut PgConnection| {
+            let k = key(ns);
+            let s = load_sources(conn, &k).unwrap();
+            build(&k, &s, Utc::now()).dimensions.rbac.env.status
+        };
+        let admin = json!([{
+            "kind": "clusterRole", "role": "cluster-admin", "binding": "b", "clusterWide": true,
+            "rules": [{ "apiGroups": ["*"], "resources": ["*"], "verbs": ["*"] }]
+        }]);
+        for (sa, roles, upserted, want) in [
+            ("", &admin, 0, "unknown"),
+            ("other", &admin, 1, "unknown"),
+            ("web", &json!([]), 1, "ok"),
+            ("web", &admin, 1, "risk"),
+        ] {
+            let req = actix_web::test::TestRequest::post()
+                .uri("/rbac/spec")
+                .insert_header(("Authorization", "Bearer rbac-token-0123456789"))
+                .set_json(json!({
+                    "serviceAccount": { "namespace": ns, "name": sa }, "boundRoles": roles
+                }))
+                .to_request();
+            let body: Value = actix_web::test::call_and_read_body_json(&app, req).await;
+            assert_eq!(body["upserted"], upserted, "{sa}");
+            assert_eq!(status(&mut conn), want, "{sa}");
+        }
+    }
+
+    /// The node's scan of an image to the profile and the compliance check.
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_image_secrets_reach_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-imagesecrets";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        let digest = format!("sha256:{}", "8".repeat(64));
+        let k = key(ns);
+        let mut check = |secrets: Option<Value>| {
+            conn.batch_execute(&format!(
+                "DELETE FROM node_catalog_claims WHERE inventory_digest = '{digest}';"
+            ))
+            .unwrap();
+            if let Some(s) = secrets {
+                conn.batch_execute(&format!(
+                    "INSERT INTO node_catalog_claims (inventory_digest, state, epoch, secrets) \
+                     VALUES ('{digest}', 'done', 1, '{s}');"
+                ))
+                .unwrap();
+            }
+            let p = build(&k, &load_sources(&mut conn, &k).unwrap(), Utc::now());
+            let hit = p
+                .findings
+                .iter()
+                .any(|f| f.id == "podSecurity.imageSecrets");
+            (
+                crate::compliance::evaluate(&p)["imageSecrets"].clone(),
+                hit,
+                p.content_hash.clone(),
+            )
+        };
+        let (before, hit, hash) = check(None);
+        assert!(matches!(before, Outcome::Unknown(_)) && !hit);
+        let clean = json!({ "found": [], "complete": true });
+        assert_eq!(check(Some(clean)), (Outcome::Pass, false, hash.clone()));
+        let (partial, hit, _) = check(Some(json!({ "found": [], "complete": false })));
+        assert!(matches!(partial, Outcome::Unknown(_)) && !hit);
+        let found = json!({ "found": [{ "path": "/app/tls.key", "what": "private key" }], "complete": false });
+        assert_eq!(
+            check(Some(found)),
+            (
+                Outcome::Fail("app: private key in /app/tls.key".into()),
+                true,
+                hash
+            )
+        );
+        check(None);
+    }
+
+    /// `POST /config/secrets` to the profile and the compliance check.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_config_secrets_post_reaches_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-configmaps";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '7', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM config_secrets WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let auth = crate::auth::AuthConfig::from_lookup(|k| match k {
+            "BROKER_TOKEN_RBAC" => Some("rbac-token-0123456789".to_string()),
+            "BROKER_TOKEN_READ" => Some("read-token-0123456789".to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(auth))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::config_secrets::add_config_secrets),
+        )
+        .await;
+        let k = key(ns);
+        let check = |conn: &mut PgConnection| {
+            let p = build(&k, &load_sources(conn, &k).unwrap(), Utc::now());
+            let hit = p
+                .findings
+                .iter()
+                .any(|f| f.id == "podSecurity.configMapSecrets");
+            let hash = p.content_hash.clone();
+            (
+                crate::compliance::evaluate(&p)["configMapSecrets"].clone(),
+                hit,
+                hash,
+            )
+        };
+        let (before, hit, hash) = check(&mut conn);
+        assert!(matches!(before, Outcome::Unknown(_)) && !hit);
+        let pod = load_sources(&mut conn, &k).unwrap().live_pods[0].clone();
+        let send = |groups: Value, token: &str| {
+            actix_web::test::TestRequest::post()
+                .uri("/config/secrets")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(json!({ "namespace": ns, "groups": groups }))
+                .to_request()
+        };
+        let refused =
+            actix_web::test::try_call_service(&app, send(json!([]), "read-token-0123456789")).await;
+        let status = match refused {
+            Ok(r) => r.status(),
+            Err(e) => e.as_response_error().status_code(),
+        };
+        assert_eq!(status, 403);
+
+        let entry = "ConfigMap app: DB_PASSWORD";
+        for (groups, want, finds) in [
+            (
+                json!([{ "pods": ["someone-else"], "found": [entry] }]),
+                None,
+                false,
+            ),
+            (
+                json!([{ "pods": [pod], "found": [entry] }]),
+                Some(Outcome::Fail(entry.into())),
+                true,
+            ),
+            (
+                json!([{ "pods": [pod], "found": [] }]),
+                Some(Outcome::Pass),
+                false,
+            ),
+        ] {
+            let body: Value = actix_web::test::call_and_read_body_json(
+                &app,
+                send(groups, "rbac-token-0123456789"),
+            )
+            .await;
+            assert_eq!(body["upserted"], 1);
+            let (got, hit, now) = check(&mut conn);
+            match want {
+                Some(w) => assert_eq!(got, w),
+                None => assert!(matches!(got, Outcome::Unknown(_)), "{got:?}"),
+            }
+            assert_eq!(hit, finds);
+            // Not a new version of the profile.
+            assert_eq!(now, hash);
+        }
+    }
+
+    /// `POST /network/outside-access` to the profile.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_outside_access_reaches_the_profile() {
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-outside";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM outside_access WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let k = key(ns);
+        let s = load_sources(&mut conn, &k).unwrap();
+        let before = build(&k, &s, Utc::now());
+        assert!(before.dimensions.network.outside_access.is_none());
+        let way = json!({ "kind": "LoadBalancer", "name": "Service/web", "scope": "public" });
+        let body = json!({ "namespace": ns, "groups": [
+            { "pods": ["someone-else"], "state": "none" },
+            { "pods": [s.live_pods[0]], "state": "open", "ways": [way] },
+        ]});
+        for (token, status, upserted) in [
+            ("", 503, None),
+            ("wrong-token-0123456789", 401, None),
+            ("ingest-token-0123456789", 403, None),
+            ("rbac-token-0123456789", 200, Some(1)),
+            // Unchanged inside the refresh window: no write.
+            ("rbac-token-0123456789", 200, Some(0)),
+        ] {
+            let auth = crate::auth::AuthConfig::from_lookup(|k| match k {
+                _ if token.is_empty() => None,
+                "BROKER_TOKEN_RBAC" => Some("rbac-token-0123456789".to_string()),
+                "BROKER_TOKEN_INGEST" => Some("ingest-token-0123456789".to_string()),
+                _ => None,
+            })
+            .unwrap();
+            let app = actix_web::test::init_service(
+                actix_web::App::new()
+                    .app_data(web::Data::new(pool.clone()))
+                    .app_data(web::Data::new(auth))
+                    .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                    .service(crate::outside_access::add_outside_access),
+            )
+            .await;
+            let req = actix_web::test::TestRequest::post()
+                .uri("/network/outside-access")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(&body)
+                .to_request();
+            match actix_web::test::try_call_service(&app, req).await {
+                Err(e) => assert_eq!(e.as_response_error().status_code(), status),
+                Ok(r) => {
+                    assert_eq!(r.status(), status);
+                    if let Some(n) = upserted {
+                        let b: Value = actix_web::test::read_body_json(r).await;
+                        assert_eq!(b["upserted"], n);
+                    }
+                }
+            }
+        }
+        let s = load_sources(&mut conn, &k).unwrap();
+        let p = build(&k, &s, Utc::now());
+        let v = serde_json::to_value(&p.dimensions.network).unwrap();
+        assert_eq!(
+            (
+                &v["outsideAccess"]["state"],
+                &v["outsideAccess"]["ways"][0]["name"]
+            ),
+            (&json!("open"), &json!("Service/web"))
+        );
+        // It says how a pod is reached, not whether that is wrong.
+        assert_eq!(p.dimensions.network.env, before.dimensions.network.env);
+        assert_eq!(p.findings, before.findings);
+        // Nothing scanned its images, so an attack path is neither there nor not.
+        use crate::attack_path::{list, State};
+        let mut path = p.attack_path.clone().unwrap();
+        assert_eq!(path.state, State::Unknown);
+        assert_eq!(p.content_hash, before.content_hash);
+        // Someone else's rows may be in this database: compare with before.
+        let count = |v: &Value, k: &str| v["counts"][k].as_i64().unwrap();
+        let empty = list(&mut conn, &Default::default()).unwrap();
+        let mut stored = p.clone();
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "unknown"), count(&empty, "unknown") + 1);
+        path.state = State::Path;
+        path.scope = Some(crate::outside_access::Scope::Public);
+        path.exploitable = Some(3);
+        stored.attack_path = Some(path);
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "path"), count(&empty, "path") + 1);
+        let mine: Vec<&Value> = seen["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["namespace"] == ns)
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0]["attackPath"]["scope"], "public");
+        // Good news from a profile that is not renewed any more is none.
+        let quiet = stored.attack_path.as_mut().unwrap();
+        quiet.state = State::Exposed;
+        quiet.not_judged = vec![crate::attack_path::GainKind::Secrets];
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(
+            count(&seen, "exposedNotJudged"),
+            count(&empty, "exposedNotJudged") + 1
+        );
+        conn.batch_execute(&format!(
+            "UPDATE workload_profile_latest SET computed_at = computed_at - interval '2 days' \
+             WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "unknown"), count(&empty, "unknown") + 1);
+        stored.attack_path = None;
+        store_snapshot(&mut conn, &k, &stored, 5).unwrap();
+        let seen = list(&mut conn, &Default::default()).unwrap();
+        assert_eq!(count(&seen, "notReported"), count(&empty, "notReported"));
+        reset(&mut conn, ns);
+        conn.batch_execute(&format!(
+            "DELETE FROM outside_access WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+    }
+
+    /// A workload nobody can reach, behind one that can be got into.
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_attack_path_through_a_neighbour() {
+        use crate::attack_path::{list, neighbours};
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-through";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '9', "{}");
+        let k = key(ns);
+        let rule = |dir: &str, kind: &str, name: &str, port: &str| NetRuleRow {
+            dir: dir.into(),
+            proto: "TCP".into(),
+            port: Some(port.into()),
+            peer_kind: Some(kind.into()),
+            peer_namespace: Some(ns.into()),
+            peer_workload_kind: Some("Deployment".into()),
+            peer_workload_name: Some(name.into()),
+            peer_name: None,
+            ip: None,
+        };
+        let rules = [
+            rule("INGRESS", "pod", "front", "5432"),
+            rule("INGRESS", "pod", "front", "8080"),
+            rule("INGRESS", "pod", "quiet", "5432"),
+            rule("INGRESS", "pod", "gone", "5432"),
+            rule("INGRESS", "pod", &k.name, "5432"),
+            rule("EGRESS", "pod", "upstream", "443"),
+            rule("INGRESS", "service", "svc", "5432"),
+        ];
+        // `gone` has no running pod.
+        for name in ["front", "quiet", "upstream"] {
+            conn.batch_execute(&format!(
+                "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, workload_kind, \
+                     workload_name, is_dead, time_stamp, node_name) \
+                 VALUES ('{ns}-{name}', '10.99.77.1', '{ns}', 'Deployment', '{name}', false, now(), 'n1');"
+            ))
+            .unwrap();
+        }
+        let look = |conn: &mut PgConnection| {
+            let n = neighbours(conn, &k, &rules, false).unwrap();
+            let via: Vec<String> = n
+                .via
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{} {:?} {}",
+                        v.name.as_deref().unwrap(),
+                        v.scope,
+                        v.ports.join(",")
+                    )
+                })
+                .collect();
+            (via, n.unknown)
+        };
+        // No profile of either yet.
+        assert_eq!(look(&mut conn), (vec![], 2));
+        let set = |conn: &mut PgConnection, name: &str, path: Value, age: &str| {
+            conn.batch_execute(&format!(
+                "INSERT INTO workload_profile_latest (cluster_id, pod_namespace, workload_kind, \
+                     workload_name, revision, content_hash, posture_status, summary, computed_at) \
+                 VALUES ('primary', '{ns}', 'Deployment', '{name}', 1, 'h', 'ok', \
+                     '{}'::jsonb, timezone('UTC', now()) - interval '{age}') \
+                 ON CONFLICT (cluster_id, pod_namespace, workload_kind, workload_name) \
+                 DO UPDATE SET summary = EXCLUDED.summary, computed_at = EXCLUDED.computed_at;",
+                json!({ "attackPath": path })
+            ))
+            .unwrap();
+        };
+        let exposed = json!({ "state": "exposed", "scope": "public" });
+        set(&mut conn, "front", exposed.clone(), "1 minute");
+        set(&mut conn, "quiet", json!({ "state": "none" }), "1 minute");
+        set(&mut conn, "upstream", exposed.clone(), "1 minute");
+        let front = "front Public TCP/5432,TCP/8080".to_string();
+        assert_eq!(look(&mut conn), (vec![front.clone()], 0));
+        // Not renewed any more: a path stays, the rest is not known.
+        set(&mut conn, "front", exposed, "2 days");
+        set(&mut conn, "quiet", json!({ "state": "none" }), "2 days");
+        assert_eq!(look(&mut conn), (vec![], 2));
+        let path = json!({ "state": "path", "scope": "public" });
+        set(&mut conn, "front", path, "2 days");
+        assert_eq!(look(&mut conn), (vec![front.clone()], 1));
+        // Its node went silent: its pods are taken for dead, and may well run.
+        let front_is = |conn: &mut PgConnection, dead: bool, age: &str| {
+            conn.batch_execute(&format!(
+                "UPDATE pod_details SET is_dead = {dead}, node_name = '{ns}-silent', \
+                     time_stamp = timezone('UTC', now()) - interval '{age}' \
+                 WHERE pod_name = '{ns}-front';"
+            ))
+            .unwrap();
+        };
+        front_is(&mut conn, true, "1 hour");
+        assert_eq!(look(&mut conn), (vec![front.clone()], 1));
+        set(
+            &mut conn,
+            "front",
+            json!({ "state": "exposed", "scope": "public" }),
+            "1 minute",
+        );
+        assert_eq!(look(&mut conn), (vec![], 2));
+        front_is(&mut conn, true, "2 days");
+        assert_eq!(look(&mut conn), (vec![], 1));
+        front_is(&mut conn, false, "1 minute");
+        assert_eq!(look(&mut conn), (vec![front], 1));
+        // An address in a private range that nobody owns.
+        let stray = NetRuleRow {
+            peer_kind: None,
+            peer_namespace: None,
+            peer_workload_kind: None,
+            peer_workload_name: None,
+            ip: Some("10.99.77.200".into()),
+            ..rule("INGRESS", "pod", "x", "5432")
+        };
+        let outsider = NetRuleRow {
+            ip: Some("203.0.113.9".into()),
+            ..stray.clone()
+        };
+        let odd = [stray.clone(), stray, outsider];
+        assert_eq!(neighbours(&mut conn, &k, &odd, false).unwrap().unnamed, 1);
+        // Its own way in may be there, or is not.
+        for (state, none, unknown) in [
+            ("through", false, 2),
+            ("through", true, 1),
+            ("unknown", false, 2),
+            // What it does not know is about who connects to it.
+            ("unknown", true, 1),
+        ] {
+            let p = json!({ "state": state, "noWayIn": none });
+            set(&mut conn, "front", p, "1 minute");
+            assert_eq!(look(&mut conn), (vec![], unknown));
+        }
+
+        // Listed after the ones with a way in of their own, and counted.
+        let p = json!({ "state": "through", "exploitable": 2, "scope": null, "doubts": [],
+            "through": [{ "scope": "public" }], "gains": [{}] });
+        set(&mut conn, "front", p, "1 minute");
+        let quiet = json!({ "state": "unknown", "exploitable": 2, "gains": [{}] });
+        set(&mut conn, "quiet", quiet, "1 minute");
+        let own = json!({ "state": "path", "exploitable": 1, "scope": "private", "gains": [{}] });
+        set(&mut conn, "upstream", own, "1 minute");
+        let seen = list(&mut conn, &crate::namespace_limit::Only::these(&[ns])).unwrap();
+        let names: Vec<&str> = seen["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["upstream", "front"]);
+        assert_eq!(seen["counts"]["through"], 1);
+        let page = list_workloads(&mut conn, Some(ns), None, None, None, None, false, 10).unwrap();
+        let front = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "front")
+            .unwrap();
+        assert_eq!(front["attackPath"]["state"], "through");
+        assert!(front["attackPath"].get("through").is_none());
+        assert_eq!(seen["counts"]["unknown"], 1);
+        conn.batch_execute(&format!(
+            "DELETE FROM pod_details WHERE pod_namespace = '{ns}'; \
+             DELETE FROM workload_profile_latest WHERE pod_namespace = '{ns}';"
+        ))
+        .unwrap();
+        reset(&mut conn, ns);
+    }
+
+    /// `POST /network/policies` to the profile and the compliance checks.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_network_policy_post_reaches_the_profile() {
+        use crate::compliance::Outcome;
+        let mut conn = live_conn();
+        let ns = "kgtest-profile-netpol";
+        reset(&mut conn, ns);
+        seed(&mut conn, ns, '8', "{}");
+        conn.batch_execute(&format!(
+            "DELETE FROM network_policy_coverage WHERE namespace = '{ns}';"
+        ))
+        .unwrap();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let auth = |on: bool| {
+            crate::auth::AuthConfig::from_lookup(|k| {
+                (on && k == "BROKER_TOKEN_RBAC").then(|| "rbac-token-0123456789".to_string())
+            })
+            .unwrap()
+        };
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(auth(true)))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::netpolicy_inventory::add_network_policies),
+        )
+        .await;
+        let k = key(ns);
+        let s = load_sources(&mut conn, &k).unwrap();
+        assert!(build(&k, &s, Utc::now())
+            .dimensions
+            .network
+            .policy
+            .enforced
+            .is_none());
+        let pod = s.live_pods[0].clone();
+        let side = |state: &str| json!({ "state": state, "policies": ["NetworkPolicy/a"], "reason": "why" });
+        let send = |body: Value, token: &str| {
+            actix_web::test::TestRequest::post()
+                .uri("/network/policies")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(body)
+                .to_request()
+        };
+        let good = json!({ "namespace": ns, "groups": [
+            { "pods": ["someone-else"], "ingress": side("open"), "egress": side("open") },
+            { "pods": [pod], "ingress": side("restricted"), "egress": side("open"), "ciliumEndpoint": true },
+        ]});
+        let refused =
+            actix_web::test::try_call_service(&app, send(good.clone(), "wrong-token-0123456789"))
+                .await
+                .err()
+                .expect("a wrong token is refused");
+        assert_eq!(refused.as_response_error().status_code(), 401);
+        let body: Value = actix_web::test::call_and_read_body_json(
+            &app,
+            send(good.clone(), "rbac-token-0123456789"),
+        )
+        .await;
+        assert_eq!(body["upserted"], 1);
+        // Unchanged inside the refresh window: no write.
+        let body: Value =
+            actix_web::test::call_and_read_body_json(&app, send(good, "rbac-token-0123456789"))
+                .await;
+        assert_eq!(body["upserted"], 0);
+
+        let mut s = load_sources(&mut conn, &k).unwrap();
+        let p = build(&k, &s, Utc::now());
+        let v = serde_json::to_value(&p.dimensions.network.policy.enforced).unwrap();
+        assert_eq!(
+            (&v["ingress"]["state"], &v["pods"]),
+            (&json!("restricted"), &json!(1))
+        );
+        // Only the CNI's own answer makes a policy count.
+        for (cni, want) in [
+            ("enforced", "pass"),
+            ("unenforced", "fail"),
+            ("mixed", "unknown"),
+            ("unknown", "unknown"),
+        ] {
+            s.policies.as_mut().unwrap().enforcement = cni.into();
+            let got = crate::compliance::evaluate(&build(&k, &s, Utc::now()));
+            let word = match &got["networkIngress"] {
+                Outcome::Pass => "pass",
+                Outcome::Fail(_) => "fail",
+                Outcome::Unknown(_) => "unknown",
+            };
+            assert_eq!(word, want, "{cni}");
+            assert_eq!(got["networkEgress"], Outcome::Fail("why".into()));
+        }
+        // Only the nodes its pods run on count, and one with no facts is unknown.
+        for (facts, want) in [
+            ("", "unknown"),
+            (
+                "('kgtest-np-a', 'enforced'), ('kgtest-np-b', 'unenforced')",
+                "enforced",
+            ),
+        ] {
+            conn.batch_execute(&format!(
+                "UPDATE pod_details SET node_name = 'kgtest-np-a' WHERE pod_namespace = '{ns}'; \
+                 DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';"
+            ))
+            .unwrap();
+            if !facts.is_empty() {
+                conn.batch_execute(&format!(
+                    "INSERT INTO node_facts (node_name, provider, distro, cni, ip_family, node_os, time_stamp, policy_enforcement) \
+                     SELECT n, 'x', 'x', 'x', 'ipv4', 'x', timezone('UTC', NOW()), e FROM (VALUES {facts}) v(n, e);"
+                ))
+                .unwrap();
+            }
+            let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+            assert_eq!(read.enforcement, want);
+        }
+        // Nor does an old answer count.
+        conn.batch_execute(
+            "UPDATE node_facts SET time_stamp = timezone('UTC', NOW()) - interval '3 hours' \
+             WHERE node_name LIKE 'kgtest-np-%';",
+        )
+        .unwrap();
+        let read = load_sources(&mut conn, &k).unwrap().policies.unwrap();
+        assert_eq!(read.enforcement, "unknown");
+        conn.batch_execute("DELETE FROM node_facts WHERE node_name LIKE 'kgtest-np-%';")
+            .unwrap();
+        // It is not part of what a revision records.
+        s.policies = None;
+        assert_eq!(build(&k, &s, Utc::now()).content_hash, p.content_hash);
+    }
+
+    /// A node's facts are what it last reported, nothing kept from before.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_network_policy_node_facts_are_replaced() {
+        let mut conn = live_conn();
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(ConnectionManager::<PgConnection>::new(
+                std::env::var("KG_TEST_DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let app = actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(web::Data::new(pool))
+                .app_data(web::Data::new(
+                    crate::auth::AuthConfig::from_lookup(|_| None).unwrap(),
+                ))
+                .wrap(actix_web::middleware::from_fn(crate::auth::authenticate))
+                .service(crate::add_node_facts),
+        )
+        .await;
+        #[derive(QueryableByName, Debug, PartialEq)]
+        struct F {
+            #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+            policy_enforcement: Option<String>,
+            #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+            policy_agent: Option<String>,
+        }
+        for (enforcement, agent) in [
+            (Some("enforced"), Some("cilium")),
+            (Some("unknown"), None),
+            (None, None), // an older controller
+        ] {
+            let req = actix_web::test::TestRequest::post()
+                .uri("/node/facts")
+                .set_json(json!({
+                    "node_name": "kgtest-np-facts", "provider": "x", "distro": "x", "cni": "x",
+                    "ip_family": "ipv4", "node_os": "x",
+                    "policy_enforcement": enforcement, "policy_agent": agent
+                }))
+                .to_request();
+            assert!(actix_web::test::call_service(&app, req)
+                .await
+                .status()
+                .is_success());
+            let got: F = sql_query(
+                "SELECT policy_enforcement, policy_agent FROM node_facts \
+                 WHERE node_name = 'kgtest-np-facts'",
+            )
+            .get_result(&mut conn)
+            .unwrap();
+            let want = F {
+                policy_enforcement: enforcement.map(String::from),
+                policy_agent: agent.map(String::from),
+            };
+            assert_eq!(got, want);
+        }
+        conn.batch_execute("DELETE FROM node_facts WHERE node_name = 'kgtest-np-facts'")
+            .unwrap();
     }
 
     /// Two snapshotters storing the same workload at once (an old leader's
@@ -7032,6 +8899,61 @@ mod live_tests {
             started.elapsed()
         );
         reset(&mut live_conn(), ns);
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_provenance_counts_when_it_verifies_and_names_who_and_what() {
+        let mut conn = live_conn();
+        let d = format!("sha256:{}", "9".repeat(64));
+        let slsa = "https://slsa.dev/provenance/v1";
+        let good = json!({"predicateType": slsa, "verified": true, "signerKind": "keyless",
+            "issuer": "https://token.actions.githubusercontent.com", "san": "https://github.com/example/app/x@refs/heads/main",
+            "provenance": {"builderId": "https://github.com/example/app/x", "sourceRepo": "https://github.com/example/app"}});
+        let without = |k: &str| {
+            let mut a = good.clone();
+            a.as_object_mut().unwrap().remove(k);
+            a
+        };
+        let failed = |e: &str| json!({"predicateType": slsa, "verified": false, "error": e});
+        let sbom = json!({"predicateType": "https://cyclonedx.org/bom", "verified": false, "error": "bad_signature"});
+        let mut state = |attestations: Value, complete: bool| {
+            conn.batch_execute(&format!(
+                "DELETE FROM image_attestations WHERE digest = '{d}'; \
+                 INSERT INTO image_attestations (digest, repository, verdict, attestations, provenance_complete, checked_at) \
+                 VALUES ('{d}', 'ghcr.io/example/app', 'verified', '{attestations}'::jsonb, {complete}, timezone('UTC', NOW()))"
+            ))
+            .unwrap();
+            let row = sql_query(SIGNATURES_SQL)
+                .bind::<Array<Text>, _>(vec![d.clone()])
+                .bind::<BigInt, _>(SIGNERS_PER_DIGEST)
+                .bind::<BigInt, _>(10)
+                .get_result::<SignatureRow>(&mut conn)
+                .unwrap();
+            (row.provenance, row.builds)
+        };
+        let (p, builds) = state(json!([failed("bad_signature"), good]), false);
+        assert_eq!(p, "verified");
+        assert_eq!(builds[0]["sourceRepo"], "https://github.com/example/app");
+        assert_eq!(builds.as_array().unwrap().len(), 1);
+        for (attestations, complete, want) in [
+            (json!([]), true, "none"),
+            (json!([sbom]), true, "none"),
+            // The registry was not read in full, or the component does not say.
+            (json!([]), false, "unknown"),
+            (json!([failed("bad_signature")]), true, "invalid"),
+            (json!([failed("timeout")]), true, "unknown"),
+            // Signed, but by no one or about nothing.
+            (json!([without("san")]), true, "unknown"),
+            (json!([without("provenance")]), true, "unknown"),
+        ] {
+            let got = state(attestations.clone(), complete);
+            assert_eq!(got, (want.to_string(), json!([])), "{attestations}");
+        }
+        conn.batch_execute(&format!(
+            "DELETE FROM image_attestations WHERE digest = '{d}'"
+        ))
+        .unwrap();
     }
 
     /// Contract v1.8 against the real schema: signature rows join by

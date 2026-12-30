@@ -179,6 +179,8 @@ func (c *BrokerClient) get(ctx context.Context, path string, out any) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	// Told apart from people in the broker's access log.
+	req.Header.Set("X-Kguardian-Component", "evaluator")
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

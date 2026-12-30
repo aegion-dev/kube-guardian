@@ -30,12 +30,21 @@ pub mod catalog;
 pub mod compute_config;
 pub mod compute_registry;
 pub mod compute_sampler;
+/// Programs the image did not ship: reported or refused.
+pub mod connection_guard;
 pub mod contention;
+pub mod dns_names;
 /// Startup syscall capture: containers that run before the pod watcher
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;
+pub mod exec_guard;
+pub mod file_changes;
 pub mod log;
+pub mod node_checks;
 pub mod node_facts;
+pub mod node_packages;
+pub mod plain_secrets;
+pub mod policy_enforcement;
 /// Capability use per container (P2-7).
 pub mod runtime_capabilities;
 /// Per-container executables and executable mappings (P1-2).
@@ -44,3 +53,5 @@ pub mod runtime_inventory;
 /// one stopping means. Replaces the `try_join!` fabric main used to
 /// have; see the module docs for what that fused together.
 pub mod supervisor;
+/// The pods the exec guard and file changes watch, and their reports.
+pub mod watched_pods;

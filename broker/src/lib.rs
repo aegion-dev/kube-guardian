@@ -1,47 +1,89 @@
+pub mod access_log;
+pub mod access_log_forward;
 mod add;
 pub mod admission;
+pub mod admission_images;
+mod alerts;
+pub mod api_keys;
+pub mod attack_path;
 mod attestation;
 mod audit;
 pub mod auth;
 mod background_index;
+pub mod ci_scans;
+pub mod compliance;
+pub mod compliance_exceptions;
+pub mod compliance_frameworks;
+pub mod compliance_history;
+pub mod compliance_nodes;
 mod compute;
 mod compute_api;
 mod compute_types;
+pub mod config_secrets;
+pub mod connection_guard;
+mod connection_rules;
+pub mod dns_names;
 mod error;
+pub mod exec_guard;
+pub mod file_changes;
+mod follow_ups;
 mod get;
 mod image_inventory;
+mod image_secrets;
 mod image_trust;
 pub mod in_use;
 pub mod in_use_store;
 mod ip;
+mod jira;
 pub mod leader;
+mod mail;
 mod maintenance;
+pub mod malware;
+pub mod namespace_limit;
+mod neighbours;
 mod netpol;
+pub mod netpolicy_inventory;
 pub mod node_catalog;
+pub mod node_checks;
+pub mod node_identity;
+pub mod node_packages;
 mod node_status;
+pub mod outside_access;
 mod peer;
 mod pod_security;
 mod profile_drift;
 mod profile_export;
+mod profile_vulns;
+mod pss_frameworks;
+pub mod rbac_analysis;
+mod rbac_inventory;
 mod read_budget;
+pub mod report;
 mod retention;
+pub mod right_sizing;
 pub mod routes;
 pub mod runtime_capabilities;
 pub mod runtime_inventory;
+mod runtime_threats;
+pub mod scim;
 mod seccomp;
 mod seccomp_denial;
 mod seccomp_profiles_cache;
+mod setup;
 pub mod supplychain;
 mod supplychain_read;
 mod telemetry;
 mod types;
+pub mod ui_roles;
 mod version_check;
+mod watch_modes;
 mod workload_profile;
 pub use add::{
-    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_svc_details,
-    mark_pod_dead,
+    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_rbac_spec,
+    add_svc_details, mark_pod_dead,
 };
 pub use admission::get_attestation_policy;
+pub use alerts::{render_metrics as render_alert_metrics, spawn as spawn_alerts};
 pub use attestation::{
     attestation_resource, get_attestations, get_running_attestations,
     render_metrics as attestation_metrics, spawn_retention as spawn_attestation_retention,
@@ -125,3 +167,6 @@ pub(crate) mod test_support {
         ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
+
+#[cfg(test)]
+mod openapi_tests;

@@ -12,6 +12,9 @@ import { apiClient } from '../services/api';
 import { createRowIdentityResolver, type IdentitySources, type TrafficIdentity } from './trafficIdentity';
 import { observedPort, observedProtocol, quoteYamlValue } from './networkPolicyGenerator';
 import { isValidCidr, peerCIDR } from './ipCidr';
+import { ciliumRuleHasPeers, isValidFqdn, ruledForNames } from './ciliumNames';
+
+export { ciliumRuleHasPeers };
 import { collapseToServiceIdentity, identityKey, newerRow, selectorlessServiceComment, unattributedPeerComment } from './peerComments';
 import { mapServicePort, servicePortsByRow, unmappedServicePortComments } from './serviceTargetPort';
 import { specNodeName } from './hostNetwork';
@@ -437,18 +440,6 @@ export async function generateCiliumNetworkPolicy(
   return policy;
 }
 
-/**
- * Whether a rule renders: it names at least one endpoint selector, CIDR or
- * entity. A rule with none selects every peer (with only `toPorts`, every
- * peer on those ports), so a rule the editor holds with no peers is left out
- * of the YAML rather than exported as allow-all; the editor says so on the
- * rule. An empty selector (`matchLabels: {}`) is an explicit peer and counts.
- */
-export function ciliumRuleHasPeers(rule: CiliumIngressRule | CiliumEgressRule): boolean {
-  const r = rule as CiliumIngressRule & CiliumEgressRule;
-  return [r.fromEndpoints, r.fromCIDR, r.fromEntities, r.toEndpoints, r.toCIDR, r.toEntities].some((peers) => (peers?.length ?? 0) > 0);
-}
-
 /** A Cilium `toPorts` port: 0-65535 (0 is any port) or a named port. */
 export function isValidCiliumPort(port: string): boolean {
   return /^[0-9]+$/.test(port) ? Number(port) <= 65535 : /^(?=.{1,15}$)(?=.*[a-z])[a-z0-9]+(-[a-z0-9]+)*$/.test(port);
@@ -472,7 +463,7 @@ export function invalidCiliumPorts(policy: CiliumNetworkPolicy): string[] {
   return out;
 }
 
-/** Every malformed CIDR in the rules that render, as
+/** Every malformed CIDR and DNS name in the rules that render, as
  *  `<direction> rule <n>: cidr "<value>"`. Typed values only (see invalidPolicyCidrs). */
 export function invalidCiliumCidrs(policy: CiliumNetworkPolicy): string[] {
   const out: string[] = [];
@@ -482,6 +473,8 @@ export function invalidCiliumCidrs(policy: CiliumNetworkPolicy): string[] {
       const r = rule as CiliumIngressRule & CiliumEgressRule;
       [...(r.fromCIDR ?? []), ...(r.toCIDR ?? [])].filter((c) => !isValidCidr(c))
         .forEach((c) => out.push(`${dir} rule ${i + 1}: cidr "${c}"`));
+      (r.toFQDNs ?? []).filter((n) => !isValidFqdn(n))
+        .forEach((n) => out.push(`${dir} rule ${i + 1}: name "${n}"`));
     });
   });
   return out;
@@ -490,7 +483,8 @@ export function invalidCiliumCidrs(policy: CiliumNetworkPolicy): string[] {
 /** A numeric port as a plain decimal (`0080` → `80`); names as typed. */
 const ciliumPortValue = (port: string): string => (/^[0-9]+$/.test(port) ? String(Number(port)) : port);
 
-export function ciliumPolicyToYAML(policy: CiliumNetworkPolicy): string {
+export function ciliumPolicyToYAML(edited: CiliumNetworkPolicy): string {
+  const policy = ruledForNames(edited);
   const yaml: string[] = [];
 
   yaml.push(...yamlComments(policy.warnings));
@@ -599,6 +593,12 @@ export function ciliumPolicyToYAML(policy: CiliumNetworkPolicy): string {
           yaml.push(`    - ${quoteYamlValue(cidr)}`);
         });
       }
+      if (rule.toFQDNs && rule.toFQDNs.length > 0) {
+        yaml.push('    toFQDNs:');
+        rule.toFQDNs.forEach((name) => {
+          yaml.push(`    - matchName: ${quoteYamlValue(name)}`);
+        });
+      }
       if (rule.toPorts && rule.toPorts.length > 0) {
         yaml.push('    toPorts:');
         rule.toPorts.forEach((portRule) => {
@@ -607,6 +607,9 @@ export function ciliumPolicyToYAML(policy: CiliumNetworkPolicy): string {
             yaml.push(`      - port: "${ciliumPortValue(pp.port)}"`);
             yaml.push(`        protocol: ${pp.protocol}`);
           });
+          if (rule.dnsLookups) {
+            yaml.push('      rules:', '        dns:', '        - matchPattern: "*"');
+          }
         });
       }
     });

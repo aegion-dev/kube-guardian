@@ -771,6 +771,41 @@ fn live_database_paged_sbom_assembles_out_of_order_with_duplicates() {
 
 #[test]
 #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_a_run_of_a_job_joins_by_tag() {
+    let mut conn = live_conn();
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../test/fixtures/contracts/job-runs.json")).unwrap();
+    // (a run in a report, the workload, whether it is a run of it)
+    let mut cases = vec![];
+    for t in table["runs"].as_array().unwrap() {
+        let run = t["job"].as_str().unwrap();
+        cases.push((run, t["workload"].as_str().unwrap(), true));
+    }
+    cases.extend([
+        ("nas-other-job", "nas", false),
+        ("nasty-x7k2p", "nas", false),
+        ("nas-20261229-030000-other-job", "nas", false),
+    ]);
+    for (i, (run, workload, joins)) in (0u32..).zip(cases) {
+        for (k, kind) in [(0, "Job"), (1, "CronJob")] {
+            let (image, payload) = (d(100 + 2 * i + k), d(200 + 2 * i + k));
+            let repo = format!("example/{}{i}", kind.to_lowercase());
+            let full = format!("ghcr.io/{repo}");
+            seed_inventory(&mut conn, &image, &full, "1", kind, workload, "main", 0);
+            let mut v = vulns_json(&payload, "2026-09-20T08:00:00Z", &[]);
+            v["image"]["repository"] = json!(repo);
+            v["image"]["tag"] = json!("1");
+            v["observed_in"] =
+                json!([{"namespace": NS, "kind": "Job", "name": run, "container": "main"}]);
+            store_v(&mut conn, v);
+            let link = (payload, image, "workload_tag".to_string());
+            assert_eq!(links(&mut conn).contains(&link), joins, "{run} {kind}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
 fn live_database_joins_by_image_id_then_platform_manifest_then_workload_tag() {
     let mut conn = live_conn();
     // 1. image_id: the kubelet reported the payload's own digest.
@@ -1114,11 +1149,26 @@ fn live_database_reads_filter_page_and_group() {
         sbom_json(&d(1), "2026-09-20T08:00:00Z", &["a", "b", "c"], None),
     )
     .unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 2).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(p.items.len(), 2);
     assert_eq!(p.report.as_ref().unwrap().join, "image_id");
-    let p2 = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, p.next_after.unwrap(), 2)
-        .unwrap();
+    let p2 = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        p.next_after.unwrap(),
+        2,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p2.items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["c"]
@@ -1183,9 +1233,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
                ('sc-t9', 'sc-idle-1', '{NS}', '10.9.0.4', 'EGRESS', '1.1.1.1', timezone('UTC', NOW()), NULL, NULL, NULL);"
         ),
     );
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-X", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-X",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.severity, "HIGH");
     assert!(e.fixable);
     assert_eq!(e.images.len(), 1);
@@ -1245,11 +1300,14 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
         ),
         (5, 5, 1, 2)
     );
-    assert!(
-        crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-NOPE", 168)
-            .unwrap()
-            .is_none()
-    );
+    assert!(crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-NOPE",
+        168,
+        &Default::default()
+    )
+    .unwrap()
+    .is_none());
 }
 
 #[test]
@@ -1697,9 +1755,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     // Two sources, one image, one workload: counted once.
     assert_eq!(c1.summary.sources, ["grype", "trivy-operator"]);
     assert_eq!((c1.summary.images, c1.summary.workloads), (1, 1));
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.images.len(), 1, "one entry per image, not per source");
     assert_eq!(e.images[0].sources, ["grype", "trivy-operator"]);
     let pkgs = e.images[0].packages.as_array().unwrap();
@@ -1724,7 +1787,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
         "media_type": "application/vnd.cyclonedx+json",
         "predicate_type": "https://cyclonedx.org/bom", "verified": false});
     store_s(&mut conn, reg).unwrap();
-    let p = crate::supplychain_read::image_sbom(&mut conn, &d(1), None, 0, 10).unwrap();
+    let p = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        None,
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(
         p.reports
             .iter()
@@ -1734,7 +1805,15 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     );
     assert_eq!(p.report.as_ref().unwrap().source, "trivy-operator");
     assert_eq!(p.items[0].name, "trivy-pkg");
-    let r = crate::supplychain_read::image_sbom(&mut conn, &d(1), Some("registry"), 0, 10).unwrap();
+    let r = crate::supplychain_read::image_sbom(
+        &mut conn,
+        &d(1),
+        Some("registry"),
+        0,
+        10,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     let report = r.report.unwrap();
     assert_eq!(report.source, "registry");
     assert_eq!(
@@ -1786,9 +1865,14 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     .unwrap();
     let c1 = page.items.iter().find(|f| f.id == "CVE-1").unwrap();
     assert_eq!(c1.fixed_versions, ["2", "10.1"]);
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-1", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-1",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         e.images[0].packages[0]["fixedVersions"],
         json!(["2", "10.1"])
@@ -2086,9 +2170,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     crate::supplychain_read::refresh_cve_summary(&mut conn).unwrap();
 
     // The exposure view carries the same per-workload state.
-    let e = crate::supplychain_read::vulnerability_exposure(&mut conn, "CVE-2026-0001", 168)
-        .unwrap()
-        .unwrap();
+    let e = crate::supplychain_read::vulnerability_exposure(
+        &mut conn,
+        "CVE-2026-0001",
+        168,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(e.in_use_state, "loaded");
     assert_eq!(e.workloads[0].in_use_state, "loaded");
 
@@ -2112,11 +2201,22 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     );
 
     // The export bundle's `vex` artifact is that draft, as JSON.
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(vd.available, "{:?}", vd.reason);
     assert_eq!(vd.file_name, "vex.openvex.json");
     let parsed: serde_json::Value = serde_json::from_str(vd.content.as_deref().unwrap()).unwrap();
     assert_eq!(parsed, vex.doc);
+    // A limited reader gets the image's name in its own namespace.
+    conn.test_transaction::<_, diesel::result::Error, _>(|c| {
+        sql_query("UPDATE images SET repository = 'reg.example/theirs'").execute(c)?;
+        let named = |c: &mut PgConnection, only: &crate::namespace_limit::Only| {
+            let d = crate::profile_export::vex_doc(c, &key, "audit", only).unwrap();
+            d.content.unwrap().contains("reg.example/theirs")
+        };
+        assert!(named(c, &Default::default()));
+        assert!(!named(c, &crate::namespace_limit::Only::these(&[NS])));
+        Ok(())
+    });
 
     // Back to the real function: nothing is covered.
     drop(stub);
@@ -2127,7 +2227,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
     // The size probe the export charges from: this workload's one SBOM.
     let probed = crate::profile_export::probe_sbom_components(&mut conn, &key).unwrap();
     assert_eq!(probed, 2);
-    let sb = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", probed).unwrap();
+    let sb = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        probed,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(sb.len(), 1, "{sb:?}");
     assert!(sb[0].available, "{:?}", sb[0].reason);
     let im = sb[0].image.as_ref().unwrap();
@@ -2145,7 +2252,14 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .unwrap()
         .contains("trivy-operator"));
     // It never loads more than it was charged for.
-    let short = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 1).unwrap();
+    let short = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        1,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert!(!short[0].available);
     assert!(short[0]
         .reason
@@ -2154,18 +2268,30 @@ fn live_database_only_the_dlopened_library_is_loaded() {
         .contains("/sbom/cyclonedx"));
     // Over the cap: listed, not loaded, with the per-image route.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &img, 1).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &img,
+            1,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::TooLarge(_)
     ));
     // An image with no SBOM is unknown, never an empty SBOM.
     assert!(matches!(
-        crate::supplychain_read::cyclonedx_for(&mut conn, &d(78), 100).unwrap(),
+        crate::supplychain_read::cyclonedx_for(
+            &mut conn,
+            &d(78),
+            100,
+            &crate::namespace_limit::Only::default()
+        )
+        .unwrap(),
         crate::supplychain_read::CycloneDx::NoSbom
     ));
 
     // Without coverage the artifact is unavailable, with the reason.
     iu::refresh_coverage(&mut conn, &t, &whole).unwrap();
-    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit").unwrap();
+    let vd = crate::profile_export::vex_doc(&mut conn, &key, "audit", &Default::default()).unwrap();
     assert!(!vd.available);
     assert!(vd.reason.unwrap().contains("installed-but-not-observed"));
 }
@@ -2394,7 +2520,13 @@ fn live_database_vex_cap_never_splits_a_version_group() {
     // Cut at 3: the v2 group loses 'side'. It must be dropped whole, not
     // judged on 'app' alone (which would state not_affected).
     for cap in 1..=4 {
-        let out = iu::openvex_draft_capped(&mut conn, &key, cap).unwrap();
+        let out = iu::openvex_draft_capped(
+            &mut conn,
+            &key,
+            cap,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert!(
             matches!(out, VexOutcome::Unavailable(_)),
             "cap {cap}: a statement from part of a group: {out:?}"
@@ -2453,7 +2585,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
             .sum()
     };
     for charge in [0i64, 1, 2, 3, 4, 6] {
-        let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", charge).unwrap();
+        let docs = crate::profile_export::sbom_docs(
+            &mut conn,
+            &prof,
+            "audit",
+            charge,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap();
         assert_eq!(docs.len(), 3);
         let n = loaded(&docs);
         assert!(n as i64 <= charge, "charge {charge}: loaded {n}");
@@ -2463,7 +2602,14 @@ fn live_database_sbom_export_load_is_bounded_by_the_charge_not_the_header() {
         }
     }
     // With room for everything, everything is exported.
-    let docs = crate::profile_export::sbom_docs(&mut conn, &prof, "audit", 6).unwrap();
+    let docs = crate::profile_export::sbom_docs(
+        &mut conn,
+        &prof,
+        "audit",
+        6,
+        &crate::namespace_limit::Only::default(),
+    )
+    .unwrap();
     assert_eq!(loaded(&docs), 6);
 }
 
@@ -3088,7 +3234,15 @@ fn live_database_sbom_matched_by_a_report_follows_it_to_the_running_digest() {
         v
     };
     let sbom = |conn: &mut PgConnection| {
-        crate::supplychain_read::image_sbom(conn, &d(30), None, 0, 10).unwrap()
+        crate::supplychain_read::image_sbom(
+            conn,
+            &d(30),
+            None,
+            0,
+            10,
+            &crate::namespace_limit::Only::default(),
+        )
+        .unwrap()
     };
 
     store_pages(&mut conn);
@@ -3544,7 +3698,7 @@ fn live_database_exposure_matches_the_id_case_insensitively() {
     v["observed_in"] = json!([]);
     store_v(&mut conn, v);
     let found = |conn: &mut PgConnection, id: &str| {
-        vulnerability_exposure(conn, id, 168)
+        vulnerability_exposure(conn, id, 168, &Default::default())
             .unwrap()
             .map(|e| e.images.len())
     };
@@ -5134,4 +5288,395 @@ fn live_database_non_node_content_hash_is_pinned() {
         .get_result(&mut conn)
         .unwrap();
     assert_eq!(h.content_hash, format!("md5:{GOLDEN_MD5}"));
+}
+
+/// The profile's vulnerability read: each workload running one image gets
+/// the tier of its OWN package use and exposure, the tiers agree with
+/// `GET /images/{digest}/vulnerabilities`, and an unscanned digest, or a
+/// broker nothing reported to, is never `ok`.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_profile_tiers_are_per_workload() {
+    use crate::profile_vulns::{self, VulnRead};
+    use crate::supplychain_read::{image_vulnerabilities_filtered, ListFilters};
+    use crate::workload_profile::{build, load_sources_bounded, Key};
+    let mut conn = live_conn();
+    exec(
+        &mut conn,
+        "TRUNCATE runtime_package_use, runtime_unowned_paths, runtime_in_use_coverage, \
+            workload_network_exposure;",
+    );
+    let (img, other) = (d(301), d(302));
+    for name in ["public", "internal"] {
+        seed_inventory(
+            &mut conn,
+            &img,
+            "ghcr.io/example/api",
+            "2.4.1",
+            "Deployment",
+            name,
+            "app",
+            0,
+        );
+    }
+    let key = |name: &str| Key {
+        namespace: NS.into(),
+        kind: "Deployment".into(),
+        name: name.into(),
+    };
+    let profile = |conn: &mut PgConnection, name: &str| {
+        let s = load_sources_bounded(conn, &key(name), 0).unwrap();
+        build(&key(name), &s, Utc::now())
+    };
+    // Nothing has ever reported: not configured, as before.
+    let p = profile(&mut conn, "public");
+    assert_eq!(p.dimensions.images.env.status, "unknown");
+    assert_eq!(
+        p.dimensions.images.env.reasons[0].code,
+        "vulnerabilities_not_configured"
+    );
+    let hash_before = p.content_hash.clone();
+
+    let scanned = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let mut v = vulns_json(
+        &img,
+        &scanned,
+        &[
+            ("CVE-2026-0401", "HIGH", Some("2")),
+            ("CVE-2026-0402", "CRITICAL", None),
+            ("CVE-2026-0403", "LOW", None),
+        ],
+    );
+    v["source"] = json!("grype");
+    v["sbom_source"] = json!("registry");
+    v["sbom_trust"] = json!("unverified");
+    v["observed_in"] = json!([]);
+    v["vulnerabilities"][0]["kev"] = json!(true);
+    store_v(&mut conn, v);
+    relink_batch(&mut conn, None, 100).unwrap();
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO workload_network_exposure (cluster_id, pod_namespace, workload_kind, \
+                workload_name, window_hours, pods, ingress_flows, exposed, exposed_via, computed_at) \
+             VALUES ('primary', '{NS}', 'Deployment', 'public', 168, 1, 10, true, \
+                '{{public_ip}}', timezone('UTC', NOW())), \
+                    ('primary', '{NS}', 'Deployment', 'internal', 168, 1, 10, false, '{{}}', \
+                timezone('UTC', NOW()))"
+        ),
+    );
+
+    let tiers = |p: &crate::workload_profile::Profile| {
+        let c = p.dimensions.images.vulnerabilities.as_ref().unwrap();
+        let c = c.counts.as_ref().unwrap();
+        (c.p0, c.p1, c.p2, c.background)
+    };
+    let public = profile(&mut conn, "public");
+    assert_eq!(tiers(&public), (1, 1, 1, 0));
+    assert_eq!(public.dimensions.images.env.status, "risk");
+    assert_eq!(
+        public.content_hash, hash_before,
+        "a scan result never makes a profile version"
+    );
+    let f = public
+        .findings
+        .iter()
+        .find(|f| f.id == "images.vulnerabilitiesP0/app")
+        .unwrap();
+    assert!(
+        f.detail
+            .contains("CVE-2026-0401 (pkg-CVE-2026-0401; known exploited; fix available)"),
+        "{}",
+        f.detail
+    );
+    // Same image, not exposed: KEV drops to P1, and the unfixable
+    // critical stays P1 (rank 5 is not the P2 exception).
+    let internal = profile(&mut conn, "internal");
+    assert_eq!(tiers(&internal), (0, 2, 1, 0));
+    assert_eq!(internal.dimensions.images.env.status, "warn");
+
+    // The image page takes the worst workload; with only `public` left the
+    // two must agree finding by finding.
+    exec(
+        &mut conn,
+        "DELETE FROM workload_containers WHERE workload_name = 'internal'",
+    );
+    let page =
+        image_vulnerabilities_filtered(&mut conn, &img, None, &ListFilters::default(), None, 10)
+            .unwrap();
+    let n = |t: &str| page.items.iter().filter(|f| f.tier == t).count() as i64;
+    assert_eq!(tiers(&public), (n("P0"), n("P1"), n("P2"), n("Background")));
+
+    // Observed in use changes nothing: unknown use already counts.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO runtime_package_use (cluster_id, pod_namespace, workload_kind, workload_name, \
+                container_name, image_digest, pkg_name, pkg_version, state, path_match, sample_path, \
+                first_seen, last_seen) VALUES ('primary', '{NS}', 'Deployment', 'public', 'app', '{img}', \
+                'pkg-CVE-2026-0401', '1.0.0', 'loaded', 'exact', '/x', \
+                timezone('UTC', NOW()), timezone('UTC', NOW()))"
+        ),
+    );
+    assert_eq!(tiers(&profile(&mut conn, "public")), (1, 1, 1, 0));
+
+    // A second, unscanned container: findings still count, but clean
+    // findings would not be ok.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO images (digest, repository, tags, digest_kind) \
+               VALUES ('{other}', 'ghcr.io/example/sidecar', ARRAY['1'], 'repo'); \
+             INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+               container_name, container_kind, image_ref, image_digest, state) \
+             VALUES ('{NS}', 'Deployment', 'public', 'sidecar', 'regular', \
+               'ghcr.io/example/sidecar:1', '{other}', 'running')"
+        ),
+    );
+    let p = profile(&mut conn, "public");
+    assert_eq!(p.dimensions.images.env.status, "risk");
+    assert_eq!(
+        p.dimensions.images.vulnerabilities.as_ref().unwrap().status,
+        "partial"
+    );
+    exec(&mut conn, "DELETE FROM image_vulnerabilities");
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    let st = |s: &crate::workload_profile::Sources| {
+        build(&key("public"), s, Utc::now())
+            .dimensions
+            .images
+            .env
+            .status
+    };
+    assert_eq!(st(&s), "unknown", "one digest was never scanned");
+    // Every running digest scanned and clean, from an SBOM that vouches, is
+    // the one way to ok.
+    exec(
+        &mut conn,
+        "UPDATE vuln_sources SET sbom_trust = 'verified', digest_kind = 'manifest'",
+    );
+    exec(
+        &mut conn,
+        "DELETE FROM workload_containers WHERE container_name = 'sidecar'",
+    );
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    assert_eq!(st(&s), "ok");
+
+    // Clean, but matched from an SBOM the publisher supplied: not ok (above
+    // it was only ok once verified).
+    for (trust, sources, want) in [
+        ("unverified", "registry", "unknown"),
+        ("verified", "registry", "ok"),
+        ("scanned", "node", "unknown"),
+    ] {
+        exec(
+            &mut conn,
+            &format!(
+                "UPDATE vuln_sources SET sbom_trust = '{trust}', sbom_sources = ARRAY['{sources}']"
+            ),
+        );
+        let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+        s.signature_discovery_off = true;
+        assert_eq!(st(&s), want, "{trust} {sources}");
+    }
+    // The same node SBOM once its catalog is complete.
+    exec(
+        &mut conn,
+        &format!(
+            "TRUNCATE node_catalog_platforms; \
+             DELETE FROM runtime_coverage WHERE pod_namespace = '{NS}'; \
+             INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
+               VALUES ('{img}', 'node', 'sbom', 'index', timezone('UTC', NOW()), 'h'); \
+             INSERT INTO node_catalog_claims (inventory_digest, state, completeness, content_hash, \
+               platform) VALUES ('{img}', 'done', 'full', 'h', 'linux/amd64')"
+        ),
+    );
+    // ...and once every node running it is known to be of its platform.
+    let runs_on = |conn: &mut PgConnection, node: &str| {
+        exec(
+            conn,
+            &format!(
+                "INSERT INTO runtime_coverage (container_id, pod_namespace, workload_kind, \
+                    workload_name, container_name, image_digest, pod_name, node_name, mode, \
+                    exec_probe, lib_probe, start_mode, tracking_since, covered_since, \
+                    last_heartbeat, heartbeat_secs) \
+                 SELECT 'sc-pv-{node}', '{NS}', 'Deployment', 'public', 'app', '{img}', \
+                    'public-{node}', '{node}', 'exec', true, false, 'start', t, t, t, 60 \
+                 FROM (SELECT timezone('UTC', NOW()) AS t) x"
+            ),
+        )
+    };
+    let status = |conn: &mut PgConnection| {
+        let mut s = load_sources_bounded(conn, &key("public"), 0).unwrap();
+        s.signature_discovery_off = true;
+        st(&s)
+    };
+    assert_eq!(status(&mut conn), "unknown", "no node known to run it");
+    runs_on(&mut conn, "n1");
+    assert_eq!(status(&mut conn), "unknown", "platform of n1 not known");
+    exec(
+        &mut conn,
+        "INSERT INTO node_catalog_platforms (node, platform) \
+         VALUES ('n1', 'linux/amd64'), ('n2', 'linux/arm64')",
+    );
+    assert_eq!(status(&mut conn), "ok");
+    runs_on(&mut conn, "n2");
+    assert_eq!(
+        status(&mut conn),
+        "unknown",
+        "the index also runs as arm64, which nobody cataloged"
+    );
+    // A live pod the runtime tracker never reported counts as well.
+    exec(
+        &mut conn,
+        "DELETE FROM runtime_coverage WHERE container_id = 'sc-pv-n2'; \
+         UPDATE vuln_sources SET digest_kind = 'index' WHERE kind = 'vulnerabilities'",
+    );
+    assert_eq!(status(&mut conn), "ok");
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, \
+                is_dead, workload_kind, workload_name) VALUES ('sc-pv-untracked', '10.9.7.1', \
+                '{NS}', timezone('UTC', NOW()), 'n2', false, 'Deployment', 'public')"
+        ),
+    );
+    assert_eq!(status(&mut conn), "unknown", "untracked arm64 pod");
+    exec(
+        &mut conn,
+        "DELETE FROM pod_details WHERE pod_name = 'sc-pv-untracked'",
+    );
+    // A verified registry report: whose platform it read is only certain
+    // for an image that has one.
+    for (kind, manifests, want) in [
+        ("index", "{}", "unknown"),
+        ("unknown", "{}", "unknown"),
+        (
+            "index",
+            r#"{"linux/amd64":"x","linux/arm64":"y"}"#,
+            "unknown",
+        ),
+        // Entries without a usable platform are not stored, so one key is
+        // no proof of one platform.
+        ("index", r#"{"linux/amd64":"x"}"#, "unknown"),
+        ("manifest", "{}", "ok"),
+    ] {
+        exec(
+            &mut conn,
+            &format!(
+                "UPDATE vuln_sources SET sbom_trust = 'verified', sbom_sources = ARRAY['registry'], \
+                    digest_kind = '{kind}', platform_manifests = '{manifests}' \
+                 WHERE kind = 'vulnerabilities'"
+            ),
+        );
+        // The complete node catalog beside it was not this report's input.
+        assert_eq!(status(&mut conn), want, "{kind} {manifests}");
+    }
+    exec(
+        &mut conn,
+        &format!(
+            "TRUNCATE node_catalog_claims, node_catalog_platforms; \
+             DELETE FROM runtime_coverage WHERE pod_namespace = '{NS}'"
+        ),
+    );
+
+    // More rows than are read: history is cut, never the running digest,
+    // and the answer is not complete.
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+               container_name, container_kind, image_ref, image_digest, state) \
+             SELECT '{NS}', 'Deployment', 'public', 'aaa', 'regular', 'x:1', \
+               'sha256:' || lpad(to_hex(i + 4096), 64, '0'), 'terminated' FROM generate_series(1, 300) i"
+        ),
+    );
+    let mut s = load_sources_bounded(&mut conn, &key("public"), 0).unwrap();
+    s.signature_discovery_off = true;
+    assert!(s.containers_truncated);
+    assert!(s
+        .containers
+        .iter()
+        .any(|c| c.container_name == "app" && c.digests.iter().any(|d| d.digest == img)));
+    assert_eq!(st(&s), "unknown");
+
+    // Out of time: served, unknown, and says why.
+    exec(&mut conn, "SET statement_timeout = 0");
+    let pairs = vec![("app".to_string(), img.clone())];
+    let locked = {
+        let mut blocker =
+            PgConnection::establish(&std::env::var("KG_TEST_DATABASE_URL").unwrap()).unwrap();
+        exec(
+            &mut blocker,
+            "BEGIN; LOCK TABLE vuln_sources IN ACCESS EXCLUSIVE MODE",
+        );
+        let r = profile_vulns::load(&mut conn, "primary", &key("public"), &pairs, 200).unwrap();
+        exec(&mut blocker, "ROLLBACK");
+        r
+    };
+    assert!(
+        matches!(&locked, VulnRead::Unread(w) if w.contains("200 ms")),
+        "{locked:?}"
+    );
+}
+
+/// Jobs without a CronJob owner are one workload per run, so one image can
+/// have thousands (#2073). The in-use lookup of the CVE summary rebuild must
+/// run once per (container, package), not once per finding of each: at 2,800
+/// runs of an image with 538 findings that took minutes, past the statement
+/// timeout, and the summary stopped moving.
+#[test]
+#[ignore]
+fn live_database_cve_summary_looks_up_each_package_once_per_container() {
+    use crate::supplychain_read::refresh_cve_summary_only;
+    const RUNS: i64 = 60;
+    const PACKAGES: i64 = 3;
+    let mut conn = live_conn();
+    let img = d(311);
+    exec(
+        &mut conn,
+        &format!(
+            "INSERT INTO images (digest, repository, tags, digest_kind) \
+               VALUES ('{img}', 'ghcr.io/example/backup', ARRAY['1'], 'repo'); \
+             INSERT INTO workload_containers (pod_namespace, workload_kind, workload_name, \
+                container_name, container_kind, image_ref, image_digest, state) \
+             SELECT '{NS}', 'Job', 'backup-' || i, 'app', 'regular', 'x:1', '{img}', \
+                CASE WHEN i = 1 THEN 'running' ELSE 'terminated' END \
+             FROM generate_series(1, {RUNS}) i; \
+             INSERT INTO vuln_sources (digest, source, kind, digest_kind, scanned_at, content_hash) \
+               VALUES ('{img}', 'grype', 'vulnerabilities', 'manifest', timezone('UTC', NOW()), 'h'); \
+             INSERT INTO supplychain_image_links (digest, source, image_digest, join_kind, join_rank) \
+               VALUES ('{img}', 'grype', '{img}', 'image_id', 1); \
+             INSERT INTO image_vulnerabilities (digest, source, vuln_id, pkg_name, \
+                installed_version, severity, severity_rank, scanned_at, class) \
+             SELECT '{img}', 'grype', 'CVE-2026-' || i, 'pkg' || i % {PACKAGES}, '1', 'HIGH', 4, \
+                timezone('UTC', NOW()), 'os-pkgs' FROM generate_series(1, 90) i; \
+             SET track_functions = 'all'; ANALYZE"
+        ),
+    );
+    conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+        refresh_cve_summary_only(conn)?;
+        assert_eq!(
+            count(
+                conn,
+                "SELECT COALESCE(sum(calls), 0)::bigint AS n FROM pg_stat_xact_user_functions \
+                 WHERE funcname = 'kg_pkg_in_use'",
+            ),
+            RUNS * PACKAGES
+        );
+        assert_eq!(
+            count(
+                conn,
+                &format!(
+                    "SELECT count(*) AS n FROM vuln_cve_summary WHERE workloads = {RUNS} \
+                     AND running_workloads = 1 AND images = 1"
+                ),
+            ),
+            180,
+            "90 CVEs, cluster-wide and for the namespace"
+        );
+        Ok(())
+    });
 }

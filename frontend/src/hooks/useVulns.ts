@@ -549,9 +549,10 @@ export function usePssByWorkload(namespaces: readonly string[], api: ProfileApi 
  * (503), any other failure, or a Broker whose node catalog was never
  * enabled. It never gates the page and never shows an error.
  */
-export function useCatalogCoverage(refreshTick = 0, api: VulnApi = vulnApi): CatalogCoverage | null {
+export function useCatalogCoverage(refreshTick = 0, api: VulnApi = vulnApi, enabled = true): CatalogCoverage | null {
   const [coverage, setCoverage] = useState<CatalogCoverage | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     const abort = new AbortController();
     api.getCatalogCoverage(abort.signal).then(
       (c) => {
@@ -562,6 +563,6 @@ export function useCatalogCoverage(refreshTick = 0, api: VulnApi = vulnApi): Cat
       },
     );
     return () => abort.abort();
-  }, [api, refreshTick]);
+  }, [api, refreshTick, enabled]);
   return coverage;
 }

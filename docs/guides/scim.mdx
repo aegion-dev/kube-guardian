@@ -1,0 +1,97 @@
+---
+title: "People and groups by SCIM"
+description: "Let Entra ID, Okta or another identity provider tell kguardian who is in which group, and who has left"
+---
+
+With [roles](/guides/roles), kguardian learns someone's groups when they sign in. They stay as they were until the
+session ends, which can take days: whoever leaves the company or a team keeps what they had until then. Some setups
+also send no groups at sign-in at all.
+
+With SCIM 2.0 your identity provider tells kguardian itself, each time something changes:
+
+- Someone it sent has the groups it sent, and no others.
+- Someone who is deactivated or removed there sees nothing here from then on, though their session goes on. That includes
+  roles for `everyone`. It takes up to 15 seconds after your identity provider sends it. How soon it does is up to
+  the provider.
+- Someone it never sent is treated as before: their groups come from the sign-in. So nobody is locked out while
+  you set this up, and it is no list of who may sign in. That stays with your identity provider.
+
+It is for the UI's roles only. [API keys](/guides/api-keys) go on working when the person who made them leaves. Look at
+**API Keys** then: it says who made each one.
+
+## Turn it on
+
+You need [roles](/guides/roles), and the Broker's tokens with `broker.auth.mode=scoped`. Add a key to their Secret:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"scim\":\"$(openssl rand -hex 32)\"}}"
+```
+
+```yaml
+frontend:
+  roles:
+    enabled: true
+    scim:
+      enabled: true
+```
+
+Then give your identity provider:
+
+| | |
+|---|---|
+| Address (tenant URL, base URL) | `https://<the UI's address>/scim/v2` |
+| Token (secret token, bearer token) | the `scim` key |
+
+It must be able to reach that address. A provider in the cloud can only do so if the address is open to the
+internet, or through an agent the provider has for this. If you open it, open `/scim/v2` only, and to the provider's addresses if it
+publishes them. The path takes no sign-in and no other token than this one. With `frontend.sso.enabled` the chart adds the
+HTTPRoute for it. With a sign-in proxy of your own, let the path past it.
+
+Whoever has this token can put anyone in any group, and so give them any role. Keep it like an administrator's password.
+
+## What to send
+
+- **`userName`** should be the email address people sign in with. That is what kguardian compares with the
+  session, in any case of letters. If it is something else, one of the `emails` has to be that address.
+- **Groups**: a role's `groups` can name a group by its `displayName`, or by the id your provider gives
+  it (`externalId`), such as the object id in Entra ID. Refused are two groups with the same name, a group whose name is
+  another one's id, and a name that looks like an id.
+- A role that names the id is safer. Send only the groups your roles use. Whoever can make or rename a group that is sent can give it the
+  name one of your roles is for.
+- Send only email addresses that people cannot edit themselves. If two people have the same one, and it is not
+  the `userName` of either, both must be active, and count only for the groups they share.
+- Send people before the groups they are in. A member kguardian does not know is left out, with a line in the Broker's log.
+
+kguardian keeps `userName`, `displayName`, `externalId`, `emails`, `active`, and the members of groups. Everything else, such as
+phone numbers and job titles, is dropped. Names and addresses of people who were removed stay on a list of who
+is refused, with no end, until somebody is sent with that name again.
+
+## See that it works
+
+**Health** says when your provider last sent something, and **Roles** how many people it sent. Each change
+is in the [access log](/cli/access-log), with the token `scim` and the id kguardian gave the person or group. When very
+many come at once, as the first time, the log counts them but does not list each.
+
+To try it by hand:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://<the UI's address>/scim/v2/Users
+```
+
+## What is supported
+
+Users and groups can be made, read, replaced, changed with `PATCH` and deleted. Lists can be searched with `eq`, for example
+`userName eq "ann@example.com"`, and read in pages of up to 200. There is no `/Me`, no bulk requests, no sorting, no
+passwords, and groups cannot contain groups. A `PATCH` of a group is answered with 204, without the group. Requests can have up
+to 8 MB, enough for a group of 50,000 people.
+
+The UI server holds everyone in memory. With 10,000 people in 20 groups each it used 138 MB of the 256 MB it has by default, before
+serving anything else. With more people than that, set `frontend.resources.limits.memory` to `512Mi`. 50,000 is the most that is taken.
+
+The tests use requests in the form that Entra ID and Okta document. It has not been tried with a live account of either yet.
+If yours sends something that is refused, please [open an issue](https://github.com/kguardian-dev/kguardian/issues) with
+the request, without names.
+
+While the Broker cannot be reached, the UI goes on with what it read last. A UI server that starts then lets nobody in
+until it has read the list once, because it cannot know who was deactivated.

@@ -267,6 +267,96 @@ pub fn check_snapshot(
     }
 }
 
+/// A running container whose root is known to be its own.
+pub(super) struct Opened {
+    dir: ProcDir,
+    pub root: OwnedFd,
+    pub info: mountinfo::RootInfo,
+    pub mounts: Vec<mountinfo::MountEntry>,
+    pub start_unix_nanos: i64,
+}
+
+/// Open the root of `c`, whose process is `pid`, and make sure of both.
+// The error is one candidate's result, moved once.
+#[allow(clippy::result_large_err)]
+pub(super) fn open_container(
+    host_proc: &std::path::Path,
+    c: &RunningContainer,
+    pid: u32,
+    snapshot_upperdir: &Result<Option<String>, String>,
+) -> Result<Opened, Attempt> {
+    let dir = match ProcDir::open(host_proc, pid) {
+        Ok(d) => d,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
+            return Err(Attempt::PidGone(format!("pid {pid} gone")))
+        }
+        Err(e) => return Err(failed(FailReason::Error, format!("open /proc/{pid}: {e}"))),
+    };
+    let want = root::Expected {
+        pod_uid: c.pod_uid.clone(),
+        container_id: c.container_id.clone(),
+    };
+    let acq = match root::acquire(&dir, &want) {
+        Ok(a) => a,
+        Err(AcquireError::PidGone(why)) => return Err(Attempt::PidGone(why.to_string())),
+        Err(AcquireError::Io(e)) => return Err(failed(FailReason::Error, format!("acquire: {e}"))),
+    };
+    let mounts = mountinfo::parse(&acq.mountinfo);
+    let info = match mountinfo::root_info(&mounts) {
+        Ok(i) => i,
+        Err(r @ mountinfo::RootRefusal::LazySnapshotter) => {
+            return Err(failed(FailReason::LazySnapshotter, r.reason()))
+        }
+        Err(r @ mountinfo::RootRefusal::UnsupportedRootfs) => {
+            return Err(failed(FailReason::UnsupportedRootfs, r.reason()))
+        }
+    };
+    match check_snapshot(&acq.root, &info, snapshot_upperdir) {
+        Ok(()) => {}
+        Err(SnapshotCheck::Refuse(reason, detail)) => return Err(failed(reason, detail)),
+        Err(SnapshotCheck::Unknown(why)) => {
+            return Err(Attempt::PidGone(format!("containerd could not say: {why}")))
+        }
+    }
+    Ok(Opened {
+        dir,
+        start_unix_nanos: root::start_unix_nanos(acq.start_ticks),
+        root: acq.root,
+        info,
+        mounts,
+    })
+}
+
+/// What the worker gets: a read-only clone of the root where that is asked
+/// for and works, else the root itself.
+pub(super) fn for_worker(ro_clone: bool, dir: &ProcDir, root: OwnedFd) -> OwnedFd {
+    if !ro_clone {
+        return root;
+    }
+    match root::readonly_clone(dir) {
+        // The clone must be the same filesystem object as the verified
+        // root. Its mount id necessarily differs (a clone is a new,
+        // detached mount), so device and inode are what is compared.
+        Ok(clone) => match root::same_object(clone.as_raw_fd(), root.as_raw_fd()) {
+            Ok(true) => clone,
+            other => {
+                warn!(?other, "node catalog: read-only clone is not the verified root; passing the O_PATH root");
+                root
+            }
+        },
+        Err(e) => {
+            debug!(error = %e, "node catalog: read-only clone unavailable; passing the O_PATH root");
+            root
+        }
+    }
+}
+
+impl Opened {
+    pub fn hand_over(self, ro_clone: bool) -> OwnedFd {
+        for_worker(ro_clone, &self.dir, self.root)
+    }
+}
+
 /// Everything blocking for one candidate, on a `spawn_blocking` thread.
 pub fn scan_one(
     cfg: &ScanConfig,
@@ -276,38 +366,11 @@ pub fn scan_one(
     snapshot_upperdir: &Result<Option<String>, String>,
     cancel: &AtomicBool,
 ) -> Attempt {
-    let dir = match ProcDir::open(&cfg.host_proc, pid) {
-        Ok(d) => d,
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT) | Some(libc::ESRCH)) => {
-            return Attempt::PidGone(format!("pid {pid} gone"))
-        }
-        Err(e) => return failed(FailReason::Error, format!("open /proc/{pid}: {e}")),
+    let mut opened = match open_container(&cfg.host_proc, c, pid, snapshot_upperdir) {
+        Ok(o) => o,
+        Err(a) => return a,
     };
-    let want = root::Expected {
-        pod_uid: c.pod_uid.clone(),
-        container_id: c.container_id.clone(),
-    };
-    let acq = match root::acquire(&dir, &want) {
-        Ok(a) => a,
-        Err(AcquireError::PidGone(why)) => return Attempt::PidGone(why.to_string()),
-        Err(AcquireError::Io(e)) => return failed(FailReason::Error, format!("acquire: {e}")),
-    };
-    let info = match mountinfo::root_info(&mountinfo::parse(&acq.mountinfo)) {
-        Ok(i) => i,
-        Err(r @ mountinfo::RootRefusal::LazySnapshotter) => {
-            return failed(FailReason::LazySnapshotter, r.reason())
-        }
-        Err(r @ mountinfo::RootRefusal::UnsupportedRootfs) => {
-            return failed(FailReason::UnsupportedRootfs, r.reason())
-        }
-    };
-    match check_snapshot(&acq.root, &info, snapshot_upperdir) {
-        Ok(()) => {}
-        Err(SnapshotCheck::Refuse(reason, detail)) => return failed(reason, detail),
-        Err(SnapshotCheck::Unknown(why)) => {
-            return Attempt::PidGone(format!("containerd could not say: {why}"))
-        }
-    }
+    let info = &mut opened.info;
     if info.submounts_dropped > 0 {
         debug!(
             dropped = info.submounts_dropped,
@@ -360,38 +423,19 @@ pub fn scan_one(
             local.push("lang_whiteout_unknown");
         }
     }
-    let root_fd = if cfg.ro_clone {
-        match root::readonly_clone(&dir) {
-            // The clone must be the same filesystem object as the verified
-            // root. Its mount id necessarily differs (a clone is a new,
-            // detached mount), so device and inode are what is compared.
-            Ok(clone) => match root::same_object(clone.as_raw_fd(), acq.root.as_raw_fd()) {
-                Ok(true) => clone,
-                other => {
-                    warn!(?other, "node catalog: read-only clone is not the verified root; passing the O_PATH root");
-                    acq.root
-                }
-            },
-            Err(e) => {
-                debug!(error = %e, "node catalog: read-only clone unavailable; passing the O_PATH root");
-                acq.root
-            }
-        }
-    } else {
-        acq.root
-    };
-
     let scan_id = uuid::Uuid::new_v4().to_string();
     let req = worker::Request {
         protocol_version: worker::PROTOCOL_VERSION,
         op: "scan",
         scan_id: scan_id.clone(),
         epoch: Some(cfg.epoch),
-        container_start_unix_nanos: Some(root::start_unix_nanos(acq.start_ticks)),
-        submounts: info.submounts,
+        container_start_unix_nanos: Some(opened.start_unix_nanos),
+        submounts: std::mem::take(&mut opened.info.submounts),
         profile: Some("full"),
         budgets: Some(cfg.budgets),
+        changed_only: false,
     };
+    let root_fd = opened.hand_over(cfg.ro_clone);
     let limits = worker::Limits {
         response_bytes: cfg.budgets.max_response_bytes as usize,
         read_timeout: cfg.read_timeout,
@@ -521,7 +565,7 @@ impl<R: Runtime + 'static> Scan for NodeScanner<R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::catalog::worker::tests::{me, serve_one, tmp_dir, worker_socket};
     use crate::catalog::worker::PeerMode;
@@ -533,16 +577,16 @@ mod tests {
     const POD: &str = "5d7c1c2e-1f2a-4b3c-9d8e-0a1b2c3d4e5f";
     const DIGEST: &str = "sha256:aaaa";
 
-    fn cid(n: u32) -> String {
+    pub(crate) fn cid(n: u32) -> String {
         format!("{n:064x}")
     }
 
-    type SnapshotAnswer = Result<Option<String>, String>;
+    pub(crate) type SnapshotAnswer = Result<Option<String>, String>;
 
     /// A fake runtime: container id -> (pid, upperdir), recording calls.
-    struct FakeRuntime {
-        map: HashMap<String, (Option<u32>, SnapshotAnswer)>,
-        calls: Mutex<Vec<String>>,
+    pub(crate) struct FakeRuntime {
+        pub map: HashMap<String, (Option<u32>, SnapshotAnswer)>,
+        pub calls: Mutex<Vec<String>>,
     }
 
     impl Runtime for FakeRuntime {
@@ -555,12 +599,12 @@ mod tests {
 
     /// A fake host procfs: per pid, cgroup/stat/mountinfo and a real root
     /// directory; `1/root` is the fake host root holding the upperdirs.
-    struct FakeProc {
+    pub(crate) struct FakeProc {
         base: PathBuf,
     }
 
     impl FakeProc {
-        fn new(tag: &str) -> Self {
+        pub fn new(tag: &str) -> Self {
             let base = tmp_dir(tag);
             std::fs::create_dir_all(base.join("1/root")).unwrap();
             FakeProc { base }
@@ -569,7 +613,7 @@ mod tests {
         /// Container `n` as pid `n`, with its upperdir at
         /// `<host root>/snap/<n>/fs`; `drifted` writes the apk database
         /// there; `cgroup_of` is the container id its cgroup names.
-        fn container(&self, n: u32, cgroup_of: u32, drifted: bool) -> String {
+        pub fn container(&self, n: u32, cgroup_of: u32, drifted: bool) -> String {
             let d = self.base.join(n.to_string());
             std::fs::create_dir_all(d.join("root/bin")).unwrap();
             std::fs::write(
@@ -613,7 +657,7 @@ mod tests {
         }
     }
 
-    fn cand(n: u32) -> RunningContainer {
+    pub(crate) fn cand(n: u32) -> RunningContainer {
         RunningContainer {
             pod_uid: POD.into(),
             namespace: "prod".into(),
@@ -628,7 +672,7 @@ mod tests {
         }
     }
 
-    fn scanner(
+    pub(crate) fn scanner(
         proc_: &FakeProc,
         socket: &Path,
         runtime: FakeRuntime,

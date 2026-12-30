@@ -22,7 +22,8 @@ interface CveDrawerProps {
   onClose: () => void;
   onOpenWorkload: (ns: string, kind: string, name: string) => void;
   onShowOnMap: (ns: string) => void;
-  onAskAI: (prompt: string) => void;
+  /** Absent where the assistant cannot answer: on another cluster. */
+  onAskAI?: (prompt: string) => void;
   api?: VulnApi;
   /** Workload profiles: the Privileged chip. */
   profileApi?: ProfileApi;
@@ -240,9 +241,11 @@ export function CveDrawer({ id, summary, onClose, onOpenWorkload, onShowOnMap, o
             <Button variant="ghost" size="sm" leftIcon={Copy} onClick={() => void copyText(prompt())}>
               Copy summary
             </Button>
-            <Button variant="primary" size="sm" leftIcon={Sparkles} onClick={() => onAskAI(prompt())}>
-              Ask AI
-            </Button>
+            {onAskAI && (
+              <Button variant="primary" size="sm" leftIcon={Sparkles} onClick={() => onAskAI(prompt())}>
+                Ask AI
+              </Button>
+            )}
           </>
         ) : undefined
       }

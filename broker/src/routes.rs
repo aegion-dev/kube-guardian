@@ -8,12 +8,12 @@
 use actix_web::web;
 
 use crate::{
-    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_svc_details,
-    attestation_resource, compute_ingest_scope, delete_seccomp_cr, export_seccomp_profile,
-    export_seccomp_profile_post, get_attestation_policy, get_attestations, get_audit_verdicts,
-    get_cluster_environment, get_compute_contention, get_compute_findings, get_compute_history,
-    get_compute_latest, get_compute_nodes, get_image, get_image_runtime, get_image_trust,
-    get_images, get_node_status, get_pod_by_ip, get_pod_by_name, get_pod_details,
+    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_rbac_spec,
+    add_svc_details, attestation_resource, compute_ingest_scope, delete_seccomp_cr,
+    export_seccomp_profile, export_seccomp_profile_post, get_attestation_policy, get_attestations,
+    get_audit_verdicts, get_cluster_environment, get_compute_contention, get_compute_findings,
+    get_compute_history, get_compute_latest, get_compute_nodes, get_image, get_image_runtime,
+    get_image_trust, get_images, get_node_status, get_pod_by_ip, get_pod_by_name, get_pod_details,
     get_pod_namespaces, get_pod_syscall_name, get_pod_traffic, get_pod_traffic_name,
     get_pods_by_node, get_running_attestations, get_seccomp_profile, get_seccomp_profile_file,
     get_svc_by_ip, get_svc_details, get_version, get_vulnerabilities, get_vulnerability_exposure,
@@ -55,6 +55,20 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_audit_verdicts)
         .service(mark_pod_dead)
         .service(add_node_facts)
+        .service(crate::node_checks::add_node_checks)
+        .service(crate::node_checks::get_node_checks)
+        .service(crate::node_checks::add_managed_cluster)
+        .configure(crate::node_packages::configure)
+        // RBAC over-permission inventory (#1533, rbac dimension): ingest only
+        // for now; the dimension reads it directly through the builder.
+        .service(add_rbac_spec)
+        .service(crate::netpolicy_inventory::add_network_policies)
+        .service(crate::outside_access::add_outside_access)
+        .service(crate::attack_path::get_attack_paths)
+        .service(crate::config_secrets::add_config_secrets)
+        .service(crate::node_identity::add_pod_locations)
+        .service(crate::malware::signatures_resource())
+        .service(crate::malware::scans_resource())
         // /pod/compute/{batch,history/batch} with their own 16 MiB
         // JsonConfig (compute_api::COMPUTE_JSON_LIMIT_BYTES).
         .service(compute_ingest_scope())
@@ -75,11 +89,19 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(runtime_executables_resource())
         .service(runtime_coverage_resource())
         .service(runtime_capabilities_resource())
+        .service(crate::exec_guard::runtime_guard_resource())
+        .service(crate::connection_guard::runtime_connections_resource())
+        .service(crate::file_changes::runtime_files_resource())
+        .service(crate::dns_names::runtime_dns_resource())
         .service(get_workload_runtime)
         .service(get_workload_capabilities)
         .service(get_image_runtime)
         // Workload security profile (#1533 P0-5): list, detail, versions, diff.
         .service(get_workloads)
+        .service(crate::compliance::get_compliance)
+        .service(crate::compliance::get_compliance_results)
+        .service(crate::compliance_history::get_compliance_history)
+        .service(crate::right_sizing::get_recommendations)
         .service(get_workload_profile)
         .service(get_workload_profile_versions)
         .service(get_workload_profile_version)
@@ -93,6 +115,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_attestation_policy)
         .service(get_attestations)
         .service(get_image_trust)
+        .service(crate::connection_rules::get_connection_rules)
+        .service(crate::admission_images::get_admission_images)
         .service(image_sbom_resource())
         .service(image_sbom_cyclonedx_resource())
         .service(get_vulnerabilities)
@@ -104,6 +128,21 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_cluster_environment)
         // Node catalog (docs/design/node-catalog.md): claims and uploads
         // need the catalog token; the upload reads and caps its own body.
+        // Image scans from CI (ci_scans.rs): the POST needs the ci token.
+        .service(crate::access_log::get_access_log)
+        .service(crate::ui_roles::roles_resource())
+        .service(crate::ui_roles::role_resource())
+        .configure(crate::scim::configure)
+        .service(crate::api_keys::own_key_resource())
+        .service(crate::api_keys::keys_resource())
+        .service(crate::setup::resource())
+        .service(crate::api_keys::key_resource())
+        .service(crate::follow_ups::list_resource())
+        .service(crate::follow_ups::workload_resource())
+        .service(crate::follow_ups::comments_resource())
+        .service(crate::follow_ups::ticket_resource())
+        .service(crate::ci_scans::scans_resource())
+        .service(crate::ci_scans::scan_resource())
         .service(crate::node_catalog::claims_resource())
         .service(crate::node_catalog::claim_resource())
         .service(crate::node_catalog::sbom_resource())

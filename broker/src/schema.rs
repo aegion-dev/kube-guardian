@@ -152,6 +152,7 @@ diesel::table! {
         kernel_version -> Nullable<Text>,
         cgroup_version -> Nullable<Int2>,
         psi_available -> Nullable<Bool>,
+        policy_agent -> Nullable<Varchar>,
     }
 }
 

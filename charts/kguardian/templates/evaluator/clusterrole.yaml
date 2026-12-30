@@ -51,6 +51,112 @@ rules:
     resources: [imagetrustpolicies/status, clusterimagetrustpolicies/status]
     verbs: [patch]
   {{- end }}
+  {{- if include "kguardian.rbacInventoryEnabled" . }}
+  # RBAC inventory (#1533): list who is allowed to do what. No get or watch,
+  # and never a write: this role must not be able to change RBAC.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, clusterroles, rolebindings, clusterrolebindings]
+    verbs: [list]
+  {{- end }}
+  {{- if include "kguardian.outsideAccessEnabled" . }}
+  # Outside access: what opens a pod to addresses outside the cluster.
+  - apiGroups: [""]
+    resources: [services, nodes]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [list]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses, gateways, httproutes, grpcroutes, tlsroutes, tcproutes, udproutes]
+    verbs: [list]
+  # Other routers are not read, only looked for: while one is in use, a pod
+  # without a known way in is unknown.
+  - apiGroups: [networking.istio.io]
+    resources: [gateways]
+    verbs: [list]
+  - apiGroups: [traefik.io, traefik.containo.us]
+    resources: [ingressroutes, ingressroutetcps, ingressrouteudps]
+    verbs: [list]
+  - apiGroups: [projectcontour.io]
+    resources: [httpproxies]
+    verbs: [list]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    verbs: [list]
+  - apiGroups: [getambassador.io]
+    resources: [mappings, tcpmappings]
+    verbs: [list]
+  - apiGroups: [configuration.konghq.com]
+    resources: [tcpingresses, udpingresses]
+    verbs: [list]
+  - apiGroups: [apisix.apache.org]
+    resources: [apisixroutes]
+    verbs: [list]
+  - apiGroups: [gateway.solo.io]
+    resources: [virtualservices]
+    verbs: [list]
+  - apiGroups: [k8s.nginx.org]
+    resources: [virtualservers, transportservers]
+    verbs: [list]
+  - apiGroups: [networking.internal.knative.dev]
+    resources: [ingresses]
+    verbs: [list]
+  - apiGroups: [elbv2.k8s.aws, eks.amazonaws.com]
+    resources: [targetgroupbindings]
+    verbs: [list]
+  - apiGroups: [networking.gke.io]
+    resources: [servicenetworkendpointgroups]
+    verbs: [list]
+  {{- end }}
+  {{- if ne (include "kguardian.connectionGuardMode" .) "off" }}
+  # Connection guard: a pod that may reach what is behind a Service may use the
+  # Service's address.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  {{- end }}
+  {{- if include "kguardian.configMapSecretsEnabled" . }}
+  # The ConfigMaps running pods name. No list: it cannot look for others.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  {{- end }}
+  {{- if include "kguardian.netpolInventoryEnabled" . }}
+  # Network policy inventory: Cilium's policies (NetworkPolicies are above).
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies]
+    verbs: [list]
+  # Which pods Cilium manages: its policies do not reach the others.
+  - apiGroups: [cilium.io]
+    resources: [ciliumendpoints]
+    verbs: [list]
+  # Other engines' policies are not evaluated, only looked for: while one
+  # exists, no workload's coverage is certain.
+  - apiGroups: [crd.projectcalico.org, projectcalico.org]
+    resources: [networkpolicies, globalnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [crd.antrea.io]
+    resources: [networkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [adminnetworkpolicies, baselineadminnetworkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.k8s.aws]
+    resources: [clusternetworkpolicies, applicationnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.gke.io]
+    resources: [fqdnnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [k8s.ovn.org]
+    resources: [egressfirewalls]
+    verbs: [list]
+  {{- end }}
   # Emit Kubernetes Events on the AuditNetworkPolicy when a flow would
   # be denied (post-MVP — RBAC pre-granted so it's ready when the
   # event-emission code lands).

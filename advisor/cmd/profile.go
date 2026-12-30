@@ -37,8 +37,9 @@ compute settings.
 configured. It is never a pass. Status is a tier (ok, warn, risk, unknown)
 derived from findings; there is no numeric score. Posture is ok only when
 all four core dimensions are known and ok; otherwise it is the worst known
-warn or risk, else unknown. Images stay unknown until vulnerability data
-exists. A Pod Security
+warn or risk, else unknown. Images are risk with a P0
+vulnerability, warn with a P1, and unknown while a running image has no
+current scan. A Pod Security
 Standards level of restricted is an upper bound kguardian cannot confirm.`,
 }
 
@@ -266,7 +267,7 @@ func fmtOK(v *bool) string {
 }
 
 // profileDimensionOrder is the display order; unknown extra dimensions follow.
-var profileDimensionOrder = []string{"podSecurity", "network", "syscalls", "images", "compute"}
+var profileDimensionOrder = []string{"podSecurity", "network", "syscalls", "images", "compute", "rbac"}
 
 func orderedDimensions(dims map[string]json.RawMessage) []string {
 	seen := map[string]bool{}
@@ -332,7 +333,11 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 		if ps.Level != nil {
 			level = *ps.Level
 			if ps.LevelConfidence != nil && *ps.LevelConfidence == "upper_bound" {
-				level = "at most " + level + " (unconfirmed: " + fmt.Sprint(len(ps.UnevaluatedChecks)) + " checks not visible to kguardian)"
+				why := fmt.Sprint(len(ps.UnevaluatedChecks)) + " checks not visible to kguardian"
+				if len(ps.UnevaluatedChecks) == 0 {
+					why = "some containers have not been reported yet"
+				}
+				level = "at most " + level + " (unconfirmed: " + why + ")"
 			}
 		}
 		fmt.Fprintf(&b, "PSS level:  %s\n", level)
@@ -342,6 +347,9 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 	}
 	if sc := p.SupplyChain(); sc != nil {
 		fmt.Fprintf(&b, "Signature:  %s\n", fmtSupplyChain(sc))
+		if s := fmtProvenance(sc); s != "" {
+			fmt.Fprintf(&b, "Provenance: %s\n", s)
+		}
 		if it := sc.ImageTrust; it != nil {
 			fmt.Fprintf(&b, "Image trust: %s\n", fmtImageTrust(it))
 		}
@@ -376,6 +384,22 @@ func renderProfileTable(dst io.Writer, ref workloadRef, p *api.Profile) error {
 		_, _ = fmt.Fprintln(tw, "SEVERITY\tFINDING\tCONTAINER\tTITLE")
 		for _, f := range p.Attention {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", f.Severity, f.ID, orDash(f.Container), cell(f.Title))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	if r := p.RBAC(); r != nil && r.Analysis != nil && len(r.Analysis.Findings) > 0 {
+		a := r.Analysis
+		_, _ = fmt.Fprintf(w, "\nServiceAccount %s, %d role(s) bound (never sets posture):\n", cell(a.ServiceAccount), a.BoundRoleCount)
+		tw = tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "SEVERITY\tPERMISSION\tROLE\tBINDING\tSCOPE")
+		for _, f := range a.Findings {
+			scope := "namespace"
+			if f.ClusterWide {
+				scope = "cluster"
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Severity, cell(f.Title), cell(f.Role), cell(f.Binding), scope)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -472,6 +496,40 @@ func fmtSupplyChain(sc *api.ProfileSupplyChain) string {
 		return s + " on every current digest (valid, not a trust decision)"
 	}
 	return s + ", worst on container " + cell(sc.Container) + " " + cell(d)
+}
+
+// fmtProvenance says which containers' images have a signed record of how
+// they were built; "" when the broker does not say.
+func fmtProvenance(sc *api.ProfileSupplyChain) string {
+	verified := 0
+	by := map[string][]string{}
+	for _, d := range sc.Digests {
+		switch d.Provenance {
+		case "":
+			return ""
+		case "verified":
+			verified++
+		case "none", "invalid":
+			by[d.Provenance] = append(by[d.Provenance], cell(d.Container))
+		default:
+			by["unknown"] = append(by["unknown"], cell(d.Container))
+		}
+	}
+	if len(sc.Digests) == 0 {
+		return ""
+	}
+	s := fmt.Sprintf("signed build record for %d of %d current digests", verified, len(sc.Digests))
+	if sc.Truncated {
+		s += " listed"
+	}
+	for _, k := range []struct{ state, text string }{
+		{"none", "none in the registry"}, {"invalid", "does not verify"}, {"unknown", "unknown"},
+	} {
+		if c := by[k.state]; len(c) > 0 {
+			s += "; " + k.text + ": " + strings.Join(c, ", ")
+		}
+	}
+	return s
 }
 
 // fmtImageTrust summarises which ImageTrustPolicies would deny the

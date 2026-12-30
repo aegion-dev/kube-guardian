@@ -108,7 +108,7 @@ func TestChildrenInheritOnlyTheirDescriptors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	r := e.srv.run(context.Background(), "probe-caps", e.srv.Model(), root, nil, 1<<20)
+	r := e.srv.run(context.Background(), "probe-caps", e.srv.Model(), root, nil, nil, 1<<20)
 	var p child.ProbeResult
 	if r.payload == nil || json.Unmarshal(r.payload, &p) != nil {
 		t.Fatalf("probe: %s", r.stderr)

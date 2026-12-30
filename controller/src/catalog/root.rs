@@ -260,7 +260,7 @@ pub enum Drift {
     Unknown(String),
 }
 
-fn openat2_in_root(root: RawFd, path: &CStr, flags: u64) -> io::Result<OwnedFd> {
+pub(crate) fn openat2_in_root(root: RawFd, path: &CStr, flags: u64) -> io::Result<OwnedFd> {
     // SAFETY: open_how is plain data; zero is a valid value for each field.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = flags | libc::O_CLOEXEC as u64;
@@ -862,6 +862,51 @@ pub fn readonly_clone(proc: &ProcDir) -> Result<OwnedFd, CloneError> {
     }
     reap(pid);
     got
+}
+
+/// A read-only mount of one directory that is attached nowhere, so `..`
+/// cannot leave it. A handle to the directory itself would let whoever gets it
+/// walk up into this process's mounts, the host's `/proc` among them. There is
+/// no fallback: without it the directory must not be handed over.
+pub fn detached_dir(dir: &Path) -> io::Result<OwnedFd> {
+    let path = cstr(&dir.display().to_string())?;
+    // SAFETY: NUL-terminated path and valid flags. Not recursive.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_open_tree,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            OPEN_TREE_CLONE
+                | libc::O_CLOEXEC as libc::c_uint
+                | libc::AT_SYMLINK_NOFOLLOW as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new fd from the kernel.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    let attr = MountAttr {
+        attr_set: MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    // SAFETY: our own detached mount, and `attr` sized as passed.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            fd.as_raw_fd(),
+            c"".as_ptr(),
+            AT_EMPTY_PATH,
+            &attr as *const MountAttr,
+            std::mem::size_of::<MountAttr>(),
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fd)
 }
 
 /// Reap our own child, retrying on `EINTR`.

@@ -508,7 +508,10 @@ an ImageTrustPolicy (or your admission policy) to say which signers count.
 Attestations (SLSA provenance, SPDX/CycloneDX SBOMs, anything else) are
 listed with their predicate type, signer and, for provenance, the builder
 and source repository. An unverified attestation is listed with its error
-and no identity.
+and no identity. `provenance_complete` says that the digest and what its tags
+resolve to were read in full, so that no provenance listed means there is
+none; it is left out otherwise, for example when no known tag still names
+the digest.
 
 - **Anonymous only.** Pull secrets are never read (#1533 D3); every
   registry request goes through the same address guard as the digest

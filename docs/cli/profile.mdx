@@ -10,7 +10,8 @@ Read-only views over the broker's workload security profiles. A profile is
 keyed by workload (`namespace/kind/name`), not by pod. It joins what
 kguardian observed: Pod Security Standards checks against the reported
 `securityContext`, network peers and audit verdicts, syscalls and any
-`SeccompProfile` CR, running image digests, and compute settings.
+`SeccompProfile` CR, running image digests, compute settings, and
+what its ServiceAccount is allowed to do.
 
 ```bash
 kubectl kguardian profile get <namespace>/<kind>/<name> [-o table|json|yaml]
@@ -21,7 +22,9 @@ kubectl kguardian profile export <namespace>/<kind>/<name> --format pss
 
 `kind` is case-sensitive and is the owning workload's kind: `Deployment`,
 `StatefulSet`, `DaemonSet`, `CronJob`, `Job`, or `Pod` for a pod with no
-owner. A ReplicaSet's pods are profiled under their Deployment.
+owner. A ReplicaSet's pods are profiled under their Deployment. A Job that no
+CronJob owns is named without the timestamp, UUID or `generateName` suffix that
+changes on every run.
 
 <Warning>
 **unknown is not a pass.** When kguardian has no data for a dimension, or the
@@ -29,9 +32,8 @@ source is not configured (vulnerability scanning), its status is
 `unknown`, and a readiness check it cannot evaluate prints `can't tell`. There
 is no numeric score: status is a tier (`ok`, `warn`, `risk`, `unknown`)
 derived from findings. Posture is `ok` only when all four core dimensions
-are known and ok, and images stay `unknown` until vulnerability data exists
-(or `risk` when a running image's signature does not verify), so today no
-workload reads `ok`. Always read the status with its coverage.
+are known and ok. Images stay `unknown` while a running image has no current
+vulnerability scan, unless kguardian already found something wrong. Always read the status with its coverage.
 </Warning>
 
 ## profile get
@@ -76,11 +78,21 @@ Readiness:
   **Coverage** is how many of the four kguardian knows. Compute is
   informational and outside the rollup. Each dimension that is not `ok` gets
   a one-line reason under the posture.
-- **images** stays `unknown` until a vulnerability source exists. Running
-  digests, mixed rollouts, crash loops and pull failures are still reported
-  as inventory facts and findings; they are not a verdict on the image. The
-  one exception is a current image whose signature does not verify: images
-  is then `risk`, with the finding `images.signatureInvalid/<container>`.
+- **images** follows the [risk tier](/cli/vulns) of the vulnerabilities in
+  the running images, judged for this workload: its own use of the package
+  and its own exposure. A P0 makes it `risk`, a P1 makes it `warn`, and P2 and
+  Background are counted without changing it. It is `ok` only when every
+  running image was scanned in the last 30 days, the report is about exactly
+  that digest rather than its tag, the package list behind it can be trusted,
+  and nothing worse than P2 was found. A package list can be trusted when a
+  scanner read the image, or when the image's SBOM is signed and verified. An
+  SBOM the publisher attached and nobody verified could leave a package out,
+  so its vulnerabilities count but it cannot make images `ok`. For an image
+  built for several platforms, the scan must also be known to cover the
+  platform your nodes run, which today needs the node catalog. If
+  signature discovery is on, every image must also be verified. An image nobody
+  scanned leaves it `unknown`. A running image whose signature does not verify
+  makes it `risk`, with the finding `images.signatureInvalid/<container>`.
 - **Signature** shows the worst
   [signature discovery](/cli/images#images-signers) verdict over the
   workload's current digests, for example
@@ -94,6 +106,13 @@ Readiness:
   verified, `no` when any is invalid, unsigned or signed with a key
   kguardian was not given, and `can't tell` otherwise. The line is absent
   with a broker older than profile contract v1.8.
+- **Provenance** (profile contract v1.18) says how many current digests have a
+  signed record of how they were built, and names the containers without one.
+  `none in the registry` means the image, and the multi-arch index that lists it, were
+  read and have no such record. A record kept only elsewhere, such as in GitHub's
+  attestation store, is not seen: push it to the registry with the image.
+  `unknown` means the registry could not be read in full. A signed record is
+  valid for whoever signed it, which is not a trust decision.
 - **Image trust** (profile contract v1.9) counts the
   [ImageTrustPolicy](/concepts/image-trust-policy) results for the
   workload: how many would be denied, are unknown or are trusted, with one
@@ -103,11 +122,16 @@ Readiness:
   trust off, evaluator unreachable), never that nothing would be denied.
   See [`images trust`](/cli/images#images-trust) for every workload.
 - **PSS level** "at most restricted" means every check kguardian can evaluate
-  passes, but volumes, host ports, AppArmor, SELinux, procMount and sysctls
-  are not reported to kguardian and could still fail. That is why
+  passes, but some checks or containers have not been reported: usually an
+  older controller, or a container still pulling its image. That is why
   podSecurity is `unknown` there rather than `ok`, and why
-  `podSecurityRestricted` prints `can't tell`. A `privileged` level is
+  `podSecurityRestricted` prints `can't tell`. Once everything is reported it
+  prints `restricted` and podSecurity can be `ok`. A `privileged` level is
   `risk`; `baseline` is at least `warn`.
+- **ServiceAccount** lists the risky permissions granted to the ServiceAccount
+  the workload runs as, with the role and binding behind each. It shows what
+  is allowed, not what was used, and never sets posture. It needs
+  `evaluator.rbacInventory.enabled`; until then `rbac` is `unknown`.
 - A container that was renamed or removed from the spec prints as a
   **Stale** line and is left out of the level, the findings and the patch.
 - When the broker has a patch to recommend, the output ends with the
@@ -138,7 +162,7 @@ payments   Deployment  ledger    warn    25%       network,podSecurity,images  0
 payments   Deployment  refunds   warn    25%       network,syscalls,images     0/0/2             1
 ```
 
-`UNKNOWN` lists the core dimensions kguardian has no data for; `images` is among them until vulnerability data exists, unless a running image's signature does not verify (images is then `risk`).
+`UNKNOWN` lists the core dimensions kguardian has no data for; `images` is among them while a running image has no current vulnerability scan, unless a P0, a P1 or an invalid signature already decides it.
 `--status unknown` lists the workloads it cannot judge at all. When more
 pages exist, the `--after` cursor is printed on stderr.
 
@@ -232,7 +256,7 @@ kubectl patch daemonset node-exporter -n observability --patch-file node-exporte
 
 When the broker has no patch to recommend, the command prints nothing on
 stdout and explains why on stderr. That is not a pass: it happens when every
-check kguardian can see passes, which is only an upper bound, or when the
+check kguardian can see passes, which may only be an upper bound, or when the
 only failing container is an ephemeral one that a patch cannot change. If no
 container `securityContext` has been reported for the workload, the command
 exits non-zero: there is nothing to base a recommendation on.

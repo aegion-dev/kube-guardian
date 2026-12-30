@@ -9,11 +9,13 @@
 //! resync interval of staleness. With the catalog off the channel does
 //! not exist and each hook is one failed `OnceLock` read.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use k8s_openapi::api::core::v1::{ContainerStatus, Pod};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::image_inventory::{is_valid_digest, parse_image_id, DigestKind};
@@ -26,6 +28,7 @@ pub const FEED_CAPACITY: usize = 1024;
 /// One running container this node could catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningContainer {
+    /// As the pod's cgroup has it: a static pod's is its config hash.
     pub pod_uid: String,
     pub namespace: String,
     pub pod: String,
@@ -43,6 +46,17 @@ pub struct RunningContainer {
     pub sandboxed: bool,
 }
 
+/// What a pod should have running, those left out above too. Posted to the
+/// Broker as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PodState {
+    pub namespace: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    /// Container ids by name; empty for one that waits to start.
+    pub containers: BTreeMap<String, String>,
+}
+
 /// Pod watcher -> catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedMsg {
@@ -50,6 +64,7 @@ pub enum FeedMsg {
     Pod {
         uid: String,
         containers: Vec<RunningContainer>,
+        state: PodState,
     },
     /// The pod is finished or gone.
     Forget { uid: String },
@@ -116,6 +131,7 @@ pub fn running_containers(pod: &Pod) -> Vec<RunningContainer> {
     let Some(uid) = pod.metadata.uid.clone().filter(|u| !u.is_empty()) else {
         return Vec::new();
     };
+    let uid = crate::pod_watcher::static_pod_hash(pod).map_or(uid, str::to_string);
     let namespace = pod.metadata.namespace.clone().unwrap_or_default();
     let pod_name = pod.metadata.name.clone().unwrap_or_default();
     let sandboxed = is_sandboxed(pod);
@@ -160,6 +176,54 @@ pub fn running_containers(pod: &Pod) -> Vec<RunningContainer> {
     out
 }
 
+/// See [`PodState`]. A container that ended for good is left out, and one that
+/// will be started again is not.
+fn pod_state(pod: &Pod) -> PodState {
+    let mut out = PodState {
+        namespace: pod.metadata.namespace.clone().unwrap_or_default(),
+        name: pod.metadata.name.clone().unwrap_or_default(),
+        created_at: pod
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .and_then(|t| DateTime::from_timestamp(t.0.as_second(), 0))
+            .unwrap_or_default(),
+        containers: BTreeMap::new(),
+    };
+    let (Some(spec), Some(status)) = (pod.spec.as_ref(), pod.status.as_ref()) else {
+        return out;
+    };
+    // A container can have a policy of its own.
+    let own = |name: &str| {
+        let inits = spec.init_containers.iter().flatten();
+        let c = spec.containers.iter().chain(inits).find(|c| c.name == name);
+        c.and_then(|c| c.restart_policy.as_deref())
+    };
+    let ended = |cs: &ContainerStatus| {
+        let t = cs.state.as_ref().and_then(|s| s.terminated.as_ref());
+        t.is_some_and(|t| match own(&cs.name).or(spec.restart_policy.as_deref()) {
+            Some("Never") => true,
+            Some("OnFailure") => t.exit_code == 0,
+            _ => false,
+        })
+    };
+    // Init containers and debug ones have their time: only those that run, and
+    // sidecars, which are init containers that are always started again.
+    let inits = status.init_container_statuses.iter().flatten();
+    let inits = inits.filter(|cs| running(cs).is_some() || own(&cs.name) == Some("Always"));
+    let debug = status.ephemeral_container_statuses.iter().flatten();
+    let debug = debug.filter(|cs| running(cs).is_some());
+    let main = status.container_statuses.iter().flatten();
+    for cs in main.filter(|cs| !ended(cs)).chain(inits).chain(debug) {
+        let id = running(cs)
+            .and(cs.container_id.as_deref())
+            .and_then(crate::container::parse_container_id);
+        out.containers
+            .insert(cs.name.clone(), id.unwrap_or_default());
+    }
+    out
+}
+
 /// Pod watcher hook: a live pod was processed.
 pub fn note_pod(pod: &Pod) {
     send(|| {
@@ -167,6 +231,7 @@ pub fn note_pod(pod: &Pod) {
         Some(FeedMsg::Pod {
             uid,
             containers: running_containers(pod),
+            state: pod_state(pod),
         })
     });
 }
@@ -188,6 +253,7 @@ pub fn retain_pods(live: &HashSet<String>) {
 #[derive(Debug, Default)]
 pub struct Inventory {
     pods: HashMap<String, Vec<RunningContainer>>,
+    states: HashMap<String, PodState>,
     /// The Controller's own pod (the Controller and the cataloger
     /// sidecar), never offered: its containers are in the Controller's
     /// own cgroup, where the identity check cannot name them, so every
@@ -199,8 +265,8 @@ impl Inventory {
     /// An inventory that ignores the pod `own_pod`.
     pub fn excluding(own_pod: Option<String>) -> Self {
         Self {
-            pods: HashMap::new(),
             own_pod,
+            ..Self::default()
         }
     }
 
@@ -209,6 +275,7 @@ impl Inventory {
     pub fn set_own_pod(&mut self, own_pod: Option<String>) {
         if let Some(uid) = &own_pod {
             self.pods.remove(uid);
+            self.states.remove(uid);
         }
         self.own_pod = own_pod;
     }
@@ -216,16 +283,26 @@ impl Inventory {
     pub fn apply(&mut self, msg: FeedMsg) {
         match msg {
             FeedMsg::Pod { uid, .. } if self.own_pod.as_deref() == Some(uid.as_str()) => {}
-            FeedMsg::Pod { uid, containers } if containers.is_empty() => {
-                self.pods.remove(&uid);
-            }
-            FeedMsg::Pod { uid, containers } => {
-                self.pods.insert(uid, containers);
+            FeedMsg::Pod {
+                uid,
+                containers,
+                state,
+            } => {
+                self.states.insert(uid.clone(), state);
+                if containers.is_empty() {
+                    self.pods.remove(&uid);
+                } else {
+                    self.pods.insert(uid, containers);
+                }
             }
             FeedMsg::Forget { uid } => {
                 self.pods.remove(&uid);
+                self.states.remove(&uid);
             }
-            FeedMsg::Retain { live } => self.pods.retain(|uid, _| live.contains(uid)),
+            FeedMsg::Retain { live } => {
+                self.pods.retain(|uid, _| live.contains(uid));
+                self.states.retain(|uid, _| live.contains(uid));
+            }
         }
     }
 
@@ -246,6 +323,16 @@ impl Inventory {
                 .then_with(|| a.container_id.cmp(&b.container_id))
         });
         out
+    }
+
+    /// What each pod should have running, by the pod's uid.
+    pub fn states(&self) -> &HashMap<String, PodState> {
+        &self.states
+    }
+
+    /// Every running container.
+    pub fn all(&self) -> Vec<RunningContainer> {
+        self.pods.values().flatten().cloned().collect()
     }
 
     pub fn containers(&self) -> usize {
@@ -496,6 +583,79 @@ mod tests {
         }
     }
 
+    /// Else the control plane's images are never cataloged: their processes
+    /// look like another pod's.
+    /// What is not looked at has to be known, or nothing found would mean more
+    /// than it does.
+    #[test]
+    fn a_pod_should_have_running_what_waits_or_is_started_again() {
+        let id = |n: u8| format!("containerd://{}", format!("{n:02x}").repeat(32));
+        let run =
+            |n: u8| serde_json::json!({"running": {"startedAt": "2026-12-28T10:00:00Z"}, "n": n});
+        let of = |policy: &str| {
+            let cs = |name: &str, n: u8, state: serde_json::Value| {
+                serde_json::json!({"name": name, "containerID": id(n), "image": "x", "imageID": "",
+                    "ready": true, "restartCount": 0, "state": state})
+            };
+            let ended = |code: i32| serde_json::json!({"terminated": {"exitCode": code}});
+            let pod: Pod = serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "p", "namespace": "shop", "uid": "u"},
+                "spec": {
+                    "containers": [{"name": "once", "restartPolicy": "Never"}],
+                    "initContainers": [{"name": "proxy", "restartPolicy": "Always"}],
+                    "restartPolicy": policy,
+                },
+                "status": {
+                    "containerStatuses": [
+                        cs("web", 1, run(1)),
+                        cs("loops", 2, serde_json::json!({"waiting": {"reason": "CrashLoopBackOff"}})),
+                        cs("done", 3, ended(0)),
+                        cs("failed", 4, ended(1)),
+                        cs("once", 9, ended(1)),
+                    ],
+                    "initContainerStatuses": [cs("init", 5, ended(0)), cs("mesh", 6, run(6)), cs("proxy", 10, ended(1))],
+                    "ephemeralContainerStatuses": [cs("debug", 7, run(7)), cs("old", 8, ended(0))],
+                }
+            }))
+            .unwrap();
+            pod_state(&pod).containers
+        };
+        let names = |policy: &str| of(policy).into_keys().collect::<Vec<_>>().join(" ");
+        assert_eq!(names("Always"), "debug done failed loops mesh proxy web");
+        assert_eq!(names("OnFailure"), "debug failed loops mesh proxy web");
+        assert_eq!(names("Never"), "debug loops mesh proxy web");
+        let c = of("Always");
+        assert_eq!((c["loops"].as_str(), c["failed"].as_str()), ("", ""));
+        assert_eq!(c["web"], "01".repeat(32));
+    }
+
+    #[test]
+    fn a_static_pod_is_known_by_what_its_cgroup_says() {
+        const HASH: &str = "0123456789abcdef0123456789abcdef";
+        let image = format!("registry.k8s.io/kube-apiserver@{}", digest('a'));
+        let mut p = pod("u1", vec![status("api", "c1", &image, true)], vec![]);
+        let hash = [("kubernetes.io/config.mirror".to_string(), HASH.to_string())];
+        p.metadata.annotations = Some(hash.into());
+        assert_eq!(running_containers(&p)[0].pod_uid, "u1", "only claims to be");
+        p.metadata.owner_references = serde_json::from_value(serde_json::json!([{
+            "apiVersion": "v1", "kind": "Node", "name": "n", "uid": "n", "controller": true,
+        }]))
+        .unwrap();
+        let offered = &running_containers(&p)[0];
+        assert_eq!(offered.pod_uid, HASH);
+        let cgroup = format!("0::/kubepods/burstable/pod{HASH}/{}\n", "c".repeat(64));
+        let (uid, _) = crate::runtime_inventory::process_container(&cgroup).unwrap();
+        assert_eq!(uid, offered.pod_uid);
+        // The pod is still followed by the UID its events carry.
+        let mut inv = Inventory::default();
+        inv.apply(FeedMsg::Pod {
+            state: Default::default(),
+            uid: "u1".into(),
+            containers: running_containers(&p),
+        });
+        assert_eq!(inv.candidates(&digest('a')).len(), 1);
+    }
+
     #[test]
     fn only_running_containers_with_a_usable_digest_are_offered() {
         let a = digest('a');
@@ -540,6 +700,7 @@ mod tests {
         let now = Instant::now();
         for (uid, d) in [("u1", 'b'), ("u2", 'a'), ("u3", 'b')] {
             inv.apply(FeedMsg::Pod {
+                state: Default::default(),
                 uid: uid.into(),
                 containers: running_containers(&pod(
                     uid,
@@ -586,6 +747,7 @@ mod tests {
             })
             .collect();
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: "u".into(),
             containers,
         });
@@ -601,6 +763,7 @@ mod tests {
         let mut inv = Inventory::excluding(Some(OWN.into()));
         // The Controller and its cataloger sidecar.
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: OWN.into(),
             containers: running_containers(&pod(
                 OWN,
@@ -612,6 +775,7 @@ mod tests {
             )),
         });
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: "other".into(),
             containers: running_containers(&pod(
                 "other",
@@ -685,6 +849,7 @@ mod tests {
     fn the_own_pod_learnt_late_is_removed() {
         let mut inv = Inventory::default();
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: OWN.into(),
             containers: running_containers(&pod(
                 OWN,
@@ -701,6 +866,7 @@ mod tests {
     fn an_empty_pod_update_removes_the_pod() {
         let mut inv = Inventory::default();
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: "u".into(),
             containers: running_containers(&pod(
                 "u",
@@ -710,6 +876,7 @@ mod tests {
         });
         assert_eq!(inv.containers(), 1);
         inv.apply(FeedMsg::Pod {
+            state: Default::default(),
             uid: "u".into(),
             containers: vec![],
         });

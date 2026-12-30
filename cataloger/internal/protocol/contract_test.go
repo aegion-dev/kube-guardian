@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -118,5 +119,23 @@ func TestValidPath(t *testing.T) {
 		if got := ValidPath(p); got != want {
 			t.Errorf("ValidPath(%q) = %v", p, got)
 		}
+	}
+}
+
+// The Controller's and the broker's tests read this same file.
+func TestSecretsMatchTheContract(t *testing.T) {
+	raw, err := os.ReadFile("../../../test/fixtures/contracts/image-secrets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(Secrets{More: 3, Found: []Secret{
+		{Path: "/app/.env", What: "password or token"}, {Path: "/app/tls.key", What: "private key"}}})
+	_ = json.Unmarshal(b, &got)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %s", b)
 	}
 }

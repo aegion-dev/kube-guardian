@@ -22,6 +22,7 @@
 //! and must never be shown as safe.
 
 use crate::image_inventory::{is_valid_digest, running_sql, running_window_secs};
+use crate::namespace_limit::Only;
 use crate::read_budget::{cost_kib, ReadBudget};
 use crate::supplychain::{severity_rank, KIND_SBOM, KIND_VULNERABILITIES};
 use actix_web::{get, web, HttpResponse, Responder};
@@ -361,6 +362,25 @@ FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.sourc
 WHERE ($3::text IS NULL OR c.source = $3) \
 ORDER BY c.source, c.join_rank, vs.scanned_at DESC";
 
+/// A report names the image as whoever it was scanned for does. For a limited
+/// read, as one of its own namespaces does.
+fn own_report_names(
+    conn: &mut PgConnection,
+    digest: &str,
+    only: &Only,
+    reports: &mut [Report],
+) -> QueryResult<()> {
+    let Some(ns) = only.list() else {
+        return Ok(());
+    };
+    let own = crate::image_inventory::own_refs(conn, &[digest], ns)?;
+    let name = own.get(digest).and_then(|r| r.first());
+    for r in reports {
+        r.image_ref = name.cloned();
+    }
+    Ok(())
+}
+
 pub fn resolve_reports(
     conn: &mut PgConnection,
     digest: &str,
@@ -413,6 +433,9 @@ pub struct ListFilters {
     pub tiers: Option<Vec<i16>>,
     /// One vulnerability id, case-insensitive. The per-image list only.
     pub vuln_id: Option<String>,
+    /// Whose containers the in-use state and tier of an image's finding are
+    /// taken from.
+    pub only: Only,
 }
 
 #[derive(Debug, Clone, QueryableByName)]
@@ -703,6 +726,7 @@ WITH v AS ( \
     SELECT wc.cluster_id, wc.pod_namespace, wc.workload_kind, wc.workload_name, \
         wc.container_name, wc.image_digest \
     FROM workload_containers wc WHERE wc.image_digest = $8 \
+      AND ($16::text[] IS NULL OR wc.pod_namespace = ANY($16)) \
 ), s AS ( \
     SELECT g.*, \
         COALESCE(st.state, 'unknown:no_runtime_data') AS in_use_state, \
@@ -783,7 +807,8 @@ pub fn image_vulnerabilities_filtered(
     limit: i64,
 ) -> Result<ImageVulnsPage, DbError> {
     let t = crate::in_use::TierSettings::from_env();
-    let reports = resolve_reports(conn, digest, KIND_VULNERABILITIES, source)?;
+    let mut reports = resolve_reports(conn, digest, KIND_VULNERABILITIES, source)?;
+    own_report_names(conn, digest, &f.only, &mut reports)?;
     let digests: Vec<&str> = reports.iter().map(|r| r.report_digest.as_str()).collect();
     let sources: Vec<&str> = reports.iter().map(|r| r.source.as_str()).collect();
     let mut rows: Vec<VulnDbRow> = if reports.is_empty() {
@@ -805,6 +830,7 @@ pub fn image_vulnerabilities_filtered(
             .bind::<Nullable<Array<Text>>, _>(f.in_use.as_deref())
             .bind::<Nullable<Array<SmallInt>>, _>(f.tiers.as_deref())
             .bind::<Nullable<Text>, _>(f.vuln_id.as_deref())
+            .bind::<Nullable<Array<Text>>, _>(f.only.list())
             .load(conn)?
     };
     let next_after = if rows.len() as i64 > limit {
@@ -837,6 +863,7 @@ fn list_filters(
         in_use: parse_in_use(in_use)?,
         tiers: parse_tiers(tier)?,
         vuln_id: None,
+        only: Only::default(),
     })
 }
 
@@ -849,6 +876,7 @@ pub async fn get_image_vulnerabilities(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<ImageVulnsQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -883,6 +911,7 @@ pub async fn get_image_vulnerabilities(
     .and_then(|f| {
         Ok(ListFilters {
             vuln_id: parse_vuln_id(q.vuln_id.as_deref())?,
+            only,
             ..f
         })
     }) {
@@ -1074,8 +1103,10 @@ fn pick_sbom(
     conn: &mut PgConnection,
     digest: &str,
     source: Option<&str>,
+    only: &Only,
 ) -> QueryResult<(Vec<Report>, Option<Report>)> {
     let mut reports = resolve_reports(conn, digest, KIND_SBOM, None)?;
+    own_report_names(conn, digest, only, &mut reports)?;
     reports.sort_by(|a, b| {
         sbom_source_rank(&a.source)
             .cmp(&sbom_source_rank(&b.source))
@@ -1114,8 +1145,9 @@ pub fn image_sbom(
     source: Option<&str>,
     after: i64,
     limit: i64,
+    only: &Only,
 ) -> Result<SbomPage, DbError> {
-    let (reports, chosen) = pick_sbom(conn, digest, source)?;
+    let (reports, chosen) = pick_sbom(conn, digest, source, only)?;
     let Some(report) = chosen else {
         return Ok(SbomPage {
             digest: digest.to_string(),
@@ -1146,6 +1178,7 @@ pub async fn get_image_sbom(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<SbomQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1164,7 +1197,7 @@ pub async fn get_image_sbom(
     };
     let page = web::block(move || {
         let mut conn = pool.get()?;
-        image_sbom(&mut conn, &digest, source.as_deref(), after, limit)
+        image_sbom(&mut conn, &digest, source.as_deref(), after, limit, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -1411,7 +1444,7 @@ pub(crate) enum CycloneDx {
 /// Components in the SBOM [`cyclonedx_for`] would choose for `digest`
 /// (0 without one): the size probe the export charges its budget from.
 pub(crate) fn chosen_sbom_components(conn: &mut PgConnection, digest: &str) -> QueryResult<i64> {
-    Ok(pick_sbom(conn, digest, None)?
+    Ok(pick_sbom(conn, digest, None, &Only::default())?
         .1
         .map_or(0, |r| i64::from(r.item_count.max(0))))
 }
@@ -1423,8 +1456,9 @@ pub(crate) fn cyclonedx_for(
     conn: &mut PgConnection,
     digest: &str,
     max_components: i64,
+    only: &Only,
 ) -> Result<CycloneDx, DbError> {
-    let Some(report) = pick_sbom(conn, digest, None)?.1 else {
+    let Some(report) = pick_sbom(conn, digest, None, only)?.1 else {
         return Ok(CycloneDx::NoSbom);
     };
     if i64::from(report.item_count) > max_components {
@@ -1451,6 +1485,7 @@ pub async fn get_image_sbom_cyclonedx(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<SbomQuery>,
+    only: Only,
 ) -> actix_web::Result<HttpResponse> {
     let digest = path.into_inner();
     if !is_valid_digest(&digest) {
@@ -1464,7 +1499,7 @@ pub async fn get_image_sbom_cyclonedx(
     let (d2, s2) = (digest.clone(), source.clone());
     let report = web::block(move || -> Result<Option<Report>, DbError> {
         let mut conn = p.get()?;
-        Ok(pick_sbom(&mut conn, &d2, s2.as_deref())?.1)
+        Ok(pick_sbom(&mut conn, &d2, s2.as_deref(), &only)?.1)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -1677,6 +1712,13 @@ const FOR_VULN: &str = "l.image_digest IN (SELECT l2.image_digest FROM supplycha
 /// autovacuum falls behind or stops bloats on that alone. Both halves see
 /// the same snapshot and touch disjoint keys (a deleted key is not in
 /// `fresh`, an upserted one is), so one statement does both.
+///
+/// The packages and sources of a scope are those of its own images: someone
+/// who may see one namespace reads the row of that namespace.
+///
+/// `iu` is MATERIALIZED: it calls `kg_pkg_in_use`, a few hundred buffer
+/// reads each, once per (container, package). Inlined, the planner evaluates
+/// it in the aggregate of `b`, once per finding of every container.
 fn refresh_cve_summary_sql() -> String {
     let cols = CVE_SUMMARY_VALUES.join(", ");
     let set = CVE_SUMMARY_VALUES
@@ -1711,14 +1753,17 @@ fn refresh_cve_summary_sql() -> String {
             FROM hp0 LEFT JOIN vuln_cve_facts f ON f.vuln_id = hp0.vuln_id \
          ), \
          pk AS ( \
-            SELECT v.vuln_id, (array_agg(DISTINCT v.pkg_name ORDER BY v.pkg_name))[1:5] AS packages, \
+            SELECT COALESCE(n.ns, '') AS scope, v.vuln_id, \
+                (array_agg(DISTINCT v.pkg_name ORDER BY v.pkg_name))[1:5] AS packages, \
                 array_agg(DISTINCT v.source ORDER BY v.source) AS sources \
             FROM eff e JOIN image_vulnerabilities v ON v.digest = e.digest AND v.source = e.source \
-            GROUP BY v.vuln_id \
+            JOIN (SELECT DISTINCT image_digest, pod_namespace AS ns FROM workload_containers) n \
+                ON n.image_digest = e.image_digest \
+            GROUP BY GROUPING SETS ((v.vuln_id), (v.vuln_id, n.ns)) \
          ), \
-         iu AS ( \
+         iu AS MATERIALIZED ( \
             SELECT p.image_digest, p.pkg_name, wc.cluster_id, wc.pod_namespace, \
-                wc.workload_kind, wc.workload_name, wc.container_name, \
+                wc.workload_kind, wc.workload_name, wc.container_name, {running} AS running, \
                 kg_in_use_rank(kg_pkg_in_use(wc.cluster_id, wc.pod_namespace, wc.workload_kind, \
                     wc.workload_name, wc.container_name, wc.image_digest, p.pkg_name, p.obs)) AS iur \
             FROM (SELECT image_digest, pkg_name, bool_or(obs) AS obs FROM hp \
@@ -1726,18 +1771,14 @@ fn refresh_cve_summary_sql() -> String {
             JOIN workload_containers wc ON wc.image_digest = p.image_digest \
          ), \
          b AS ( \
-            SELECT hp.vuln_id, hp.image_digest, wc.cluster_id, wc.pod_namespace AS ns, \
-                wc.workload_kind, wc.workload_name, wc.container_name, \
-                bool_or({running}) AS running, max(hp.sr) AS sr, max(hp.sc) AS sc, \
+            SELECT hp.vuln_id, hp.image_digest, iu.cluster_id, iu.pod_namespace AS ns, \
+                iu.workload_kind, iu.workload_name, iu.container_name, \
+                bool_or(iu.running) AS running, max(hp.sr) AS sr, max(hp.sc) AS sc, \
                 bool_or(hp.fx) AS fx, bool_or(hp.kev) AS kev, max(hp.ep) AS ep, \
                 max(hp.jr) AS jr, min(iu.iur) AS iur \
-            FROM hp JOIN workload_containers wc ON wc.image_digest = hp.image_digest \
-            JOIN iu ON iu.image_digest = hp.image_digest AND iu.pkg_name = hp.pkg_name \
-                AND iu.cluster_id = wc.cluster_id AND iu.pod_namespace = wc.pod_namespace \
-                AND iu.workload_kind = wc.workload_kind AND iu.workload_name = wc.workload_name \
-                AND iu.container_name = wc.container_name \
-            GROUP BY hp.vuln_id, hp.image_digest, wc.cluster_id, wc.pod_namespace, \
-                wc.workload_kind, wc.workload_name, wc.container_name \
+            FROM hp JOIN iu ON iu.image_digest = hp.image_digest AND iu.pkg_name = hp.pkg_name \
+            GROUP BY hp.vuln_id, hp.image_digest, iu.cluster_id, iu.pod_namespace, \
+                iu.workload_kind, iu.workload_name, iu.container_name \
          ), \
          bt AS ( \
             SELECT b.*, \
@@ -1780,7 +1821,7 @@ fn refresh_cve_summary_sql() -> String {
                     WHEN 3 THEN 'installed_not_observed' ELSE 'unknown' END, \
                 aw.executed, aw.loaded, aw.unknown, aw.not_observed, aw.exposed \
             FROM ai JOIN aw ON aw.scope = ai.scope AND aw.vuln_id = ai.vuln_id \
-            JOIN pk ON pk.vuln_id = ai.vuln_id \
+            JOIN pk ON pk.scope = ai.scope AND pk.vuln_id = ai.vuln_id \
          ), \
          gone AS ( \
             DELETE FROM vuln_cve_summary s WHERE NOT EXISTS ( \
@@ -2369,6 +2410,8 @@ fn exposure_images_sql() -> String {
                 'sources', pk.srcs) ORDER BY pk.sr DESC, pk.pkg_name, pk.installed_version) \
              FROM pk WHERE pk.image_digest = img.image_digest) AS packages \
          FROM img JOIN images i ON i.digest = img.image_digest \
+         WHERE $3::text[] IS NULL OR EXISTS (SELECT 1 FROM workload_containers wc \
+            WHERE wc.image_digest = img.image_digest AND wc.pod_namespace = ANY($3)) \
          ORDER BY img.image_digest \
          LIMIT $2",
         eff = effective_cte(FOR_VULN),
@@ -2399,6 +2442,7 @@ fn exposure_workloads_sql() -> String {
                 p.pkg_name, p.obs))) FROM pk p WHERE p.image_digest = wc.image_digest), 2)::smallint \
                 AS in_use_rank \
          FROM hit h JOIN workload_containers wc ON wc.image_digest = h.image_digest \
+         WHERE $4::text[] IS NULL OR wc.pod_namespace = ANY($4) \
          ORDER BY running DESC, wc.pod_namespace, wc.workload_kind, wc.workload_name, \
             wc.container_name, wc.image_digest \
          LIMIT $2",
@@ -2615,21 +2659,31 @@ pub fn vulnerability_exposure(
     conn: &mut PgConnection,
     id: &str,
     window_hours: i64,
+    only: &Only,
 ) -> Result<Option<Exposure>, DbError> {
     let ids = vuln_id_spellings(conn, id)?;
     let mut images: Vec<ExposedImageRow> = sql_query(exposure_images_sql())
         .bind::<Array<Text>, _>(&ids)
         .bind::<BigInt, _>(EXPOSURE_MAX_IMAGES + 1)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
     if images.is_empty() {
         return Ok(None);
     }
     let mut truncated = images.len() as i64 > EXPOSURE_MAX_IMAGES;
     images.truncate(EXPOSURE_MAX_IMAGES as usize);
+    if let Some(ns) = only.list() {
+        let digests: Vec<&str> = images.iter().map(|i| i.image_digest.as_str()).collect();
+        let own = crate::image_inventory::own_refs(conn, &digests, ns)?;
+        for i in &mut images {
+            (i.repository, i.tags) = crate::image_inventory::own_names(own.get(&i.image_digest));
+        }
+    }
     let mut rows: Vec<ExposedWorkloadRow> = sql_query(exposure_workloads_sql())
         .bind::<Array<Text>, _>(&ids)
         .bind::<BigInt, _>(EXPOSURE_MAX_WORKLOADS + 1)
         .bind::<Double, _>(running_window_secs() as f64)
+        .bind::<Nullable<Array<Text>>, _>(only.list())
         .load(conn)?;
     truncated |= rows.len() as i64 > EXPOSURE_MAX_WORKLOADS;
     rows.truncate(EXPOSURE_MAX_WORKLOADS as usize);
@@ -2733,6 +2787,7 @@ pub async fn get_vulnerability_exposure(
     budget: web::Data<ReadBudget>,
     path: web::Path<String>,
     query: web::Query<ExposureQuery>,
+    only: Only,
 ) -> actix_web::Result<impl Responder> {
     let id = path.into_inner();
     if !valid_vuln_id(&id) {
@@ -2750,7 +2805,7 @@ pub async fn get_vulnerability_exposure(
     };
     let out = web::block(move || {
         let mut conn = pool.get()?;
-        vulnerability_exposure(&mut conn, &id, window_hours)
+        vulnerability_exposure(&mut conn, &id, window_hours, &only)
     })
     .await?
     .map_err(crate::db_error_response)?;

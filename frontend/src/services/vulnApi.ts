@@ -1,6 +1,12 @@
 import apiClient from './api';
 import { isTimeout, READ_TIMEOUT_MS, timeoutMessage, timeoutSignal } from './readTimeout';
 import type { CatalogCoverage, CvePage, Exposure, ImageDetail, ImagePage, ImageVulnsPage, SbomPage, VulnSeverity } from '../types/vulns';
+import type { AttackPaths } from '../types/attackPath';
+import type { CiScanDetail, CiScanPage } from '../types/ciScans';
+import type { NodePackageDetail, NodePackages } from '../types/nodePackages';
+import type { CheckStatus, ComplianceHistory, ComplianceReport, ComplianceResultsPage } from '../types/compliance';
+import type { AccessLogPage, AccessLogQuery } from '../types/accessLog';
+import type { ResourceRecommendations } from '../types/resources';
 import type { AdmissionFormat, ExportManifest, RunningSignaturePage } from '../types/attestations';
 import { busyMessage, retryAfterMs } from './brokerBusy';
 
@@ -218,6 +224,63 @@ export class VulnApi {
     return this.json<RunningSignaturePage>('/attestations/running', q, NO_SIGNATURES);
   }
 
+  /** `GET /ci/scans`: image scans pipelines recorded, newest first. */
+  listCiScans(q: { before?: number; limit?: number } = {}): Promise<CiScanPage> {
+    return this.json<CiScanPage>('/ci/scans', q, 'This Broker does not record CI scans. Upgrade the Broker.');
+  }
+
+  /** `GET /ci/scans/{id}`: one scan with its findings, worst first. */
+  getCiScan(id: number, signal?: AbortSignal): Promise<CiScanDetail> {
+    return this.json<CiScanDetail>(`/ci/scans/${id}`, {}, false, signal);
+  }
+
+  /** `GET /node/packages`: what is installed on the nodes, and what is wrong with it. */
+  listNodePackages(): Promise<{ nodes: NodePackages[] }> {
+    return this.json<{ nodes: NodePackages[] }>('/node/packages', {}, 'This Broker does not list the software of the nodes. Upgrade the Broker.');
+  }
+
+  /** `GET /node/packages/{node}`: one node with its findings, most urgent first. */
+  getNodePackages(node: string, signal?: AbortSignal): Promise<NodePackageDetail> {
+    return this.json<NodePackageDetail>(`/node/packages/${seg(node)}`, {}, false, signal);
+  }
+
+  /** `GET /resources/recommendations`: what each running container requests and what it used. */
+  getResourceRecommendations(q: { namespace?: string } = {}): Promise<ResourceRecommendations> {
+    return this.json<ResourceRecommendations>('/resources/recommendations', q, 'This Broker does not work out resource requests. Upgrade the Broker.');
+  }
+
+  /** `GET /access-log`, newest first. Only with a role that includes it (roles.ts). */
+  async getAccessLog(q: AccessLogQuery): Promise<AccessLogPage> {
+    try {
+      return await this.json<AccessLogPage>('/access-log', { ...q }, 'This Broker keeps no access log. Upgrade the Broker.');
+    } catch (e) {
+      if (!(e instanceof VulnApiError) || e.kind !== 'auth') throw e;
+      throw new VulnApiError(e.status, 'auth', e.status === 401
+        ? 'You are signed out, or the Broker does not know the audit token. Sign in again; if that does not help, the Broker is too old for this page or has another token than the UI.'
+        : 'Your role does not include the access log any more.');
+    }
+  }
+
+  /** `GET /attack-paths`: what an attacker could get into and gain from, worst first. */
+  listAttackPaths(): Promise<AttackPaths> {
+    return this.json<AttackPaths>('/attack-paths', {}, 'This Broker does not work out attack paths. Upgrade the Broker.');
+  }
+
+  /** `GET /compliance`: framework controls over the running workloads. */
+  getCompliance(q: { namespace?: string } = {}): Promise<ComplianceReport> {
+    return this.json<ComplianceReport>('/compliance', q, NO_COMPLIANCE);
+  }
+
+  /** `GET /compliance/history`: one framework's controls per day. */
+  getComplianceHistory(q: { framework: string; namespace?: string; days?: number }, signal?: AbortSignal): Promise<ComplianceHistory> {
+    return this.json<ComplianceHistory>('/compliance/history', q, NO_COMPLIANCE, signal);
+  }
+
+  /** `GET /compliance/results`: the workloads behind a framework or one of its controls. */
+  listComplianceResults(q: { framework: string; control?: string; namespace?: string; status?: CheckStatus; after?: string; limit?: number }): Promise<ComplianceResultsPage> {
+    return this.json<ComplianceResultsPage>('/compliance/results', q, NO_COMPLIANCE);
+  }
+
   /** `GET /attestations/policy`: an audit-mode admission policy (YAML) from the signers verified on running images. */
   admissionPolicy(q: { format?: AdmissionFormat; namespace?: string } = {}, signal?: AbortSignal): Promise<string> {
     return this.read('/attestations/policy', { format: q.format, mode: 'audit', namespace: q.namespace }, NO_SIGNATURES, 'application/yaml', signal);
@@ -229,6 +292,7 @@ export class VulnApi {
   }
 }
 
+const NO_COMPLIANCE = 'This Broker has no compliance report. Upgrade the Broker.';
 const NO_SIGNATURES = 'This Broker does not serve signature results. Upgrade the Broker to a release with signature discovery.';
 
 export const vulnApi = new VulnApi();

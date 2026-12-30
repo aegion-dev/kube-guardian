@@ -1,16 +1,14 @@
 import { useState, useRef } from 'react';
-import { Boxes, Check, ChevronsUpDown, Plus } from 'lucide-react';
+import { Boxes, Check, ChevronsUpDown } from 'lucide-react';
 import { useCluster } from '../contexts/ClusterContext';
 import { useDismissable } from '../hooks/useDismissable';
 
 /**
- * Active-cluster selector in the rail. With one cluster it reads as the current
- * context; once the multi-cluster backend registers more (ClusterContext), the
- * same control switches between them. No data rewrite — the provider swaps the
- * source and threads the active cluster into the API layer.
+ * Active-cluster selector in the rail. With one cluster it only names it. With
+ * more (frontend.clusters in the chart) choosing one loads the page for it.
  */
 export function ClusterSwitcher({ collapsed = false }: { collapsed?: boolean }) {
-  const { clusters, activeCluster, setActiveClusterId } = useCluster();
+  const { clusters, activeCluster, setActiveClusterId, isMultiCluster } = useCluster();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismissable(open, () => setOpen(false), ref);
@@ -19,8 +17,11 @@ export function ClusterSwitcher({ collapsed = false }: { collapsed?: boolean }) 
     <div ref={ref} className="relative px-2 pt-2">
       <button
         onClick={() => setOpen((o) => !o)}
+        disabled={!isMultiCluster}
+        aria-label={`Cluster: ${activeCluster.name}`}
+        aria-expanded={isMultiCluster ? open : undefined}
         title={collapsed ? activeCluster.name : undefined}
-        className={`w-full flex items-center h-9 rounded-control border border-hubble-border bg-hubble-card hover:bg-hubble-hover transition-colors ${
+        className={`w-full flex items-center h-9 rounded-control border border-hubble-border bg-hubble-card enabled:hover:bg-hubble-hover transition-colors ${
           collapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
         }`}
       >
@@ -31,7 +32,7 @@ export function ClusterSwitcher({ collapsed = false }: { collapsed?: boolean }) 
               <span className="block text-[10px] text-tertiary uppercase tracking-[0.1em] leading-none">Cluster</span>
               <span className="block text-xs font-medium text-primary truncate leading-tight mt-0.5">{activeCluster.name}</span>
             </span>
-            <ChevronsUpDown size={14} className="shrink-0 text-tertiary" />
+            {isMultiCluster && <ChevronsUpDown size={14} className="shrink-0 text-tertiary" />}
           </>
         )}
       </button>
@@ -41,6 +42,7 @@ export function ClusterSwitcher({ collapsed = false }: { collapsed?: boolean }) 
           {clusters.map((c) => (
             <button
               key={c.id}
+              aria-current={c.id === activeCluster.id}
               onClick={() => { setActiveClusterId(c.id); setOpen(false); }}
               className="w-full flex items-center gap-2 px-2.5 h-8 text-xs text-secondary hover:bg-hubble-hover hover:text-primary transition-colors"
             >
@@ -49,15 +51,6 @@ export function ClusterSwitcher({ collapsed = false }: { collapsed?: boolean }) 
               {c.id === activeCluster.id && <Check size={14} className="shrink-0 text-hubble-accent" />}
             </button>
           ))}
-          <div className="my-1 border-t border-hubble-border" />
-          <button
-            disabled
-            title="Multi-cluster registration is coming"
-            className="w-full flex items-center gap-2 px-2.5 h-8 text-xs text-tertiary opacity-60 cursor-not-allowed"
-          >
-            <Plus size={14} className="shrink-0" />
-            <span>Add cluster…</span>
-          </button>
         </div>
       )}
     </div>

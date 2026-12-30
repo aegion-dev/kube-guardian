@@ -256,6 +256,26 @@ pub struct SbomPage {
     pub partial_reasons: Vec<String>,
     pub stats: serde_json::Value,
     pub platform: String,
+    /// Absent when the worker did not search the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<ImageSecrets>,
+}
+
+/// Files of an image that hold a key, token or password (PROTOCOL.md 4.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImageSecrets {
+    pub found: Vec<SecretFile>,
+    /// Further files, not listed.
+    pub more: u32,
+    /// Whether an empty `found` means there are none.
+    pub complete: bool,
+}
+
+/// What kind of secret a file holds, never the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SecretFile {
+    pub path: String,
+    pub what: String,
 }
 
 pub const SBOM_SOURCE: &str = "node";

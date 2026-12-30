@@ -128,10 +128,10 @@ export function TrustBadge({ trust, source }: { trust: SbomTrust | null; source?
  * A failed supply-chain read, by kind: auth required (401/403), a Broker
  * without the endpoints, or a retryable error. Never an empty "clean" state.
  */
-export function VulnErrorState({ error, onRetry, unsupportedTitle = 'Vulnerability data not available' }: { error: unknown; onRetry?: () => void; unsupportedTitle?: string }) {
+export function VulnErrorState({ error, onRetry, unsupportedTitle = 'Vulnerability data not available', authTitle = 'Broker token required' }: { error: unknown; onRetry?: () => void; unsupportedTitle?: string; authTitle?: string }) {
   const kind = vulnErrorKind(error);
   if (kind === 'auth') {
-    return <EmptyState icon={KeyRound} compact title="Broker token required" description={vulnErrorMessage(error)} />;
+    return <EmptyState icon={KeyRound} compact title={authTitle} description={vulnErrorMessage(error)} />;
   }
   if (kind === 'unsupported') {
     return <EmptyState icon={Bug} compact title={unsupportedTitle} description={vulnErrorMessage(error)} />;
