@@ -3,9 +3,10 @@
 ## Upgrading to 1.30.0
 
 Nothing in this release has to be configured for an upgrade with the default
-values, and no custom resource definition changes. Two groups need to act
-first: those who upgrade with `--reuse-values` or pin image tags, and those
-whose `namespace.name` is not the namespace they install into.
+values, and no custom resource definition changes. Three groups need to act
+first: those who upgrade with `--reuse-values` or pin image tags, those who
+install with Argo CD or `helm template`, and those whose `namespace.name` is not
+the namespace they install into.
 
 ### Everyone: make a backup first
 
@@ -31,6 +32,39 @@ When a setting is on that an image is too old for, the chart now refuses to
 render and names both. It cannot check an image pinned by digest, or a tag that
 is not a version. An old Controller, for example, would accept
 `controller.execGuard.mode: block` and refuse nothing.
+
+### The Broker asks for a token now
+
+Until now any pod in the cluster could read everything the Broker holds, and
+write to it, unless you had turned `broker.auth.enabled` on. It is on by default
+from this release. Helm makes the tokens, in the Secret `kguardian-broker-auth`,
+and hands each component its own. If you had set `broker.auth.enabled` yourself,
+nothing changes. If you had set other `broker.auth` values without it, they count
+now.
+
+- **Argo CD, or `helm template | kubectl apply`:** the chart can't keep tokens it
+  made there, so you make the Secret before you upgrade. Without it the new pods
+  wait with `CreateContainerConfigError`: the UI and the Broker go on with their
+  old pods, but the nodes whose Controller is being replaced record nothing.
+
+  ```sh
+  kubectl -n <ns> create secret generic kguardian-broker-auth \
+    --from-literal=read="$(openssl rand -hex 32)" \
+    --from-literal=ingest="$(openssl rand -hex 32)"
+  ```
+
+- The new Broker refuses a Controller that has not been replaced yet. The
+  Controllers are replaced node by node, and until its turn comes a node's new
+  connections and system calls are not recorded. On a large cluster, raise
+  `controller.updateStrategy.rollingUpdate.maxUnavailable` for this upgrade.
+- A UI elsewhere that shows this cluster (`frontend.clusters`) needs this
+  cluster's `read` token in its `existingSecret`.
+- `frontend.ingress.apiPath` no longer does anything: `/api` goes to the UI,
+  which adds the token. If a route of your own sends `/api` to the Broker, send it
+  to the UI as well.
+- Scripts that call the Broker need the `read` token. `kubectl kguardian` from
+  this release finds it if you may read the Secret. Prometheus needs none.
+- To leave things as they were, set `broker.auth.enabled: false`.
 
 ### If `namespace.name` is not the namespace you install into
 

@@ -70,8 +70,8 @@ The Broker can keep a [log](/cli/access-log) of who read, exported or changed so
 `accessLog: true` gets it as a page under **Tools**, with filters for the person, the time and what
 was done. Give it to few people: it says what their colleagues looked at. Reading it is logged too.
 
-It needs `broker.accessLog.enabled: true` and one more key in the Broker's token Secret. Add it to
-the Secret the way you made it, for example:
+It needs `broker.accessLog.enabled: true`. If you made the Broker's token Secret yourself, add a key to
+it, for example:
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth -p \
@@ -104,7 +104,7 @@ values, and give it to as few people.
 - While the Broker cannot be reached, a UI server goes on with the roles it read last. One that starts then
   has only those of the values.
 
-It needs one more key in the Broker's token Secret:
+If you made the Broker's token Secret yourself, add a key to it:
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth -p \

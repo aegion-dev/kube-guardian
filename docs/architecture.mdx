@@ -379,7 +379,7 @@ The Controller **must** run on every node you want to monitor. Use node selector
   </Accordion>
 
   <Accordion icon="key" title="Data Access">
-    - The Broker API is **unauthenticated by default**, with opt-in [scoped bearer tokens](/api-reference/introduction#authentication) via `broker.auth`. Every route declares the scope it needs. `/health` and `/metrics` stay open
+    - The Broker API asks for [scoped bearer tokens](/api-reference/introduction#authentication) (`broker.auth`, on by default). Every route declares the scope it needs. `/health` and `/metrics` stay open
     - The scopes are `read` (UI server, LLM Bridge, CLI), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `roles`, `scim` and `admin`. You only make those you use
     - Programs outside the cluster use [API keys](/guides/api-keys), which only read
     - `broker.networkPolicy` restricts who can reach the Broker. Set `allowedNodeCIDRs` with it, or it blocks the Controller

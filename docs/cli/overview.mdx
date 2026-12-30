@@ -23,7 +23,7 @@ Available for all commands:
 | `-n, --namespace` | Namespace scope | Current namespace |
 | `--broker-namespace` | Namespace where the kguardian broker is installed | `kguardian` |
 | `--broker-service` | Name of the kguardian broker service | `kguardian-broker`, or `broker` if there is none of that name |
-| `--broker-token-file` | File holding the broker `read` token, when broker auth is enabled | `$KGUARDIAN_BROKER_TOKEN`, then `$BROKER_AUTH_TOKEN` |
+| `--broker-token-file` | File holding the broker `read` token, when broker auth is enabled | `$KGUARDIAN_BROKER_TOKEN`, then `$BROKER_AUTH_TOKEN`, then the Secret in the cluster |
 | `--debug` | Enable debug logging | `false` |
 
 `--broker-namespace` and `--broker-service` matter when kguardian is
@@ -31,15 +31,17 @@ installed outside the default `kguardian` namespace or with another
 `broker.service.name`: the CLI port-forwards to the broker and needs to
 find it.
 
-With [broker authentication](/api-reference/introduction#authentication)
-enabled, give the CLI the `read` token. There is no flag that takes the
-token directly, because anything in argv is visible through `ps`:
+The broker asks for a [token](/api-reference/introduction#authentication).
+When it opens a port-forward, the CLI reads the `read` token from the Secret
+the broker's pod names, if you may read that Secret. Otherwise somebody who may
+has to give it to you. There is no flag that takes the token directly, because
+anything in argv is visible through `ps`:
 
 ```bash
-export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+export KGUARDIAN_BROKER_TOKEN=<the read token>
 ```
 
-Without it, the CLI stops with `broker requires authentication (HTTP 401)`.
+Without a token, the CLI stops with `broker requires authentication (HTTP 401)`.
 It won't carry on and treat every peer as unknown.
 
 The broker read commands (`profile`, `compliance`, `images`, `vulns` and `access-log`) normally

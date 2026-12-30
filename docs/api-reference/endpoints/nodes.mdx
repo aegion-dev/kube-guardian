@@ -24,7 +24,7 @@ controller already writes; nothing new is posted.
 ### Example
 
 ```bash
-curl http://localhost:9090/node/status
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/node/status
 ```
 
 ### Response

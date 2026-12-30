@@ -18,6 +18,9 @@ type Config struct {
 	Config      *rest.Config
 	DryRun      bool
 	OutputDir   string
+	// UseToken takes the read token that the port-forward found in the
+	// cluster. Nil when the user gave one.
+	UseToken func(string)
 }
 
 // NewConfig connects to the cluster that kubectl's own flags name (--context,

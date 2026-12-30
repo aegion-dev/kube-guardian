@@ -91,15 +91,16 @@ kubectl get pods -n kguardian
   <Step title="Query the broker directly">
     ```bash
     kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
-    curl 'http://localhost:9090/pod/traffic?limit=10'          # Recent rows, any pod
-    curl http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w  # Per-pod, by POD NAME
+    export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/traffic?limit=10'          # Recent rows, any pod
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w  # Per-pod, by POD NAME
     ```
 
     The per-pod path takes a pod **name**, not an IP. If you only
     have an IP, resolve it first with `GET /pod/ip/{ip}`:
 
     ```bash
-    curl http://localhost:9090/pod/ip/10.244.1.5
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/ip/10.244.1.5
     ```
 
     Pod IPs are recycled, so an IP taken from an old traffic row may

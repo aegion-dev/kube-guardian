@@ -70,6 +70,49 @@ func findBrokerService(ctx context.Context, clientset kubernetes.Interface, name
 	return nil, fmt.Errorf("no kguardian broker service %s in namespace %s (set --broker-namespace or --broker-service): %w", strings.Join(names, " or "), namespace, err)
 }
 
+// readToken returns the read token of a broker with auth on, from the Secret its
+// pod names, or "" when there is none or the user may not read that Secret: the
+// broker then says that it needs one.
+func readToken(ctx context.Context, clientset kubernetes.Interface, namespace string, spec corev1.PodSpec) string {
+	for _, c := range spec.Containers {
+		for _, e := range c.Env {
+			if (e.Name != "BROKER_TOKEN_READ" && e.Name != "BROKER_AUTH_TOKEN") || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+				continue
+			}
+			ref := e.ValueFrom.SecretKeyRef
+			secret, err := clientset.CoreV1().Secrets(namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+			if err != nil {
+				log.Debug().Err(err).Msgf("No broker token from Secret %s/%s", namespace, ref.Name)
+				return ""
+			}
+			return strings.TrimSpace(string(secret.Data[ref.Key]))
+		}
+	}
+	return ""
+}
+
+// Forward opens the port-forward of PortForward and waits until it is ready.
+// The caller calls the function it returns to close it.
+func Forward(ctx context.Context, config *Config, brokerNamespace, brokerService string) (func(), error) {
+	stopChan, errChan, done := PortForward(config, brokerNamespace, brokerService)
+	fail := func(err error) (func(), error) {
+		close(stopChan)
+		return nil, err
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return fail(fmt.Errorf("timeout waiting for the port-forward to the broker"))
+	}
+	// PortForward is done as well when it failed, and says why first.
+	select {
+	case err := <-errChan:
+		return fail(err)
+	default:
+		return func() { close(stopChan) }, nil
+	}
+}
+
 // PortForward sets up a port-forwarding from the local machine to the given pod.
 // It runs the port-forwarding operation in a Goroutine and returns a channel to stop the port-forwarding.
 // brokerNamespace and brokerService override the defaults when non-empty.
@@ -171,11 +214,13 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 		// condition to be present AND True. The previous inline check
 		// treated "no Ready condition yet" as ready.
 		var readyPod metav1.ObjectMeta
+		var readySpec corev1.PodSpec
 		foundReadyPod := false
 
 		for i := range pods.Items {
 			if IsPodReady(&pods.Items[i]) {
 				readyPod = pods.Items[i].ObjectMeta
+				readySpec = pods.Items[i].Spec
 				foundReadyPod = true
 				break
 			}
@@ -225,7 +270,9 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 			})
 		}
 
-		pf, err := portforward.New(dialer, ports, stopChan, readyChan, out, errOut)
+		// "localhost" is two addresses, and one of them being free would be
+		// enough: whatever holds the other would get the requests.
+		pf, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, ports, stopChan, readyChan, out, errOut)
 		if err != nil {
 			log.Error().Err(err).Msg("Error creating port forwarder")
 			errChan <- fmt.Errorf("port forwarder creation failed: %w", err)
@@ -248,6 +295,12 @@ func PortForward(config *Config, brokerNamespace, brokerService string) (chan st
 		select {
 		case <-readyChan:
 			log.Info().Msgf("Port forwarding ready for broker at %s:%s", "localhost", "9090")
+			// Not before: the port could be another program's.
+			if config.UseToken != nil {
+				if token := readToken(ctx, config.Clientset, actualNamespace, readySpec); token != "" {
+					config.UseToken(token)
+				}
+			}
 			close(done) // Signal that port forwarding is ready
 		case err := <-pfErrChan:
 			errChan <- fmt.Errorf("port forwarding failed: %w", err)

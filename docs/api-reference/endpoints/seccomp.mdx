@@ -416,10 +416,10 @@ workload_name)`; `since` is index-backed by `last_seen`.
 
 ```bash
 # Everything one workload has been denied
-curl 'http://localhost:9090/seccomp/denials?namespace=media&kind=Deployment&workload=media-transform'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/seccomp/denials?namespace=media&kind=Deployment&workload=media-transform'
 
 # Cluster-wide, last hour only
-curl 'http://localhost:9090/seccomp/denials?since=2026-09-14T05:00:00Z&limit=500'
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/seccomp/denials?since=2026-09-14T05:00:00Z&limit=500'
 ```
 
 ### Response

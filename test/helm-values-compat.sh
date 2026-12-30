@@ -114,7 +114,8 @@ render "external-db" \
 
 # 5. Broker auth. Default (off): no token env anywhere, so a default install
 # is byte-for-byte what it was.
-render "broker-auth-off" && {
+render "broker-auth-off" --set broker.auth.enabled=false && {
+  assert_absent "broker-auth-off" "kguardian-broker-auth"
   assert_absent "broker-auth-off" "BROKER_AUTH_TOKEN"
   assert_absent "broker-auth-off" "BROKER_TOKEN_"
 }
@@ -181,13 +182,29 @@ render "broker-auth-custom-keys" \
   assert_client_key "broker-auth-custom-keys" DaemonSet  kguardian-controller node-token
 }
 
-# 5d. Guards.
-assert_render_fails "broker-auth-no-secret" "broker.auth.existingSecret is required" \
-  --set broker.auth.enabled=true
+# 5d. On by default. Without a cluster nothing random is rendered, only named:
+# Argo CD would replace the tokens on every sync (test/broker-auth-secret.sh has
+# the rest).
+render "broker-auth-default" && {
+  assert_client_key "broker-auth-default" DaemonSet  kguardian-controller ingest
+  assert_client_key "broker-auth-default" Deployment kguardian-frontend   read
+  [ -z "$(workload Secret kguardian-broker-auth)" ] || \
+    { echo "FAIL [broker-auth-default]: tokens rendered without a cluster to keep them in"; fail=1; }
+}
+# A browser has no token: the chart's Ingress must not send it to the Broker.
+IN_ON=(--set frontend.ingress.enabled=true --set 'frontend.ingress.hosts[0].host=ui.example.com')
+render "ingress-auth-on" "${IN_ON[@]}" && assert_absent "ingress-auth-on" "path: /api"
+render "ingress-auth-off" "${IN_ON[@]}" --set broker.auth.enabled=false && {
+  grep -q "path: /api" <<<"$OUT" || { echo "FAIL [ingress-auth-off]: apiPath no longer routes /api"; fail=1; }
+}
+
+# 5e. Guards.
+assert_render_fails "broker-auth-shared-no-secret" "broker.auth.mode=shared requires broker.auth.existingSecret" \
+  --set broker.auth.mode=shared
 assert_render_fails "broker-auth-bad-mode" "broker.auth.mode must be" \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg --set broker.auth.mode=open
 # Supply-chain data never ships from an open broker, nor with a shared token.
-assert_render_fails "supplychain-needs-auth" "supplychain.enabled=true requires broker.auth.enabled=true" \
+assert_render_fails "supplychain-needs-auth" "supplychain.enabled=true requires broker.auth.enabled=true" --set broker.auth.enabled=false \
   --set supplychain.enabled=true
 assert_render_fails "supplychain-needs-scoped" "requires broker.auth.mode=scoped" \
   --set supplychain.enabled=true --set broker.auth.enabled=true \
@@ -808,12 +825,11 @@ fi
 # patch into the rendered output. Each defaults to today's behaviour, so an
 # existing values file keeps rendering identically.
 
-# 9a. Defaults render no priorityClassName anywhere and keep the /api ingress
-# path, so nothing changes for operators who never set these.
+# 9a. Defaults render no priorityClassName anywhere, so nothing changes for
+# operators who never set these.
 render "gitops-defaults" --set frontend.ingress.enabled=true && {
   assert_absent "gitops-defaults" "priorityClassName"
   assert_absent "gitops-defaults" "updateStrategy"
-  assert_has    "gitops-defaults" "path: /api"
 }
 
 # 9b. global.priorityClassName reaches every workload, including the in-cluster
@@ -1187,7 +1203,7 @@ render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.aut
   workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-evaluator' || \
     { echo "FAIL [rbac-on]: broker NetworkPolicy must admit the evaluator"; fail=1; }
 }
-assert_render_fails "rbac-no-auth" "requires broker.auth.enabled=true" "${RBAC_ON[@]}"
+assert_render_fails "rbac-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${RBAC_ON[@]}"
 assert_render_fails "rbac-shared-auth" "requires broker.auth.mode=scoped" "${RBAC_ON[@]}" \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 render "rbac-evaluator-off" "${RBAC_ON[@]}" --set evaluator.enabled=false && assert_absent "rbac-evaluator-off" "_RBAC"
@@ -1204,7 +1220,7 @@ render "ci-scans-on" --set broker.ciScans.enabled=true --set broker.auth.enabled
     { echo "FAIL [ci-scans-on]: retentionDays 0 must reach the broker"; fail=1; }
   [ "$(grep -c 'key: ci$' <<<"$OUT")" = 1 ] || { echo "FAIL [ci-scans-on]: only the broker may hold the ci token"; fail=1; }
 }
-assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set broker.ciScans.enabled=true
+assert_render_fails "ci-scans-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false --set broker.ciScans.enabled=true
 assert_render_fails "ci-scans-shared-auth" "broker.auth.mode=scoped" --set broker.ciScans.enabled=true \
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth --set broker.auth.mode=shared
 
@@ -1229,7 +1245,7 @@ render "access-log-own-sso" "${AL_ON[@]}" --set frontend.sso.userHeader=x-forwar
 render "access-log-no-sso" "${AL_ON[@]}" && assert_absent "access-log-no-sso" "SSO_USER_HEADER"
 assert_render_fails "access-log-user-header" "must be one of frontend.sso.headersToBackend" "${AL_ON[@]}" \
   --set frontend.sso.enabled=true --set frontend.sso.httpRouteName=r --set frontend.sso.userHeader=x-other
-assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.accessLog.enabled=true
+assert_render_fails "access-log-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false --set broker.accessLog.enabled=true
 assert_render_fails "access-log-shared-auth" "broker.auth.mode=scoped" "${AL_ON[@]}" --set broker.auth.mode=shared
 for d in 0 -1; do
   assert_render_fails "access-log-days" "at least 1" "${AL_ON[@]}" --set broker.accessLog.retentionDays=$d
@@ -1290,7 +1306,7 @@ for extra in evaluator.enabled=true evaluator.rbacInventory.enabled=true; do
       { echo "FAIL [netpol-inventory-on $extra]: want list only"; fail=1; }
   }
 done
-assert_render_fails "netpol-inventory-no-auth" "requires broker.auth.enabled=true" "${NP_ON[@]}"
+assert_render_fails "netpol-inventory-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${NP_ON[@]}"
 
 # Secrets in ConfigMaps: off by default, get and nothing more.
 CM_ON=(--set evaluator.configMapSecrets.enabled=true)
@@ -1313,7 +1329,7 @@ render "configmap-secrets-on" "${CM_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enab
   grep -A1 'resources: \[configmaps\]' <<<"$OUT" | grep -q 'verbs: \[get\]$' || \
     { echo "FAIL [configmap-secrets-on]: want get only"; fail=1; }
 }
-assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" "${CM_ON[@]}"
+assert_render_fails "configmap-secrets-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${CM_ON[@]}"
 assert_render_fails "configmap-secrets-shared" "broker.auth.mode=scoped" "${CM_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
 # Managed cluster: off by default, each provider with its own settings.
@@ -1336,7 +1352,7 @@ for want in "eks NAME REGION" "gke NAME PROJECT REGION" "aks RESOURCE_ID"; do
       { echo "FAIL [managed-cluster-$p]: broker policy must admit the evaluator"; fail=1; }
   }
 done
-assert_render_fails "managed-cluster-no-auth" "requires broker.auth.enabled=true" "${MC[@]}" --set evaluator.managedCluster.provider=eks
+assert_render_fails "managed-cluster-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${MC[@]}" --set evaluator.managedCluster.provider=eks
 assert_render_fails "managed-cluster-unknown" "must be eks, gke or aks" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=EKS
 assert_render_fails "managed-cluster-no-name" "requires evaluator.managedCluster.region" "${AUTH_ON[@]}" --set evaluator.enabled=true --set evaluator.managedCluster.provider=eks
 
@@ -1369,7 +1385,7 @@ for le in true false; do
       { echo "FAIL [node-identity-on le=$le]: broker policy must admit the evaluator"; fail=1; }
   }
 done
-assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" "${NI_ON[@]}" --set evaluator.enabled=true
+assert_render_fails "node-identity-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${NI_ON[@]}" --set evaluator.enabled=true
 assert_render_fails "node-identity-shared" "broker.auth.mode=scoped" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=true --set broker.auth.mode=shared
 assert_render_fails "node-identity-no-evaluator" "requires evaluator.enabled=true" "${NI_ON[@]}" "${AUTH_ON[@]}" --set evaluator.enabled=false
 
@@ -1393,7 +1409,7 @@ render "outside-access-on" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.networkPol
   workload NetworkPolicy kguardian-broker | grep -q 'kguardian-evaluator' || \
     { echo "FAIL [outside-access-on]: broker must admit the evaluator"; fail=1; }
 }
-assert_render_fails "outside-access-no-auth" "requires broker.auth.enabled=true" "${OA_ON[@]}"
+assert_render_fails "outside-access-no-auth" "requires broker.auth.enabled=true" --set broker.auth.enabled=false "${OA_ON[@]}"
 assert_render_fails "outside-access-shared" "broker.auth.mode=scoped" "${OA_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
 
 assert_render_fails "netpol-inventory-shared" "broker.auth.mode=scoped" "${NP_ON[@]}" "${AUTH_ON[@]}" --set broker.auth.mode=shared
@@ -2174,7 +2190,7 @@ render "node-source-env-override" "${SC_ON[@]}" --set supplychain.sources.node.e
 }
 
 # Guards, at template time and in values.schema.json.
-assert_render_fails "node-catalog-needs-auth" "nodeCatalog.enabled=true requires broker.auth.enabled=true" \
+assert_render_fails "node-catalog-needs-auth" "nodeCatalog.enabled=true requires broker.auth.enabled=true" --set broker.auth.enabled=false \
   --set nodeCatalog.enabled=true
 assert_render_fails "node-catalog-needs-scoped" "requires broker.auth.mode=scoped" \
   "${NC_ON[@]}" --set broker.auth.mode=shared
@@ -2363,22 +2379,21 @@ else
   echo "FAIL [llm-netpol-notes-mcp-off]: dry-run install failed"; fail=1
 fi
 
-# 19. NOTES says so when the broker API is unauthenticated (the default), with
-# the values that turn auth on, and stays quiet once it is on.
-if notes="$(helm install compat "$CHART" --dry-run=client 2>/dev/null)"; then
-  grep -q "Broker API auth: OFF" <<<"$notes" && grep -q -- "--set broker.auth.enabled=true" <<<"$notes" || \
-    { echo "FAIL [broker-auth-notes-off]: NOTES must say the broker API is unauthenticated and how to turn auth on"; fail=1; }
-else
-  echo "FAIL [broker-auth-notes-off]: dry-run install failed"; fail=1
-fi
-if notes="$(helm install compat "$CHART" --dry-run=client \
-  --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-broker-token 2>/dev/null)"; then
-  if grep -q "Broker API auth: OFF" <<<"$notes"; then
-    echo "FAIL [broker-auth-notes-on]: no unauthenticated-broker notice once broker.auth is enabled"; fail=1
+# 19. NOTES says so when the broker API is unauthenticated, where the chart's
+# tokens are when it is not, and nothing about a Secret of the user's.
+auth_notes() { # <label> <what NOTES must say> [set args...]
+  local notes label="$1" want="$2"; shift 2
+  notes="$(helm install compat "$CHART" --dry-run=client "$@" 2>/dev/null)" || \
+    { echo "FAIL [$label]: dry-run install failed"; fail=1; return; }
+  if [ -z "$want" ]; then
+    ! grep -q "Broker API auth:" <<<"$notes" || { echo "FAIL [$label]: NOTES must not mention broker auth"; fail=1; }
+  else
+    grep -q -- "$want" <<<"$notes" || { echo "FAIL [$label]: NOTES must say: $want"; fail=1; }
   fi
-else
-  echo "FAIL [broker-auth-notes-on]: dry-run install failed"; fail=1
-fi
+}
+auth_notes broker-auth-notes-off "--set broker.auth.enabled=true" --set broker.auth.enabled=false
+auth_notes broker-auth-notes-no-cluster "create secret generic kguardian-broker-auth"
+auth_notes broker-auth-notes-own-secret "" --set broker.auth.existingSecret=kg-broker-token
 
 # 20. `helm upgrade --reuse-values` from the last release: the new templates get
 # the whole values.yaml of the old chart and none of the new one's. A setting

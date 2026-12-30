@@ -35,7 +35,7 @@ kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
 
 ## Authentication
 
-The broker supports scoped bearer tokens. Auth is off by default. When it
+The broker supports scoped bearer tokens. Auth is on by default. When it
 is on, every endpoint except `/health` and `/metrics` needs an
 `Authorization: Bearer <token>` header, and the token must carry the
 scope the endpoint requires. A missing or unknown token gets `401`. A
@@ -47,7 +47,7 @@ valid token without the required scope gets `403`.
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
 | `catalog` | controller, with `nodeCatalog.enabled` | claiming images and uploading SBOMs for the [node catalog](/reference/node-catalog), and for [known malware](/concepts/malware) reading signatures and sending results. No other reads |
-| `rbac` | evaluator, when one of [the settings below](#enable-it-with-the-helm-chart) needs it | the evaluator's reports: RBAC, network policies, outside access, secrets in ConfigMaps, where pods run and the cloud's cluster settings. No reads |
+| `rbac` | evaluator, when one of [the settings below](#where-the-tokens-come-from) needs it | the evaluator's reports: RBAC, network policies, outside access, secrets in ConfigMaps, where pods run and the cloud's cluster settings. No reads |
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
 | `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
@@ -86,10 +86,18 @@ broker stops pods from writing to it or reading from it directly. It
 doesn't protect the UI.
 </Warning>
 
-### Enable it with the Helm chart
+### Where the tokens come from
 
-Create one Secret with a key per scope. The chart doesn't generate
-tokens, so they stay stable across upgrades.
+Auth is on by default since chart 1.30.0. On the first install Helm makes a
+token for every other scope in the Secret `kguardian-broker-auth`. It keeps them on every
+upgrade, and adds one when a new scope comes along. It makes no `admin` token.
+Add that key yourself if you want one. To replace a token, delete
+its key from the Secret, run `helm upgrade` and restart the kguardian pods.
+
+Make the Secret yourself if you keep secrets elsewhere, or if the chart is
+rendered without a cluster to look at. That is the case with Argo CD and with
+`helm template | kubectl apply`: they would get new tokens on every render, so
+the chart leaves the Secret out there and the pods wait until it exists.
 
 ```bash
 kubectl -n kguardian create secret generic kguardian-broker-auth \
@@ -99,12 +107,8 @@ kubectl -n kguardian create secret generic kguardian-broker-auth \
 # followups=..., roles=..., scim=... and/or admin=... when you need them
 ```
 
-```yaml
-broker:
-  auth:
-    enabled: true
-    existingSecret: kguardian-broker-auth
-```
+A Secret of another name goes into `broker.auth.existingSecret`. To run the
+Broker without auth, set `broker.auth.enabled: false`.
 
 The chart mounts each key only where it's needed: the controller gets
 `ingest`, and `catalog` with `nodeCatalog.enabled`, the frontend and
@@ -135,13 +139,15 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $READ" \
   -H 'content-type: application/json' -d '{}' localhost:9090/pod/mark_dead              # 403
 ```
 
-The CLI reads its token from `KGUARDIAN_BROKER_TOKEN` (or
-`--broker-token-file`):
+The CLI finds the `read` token itself if you may read that Secret. Otherwise
+give it one in `KGUARDIAN_BROKER_TOKEN` or with `--broker-token-file`:
 
 ```bash
 export KGUARDIAN_BROKER_TOKEN="$READ"
 kubectl kguardian gen networkpolicy my-app -n my-namespace
 ```
+
+The examples on the endpoint pages take the token from there too.
 
 Installed before scoped tokens existed, with a single `token` key? Set
 `broker.auth.mode: shared` to keep that key working. The shared token
@@ -196,7 +202,6 @@ refused.**
 broker:
   auth:
     enabled: true
-    existingSecret: kguardian-broker-auth   # needs an rbac key
     nodeIdentity:
       enabled: true
 evaluator:

@@ -19,6 +19,9 @@ controller:
 
 broker:
   replicaCount: 1
+  # Tilt renders without a cluster to keep tokens in.
+  auth:
+    enabled: false
   image: {}
   initContainer:
     image:

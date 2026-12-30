@@ -85,18 +85,11 @@ func connectBroker(cmd *cobra.Command) (func(), error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	stopChan, errChan, done := k8s.PortForward(config, brokerNamespace, brokerService)
-	select {
-	case <-done:
-		log.Debug().Msg("Port forwarding setup completed")
-		return func() { close(stopChan) }, nil
-	case err := <-errChan:
-		close(stopChan)
+	stop, err := k8s.Forward(ctx, config, brokerNamespace, brokerService)
+	if err != nil {
 		return nil, fmt.Errorf("setting up broker port-forward: %w", err)
-	case <-ctx.Done():
-		close(stopChan)
-		return nil, fmt.Errorf("timeout waiting for broker port-forward")
 	}
+	return stop, nil
 }
 
 // brokerReadErr wraps a broker read failure. A 401/403 gets the token hint:

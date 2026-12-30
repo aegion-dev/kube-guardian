@@ -100,16 +100,11 @@ func runComputeFindings(cmd *cobra.Command, _ []string) error {
 	// Reach the broker through the same port-forward every other CLI command uses.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	stopChan, errChan, done := k8s.PortForward(config, brokerNamespace, brokerService)
-	defer close(stopChan)
-	select {
-	case <-done:
-		log.Debug().Msg("Port forwarding setup completed")
-	case err := <-errChan:
+	stop, err := k8s.Forward(ctx, config, brokerNamespace, brokerService)
+	if err != nil {
 		return fmt.Errorf("setting up broker port-forward: %w", err)
-	case <-ctx.Done():
-		return fmt.Errorf("timeout waiting for broker port-forward")
 	}
+	defer stop()
 
 	return fetchAndRenderComputeFindings(namespace, computeFindingsNode, output, os.Stdout, os.Stderr)
 }

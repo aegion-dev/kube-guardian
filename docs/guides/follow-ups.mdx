@@ -12,7 +12,7 @@ failed check in the compliance report, use an [exception](/cli/compliance#accept
 
 ## Turn it on
 
-It needs [roles in the UI](/guides/roles) and one more key in the Broker's token Secret:
+It needs [roles in the UI](/guides/roles). If you made the Broker's token Secret yourself, add a key to it:
 
 ```bash
 kubectl -n kguardian patch secret kguardian-broker-auth -p \
