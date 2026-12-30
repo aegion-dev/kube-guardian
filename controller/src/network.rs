@@ -27,6 +27,7 @@ use uuid::Uuid;
 const KIND_EGRESS_TCP: u16 = 1;
 const KIND_INGRESS_TCP: u16 = 2;
 const KIND_EGRESS_UDP: u16 = 3;
+const KIND_INGRESS_UDP: u16 = 4;
 
 lazy_static::lazy_static! {
     static ref TRAFFIC_CACHE: Arc<Cache<TrafficKey, ()>> = Arc::new(Cache::new(10000));
@@ -383,6 +384,7 @@ async fn build_traffic_event(data: &NetworkEventData, pod_data: &PodInspect) -> 
         KIND_INGRESS_TCP => ("INGRESS", "TCP", sport, 0),
         KIND_EGRESS_TCP => ("EGRESS", "TCP", 0, dport),
         KIND_EGRESS_UDP => ("EGRESS", "UDP", 0, dport),
+        KIND_INGRESS_UDP => ("INGRESS", "UDP", sport, 0),
         _ => {
             debug!("Unknown network event kind: {}", data.kind);
             return None;
@@ -563,6 +565,10 @@ async fn build_policy_drop_event(
 
     Some(drop_event)
 }
+
+#[cfg(test)]
+#[path = "udp_flows_tests.rs"]
+mod udp_flows_tests;
 
 #[cfg(test)]
 mod tests {

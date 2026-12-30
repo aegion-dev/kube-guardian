@@ -673,7 +673,7 @@ EXPOSED is observed traffic, not reachability analysis:
   no       ingress was observed in the window and none of it came from
            outside; not proof that none is possible
   unknown  no ingress observed in the window, even if the workload had
-           egress (inbound UDP is not captured): never "not exposed"
+           egress: never "not exposed"
 
 FIXED lists every fixed version the sources give, in source order; none is
 picked because text order is not version order.
@@ -870,7 +870,7 @@ func fetchAndRenderExposure(id string, window int, output string, w io.Writer) e
 		}
 		_ = tw.Flush()
 		if len(e.Workloads) > 0 {
-			fmt.Fprintf(&out, "\nExposure window: %dh of observed traffic. unknown = no ingress observed (egress alone does not count; inbound UDP is not captured), never \"not exposed\".\n", e.Workloads[0].Network.WindowHours)
+			fmt.Fprintf(&out, "\nExposure window: %dh of observed traffic. unknown = no ingress observed (egress alone does not count), never \"not exposed\".\n", e.Workloads[0].Network.WindowHours)
 		}
 	}
 	fmt.Fprintf(&out, "In use: %s. IN USE is from observed exec and shared-library capture: unknown is potentially reachable, not-observed only means not seen in the window; never treat the package as unreachable.\n", fmtInUse(e.InUseState))

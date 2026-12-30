@@ -2303,8 +2303,7 @@ pub struct NetworkExposure {
     /// Flows (either direction) those pods had in the window.
     pub flows_observed: i64,
     /// Of those, INGRESS flows: the evidence `exposed` rests on. Egress
-    /// alone is not: the controller does not capture inbound UDP, so a
-    /// UDP-only server can show outbound flows and no ingress.
+    /// alone is not: nobody seen to call is not the same as nobody can.
     pub ingress_flows_observed: i64,
     /// Distinct pod/service peers in ANOTHER namespace that sent ingress.
     pub ingress_from_other_namespaces: i64,
@@ -2573,7 +2572,7 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
         ingress_from_public_ips: public,
         ingress_from_nodes: r.from_nodes,
         // No pods or no captured ingress: nothing inbound was observed, so
-        // unknown (inbound UDP is not captured; egress proves nothing).
+        // unknown (egress proves nothing).
         exposed: if r.pods == 0
             || r.ingress_flows == 0
             // Nothing seen from outside, and nobody looked.
@@ -3045,7 +3044,7 @@ mod tests {
             None,
             "pods but no captured flows is unknown, not safe"
         );
-        // Egress only (e.g. a UDP server: inbound UDP is not captured):
+        // Egress only (e.g. a UDP server with a Controller before 1.18):
         // unknown, not "not exposed".
         let egress_only = NetRow {
             unrecorded: 0,

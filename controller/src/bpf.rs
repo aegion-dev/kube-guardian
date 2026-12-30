@@ -661,6 +661,9 @@ fn load_seccomp_denial_probe(
     Some(skel)
 }
 
+/// Where a UDP packet goes into its socket.
+const UDP_RECEIVE_SYMBOL: &str = "__udp_enqueue_schedule_skb";
+
 // Ten parameters, one per thing `main` has to hand the loader. They are
 // not a bag of options with a sensible grouping waiting to be found: each
 // is a distinct channel end or a resolved startup value, and bundling them
@@ -702,6 +705,16 @@ pub fn ebpf_handle(
             network_probe_skel
                 .progs
                 .trace_udpv6_send
+                .set_autoload(false);
+        }
+        if !kernel_can_fentry(UDP_RECEIVE_SYMBOL) {
+            warn!(
+                "no {UDP_RECEIVE_SYMBOL} to attach to: UDP that arrives at pods will not be \
+                 recorded"
+            );
+            network_probe_skel
+                .progs
+                .trace_udp_receive
                 .set_autoload(false);
         }
         let mut network_sk = network_probe_skel
