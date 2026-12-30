@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Bot, Share2 } from 'lucide-react';
 import AIAssistant from './AIAssistant';
 import { Sidebar } from './Sidebar';
+import '../test/desktopScreen';
 
 beforeEach(() => {
   localStorage.clear();
