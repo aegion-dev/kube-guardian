@@ -12,7 +12,7 @@ DOCKER_BUILDKIT=1 docker build . -t ghcr.io/kguardian-dev/kguardian/broker:lates
 
 Ingest (POST):
 
-- `/pod/traffic` and `/pod/traffic/batch` — traffic rows from the Controller
+- `/pod/traffic/batch` — traffic rows from the Controller
 - `/pod/spec`, `/pod/syscalls`, `/svc/spec` — pod details, syscalls, service details
 - `/pod/mark_dead` — mark a pod as no longer running
 
@@ -25,7 +25,7 @@ Query (GET):
 - `/audit/verdicts`
 - `/version`, `/health`, `/metrics` (Prometheus text format)
 
-With auth on (any `BROKER_TOKEN_*` or `BROKER_AUTH_TOKEN` set), every endpoint except `/health` and `/metrics` requires a bearer token carrying the endpoint's scope (`401` without a valid token, `403` without the scope). Each route's scope is declared in `src/auth.rs` (`ROUTES`), and each route carries `wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"`, which checks the scope after routing, against the route the router actually matched. A unit test fails for any route that is missing either one. At runtime a route with no `ROUTES` entry answers `403` to everyone, and a path that matches no route answers `404` before any handler runs. See the [authentication docs](https://kguardian.dev/api-reference/introduction#authentication).
+With auth on (any `BROKER_TOKEN_*` or `BROKER_AUTH_TOKEN` set), every endpoint except `/health` and `/metrics` requires a bearer token carrying the endpoint's scope (`401` without a valid token, `403` without the scope). Each route's scope is declared in `src/auth.rs` (`ROUTES`), and each route carries `wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"`, which checks the scope after routing, against the route the router actually matched. A unit test fails for any route that is missing either one. At runtime a route with no `ROUTES` entry answers `403` to everyone, and a path that matches no route answers `404` before any handler runs. See the [authentication docs](https://docs.kguardian.dev/api-reference/introduction#authentication).
 
 ## Configuration
 
@@ -33,6 +33,7 @@ With auth on (any `BROKER_TOKEN_*` or `BROKER_AUTH_TOKEN` set), every endpoint e
 |---|---|---|
 | `LISTEN_ADDR` | `0.0.0.0:9090` | HTTP bind address |
 | `DATABASE_URL` | — (required) | PostgreSQL connection string. Direct or session-mode pooled, not PgBouncer transaction mode: the compute history index build holds a session-scoped advisory lock |
+| `DB_PASSWORD_FILE` | unset | File with the database password, which replaces any password in `DATABASE_URL`. It is percent-encoded for you, and one line ending at the end is dropped. The Broker does not start if the file is missing or empty. The chart does not set it |
 | `DB_POOL_MAX_SIZE` | `32` | r2d2 pool size (floored to keep headroom over audit permits) |
 | `DB_POOL_MIN_IDLE` | `4` | Idle connections each replica keeps open; the pool grows to `DB_POOL_MAX_SIZE` on demand and idles back down after 10 minutes |
 | `DB_STATEMENT_TIMEOUT_MS` | `30000` | Per-statement timeout backstop; `0` disables |

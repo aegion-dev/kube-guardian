@@ -321,7 +321,7 @@ Calls `GET /image-trust`: the evaluator's
 results, served by the broker. For every policy and running container it
 selects: `Trusted`, `WouldDeny` or `Unknown` with the reason, `WouldDeny`
 first. Report-only: `WouldDeny` means an admission controller enforcing the
-policy would reject the image. kguardian never blocks anything.
+policy would reject the image. This command blocks nothing.
 
 | Flag | Type | Description | Default |
 |------|------|-------------|---------|

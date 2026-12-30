@@ -19,7 +19,9 @@ what some of the answers mean.
 http://kguardian-broker.kguardian.svc.cluster.local:9090
 ```
 
-From outside the cluster, use an [API key](/guides/api-keys) and the address of the UI:
+From outside the cluster, use an [API key](/guides/api-keys) and the address of the UI. Only reads work
+there, and not the access log, the list of keys or the roles. With several clusters in one UI,
+[`/v1/clusters`](/guides/api-keys#other-clusters) leads to the others; those paths are not in the OpenAPI file.
 
 ```bash
 curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/workloads
@@ -41,9 +43,11 @@ valid token without the required scope gets `403`.
 
 | Scope | Held by | Grants |
 |---|---|---|
-| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log`, `/api-keys` and `/ui-roles`, plus `POST /seccomp/profiles/.../export` |
+| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log`, `/api-keys`, `/ui-roles`, `/scim`, `/runtime/connection-rules` and `/malware/signatures`, plus `POST /seccomp/profiles/.../export` |
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
+| `catalog` | controller, with `nodeCatalog.enabled` | claiming images and uploading SBOMs for the [node catalog](/reference/node-catalog), and for [known malware](/concepts/malware) reading signatures and sending results. No other reads |
+| `rbac` | evaluator, when one of [the settings below](#enable-it-with-the-helm-chart) needs it | the evaluator's reports: RBAC, network policies, outside access, secrets in ConfigMaps, where pods run and the cloud's cluster settings. No reads |
 | `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
 | `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
 | `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
@@ -61,15 +65,21 @@ holding the controller's token can't post a forged clean scan result.
 
 The frontend's read token stays on the server. The browser calls `/api`
 on the frontend, and the frontend's proxy removes any `Authorization`
-header the browser sent and adds the read token. The proxy forwards only
-`GET`, `HEAD` and the seccomp export `POST`. It answers every other
-method with `405`, and any path with `%`, `..` or empty segments with
-`400`, without forwarding either.
+header the browser sent and adds the read token. With that token the
+proxy forwards only `GET`, `HEAD` and the seccomp export `POST`. It
+answers other methods with `405`, and any path with `%`, `..` or empty
+segments with `400`, without forwarding either. The exceptions are
+managing [API keys](/guides/api-keys) and writing
+[follow-ups](/guides/follow-ups): for people whose [role](/guides/roles)
+allows it, and only from the UI's own page, the proxy forwards those
+writes with the `apikeys` or `followups` token.
 
 <Warning>
 With auth on, **anyone who can reach the frontend Service can read
 everything the broker holds**, because the frontend adds the read token
-for them. The UI has no login of its own. Put
+for them. The UI has no login of its own. With
+[roles](/guides/roles) on, the UI server refuses requests without a
+signed-in session. Without them, put
 [SSO](/installation#gate-the-ui-behind-sso) in front of the frontend, or restrict
 who can reach its Service with a NetworkPolicy (or both). Auth on the
 broker stops pods from writing to it or reading from it directly. It
@@ -85,7 +95,8 @@ tokens, so they stay stable across upgrades.
 kubectl -n kguardian create secret generic kguardian-broker-auth \
   --from-literal=read="$(openssl rand -hex 32)" \
   --from-literal=ingest="$(openssl rand -hex 32)"
-# add --from-literal=supplychain=..., rbac=..., ci=..., audit=... and/or admin=... when you need them
+# add --from-literal=supplychain=..., catalog=..., rbac=..., ci=..., audit=..., apikeys=...,
+# followups=..., roles=..., scim=... and/or admin=... when you need them
 ```
 
 ```yaml
@@ -96,17 +107,19 @@ broker:
 ```
 
 The chart mounts each key only where it's needed: the controller gets
-`ingest`, the frontend and llm-bridge get `read`, the frontend also `audit`
+`ingest`, and `catalog` with `nodeCatalog.enabled`, the frontend and
+llm-bridge get `read`, supplychain gets `supplychain`, the frontend also `audit`
 when a role in the UI includes the
 [access log](/guides/roles#the-access-log-in-the-ui) and `apikeys` when one
 includes [API keys](/guides/api-keys), `followups` when one includes
 [follow-ups](/guides/follow-ups) and `roles` when one may
-[make roles](/guides/roles#make-roles-in-the-ui), the evaluator gets `rbac`
+[make roles](/guides/roles#make-roles-in-the-ui) and `scim` with
+[`frontend.roles.scim.enabled`](/guides/scim), the evaluator gets `rbac`
 when `evaluator.rbacInventory.enabled`,
 `evaluator.networkPolicyInventory.enabled`, `evaluator.outsideAccess.enabled`,
 `evaluator.configMapSecrets.enabled`,
-`evaluator.managedCluster.provider` or `broker.auth.nodeIdentity.enabled` is on, and the broker gets all of
-them. The broker won't start with the same token under two scopes. A
+`evaluator.managedCluster.provider` or `broker.auth.nodeIdentity.enabled` is on, and the broker gets those
+that are in use. The broker won't start with the same token under two scopes. A
 Secret missing the `read` or `ingest` key keeps the pods in
 `CreateContainerConfigError` until you add it. `supplychain.enabled=true`
 refuses to render unless auth is on.
@@ -154,6 +167,8 @@ stay. Treat `/metrics` as sensitive and limit who can reach it with
 | `BROKER_TOKEN_READ` | read |
 | `BROKER_TOKEN_INGEST` | ingest, read |
 | `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
+| `BROKER_TOKEN_CATALOG` | catalog |
+| `BROKER_TOKEN_CI` | ci |
 | `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /network/outside-access`, `POST /config/secrets`, `POST /pod/locations` and `POST /cloud/cluster` only) |
 | `BROKER_TOKEN_AUDIT` | `audit` |
 | `BROKER_TOKEN_APIKEYS` | `apikeys` |
@@ -295,7 +310,10 @@ filter on any non-trivial cluster.
 
 ### Rate Limiting
 
-No rate limiting is currently enforced at the broker. The audit
+An [API key](/guides/api-keys) may make 600 requests a minute to each
+Broker. After that it gets `429` with a `Retry-After`. The Broker's own
+tokens have no such limit, but expensive reads share a memory budget and
+get `503` with `Retry-After` when it is used up. The audit
 forwarder bounds concurrent in-flight `/evaluate` calls via the
 `AUDIT_INFLIGHT_PERMITS` semaphore (default 16) and exposes the
 gauge as `broker_audit_inflight_available` on `/metrics` so

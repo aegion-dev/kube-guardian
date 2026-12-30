@@ -19,7 +19,7 @@
               "index",
               "quickstart",
               "installation",
-        "verifying-releases",
+              "verifying-releases",
               "architecture"
             ]
           },
@@ -39,25 +39,47 @@
             ]
           },
           {
-            "group": "User Guides",
+            "group": "Policies and Workloads",
             "pages": [
               "guides/generating-network-policies",
-              "guides/mcp-endpoint",
+              "guides/distributing-seccomp-profiles",
+              "guides/resource-requests",
+              "guides/compute-gauges",
+              "guides/outside-access",
+              "guides/managed-clusters"
+            ]
+          },
+          {
+            "group": "Runtime Protection",
+            "pages": [
+              "concepts/exec-guard",
+              "concepts/connection-guard",
+              "concepts/file-changes",
+              "concepts/malware",
+              "concepts/dns-names",
+              "concepts/admission-policies",
+              "concepts/attack-paths"
+            ]
+          },
+          {
+            "group": "Alerts and Integrations",
+            "pages": [
               "guides/alerts",
               "guides/reports",
-              "guides/several-clusters",
-              "guides/managed-clusters",
-              "guides/outside-access",
-              "guides/health",
-              "guides/backup-and-upgrade",
-              "guides/roles",
-              "guides/scim",
+              "guides/follow-ups",
               "guides/api-keys",
               "guides/siem",
-              "guides/follow-ups",
-              "guides/distributing-seccomp-profiles",
-              "guides/compute-gauges",
-              "guides/resource-requests"
+              "guides/mcp-endpoint"
+            ]
+          },
+          {
+            "group": "Access and Operation",
+            "pages": [
+              "guides/roles",
+              "guides/scim",
+              "guides/several-clusters",
+              "guides/health",
+              "guides/backup-and-upgrade"
             ]
           },
           {
@@ -78,21 +100,14 @@
               "cli/overview",
               "cli/gen-networkpolicy",
               "cli/gen-seccomp",
-              "cli/compute-findings",
               "cli/profile",
               "cli/compliance",
-              "concepts/admission-policies",
-              "concepts/exec-guard",
-              "concepts/connection-guard",
-              "concepts/file-changes",
-              "concepts/dns-names",
-              "concepts/malware",
-              "concepts/attack-paths",
-              "cli/nodes",
-              "cli/access-log",
-              "cli/api-keys",
               "cli/images",
-              "cli/vulns"
+              "cli/vulns",
+              "cli/nodes",
+              "cli/compute-findings",
+              "cli/access-log",
+              "cli/api-keys"
             ]
           },
           {
@@ -118,8 +133,8 @@
           {
             "group": "Roadmap",
             "pages": [
-              "roadmap/future-resources",
-              "roadmap/planned-features"
+              "roadmap/planned-features",
+              "roadmap/future-resources"
             ]
           }
         ]
@@ -189,7 +204,7 @@
     "links": [
       {
         "label": "Try kguardian",
-        "href": "https://kguardian.dev/quickstart"
+        "href": "https://docs.kguardian.dev/quickstart"
       }
     ],
     "primary": {

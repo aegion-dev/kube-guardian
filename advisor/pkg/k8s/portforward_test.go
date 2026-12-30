@@ -1,12 +1,19 @@
 package k8s
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	fakeclient "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 )
 
@@ -162,4 +169,46 @@ func TestWriterFunc(t *testing.T) {
 	assert.Equal(t, len(testData), n)
 	assert.True(t, called)
 	assert.Equal(t, testData, capturedData)
+}
+
+// The chart calls the Service kguardian-broker. The CLI looked for "broker"
+// only, so every command that opens a port-forward failed on a chart install.
+func TestFindBrokerService(t *testing.T) {
+	svc := func(name string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "kguardian", Name: name}}
+	}
+	for _, tc := range []struct {
+		has       []string
+		ask, want string
+	}{
+		{has: []string{"kguardian-broker"}, want: "kguardian-broker"},
+		{has: []string{"broker"}, want: "broker"},
+		{has: []string{"broker", "kguardian-broker"}, want: "kguardian-broker"},
+		{has: []string{"broker", "other"}, ask: "other", want: "other"},
+		{has: []string{"broker"}, ask: "other"},
+		{},
+	} {
+		cs := fakeclient.NewSimpleClientset()
+		for _, n := range tc.has {
+			_, err := cs.CoreV1().Services("kguardian").Create(context.Background(), svc(n), metav1.CreateOptions{})
+			require.NoError(t, err)
+		}
+		got, err := findBrokerService(context.Background(), cs, "kguardian", tc.ask)
+		if tc.want == "" {
+			require.ErrorContains(t, err, "--broker-service")
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got.Name)
+	}
+}
+
+// What the chart calls the Service is what the CLI looks for first.
+func TestBrokerServiceNameIsTheCharts(t *testing.T) {
+	values, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "kguardian", "values.yaml"))
+	if os.IsNotExist(err) {
+		t.Skip("the chart is not here")
+	}
+	require.NoError(t, err)
+	assert.Regexp(t, regexp.MustCompile(`(?m)^    name: "?`+serviceNames[0]+`"?$`), string(values))
 }

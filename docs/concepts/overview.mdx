@@ -30,8 +30,13 @@ The core principle: **allow only what's actually used**.
 
 Instead of guessing what your app needs, kguardian:
 1. Observes actual behavior
-2. Generates policies that allow exactly that behavior
-3. Blocks everything else (default-deny)
+2. Generates policies that allow that behavior and nothing else
+3. Leaves it to you to review and apply them
+
+A NetworkPolicy only restricts the directions it covers. A direction with no observed
+traffic is left out and stays unrestricted: a pod that was only ever seen receiving keeps
+open egress. Apply a [default-deny policy](/concepts/network-policies#default-deny-strategy)
+for the namespace as well.
 
 ### Runtime to Policy Pipeline
 

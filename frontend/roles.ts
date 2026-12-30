@@ -318,8 +318,8 @@ export const accessOf = (req: object): Access | undefined => accesses.get(req)
  * reaches the UI could read it. `url` is the one the Broker gets, compared as it
  * is: another way to write it gets the ordinary token, which is refused there.
  */
-export function readsAccessLog(req: { method?: string; url?: string }): boolean {
-  return req.method === 'GET' && (req.url ?? '').split('?')[0] === '/access-log' && accessOf(req)?.accessLog === true
+export function readsAccessLog(req: { method?: string; url?: string }, url = req.url): boolean {
+  return req.method === 'GET' && (url ?? '').split('?')[0] === '/access-log' && accessOf(req)?.accessLog === true
 }
 
 /** Whether a request makes, lists or revokes API keys and the person may. `url` is the one the Broker gets. */

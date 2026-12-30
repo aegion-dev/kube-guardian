@@ -1,42 +1,144 @@
 # Upgrading the kguardian Helm chart
 
-## Upgrading to 1.30.0: database password as a file, read-only root filesystem
+## Upgrading to 1.30.0
 
-The bundled Postgres reads its password from the mounted Secret
-(`POSTGRES_PASSWORD_FILE`) instead of a `POSTGRES_PASSWORD` environment
-variable, and runs with a read-only root filesystem
-(`database.securityContext.readOnlyRootFilesystem: true`). The chart mounts
-emptyDirs at `/var/run/postgresql` and `/tmp`. Data stays on the PVC, the
-password and Secret are unchanged, and the password only matters when an
-empty data directory is initialised, so existing databases need nothing.
-The pre-upgrade backup Job reads the same file.
+Nothing in this release has to be configured for an upgrade with the default
+values, and no custom resource definition changes. Two groups need to act
+first: those who upgrade with `--reuse-values` or pin image tags, and those
+whose `namespace.name` is not the namespace they install into.
 
-If you run a custom Postgres image that writes outside its data directory,
-`/var/run/postgresql` or `/tmp`, set
-`database.securityContext.readOnlyRootFilesystem: false`.
+### Everyone: make a backup first
 
-## Upgrading to 1.30.0: non-root UID 65532, explicit namespaces
+The chart does not make one by itself (`database.persistence.preUpgradeBackup`
+is off by default). A dump of the bundled database:
 
-The broker, evaluator, frontend and llm-bridge now run as UID and GID 65532
-(previously 1000, or 1337 for the frontend), the same as supplychain. Their
-images keep every file root-owned and world-readable, and none of them has a
-persistent volume, so the change needs no migration. If you pinned
-`runAsUser`, `runAsGroup`, `fsGroup` or `supplementalGroups` for these
-components in your own values, those values still win. Policies that only
-admit specific UIDs (Pod Security admission does not; some Kyverno and
-Gatekeeper policies do) must allow 65532. The broker image itself now also
-defaults to `USER 65532:65532`.
+```sh
+kubectl -n <ns> exec deploy/kguardian-db -- \
+  sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > kguardian-$(date +%Y%m%d).dump
+```
 
-Every namespaced object now sets `metadata.namespace` from
-`namespace.name`, or the release namespace when that is empty (the default).
-With the default nothing moves. If you set `namespace.name` to something
-other than the namespace you install into, objects that used to land in the
-release namespace now land in `namespace.name`, where the ClusterRoleBindings
-and the controller's broker address already pointed.
+From this release on `database.backup.enabled` makes one every night, and
+[Back up and upgrade](https://docs.kguardian.dev/guides/backup-and-upgrade)
+says how to go back to it.
 
-The controller's and broker's busybox init containers now have resource
-requests and limits (`controller.initContainer.resources`,
+### If you use `--reuse-values`, pin image tags, or copied the whole values.yaml
+
+The old image tags stay then, and the old images do not know the new settings.
+Use `helm upgrade --reset-then-reuse-values` (Helm 3.14 or later) or `-f` with
+only the values you changed, and remove the tags you pinned.
+
+When a setting is on that an image is too old for, the chart now refuses to
+render and names both. It cannot check an image pinned by digest, or a tag that
+is not a version. An old Controller, for example, would accept
+`controller.execGuard.mode: block` and refuse nothing.
+
+### If `namespace.name` is not the namespace you install into
+
+Every namespaced object now goes to `namespace.name`. Some used to land in the
+release namespace. **That includes the volume claim of the bundled database:**
+Helm deletes the old claim and creates an empty one in the other namespace.
+Before you upgrade, make the dump above, and restore it afterwards. Or create a
+claim that holds the data in the new namespace yourself and set
+`database.persistence.existingClaim`. With the default (empty `namespace.name`)
+nothing moves.
+
+### The bundled database restarts once
+
+It now reads its password from the mounted Secret (`POSTGRES_PASSWORD_FILE`)
+instead of an environment variable, and its root filesystem is read-only. The
+data, the password and the Secret stay as they are. While the pod is replaced
+the Broker has no database: expect a minute or so in which the UI shows errors
+and nothing is recorded.
+
+- The check that refuses to start another major version of PostgreSQL on your
+  data now works. Before, it could not look into the data directory, took it
+  for a new install, and a changed `database.image.tag` could start an empty
+  database next to the old one. If that happened to you, the old data is still
+  on the volume, in the directory named after the old version.
+- If you set `database.podSecurityContext`, keep `fsGroup: 999` in it.
+  PostgreSQL could not read the password file otherwise.
+- If your PostgreSQL image writes outside its data directory,
+  `/var/run/postgresql` or `/tmp`, set
+  `database.securityContext.readOnlyRootFilesystem: false`.
+
+### Containers run as user 65532
+
+The Broker, the Evaluator, the UI and the LLM Bridge now run as UID and GID
+65532 (before: 1000, and 1337 for the UI). They keep nothing on disk, so there
+is nothing to migrate. `runAsUser`, `runAsGroup`, `fsGroup` and
+`supplementalGroups` in your own values still win. If a Kyverno or Gatekeeper
+policy lists the UIDs it admits, add 65532.
+
+The busybox init containers of the Controller and the Broker have resource
+requests and limits now (`controller.initContainer.resources`,
 `broker.initContainer.resources`).
+
+### Sign-in, when the UI's HTTPRoute is in another namespace
+
+A SecurityPolicy only protects a route in its own namespace. If
+`frontend.sso.enabled` is on and your HTTPRoute is not in kguardian's
+namespace, **the UI was open to everyone**, and it stays open until you set
+`frontend.sso.httpRouteNamespace` to the route's namespace. Afterwards open the
+UI in a private window: it must send you to the sign-in.
+
+### Vulnerability matching needs more disk
+
+This concerns `supplychain.grype.enabled`. While it is refreshed, the
+vulnerability database exists twice, and 8Gi was not enough: the pod was
+evicted. The default volume is now 12Gi, with 9Gi of ephemeral storage
+requested and a limit of 13Gi. Remove `size: 8Gi` from your values if you set
+it. An existing volume claim keeps its size. Argo CD, which renders the chart
+without looking at the cluster, needs that size written into
+`supplychain.grype.persistence.size`.
+
+### Every image is cataloged once more
+
+This concerns `nodeCatalog.enabled`. Images are now also searched for secrets,
+so `nodeCatalog.epoch` goes from 1 to 2 and the nodes read every image again.
+It takes the nodes some hours. If you keep the old cataloger image, set the
+epoch back to 1, or images count as done without having been searched.
+
+### What is kept, and for how long
+
+- Finished Jobs without a CronJob, and bare pods, leave the image inventory a
+  day after they are gone (before: 30 days). Set
+  `broker.imageInventory.retention.finishedRunDays: 0` for the old behaviour.
+- System calls of a pod go once the pod's own record goes. The list of the
+  workload stays.
+- A new pod on a reused address keeps its own flows now. They used to be taken
+  for repeats of the earlier pod's, so `pod_traffic` grows a little faster.
+
+### The database, and going back
+
+The Broker adds tables and columns when it starts. It drops, renames and
+rewrites nothing, and Brokers of both versions can run side by side on it.
+`helm rollback` therefore needs no step for the database: Broker 1.20.1 was
+started on a database this release had migrated, and served it. What the new
+features recorded stays there unused.
+
+### What is new, and what it needs
+
+Everything new is off until you turn it on. Most of it needs
+[Broker authentication](https://docs.kguardian.dev/api-reference/introduction#authentication)
+in `scoped` mode, with one more key in the Secret `broker.auth.existingSecret`:
+
+| Setting | Key in the Secret |
+|---|---|
+| `evaluator.rbacInventory`, `networkPolicyInventory`, `outsideAccess`, `configMapSecrets`, `managedCluster`; `broker.auth.nodeIdentity` | `rbac` |
+| `nodeCatalog.enabled`, `nodeCatalog.malware` | `catalog` |
+| `broker.ciScans` | `ci` |
+| `broker.accessLog`, shown in the UI | `audit` |
+| `broker.apiKeys` | `apikeys` |
+| `followUps` in a role | `followups` |
+| `editRoles` in a role | `roles` |
+| `frontend.roles.scim` | `scim` |
+
+`admissionPolicies` and `broker.auth.nodeIdentity` need Kubernetes 1.30.
+
+Three settings can refuse something, and none does by default:
+`controller.execGuard.mode: block`, `controller.connectionGuard.mode: block` and
+`admissionPolicies.action: Deny` (also under `admissionPolicies.images`). Run
+each in its reporting mode first and read what it would have refused.
 
 ## Upgrading to 1.29.1: llm-bridge CORS default
 
@@ -330,7 +432,7 @@ the row (`peer_kind`, `peer_namespace`, `peer_name`, `peer_uid`,
 consumer reads those fields first. Where a by-IP lookup still runs, it
 obeys a start-time guard: a flow is never attributed to a pod that
 started after the flow. See
-[How peers are attributed](https://kguardian.dev/concepts/peer-attribution).
+[How peers are attributed](https://docs.kguardian.dev/concepts/peer-attribution).
 
 **After upgrading the broker:**
 
@@ -417,7 +519,7 @@ recorded.
    NetworkPolicy spec; enforcement for remote node IPs is CNI-specific),
    while the Cilium entities rule admits the port on every node, since
    Cilium does not apply CIDR rules to node IPs. See
-   [Host-network peers and targets](https://kguardian.dev/guides/generating-network-policies#host-network-peers-and-targets).
+   [Host-network peers and targets](https://docs.kguardian.dev/guides/generating-network-policies#host-network-peers-and-targets).
 3. Upgrade the broker alongside the controller. The controller reports
    `host_network` in the pod payload; an old broker has no column for it,
    so every generator falls back to the previous (ineffective)
@@ -889,7 +991,9 @@ The data isn't recoverable after the fact.
 ### Automatic: `database.persistence.preUpgradeBackup`
 
 The chart runs `pg_dumpall` as a Helm `pre-upgrade,pre-rollback` hook
-when `database.persistence.preUpgradeBackup` is `true` (the default).
+when `database.persistence.preUpgradeBackup` is `true`. It is off by default,
+because the dump goes to the Job's log, where your log pipeline picks it up.
+For backups on a volume, use `database.backup`.
 The dump streams to the Job's stdout — retrieve it with:
 
 ```sh
@@ -898,8 +1002,7 @@ kubectl -n <ns> logs job/kguardian-db-pre-upgrade-backup > kguardian-db-$(date +
 
 The hook is best-effort: if the backup fails (DB unreachable,
 `pg_dumpall` errors), it logs a warning but does NOT block the
-upgrade. To skip entirely (for ephemeral test deployments) set
-`database.persistence.preUpgradeBackup: false`.
+upgrade.
 
 ### Manual fallback
 

@@ -1,6 +1,6 @@
 ---
 title: "kguardian"
-description: "kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes NetworkPolicies, CiliumNetworkPolicies, and seccomp profiles from what it sees — no hand-authored rules."
+description: "kguardian watches pod traffic and syscalls with eBPF and writes network policies and seccomp profiles from what it sees. It also reports findings, vulnerabilities and compliance per workload."
 icon: "house"
 ---
 
@@ -8,248 +8,127 @@ icon: "house"
 
 kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes NetworkPolicies, CiliumNetworkPolicies, and seccomp profiles from what it sees — no hand-authored rules.
 
-## Docs map
+It runs in your cluster and keeps its data there, in PostgreSQL. You read the results in its UI or with the `kubectl kguardian` plugin, and apply the policies yourself.
 
-- [**Getting Started**](/quickstart) — install, configure, run your first capture.
-- [**Generating Policies**](/guides/generating-network-policies) — NetworkPolicies and CiliumNetworkPolicies from observed traffic.
-- [**Generating Seccomp Profiles**](/concepts/seccomp-profiles) — least-privilege syscall profiles from runtime data.
-- [**Architecture**](/architecture) — Controller, Broker, storage; how data flows.
-- [**Operations**](/advanced/troubleshooting) — production deployment, retention, performance tuning.
-- [**AI Assistant**](/installation#ai-assistant) — optional LLM Bridge for natural-language queries, and an [MCP endpoint](/guides/mcp-endpoint) for your own client.
-- [**Reference**](/cli/overview) — CLI, [API](/api-reference/introduction), [helm values](/installation).
+From the same observations it also tells you what to look at first: findings per workload, which vulnerable packages a container really uses, and what a container did that its image or your policies did not foresee. Two guards and the admission policies can refuse such things, if you turn that on.
 
-## What is kguardian?
+## What works after `helm install`
 
-A Kubernetes runtime-observability tool that turns the network and syscall behavior of your pods into the policy YAML you would otherwise have to write by hand.
+| | |
+|---|---|
+| **Network policies** | A `NetworkPolicy` or `CiliumNetworkPolicy` for a pod, a namespace or the whole cluster, from the connections that were seen. [Generate them](/guides/generating-network-policies) |
+| **Audit policies** | Apply an `AuditNetworkPolicy` and see which flows it would deny, before anything is denied. [Audit network policies](/concepts/audit-network-policy) |
+| **Seccomp profiles** | The syscalls of each workload, as seccomp JSON or as a `SeccompProfile` resource to commit. [Seccomp profiles](/concepts/seccomp-profiles) |
+| **Findings per workload** | Pod Security Standards checks, network peers, syscalls, images and compute on one page. What kguardian could not see is `unknown`, not a pass. [profile](/cli/profile) |
+| **Compliance report** | The same checks by the controls of CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST. It is evidence for an assessment, not a certification. [compliance](/cli/compliance) |
+| **CPU and memory** | Gauges on the map, findings for throttled and starved pods, and suggested requests. [Compute gauges](/guides/compute-gauges), [requests](/guides/resource-requests) |
 
-<CardGroup cols={2}>
-  <Card
-    title="Network Policies"
-    icon="network-wired"
-    iconType="duotone"
-  >
-    Generate least-privilege network policies from observed pod communication patterns
-  </Card>
-  <Card
-    title="Seccomp Profiles"
-    icon="shield-check"
-    iconType="duotone"
-  >
-    Create syscall allowlists based on actual container behavior
-  </Card>
-  <Card
-    title="eBPF Monitoring"
-    icon="radar"
-    iconType="duotone"
-  >
-    Low-overhead kernel-level visibility without code changes
-  </Card>
-  <Card
-    title="Live view (polled, ~5s)"
-    icon="chart-network"
-    iconType="duotone"
-  >
-    Interactive UI that polls the Broker every few seconds to render pod-to-pod traffic
-  </Card>
-</CardGroup>
+By default the Controller leaves out DaemonSet pods and the namespaces `kube-system` and `kguardian` when it records traffic and syscalls. Set `controller.ignoreDaemonSet` and `controller.excludedNamespaces` to change that.
 
-## Why kguardian?
+## What you turn on
 
-<AccordionGroup>
-  <Accordion icon="clock" title="Save Hours of Manual Work">
-    Writing Network Policies and Seccomp profiles by hand is tedious and error-prone. kguardian observes your running applications and generates policies automatically in seconds.
-  </Accordion>
+Each of these is off after an install. Many need [Broker authentication](/api-reference/introduction#authentication) first; the page of each says what it needs and what it misses.
 
-  <Accordion icon="lock" title="Default-Deny by Default">
-    Start with a default-deny posture and allow only the exact network paths and syscalls your applications actually use. No guesswork, no over-permissioning.
-  </Accordion>
+| | |
+|---|---|
+| **Vulnerabilities and SBOMs** | For the images that run, from Trivy Operator or kguardian's own Grype matcher. Ranked by whether the package is in use and the workload exposed. [vulns](/cli/vulns), [node catalog](/reference/node-catalog) |
+| **Signatures** | Who signed the running images, and which of them your policy would deny. [ImageTrustPolicy](/concepts/image-trust-policy) |
+| **Outside access and attack paths** | What opens a workload to addresses outside the cluster, and what someone who got in would gain. [Outside access](/guides/outside-access), [attack paths](/concepts/attack-paths) |
+| **Runtime detections** | [Changed programs, logins and certificates](/concepts/file-changes), [known malware](/concepts/malware), and [programs that ran](/api-reference/endpoints/runtime-inventory), such as miners, attack tools and files the image did not ship. [DNS names](/concepts/dns-names) shows the name behind an address |
+| **Guards** | Report programs the image did not ship ([exec guard](/concepts/exec-guard)) and connections your audit policies do not allow ([connection guard](/concepts/connection-guard)). Set to `block`, they refuse them |
+| **Admission policies** | Warn whoever applies a workload with unsafe settings or a known bad image. Set to `Deny`, they refuse it. Needs Kubernetes 1.30. [Admission policies](/concepts/admission-policies) |
+| **Nodes and the control plane** | How they are configured, and which vulnerable packages the nodes have. [nodes](/cli/nodes), [EKS, GKE and AKS](/guides/managed-clusters) |
+| **Alerts and follow-ups** | Messages to Slack, Teams, PagerDuty, a webhook or mail. Owners, due dates and Jira tickets for findings. [Alerts](/guides/alerts), [reports by mail](/guides/reports), [follow-ups](/guides/follow-ups) |
+| **Access control** | Roles by group and namespace, SCIM, API keys that only read, and a log of who looked at what. [Roles](/guides/roles), [SCIM](/guides/scim), [API keys](/guides/api-keys), [access log](/cli/access-log), [SIEM](/guides/siem) |
+| **Several clusters** | Other clusters in the same UI, each from its own Broker. [Several clusters](/guides/several-clusters) |
+| **Assistant** | Answers questions from this data, in the UI or in your own MCP client. [Set it up](/installation#ai-assistant), [connect a client](/guides/mcp-endpoint) |
 
-  <Accordion icon="eye" title="Gain Runtime Visibility">
-    See exactly how your pods communicate and what system calls they make. The UI polls the Broker every few seconds and renders the latest observed traffic and syscall data.
-  </Accordion>
+## What it does not do
 
-  <Accordion icon="rocket" title="Integrate with GitOps">
-    Export policies as YAML files for review and version control. Perfect for Infrastructure as Code workflows and compliance audits.
-  </Accordion>
-</AccordionGroup>
+- It does not apply network policies or change your workloads. A seccomp profile reaches the nodes only when you have turned on `seccomp.distribute` and applied a `SeccompProfile` for it.
+- It writes no rules for a direction in which it saw no traffic. A direction with no observed traffic is left out and stays unrestricted. Apply a default-deny policy for the namespace as well.
+- It knows only what happened while it watched. A job that runs once a month is missing from a policy made after a week.
+- It does not enforce a `NetworkPolicy`. Your network plugin does, and some, such as Flannel on its own, do not. The [connection guard](/concepts/connection-guard) covers egress there.
+- Its policies stop at addresses, ports and, with Cilium, DNS names. It writes no HTTP or gRPC rules.
 
-## How it Works
-
-kguardian is built around four core components, plus an audit-mode evaluator (deployed by default) and an optional AI assistant (the LLM Bridge):
+## How it works
 
 <Steps>
-  <Step title="Controller Monitors">
-    The **Controller** (Rust + eBPF) runs as a DaemonSet on your nodes, using kernel-level eBPF programs to capture network traffic and syscall activity with minimal overhead.
+  <Step title="The Controller observes">
+    A DaemonSet (Rust and eBPF) that records connections and syscalls on each node, and which pod they belong to.
   </Step>
 
-  <Step title="Broker Stores">
-    The **Broker** (Rust + Actix-web) receives telemetry from controllers and stores it in PostgreSQL, providing a historical view of your workload behavior.
+  <Step title="The Broker stores">
+    A Rust service with a PostgreSQL database. It works out the findings and serves the API.
   </Step>
 
-  <Step title="CLI Generates">
-    The **CLI** (`kubectl kguardian`) queries the broker, analyzes traffic patterns, and generates Network Policies and Seccomp profiles for you to review before you apply them.
+  <Step title="The UI and the CLI read">
+    The UI has the network map, workload pages and the Policy Builder. It asks the Broker again every few seconds. The CLI writes policies and profiles to files.
   </Step>
 
-  <Step title="UI Visualizes">
-    The **UI** (React + TypeScript) provides an interactive graph showing pod communication, making it easy to understand complex network topologies.
-  </Step>
-
-  <Step title="Evaluator Audits">
-    The **Evaluator** (deployed by default) replays observed flows against generated policies and reports would-deny verdicts, so you can validate a policy before enforcing it.
-  </Step>
-
-  <Step title="AI Assistant (Optional)">
-    The optional **AI assistant** (the LLM Bridge) answers natural-language questions about cluster traffic and generates policies conversationally. The same tools can be served to an external MCP client — see [Connect an MCP Client](/guides/mcp-endpoint).
+  <Step title="The Evaluator compares">
+    It checks observed flows against the `AuditNetworkPolicy` resources you create and reports what they would deny. It is on by default.
   </Step>
 </Steps>
 
-## Quick Example
+[Architecture](/architecture) has the details, including the optional parts.
 
-Generate a Network Policy for a pod in seconds:
+## Example
 
 ```bash
-# Install the controller (one-time setup)
+# Once
 helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
   --namespace kguardian \
   --create-namespace
 
-# Let your app run normally for a few minutes...
-
-# Generate policy from observed traffic
+# After your application has run for a while: my-app is the name of a pod
 kubectl kguardian gen networkpolicy my-app -n production \
   --output-dir ./policies
 
-# Review and apply
+# Read it, then apply it
 kubectl apply -f ./policies/production-my-app-standard-networkpolicy.yaml
 ```
 
-<Check>
-**That's it!** You now have a least-privilege network policy based on real runtime behavior.
-</Check>
+The [Quickstart](/quickstart) does this with a test workload. The [Policy Gallery](/policy-gallery) has worked examples for nginx, Postgres, Prometheus and others.
 
-## Supported Resources
+## Where to go next
 
-<CardGroup cols={2}>
-  <Card title="✅ Kubernetes NetworkPolicy" icon="check">
-    Standard K8s resource for ingress/egress rules
-  </Card>
-  <Card title="✅ Cilium NetworkPolicy" icon="check">
-    Enhanced policies with L7 visibility (Cilium CNI)
-  </Card>
-  <Card title="✅ Seccomp Profiles" icon="check">
-    Linux seccomp-bpf syscall filters
-  </Card>
-  <Card title="🔜 AppArmor Profiles" icon="hourglass">
-    Coming soon in future releases
-  </Card>
-  <Card title="🔜 SELinux Policies" icon="hourglass">
-    Planned for future versions
-  </Card>
-  <Card title="✅ Pod Security Standards checks" icon="check">
-    PSS level per workload from the checks kguardian can see, with a recommended `securityContext` patch. Namespace labels are not generated.
-  </Card>
-</CardGroup>
-
-## Get Started
-
-<CardGroup cols={2}>
-  <Card
-    title="Quickstart"
-    icon="rocket"
-    href="/quickstart"
-  >
-    Get kguardian running in 5 minutes
-  </Card>
-  <Card
-    title="Architecture"
-    icon="sitemap"
-    href="/architecture"
-  >
-    Understand how components work together
-  </Card>
-  <Card
-    title="User Guides"
-    icon="book-open"
-    href="/guides/generating-network-policies"
-  >
-    Learn to generate security policies
-  </Card>
-  <Card
-    title="Policy Gallery"
-    icon="images"
-    href="/policy-gallery"
-  >
-    See generated policies for nginx, Postgres, Prometheus, and more
-  </Card>
-</CardGroup>
+- [Quickstart](/quickstart): install it, open the UI, write a first policy.
+- [Installation](/installation): requirements, what it can reach, values, upgrade.
+- [Check that kguardian works](/guides/health): which parts are on and which are silent.
+- [Back up and upgrade](/guides/backup-and-upgrade)
+- [CLI](/cli/overview) and [API](/api-reference/introduction)
+- [Troubleshooting](/advanced/troubleshooting)
+- [What is planned](/roadmap/planned-features)
 
 ## Comparison with Other Tools
 
-| Feature                       | kguardian | Inspektor Gadget | Security Profiles Operator |
-| :---------------------------- | :-------: | :--------------: | :------------------------: |
-| **Network Policy (K8s)**      | ✅        | ✅               | ❌                         |
-| **Network Policy (Cilium)**   | ✅        | ✅               | ❌                         |
-| **Seccomp Profile Generation**| ✅        | 📝               | ✅                         |
-| **AppArmor Profile Mgmt**     | 🔜        | ❌               | ✅                         |
-| **Live view (polled, ~5s)**   | ✅        | ❌               | ❌                         |
-| **GitOps-friendly**           | ✅        | ✅               | Partial                    |
-| **eBPF-based**                | ✅        | ✅               | ✅                         |
+Which policies each tool can write from what it observed:
 
-<Info>
-**Where kguardian differs:** network policies (Kubernetes and Cilium) and seccomp profiles come from one stored eBPF baseline that you can explore in the UI.
-</Info>
+| | kguardian | Inspektor Gadget | Security Profiles Operator |
+| :--- | :---: | :---: | :---: |
+| Kubernetes `NetworkPolicy` | Yes | Yes | No |
+| `CiliumNetworkPolicy` | Yes | Yes | No |
+| Seccomp profile | Yes | Yes | Yes |
+| AppArmor profile | No | No | Yes |
+| SELinux profile | No | No | Yes |
 
-## Community & Support
+Inspektor Gadget records while you run a gadget and prints the policy when you stop it. kguardian records all the time and keeps the result, so a policy can rest on weeks of traffic. The Security Profiles Operator can also install profiles on the nodes, as kguardian does for seccomp.
 
-<CardGroup cols={2}>
-  <Card
-    title="GitHub Discussions"
-    icon="comments"
-    href="https://github.com/kguardian-dev/kguardian/discussions"
-  >
-    Ask questions, share ideas, and get help from the community
-  </Card>
-  <Card
-    title="Issues & Bugs"
-    icon="bug"
-    href="https://github.com/kguardian-dev/kguardian/issues"
-  >
-    Report bugs or request features on GitHub
-  </Card>
-  <Card
-    title="Contributing"
-    icon="code-pull-request"
-    href="https://github.com/kguardian-dev/kguardian#contributing"
-  >
-    Learn how to contribute to kguardian
-  </Card>
-  <Card
-    title="Releases"
-    icon="tag"
-    href="https://github.com/kguardian-dev/kguardian/releases"
-  >
-    View release notes and download binaries
-  </Card>
-</CardGroup>
+## Community and support
+
+- [Discussions](https://github.com/kguardian-dev/kguardian/discussions) for questions and ideas
+- [Issues](https://github.com/kguardian-dev/kguardian/issues) for bugs and feature requests
+- [Contributing guide](https://github.com/kguardian-dev/kguardian/blob/main/CONTRIBUTING.md)
+- [Releases](https://github.com/kguardian-dev/kguardian/releases), and [how to verify them](/verifying-releases)
 
 ## License
 
-kguardian is licensed under the **Business Source License 1.1** (BSL 1.1):
+kguardian is licensed under the **Business Source License 1.1**:
 
-- ✅ **Free** for development, testing, evaluation, and non-production use
-- ✅ **Free** for non-commercial use
-- ⚠️ Commercial production use requires a commercial license
-- 🔄 Converts to **Apache License 2.0** on January 1, 2029
+- Free for development, testing, evaluation, and non-production use
+- Free for non-commercial use
+- Commercial production use requires a commercial license
+- Converts to **Apache License 2.0** on January 1, 2029
 
-See the [LICENSE](https://github.com/kguardian-dev/kguardian/blob/main/LICENSE) for full details.
-
----
-
-<Card
-  title="Ready to secure your cluster?"
-  icon="shield-halved"
-  href="/quickstart"
-  horizontal
->
-  Get started with kguardian in just 5 minutes →
-</Card>
+See the [LICENSE](https://github.com/kguardian-dev/kguardian/blob/main/LICENSE) for the full terms.

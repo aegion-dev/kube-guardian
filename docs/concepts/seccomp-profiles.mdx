@@ -11,9 +11,9 @@ Seccomp (Secure Computing Mode) is a Linux kernel feature that restricts which *
 ### Why Limit Syscalls?
 
 Most applications use only 50-100 of Linux's 300+ syscalls. Blocking unused syscalls:
-- Reduces attack surface
-- Prevents privilege escalation exploits
-- Stops malicious code from using dangerous syscalls
+- Leaves less of the kernel for an attacker to reach
+- Makes some privilege escalation exploits harder
+- Denies code in the container the syscalls the profile leaves out, such as `ptrace` or `mount`
 
 ## How kguardian Generates Profiles
 

@@ -99,6 +99,10 @@ spec:
 
 The generated file starts with a comment block saying which pods the policy selects, left out above. Read it first: [Which Pods a Policy Selects](#which-pods-a-policy-selects).
 
+<Warning>
+A direction with no observed traffic is left out of `policyTypes` and stays unrestricted: a pod that was only seen receiving keeps open egress. Apply a [default-deny policy](#scenario-3-default-deny-+-allowlist) for the namespace as well.
+</Warning>
+
 ---
 
 ## Batch Generation
@@ -742,9 +746,11 @@ Now your namespace runs default-deny — only explicitly observed communication 
 
 ### No Traffic Data
 
-**Symptom:** CLI says "No traffic data found for pod", or the Policy Builder shows "No traffic observed, so this policy allows nothing"
+**Symptom:** CLI says `no traffic data found for pod`, or the Policy Builder shows "No traffic observed, so this policy allows nothing"
 
-A workload with no observed traffic gets an explicit deny-all: `policyTypes: [Ingress, Egress]` with no rules (Cilium: `enableDefaultDeny` both true plus one empty rule `- {}` per direction, which the CiliumNetworkPolicy CRD requires), the same deny the CLI and advisor produce. The Policy Builder marks it with a warning that cannot be dismissed and labels the button "Save Deny-All Policy". A workload whose traffic read failed is shown as "traffic read failed" in the picker rather than "0 conns"; that is not evidence it is idle.
+The CLI writes no file for a pod with no observed traffic. With `--all` or `-A` it logs the error and goes on with the other pods, so check which ones are missing.
+
+The Policy Builder in the UI does build a policy for such a workload, an explicit deny-all: `policyTypes: [Ingress, Egress]` with no rules (Cilium: `enableDefaultDeny` both true plus one empty rule `- {}` per direction, which the CiliumNetworkPolicy CRD requires). The CLI writes the same deny-all only when it has traffic but none of it gives a rule, for example when a pod only talked to itself. The Policy Builder marks it with a warning that cannot be dismissed and labels the button "Save Deny-All Policy". A workload whose traffic read failed is shown as "traffic read failed" in the picker rather than "0 conns"; that is not evidence it is idle.
 
 **Solutions:**
 1. Ensure the pod has been running for at least 5 minutes

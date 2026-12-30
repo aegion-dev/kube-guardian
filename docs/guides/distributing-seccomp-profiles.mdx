@@ -74,7 +74,7 @@ They show the format only. Generate your own profiles from observed syscalls.
     kernel actually denies (or, in audit mode, logs) a syscall against a
     *loaded* filter, that shows up as a denial — `DenialsObserved`, the
     `kguardian_seccomp_denials_total` metric, `GET /seccomp/denials`. See
-    [Denials vs Drift](/concepts/seccomp-profiles#denials-the-kernels-own-verdict)
+    [Denials vs Drift](/concepts/seccomp-profiles#denials-the-kernel’s-own-verdict)
     for why both exist.
   </Step>
 </Steps>
@@ -313,7 +313,7 @@ audit trail existed but kguardian never read it back. It now does: the
 controller runs a kprobe on the kernel's `audit_seccomp()` (the function
 every loggable seccomp verdict passes through), attributes each one to a pod
 and workload, and the broker turns it into the same denial signal described
-in [Denials vs Drift](/concepts/seccomp-profiles#denials-the-kernels-own-verdict).
+in [Denials vs Drift](/concepts/seccomp-profiles#denials-the-kernel’s-own-verdict).
 **The denial signal is what gates promotion now** — it is the in-cluster,
 queryable, alertable replacement for "grep dmesg on every node."
 </Info>

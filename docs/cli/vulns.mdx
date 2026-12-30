@@ -9,7 +9,7 @@ icon: "bug"
 Read-only views over the vulnerabilities found in the images your
 workloads run. Findings come from Trivy Operator reports and, when the opt-in
 supplychain matcher is enabled, from kguardian's own Grype matcher, which
-matches SBOMs. kguardian never blocks or applies anything.
+matches SBOMs. This command blocks nothing.
 
 ```bash
 kubectl kguardian vulns list [flags]

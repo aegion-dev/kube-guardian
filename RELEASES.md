@@ -15,7 +15,7 @@ kguardian uses **component-based versioning** where each component can be releas
 
 ## Components
 
-The project consists of seven independently versioned components:
+The project consists of ten independently versioned components:
 
 1. **Controller** - eBPF-based monitoring DaemonSet (Rust)
 2. **Broker** - API server for telemetry storage (Rust)
@@ -23,7 +23,10 @@ The project consists of seven independently versioned components:
 4. **Advisor** - kubectl plugin for policy generation (Go)
 5. **Evaluator** - Audit-mode NetworkPolicy evaluator (Go)
 6. **LLM Bridge** - HTTP shim wiring web UI requests to LLM providers, running the AI assistant's tools and policy/seccomp generation in-process (TypeScript)
-7. **Chart** - Helm chart for Kubernetes deployment
+7. **Supplychain** - Vulnerability reports and image signatures (Go)
+8. **Supplychain Matcher** - Matches SBOMs against the Grype database (Go)
+9. **Cataloger** - Lists the packages of running containers on each node (Go)
+10. **Chart** - Helm chart for Kubernetes deployment
 
 The component list and release-type wiring authoritative source is
 `release-please-config.json` at the repository root — keep that file
@@ -150,24 +153,23 @@ Once the Release PR is merged, release-please automatically:
    - **Chart**: Helm package to `oci://ghcr.io/kguardian-dev/charts/kguardian:X.Y.Z`
 5. Tags Docker images with `latest`
 
-### Coordinated Multi-Component Releases
+### Releasing several components
 
-Release-please automatically handles multi-component releases. When you make changes across multiple components, a single Release PR will be created with updates for all affected components.
+Each component has a release PR of its own. All of them change
+`.release-please-manifest.json`, so after one is merged the others can show a
+conflict until release-please has rebuilt them.
 
-**Example:**
-```bash
-git commit -m "feat(controller): add IPv6 support"
-git commit -m "feat(broker): add IPv6 fields to API"
-git commit -m "feat(frontend): display IPv6 addresses"
-git push origin main
+The chart goes last. Its default image tags in `values.yaml` name released
+images, so for a change that spans components:
 
-# Release-please creates ONE PR that releases all three:
-# - controller: 1.0.0 → 1.1.0
-# - broker: 1.0.0 → 1.1.0
-# - frontend: 1.0.0 → 1.1.0
-```
-
-When merged, all three components are released simultaneously with their respective tags.
+1. Merge the release PRs of the components, the Broker first.
+2. Wait until their images are published.
+3. Raise the tags in `values.yaml` together in one `fix(deps)` pull request,
+   with the cataloger's second copy in `templates/_helpers.tpl`. Renovate
+   opens one PR per image instead, and a chart published between two of those
+   would mix versions.
+4. Merge the chart's release PR.
+5. Merge the Advisor's, whose newer commands need the newer Broker.
 
 ### Helm Chart Releases
 

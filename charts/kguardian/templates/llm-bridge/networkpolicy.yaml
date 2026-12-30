@@ -31,10 +31,8 @@
 # the assistant's own outbound traffic. Requires a NetworkPolicy-enforcing
 # CNI (Cilium, Calico, ...).
 #
-# No namespace on purpose: the llm-bridge Deployment carries none, so both
-# land in the release namespace, and a NetworkPolicy only selects pods in
-# its own namespace. The frontend selector matches pods in that namespace
-# too.
+# In the namespace of the llm-bridge Deployment, as a NetworkPolicy only
+# selects pods in its own. The frontend selector matches pods there too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

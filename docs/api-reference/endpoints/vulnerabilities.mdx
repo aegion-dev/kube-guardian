@@ -15,7 +15,7 @@ broker stores them keyed by digest (never per pod), joins them to the
 and the CLI.
 
 Findings come from Trivy Operator reports and, when the matcher is enabled,
-from kguardian's own Grype matcher. kguardian never blocks a workload.
+from kguardian's own Grype matcher. These findings block nothing.
 
 All reads are paginated, capped and charged to the broker's read-memory
 budget; they answer `503` with `Retry-After` rather than a partial result.
