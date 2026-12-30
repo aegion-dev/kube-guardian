@@ -29,6 +29,7 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     // Both ends are in the same network here, so that both are recorded.
     own_network([10, 99, 0, 1]);
     device_up("lo:2", [10, 99, 0, 2]);
+    device_up("lo:3", [10, 99, 0, 3]);
     let mut storage = MaybeUninit::uninit();
     let mut skel = NetworkProbeSkelBuilder::default()
         .open(&mut storage)
@@ -111,6 +112,17 @@ fn who_speaks_first_decides_the_direction_of_udp() {
         "an answer: {after:?}"
     );
 
+    // One answer for each question: who calls from the same port is a peer.
+    let stranger = socket("10.99.0.3:53");
+    chosen.send_to(b"x", "10.99.0.9:53").unwrap();
+    send(&server, &chosen);
+    send(&stranger, &chosen);
+    assert_eq!(
+        seen(),
+        ["in 10.99.0.3 on 4000", "out 10.99.0.2:4000"],
+        "the stranger has its own end here as well"
+    );
+
     // Another pod in this network later: nothing of the first one's counts.
     register(2);
     send(&client, &server);
@@ -137,6 +149,12 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     let limited = seen();
     if now() == start {
         assert_eq!(limited, ["out 10.99.0.1:6000"]);
+        // Nobody was told that it called, so this is not left out.
+        std::thread::sleep(Duration::from_millis(1_100));
+        send(&late, &client);
+        let to = client.local_addr().unwrap();
+        assert_eq!(seen(), [format!("out {to}")]);
+        return;
     }
     std::thread::sleep(Duration::from_millis(1_100));
     send(&client, &late);

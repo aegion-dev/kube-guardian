@@ -573,10 +573,23 @@ pub fn generate(
     };
     let all = traffic;
     let in_cluster = target.traffic_mode == Mode::InCluster;
+    // The row that senders share once there are too many of them. Anybody can
+    // cause it, so it must not open the port to everybody by itself.
+    let crowd = |r: &PodTraffic| {
+        target.traffic_mode == Mode::Full
+            && r.peer_kind == PEER_KIND_INTERNET
+            && r.traffic_type.eq_ignore_ascii_case("INGRESS")
+    };
+    let crowded: std::collections::BTreeSet<&str> = all
+        .iter()
+        .filter(|r| crowd(r))
+        .map(|r| allowed_port(r))
+        .collect();
     let (left_out, kept): (Vec<PodTraffic>, Vec<PodTraffic>) =
         traffic.iter().cloned().partition(|r| {
             in_cluster && crate::traffic_mode::with_internet(&r.peer_kind, &r.traffic_in_out_ip)
         });
+    let kept: Vec<PodTraffic> = kept.into_iter().filter(|r| !crowd(r)).collect();
     let traffic = &kept[..];
     let data = &Noted {
         data,
@@ -616,6 +629,9 @@ pub fn generate(
     comments
         .header
         .extend(crate::traffic_mode::notes(&left_out, &others));
+    comments
+        .header
+        .extend(crate::traffic_mode::crowd_note(&crowded));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)

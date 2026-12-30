@@ -427,6 +427,24 @@ pub fn with_internet(peer_kind: &str, address: &str) -> bool {
         || (peer_kind.is_empty() && address.parse().is_ok_and(is_public))
 }
 
+/// What to know of a policy for a pod that more internet addresses sent UDP to
+/// than have a row each.
+pub fn crowd_note(ports: &std::collections::BTreeSet<&str>) -> Vec<String> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let ports: Vec<&str> = ports.iter().copied().take(PORTS_NAMED).collect();
+    vec![
+        format!(
+            "WARNING: more than {} internet addresses sent UDP to port {} of this pod.",
+            crate::add::UDP_SENDERS_MAX,
+            ports.join(", ")
+        ),
+        "Only the first ones are allowed here. If anybody may call, record the pod with".into(),
+        "kguardian.dev/traffic: summary and generate the policy again.".into(),
+    ]
+}
+
 /// The ports [`notes`] names for one direction.
 const PORTS_NAMED: usize = 10;
 
