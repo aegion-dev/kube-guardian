@@ -64,7 +64,7 @@ Broker API auth: OFF. Any pod that can reach the "{{ .Values.broker.service.name
 read everything the Broker has collected and write forged rows (pod specs,
 syscalls, seccomp status). broker.networkPolicy narrows who can reach it; it
 does not authenticate them. Turn auth on with one Secret, a token per scope:
-  kubectl -n {{ .Release.Namespace }} create secret generic kguardian-broker-auth \
+  kubectl -n {{ include "kguardian.namespace" . }} create secret generic kguardian-broker-auth \
     --from-literal=read="$(openssl rand -hex 32)" \
     --from-literal=ingest="$(openssl rand -hex 32)"
   --set broker.auth.enabled=true --set broker.auth.existingSecret=kguardian-broker-auth

@@ -1,0 +1,770 @@
+# values.yaml of the released chart 1.29.2, without its comments. What an upgrade with
+# --reuse-values renders the new templates with (test/helm-values-compat.sh).
+global:
+  labels: {}
+  annotations: {}
+  priorityClassName: ""
+  clusterDomain: cluster.local
+telemetry:
+  enabled: true
+  endpoint: https://version.kguardian.dev/v1/check
+namespace:
+  name: ""
+  labels: {}
+  annotations: {}
+controller:
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/controller
+    pullPolicy: IfNotPresent
+    tag: "1.17.2"
+    sha: ""
+  initContainer:
+    image:
+      repository: busybox
+      pullPolicy: IfNotPresent
+      tag: "1.38.0"
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+  imagePullSecrets: []
+  nameOverride: ""
+  fullnameOverride: ""
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: true
+  podAnnotations: {}
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: true
+    readOnlyRootFilesystem: true
+    capabilities:
+      add:
+        - CAP_BPF
+    allowPrivilegeEscalation: true
+  service:
+    type: ClusterIP
+    port: 80
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 100
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations:
+    - key: "node-role.kubernetes.io/control-plane"
+      operator: "Exists"
+      effect: "NoSchedule"
+  affinity: {}
+  priorityClassName: ""
+  containerdSockPath: /run/containerd/containerd.sock
+  containerdBundlePath: /run/containerd/io.containerd.runtime.v2.task
+  updateStrategy: {}
+  excludedNamespaces:
+    - kguardian
+    - kube-system
+  ignoreDaemonSet: true
+  runtimeInventory:
+    mode: "off"
+    capabilities: false
+syscalls:
+  captureLevel: full
+  customList: []
+seccomp:
+  distribute: false
+  installCRDs: true
+  kubeletRoot: /var/lib/kubelet
+  distributeIntervalSeconds: ""
+  denials:
+    enabled: true
+    intervalSeconds: 10
+compute:
+  enabled: true
+  sampleInterval: 5
+  contention:
+    enabled: false
+    minRunqLatencyUs: 100
+  thresholds:
+    stallSome: 20
+    runqP99Ms: 20
+    throttledRatio: 0.25
+    throttledRatioMax: 0.10
+    blameShare: 0.40
+    memStallSome: 10
+    refaultPerMin: 1000
+    minRunqEvents: 50
+  history:
+    retentionDays: 7
+    minuteResolutionHours: 24
+nodeCatalog:
+  enabled: false
+  epoch: 1
+  grants: true
+  retentionDays: 14
+  maxEpoch: 1000
+  maxHoldSeconds: 7200
+  scanTimeoutSeconds: 600
+  maxFiles: 2000000
+  maxComponents: 50000
+  minScanIntervalSeconds: 30
+  pressureThreshold: 40
+  maxPressureDeferSeconds: 1800
+  readOnlyClone: false
+  worker:
+    image:
+      repository: ghcr.io/kguardian-dev/kguardian/cataloger
+      pullPolicy: IfNotPresent
+      tag: "v0.1.4"
+      sha: ""
+    memoryLimit: 640Mi
+    tmpLimit: 192Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 512Mi
+      limits:
+        cpu: 500m
+        memory: 1Gi
+    seLinuxOptions:
+      type: container_t
+      level: "s0-s0:c0.c1023"
+    appArmorProfile: {}
+    logLevel: info
+broker:
+  replicaCount: 1
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/broker
+    pullPolicy: IfNotPresent
+    tag: "1.20.1"
+    sha: ""
+  initContainer:
+    image:
+      repository: busybox
+      pullPolicy: IfNotPresent
+      tag: "1.38.0"
+      sha: ""
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+  container:
+    port: 9090
+  imagePullSecrets: []
+  nameOverride: ""
+  fullnameOverride: ""
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: false
+  podAnnotations: {}
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    supplementalGroups: [1000]
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 1000
+    allowPrivilegeEscalation: false
+  service:
+    name: "kguardian-broker"
+    type: ClusterIP
+    port: 9090
+  resources:
+    limits:
+      memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 100
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  peerResolution:
+    lateResolveWindowSeconds: 600
+    staleAliveSeconds: 900
+  audit:
+    retention:
+      days: 30
+      intervalSeconds: 3600
+      batchSize: 5000
+    inflightPermits: 16
+    evalTimeoutMs: 500
+  podInventory:
+    retention:
+      deadPodDays: 0
+  traffic:
+    retention:
+      days: 14
+      intervalSeconds: 3600
+      batchSize: 5000
+      maxRowsPerPod: 0
+  seccomp:
+    profilesCacheTtlSeconds: 10
+    nodeStatusStaleSeconds: 900
+    denials:
+      retention:
+        days: 30
+        intervalSeconds: 3600
+        batchSize: 5000
+      metricsIntervalSeconds: 15
+  dbPoolMaxSize: 32
+  imageInventory:
+    runningWindowSeconds: 900
+    retention:
+      days: 30
+      intervalSeconds: 3600
+      batchSize: 5000
+  supplychain:
+    maxDecompressedBytes: 8388608
+    retention:
+      days: 30
+      unlinkedGraceHours: 24
+      intervalSeconds: 300
+      batchSize: 50
+      sbomPageTtlSeconds: 3600
+      attestationDays: 7
+    tiers:
+      epss: 0.1
+      unknownExposureAsExposed: true
+      inUseMinWindowHours: 24
+  runtimeInventory:
+    retentionDays: 30
+  statementTimeoutMs: 30000
+  readMemoryBudgetMb: 256
+  readAcquireWaitMs: 5000
+  dbMigrationMaxRetries: 10
+  startupProbe: {}
+  topologySpreadConstraints: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  leaderElection:
+    enabled: true
+    leaseDurationSeconds: 15
+    renewDeadlineSeconds: 10
+    retryPeriodSeconds: 2
+  maintenanceVacuum:
+    enabled: true
+    intervalSeconds: 300
+  auth:
+    enabled: false
+    existingSecret: ""
+    mode: scoped
+    keys:
+      read: read
+      ingest: ingest
+      supplychain: supplychain
+      admin: admin
+      catalog: catalog
+    secretKey: token
+  networkPolicy:
+    enabled: false
+    allowedNodeCIDRs: []
+    allowMetricsFrom: []
+  metrics:
+    serviceMonitor:
+      enabled: false
+      path: /metrics
+      port: http
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+    prometheusRule:
+      enabled: false
+      labels: {}
+  helmTest:
+    enabled: true
+database:
+  enabled: true
+  user: rust
+  databaseName: kube
+  existingSecret: ""
+  passwordSecretKey: password
+  external:
+    host: ""
+    port: 5432
+    sslMode: prefer
+  maxConnections: ""
+  name: kguardian-db
+  image:
+    repository: postgres
+    pullPolicy: IfNotPresent
+    tag: "18-alpine"
+    sha: ""
+  persistence:
+    enabled: true
+    existingClaim: ""
+    size: "10Gi"
+    storageClassName: ""
+    safeBoot: true
+    preUpgradeBackup: false
+  container:
+    port: 5432
+  imagePullSecrets: []
+  nameOverride: ""
+  fullnameOverride: ""
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: false
+  podAnnotations: {}
+  podSecurityContext:
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    fsGroupChangePolicy: OnRootMismatch
+    supplementalGroups: [999]
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: false
+    runAsNonRoot: true
+    runAsUser: 999
+    allowPrivilegeEscalation: false
+  service:
+    name: "kguardian-db"
+    type: ClusterIP
+    port: 5432
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 100
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+frontend:
+  replicaCount: 1
+  brokerAuth:
+    allowSharedToken: false
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/frontend
+    pullPolicy: IfNotPresent
+    tag: "1.21.1"
+    sha: ""
+  container:
+    port: 5173
+  imagePullSecrets: []
+  nameOverride: ""
+  fullnameOverride: ""
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: false
+  podAnnotations: {}
+  podSecurityContext:
+    runAsUser: 1337
+    runAsGroup: 1337
+    fsGroup: 1337
+    fsGroupChangePolicy: OnRootMismatch
+    supplementalGroups: [1337]
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 1337
+    allowPrivilegeEscalation: false
+  service:
+    name: "kguardian-frontend"
+    type: ClusterIP
+    port: 5173
+  resources:
+    limits:
+      memory: 256Mi
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 100
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  startupProbe: {}
+  topologySpreadConstraints: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  metrics:
+    serviceMonitor:
+      enabled: false
+      path: /metrics
+      port: http
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+  ingress:
+    enabled: false
+    className: ""
+    apiPath: true
+    annotations: {}
+    hosts:
+      - host: kguardian.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []
+  allowedHosts: []
+  sso:
+    enabled: false
+    httpRouteName: ""
+    hostnames: []
+    parentRefs: []
+    oauth2Proxy:
+      name: oauth2-proxy
+      namespace: network-system
+      port: 80
+      authPath: /oauth2/auth
+    headersToExtAuth:
+      - cookie
+      - authorization
+    headersToBackend:
+      - x-auth-request-user
+      - x-auth-request-email
+ai:
+  enabled: false
+  provider: ""
+  secret: ""
+  baseUrl: ""
+  model: ""
+  mcp:
+    enabled: false
+    auth:
+      existingSecret: ""
+      secretKey: token
+      allowUnauthenticated: false
+    rateLimitPerMin: ""
+llmBridge:
+  enabled: false
+  replicaCount: 2
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/llm-bridge
+    pullPolicy: IfNotPresent
+    tag: "1.13.2"
+    sha: ""
+  container:
+    port: 8080
+  imagePullSecrets: []
+  nameOverride: ""
+  fullnameOverride: ""
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: false
+  podAnnotations: {}
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    supplementalGroups: [1000]
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 1000
+    allowPrivilegeEscalation: false
+  service:
+    name: "kguardian-llm-bridge"
+    type: ClusterIP
+    port: 8080
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  startupProbe: {}
+  topologySpreadConstraints: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  metrics:
+    serviceMonitor:
+      enabled: false
+      path: /metrics
+      port: http
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+  env: []
+  secrets:
+    keyName: "api-key"
+    openai:
+      enabled: false
+      name: "kguardian-openai"
+    anthropic:
+      enabled: false
+      name: "kguardian-anthropic"
+    gemini:
+      enabled: false
+      name: "kguardian-gemini"
+    copilot:
+      enabled: false
+      name: "kguardian-copilot"
+evaluator:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/evaluator
+    pullPolicy: IfNotPresent
+    tag: "v0.5.2"
+    sha: ""
+  logLevel: info
+  imageTrust:
+    enabled: null
+    interval: 5m
+    installCRDs: true
+  env: []
+  container:
+    port: 8082
+  service:
+    name: "kguardian-evaluator"
+    type: ClusterIP
+    port: 8082
+  imagePullSecrets: []
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: true
+  podAnnotations: {}
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    supplementalGroups: [1000]
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 1000
+    allowPrivilegeEscalation: false
+  resources:
+    limits:
+      memory: 256Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  startupProbe: {}
+  topologySpreadConstraints: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  metrics:
+    serviceMonitor:
+      enabled: false
+      path: /metrics
+      port: http
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+  applicationSecurityProfiles:
+    enabled: false
+    installCRD: true
+    resyncInterval: 5m
+    staleAfter: ""
+supplychain:
+  enabled: false
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/supplychain
+    pullPolicy: IfNotPresent
+    tag: "v0.2.2"
+    sha: ""
+  logLevel: info
+  env: []
+  container:
+    port: 8083
+  service:
+    name: "kguardian-supplychain"
+    port: 8083
+  sources:
+    trivyOperator:
+      enabled: true
+      resyncPeriod: 10m
+      recheckPeriod: 5m
+    registry:
+      enabled: false
+      interval: 15m
+    node:
+      enabled: null
+      interval: 5m
+  grype:
+    enabled: false
+    image:
+      repository: ghcr.io/kguardian-dev/kguardian/supplychain-matcher
+      pullPolicy: IfNotPresent
+      tag: "v0.1.2"
+      sha: ""
+    port: 8090
+    db:
+      url: https://grype.anchore.io/databases
+      autoUpdate: true
+      updateInterval: 12h
+      maxAge: 120h
+    matchTimeout: 2m
+    nodeGroupMaxWait: 30m
+    goMemLimit: 400MiB
+    persistence:
+      enabled: false
+      existingClaim: ""
+      storageClass: ""
+      size: 8Gi
+    resources:
+      limits:
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        memory: 128Mi
+  brokerIngest:
+    enabled: false
+  registryLookup:
+    enabled: false
+    allowPrivateRegistries: false
+  signatureDiscovery:
+    enabled: false
+    interval: 10m
+    workers: 2
+    registryRps: 5
+    publicKeys: {}
+    trustedRoot: ""
+    skipSCT: false
+  imagePullSecrets: []
+  serviceAccount:
+    create: true
+    annotations: {}
+    name: ""
+  podAnnotations: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65532
+    allowPrivilegeEscalation: false
+  resources:
+    limits:
+      memory: 256Mi
+    requests:
+      cpu: 10m
+      memory: 48Mi
+  goMemLimit: ""
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  topologySpreadConstraints: []
+  networkPolicy:
+    enabled: false
+    allowMetricsFrom: []
+  metrics:
+    serviceMonitor:
+      enabled: false
+      namespace: ""
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
