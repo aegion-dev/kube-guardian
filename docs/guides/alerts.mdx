@@ -77,7 +77,7 @@ kubectl -n kguardian create secret generic kguardian-alerts-pagerduty \
 
 Set `format: pagerduty`. The address is PagerDuty's own unless you store another; for an account in the EU region, also store `url=https://events.eu.pagerduty.com/v2/enqueue`.
 
-Each finding is one alert in PagerDuty. When a finding grows, that is added to the alert that is still open, and nobody is notified again if it was acknowledged. A finding that becomes more severe is a new alert. kguardian does not resolve alerts: when a finding goes away, close it in PagerDuty, or you will not be notified if it comes back. `minTier: P0` keeps this to what is worth waking someone for.
+Each finding is one alert in PagerDuty. When a finding grows, that is added to the alert that is still open, and nobody is notified again if it was acknowledged. A finding that becomes more severe is a new alert. When it is gone, kguardian resolves them all; see [When a finding is gone](#when-a-finding-is-gone) for which it can. `minTier: P0` keeps this to what is worth waking someone for.
 
 ## Mail
 
@@ -100,6 +100,20 @@ New findings are collected for a minute and arrive as one mail, which lists the 
 The Teams and PagerDuty formats follow what each vendor documents and are tested against stand-ins, not against the products themselves. Tell us if yours refuses a message.
 </Note>
 
+## When a finding is gone
+
+Set `sendResolved: true`, on the main destination or on a route, to hear about that too. PagerDuty alerts are resolved without it, unless you set it to `false`.
+
+A finding is gone when its check ran and did not find it, and still did not an hour later. If the check could not run, for example because a scan is missing, the finding counts as still there. If it comes back after the message, you get a new alert.
+
+Two kinds are never reported as gone, because they are about something that happened: what a container ran, and drift from the baseline. Close those yourself once you have looked at them.
+
+A check runs only while the workload has a pod. For a CronJob whose runs are shorter than an hour, a finding is therefore never reported as gone while it keeps running.
+
+When a workload has had no pods for a week, because it was deleted or scaled to zero, its findings are gone too. It takes longer if kguardian still has data about it, or if one of its pods was on a node that has since disappeared: nobody saw that pod end. Such an alert can stay open for good. If the workload runs again with the same finding, you get a new alert.
+
+Only what was sent after you turned this on is reported. If you turn it off, or rename or remove a route, kguardian forgets what it sent there, and alerts still open in PagerDuty are yours to resolve. After alerts were off for more than a day, what is there in the first hour is not news, also when you were told before that it is gone.
+
 ## What sends an alert
 
 | Change | Alerts |
@@ -112,7 +126,7 @@ The Teams and PagerDuty formats follow what each vendor documents and are tested
 | A container runs a file that was not in its image | Yes, unless `minTier: P0` |
 | An image tag now points at a different image | Yes, unless `minTier: P0` |
 | A security context got weaker | Yes, unless `minTier: P0` |
-| A finding goes away and comes back within a day | Only to a destination that was not told the first time |
+| A finding goes away and comes back within a day | Only to a destination that was not told the first time, or was told that it is gone |
 | Another P1 vulnerability in a container that already had some | No |
 | Anything on a bare pod, or a Job no CronJob owns | No |
 
@@ -142,16 +156,18 @@ Set `format: webhook` to receive JSON. If the Secret has a `token` key, it is se
       "dimension": "images",
       "severity": "critical",
       "tier": "P0",
+      "status": "new",
       "title": "…",
       "detail": "…",
       "detectedAt": "2026-12-28T09:14:12Z",
+      "resolvedAt": null,
       "url": "https://kguardian.example.com/#/workload?ns=shop&kind=Deployment&name=web"
     }
   ]
 }
 ```
 
-A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. A Slack or Teams message names up to 20 and counts the rest.
+A message holds up to 100 alerts; `remaining` counts those still to come in further messages. `tier` is `null` for low-severity drift. With `sendResolved`, a finding that is gone comes with `status` `resolved` and the time in `resolvedAt`, in a message of its own. A Slack or Teams message names up to 20 and counts the rest.
 
 ## When delivery fails
 

@@ -315,8 +315,8 @@ spec:
             - name: ALERT_MAIN
               value: "true"
             {{- end }}
-            {{- if or $routes (has $alerts.format (list "teams" "pagerduty")) }}
-            {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.alerts.routes, or the format teams or pagerduty," "effect" "do not know it") }}
+            {{- if or $routes (has $alerts.format (list "teams" "pagerduty")) (kindIs "bool" $alerts.sendResolved) }}
+            {{- include "kguardian.requireImageNewerThan" (dict "image" .Values.broker.image "key" "broker.image" "name" "broker" "max" "1.20.1" "value" "broker.alerts.routes, sendResolved, or the format teams or pagerduty," "effect" "do not know it") }}
             {{- end }}
             {{- if $routes }}
             {{- $list := list }}
@@ -342,7 +342,7 @@ spec:
             {{- end }}
             {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
             {{- end }}
-            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier" "to") }}
+            {{- $list = append $list (pick $r "name" "namespaces" "format" "minTier" "sendResolved" "to") }}
             {{- end }}
             - name: ALERT_ROUTES
               value: {{ $list | toJson | quote }}
@@ -353,6 +353,10 @@ spec:
               value: {{ $alerts.format | default "slack" | quote }}
             - name: ALERT_MIN_TIER
               value: {{ $alerts.minTier | default "P1" | quote }}
+            {{- if kindIs "bool" $alerts.sendResolved }}
+            - name: ALERT_SEND_RESOLVED
+              value: {{ $alerts.sendResolved | quote }}
+            {{- end }}
             {{- end }}
             {{- with $alerts.uiUrl }}
             - name: ALERT_UI_URL

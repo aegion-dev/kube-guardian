@@ -2415,12 +2415,18 @@ AR_ONE=("${AR[@]}" --set 'broker.alerts.routes[0].name=on call,broker.alerts.rou
 render alerts-plain "${AR[@]}" --set broker.alerts.existingSecret=main && {
   assert_has alerts-plain 'name: ALERT_WEBHOOK_URL'
   assert_absent alerts-plain 'ALERT_ROUTE'
+  assert_absent alerts-plain 'ALERT_SEND_RESOLVED'
 }
 render alerts-route-only "${AR_ONE[@]}" && {
   assert_absent alerts-route-only 'ALERT_WEBHOOK_URL'
   assert_has alerts-route-only 'name: ALERT_ROUTE_0_TOKEN'
   assert_has alerts-route-only 'value: "\[{\\"format\\":\\"pagerduty\\",\\"name\\":\\"on call\\"}\]"'
 }
+render alerts-resolved "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=main,broker.alerts.sendResolved=false,broker.alerts.routes[0].sendResolved=false' && {
+  assert_has alerts-resolved 'name: ALERT_SEND_RESOLVED'
+  assert_has alerts-resolved 'sendResolved\\":false'
+}
+assert_render_fails alerts-old-broker-resolved "sendResolved" "${AR[@]}" --set broker.image.tag=1.20.1,broker.alerts.existingSecret=main,broker.alerts.sendResolved=true
 render alerts-null-routes "${AR[@]}" --set broker.alerts.existingSecret=main,broker.alerts.routes=null
 assert_render_fails alerts-shared-secret "shares the key" "${AR_ONE[@]}" --set broker.alerts.existingSecret=pd
 render alerts-shared-keys "${AR_ONE[@]}" --set 'broker.alerts.existingSecret=pd,broker.alerts.routes[0].urlKey=pd-url,broker.alerts.routes[0].tokenKey=pd-key' && assert_has alerts-shared-keys 'key: pd-key'
