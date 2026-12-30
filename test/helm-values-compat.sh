@@ -2415,6 +2415,16 @@ for on in controller.execGuard.mode=block controller.connectionGuard.mode=block 
 done
 rm -r "$REUSE"
 
+# 21. The bundled database. Its version check must run as the user that owns the
+# data directory (mode 0700): as anyone else it takes an existing database for a
+# new install. And a POSTGRES_PASSWORD that an upgrade left on the Deployment
+# must not keep the image from starting.
+render db-start --set database.persistence.enabled=true -s templates/database/deployment.yaml && {
+  uids="$(grep -oE 'runAsUser: .*' <<<"$OUT" | sort -u | wc -l)"
+  [ "$uids" = 1 ] || { echo "FAIL [db-start]: the version check and PostgreSQL run as different users"; fail=1; }
+  assert_has db-start 'unset POSTGRES_PASSWORD'
+}
+
 # Admission policies: nothing by default, and a value that cannot work is
 # refused. test/admission-policies.sh judges workloads with them.
 AP=(--kube-version 1.34 --set admissionPolicies.enabled=true)

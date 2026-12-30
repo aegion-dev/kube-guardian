@@ -50,12 +50,14 @@ spec:
         - name: assert-safe-boot
           image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
           imagePullPolicy: {{ .Values.database.image.pullPolicy }}
-          # Hardened context — the init container only reads filesystem
-          # metadata (PG_VERSION existence checks); no need for the full
-          # postgres container's writable rootfs / UID 999.
+          # Hardened context: the init container only reads filesystem
+          # metadata (PG_VERSION existence checks), so it needs no
+          # writable root filesystem.
           securityContext:
             runAsNonRoot: true
-            runAsUser: 65534
+            # PostgreSQL's own user: nobody else can look into a data directory
+            # (mode 0700), and to anyone else an existing one looks missing.
+            runAsUser: {{ .Values.database.securityContext.runAsUser | default 999 }}
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
@@ -89,6 +91,13 @@ spec:
                 echo "datadir present at ${current} (PG_VERSION exists); ok"
                 exit 0
               fi
+              for d in "${vol}"/*/docker/ "${vol}"/*/data/; do
+                if [ -d "${d}" ] && ! { [ -r "${d}" ] && [ -x "${d}" ]; }; then
+                  echo "FATAL: ${d} cannot be read as user $(id -u), so it is not known whether" >&2
+                  echo "it holds a database. Refusing to start an empty one next to it." >&2
+                  exit 1
+                fi
+              done
               # Current major has no datadir. Look for OTHER PG datadirs on
               # the volume — the cross-major case the postgres entrypoint
               # silently overwrites.
@@ -117,6 +126,7 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/postgresql
               name: db-data
+              readOnly: true
       {{- end }}
       containers:
         - name: postgresdb
@@ -126,6 +136,17 @@ spec:
           image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
           {{- end }}
           imagePullPolicy: {{ .Values.database.image.pullPolicy }}
+          # Charts before 1.30.0 set POSTGRES_PASSWORD. Helm 4 and Flux can leave
+          # it on the Deployment when an older Helm made it (it then has a second
+          # owner in managedFields), and the image refuses to start with both.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              unset POSTGRES_PASSWORD
+              [ "$#" -gt 0 ] || set -- postgres
+              exec docker-entrypoint.sh "$@"
+            - postgres
           {{- with include "kguardian.dbMaxConnections" . }}
           # Sized for every broker pod of a rolling update with a full pool
           # (kguardian.dbConnectionsRequired); the image default of 100 is

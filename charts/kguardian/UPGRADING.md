@@ -50,6 +50,11 @@ data, the password and the Secret stay as they are. While the pod is replaced
 the Broker has no database: expect a minute or so in which the UI shows errors
 and nothing is recorded.
 
+- The check that refuses to start another major version of PostgreSQL on your
+  data now works. Before, it could not look into the data directory, took it
+  for a new install, and a changed `database.image.tag` could start an empty
+  database next to the old one. If that happened to you, the old data is still
+  on the volume, in the directory named after the old version.
 - If you set `database.podSecurityContext`, keep `fsGroup: 999` in it.
   PostgreSQL could not read the password file otherwise.
 - If your PostgreSQL image writes outside its data directory,
