@@ -207,6 +207,9 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
   const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [asked, setAsked] = useState<{ items: RiskAcceptance[]; truncated: boolean; rules: ExceptionRules } | null>(null);
+  const [askedProblem, setAskedProblem] = useState<string | null>(null);
+  const [asking, setAsking] = useState<Failed | null>(null);
   const seq = useRef(0);
   const load = useCallback(async () => {
     const id = ++seq.current;
@@ -230,9 +233,6 @@ export function ComplianceView({ namespace, allNamespaces, framework, onFramewor
     };
   }, [load, refreshTick]);
 
-  const [asked, setAsked] = useState<{ items: RiskAcceptance[]; truncated: boolean; rules: ExceptionRules } | null>(null);
-  const [askedProblem, setAskedProblem] = useState<string | null>(null);
-  const [asking, setAsking] = useState<Failed | null>(null);
   // Counts up with every decision, so that the numbers and the rows follow it.
   const [step, setStep] = useState(0);
   const askedSeq = useRef(0);
