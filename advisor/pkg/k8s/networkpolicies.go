@@ -108,15 +108,16 @@ func processIngressRules(traffic api.PodTraffic, config *Config) (*networkingv1.
 		return nil, fmt.Errorf("error determining peer for ingress traffic from %s: %w", traffic.DstIP, err)
 	}
 
-	// strconv.Atoi instead of fmt.Sscanf("%d") — the latter silently
+	// strconv.ParseUint with 16 bits, so that no port outside the valid range
+	// wraps into one inside it, and instead of fmt.Sscanf("%d") — the latter silently
 	// accepts trailing junk ("8.5" → 8, "80a" → 80) and the previous
 	// `_, _ = fmt.Sscanf(...)` discarded the error too, so an empty
 	// port string would silently become port 0 in a generated policy.
-	portInt, err := strconv.Atoi(traffic.SrcPodPort)
+	portNum, err := strconv.ParseUint(traffic.SrcPodPort, 10, 16)
 	if err != nil {
 		return nil, fmt.Errorf("invalid source pod port %q: %w", traffic.SrcPodPort, err)
 	}
-	port := intstr.FromInt32(int32(portInt))
+	port := intstr.FromInt32(int32(portNum))
 	protocol := traffic.Protocol
 
 	rule := &networkingv1.NetworkPolicyIngressRule{
@@ -139,12 +140,12 @@ func processEgressRules(traffic api.PodTraffic, config *Config) (*networkingv1.N
 		return nil, fmt.Errorf("error determining peer for egress traffic to %s: %w", traffic.DstIP, err)
 	}
 
-	// See processIngressRules above for why strconv.Atoi over Sscanf.
-	portInt, err := strconv.Atoi(traffic.DstPort)
+	// See processIngressRules above for why strconv.ParseUint over Sscanf.
+	portNum, err := strconv.ParseUint(traffic.DstPort, 10, 16)
 	if err != nil {
 		return nil, fmt.Errorf("invalid destination port %q: %w", traffic.DstPort, err)
 	}
-	port := intstr.FromInt32(int32(portInt))
+	port := intstr.FromInt32(int32(portNum))
 	protocol := traffic.Protocol
 
 	rule := &networkingv1.NetworkPolicyEgressRule{
