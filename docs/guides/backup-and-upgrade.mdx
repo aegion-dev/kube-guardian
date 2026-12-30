@@ -9,7 +9,7 @@ scan results are reported again within a day. These do not:
 - which connections were seen in the past, and so the network policies made of them
 - what programs did while they ran
 - owners, due dates, comments and tickets of findings
-- the access log, the history of the compliance report, and API keys
+- the access log, the history of the compliance report, API keys, and roles made in the UI
 
 ## Turn backups on
 
@@ -89,6 +89,9 @@ kubectl -n kguardian exec deploy/kguardian-db -- \
 API keys that were revoked since the backup stay revoked. So do all keys when the database was lost, because nobody can
 say which of them were still good. Make new ones then, or, if you know that none was revoked since the backup, add
 `KEEP_KEYS=true` after `FILE=…`.
+
+[Roles made in the UI](/guides/roles#make-roles-in-the-ui) are those of that day again. Look at them afterwards: one that was
+removed since is back.
 
 With Flux or Argo CD, pause it before you scale the Broker, or it starts the Broker again. An external database needs a user
 who may create and rename databases. Permissions you gave other users on its tables, for Grafana for example,

@@ -1630,6 +1630,14 @@ render follow-ups-off "${FU_ON[@]}" && assert_absent follow-ups-off "FOLLOWUPS"
 render follow-ups-role "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,frontend.roles.rules[0].namespaces={shop}' && {
   [ "$(grep -c 'key: followups$' <<<"$OUT")" = 2 ] || { echo "FAIL [follow-ups-role]: the Broker and the UI, and nothing else, need the token"; fail=1; }
 }
+render edit-roles-off "${FU_ON[@]}" && assert_absent edit-roles-off "_ROLES$\|ROLES_TOKEN"
+render edit-roles "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true' && {
+  assert_has edit-roles 'name: BROKER_TOKEN_ROLES'
+  assert_has edit-roles 'name: BROKER_ROLES_TOKEN'
+  [ "$(grep -c '^ *key: roles$' <<<"$OUT")" = 2 ] || { echo "FAIL [edit-roles]: only the Broker and the UI get that token"; fail=1; }
+}
+assert_render_fails edit-roles-namespaces "decides about everything" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,frontend.roles.rules[0].namespaces={shop}'
+assert_render_fails edit-roles-old-broker "cannot keep roles" "${FU_ON[@]}" --set 'frontend.roles.rules[0].editRoles=true,broker.image.tag=1.20.1'
 assert_render_fails follow-ups-old-broker "have no follow-ups" "${FU_ON[@]}" --set 'frontend.roles.rules[0].followUps=true,broker.image.tag=1.20.1'
 # Mail: the password from its Secret, and no use of mail without a server.
 MAIL=(--set broker.image.tag=99.0.0,broker.email.host=mail.example.com,broker.email.from=kg@example.com)

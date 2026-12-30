@@ -1449,7 +1449,8 @@ broker:
     # when a role in frontend.roles has accessLog, and must then exist; apikeys
     # manages API keys and nothing else, the same way for a role with apiKeys;
     # followups sets owners and due dates and comments on findings, the same way
-    # for a role with followUps.
+    # for a role with followUps; roles reads and changes the roles made in the UI,
+    # the same way for a role with editRoles.
     keys:
       read: read
       ingest: ingest
@@ -1461,6 +1462,7 @@ broker:
       audit: audit
       apikeys: apikeys
       followups: followups
+      roles: roles
     # -- Key of the single shared token (mode=shared only).
     secretKey: token
     nodeIdentity:
@@ -2081,7 +2083,8 @@ frontend:
     # `broker.apiKeys.enabled` and an `apikeys` key in that Secret, and not
     # `namespaces`. `followUps` lets them give findings an owner, a due date, a
     # ticket and comments, in the namespaces of that role; it needs a `followups`
-    # key in that Secret.
+    # key in that Secret. `editRoles` lets them make more roles in the UI, and so
+    # decide who sees what; it needs a `roles` key in that Secret.
     rules: []
     #  - name: Operators
     #    groups: [platform-team]

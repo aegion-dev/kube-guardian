@@ -4,6 +4,7 @@ import type { AccessEntry } from '../types/accessLog';
 const WHAT: [RegExp, string][] = [
   [/^\/access-log/, 'this log'],
   [/^\/api-keys/, 'API keys'],
+  [/^\/ui-roles/, 'roles'],
   [/^\/compliance/, 'compliance report'],
   [/^\/node\/checks/, 'node checks'],
   [/^\/node\/packages/, 'software of the nodes'],

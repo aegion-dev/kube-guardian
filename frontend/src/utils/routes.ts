@@ -5,7 +5,7 @@ import type { HashLocation } from '../hooks/useHashLocation';
  * renamed keeps working through legacyRedirect rather than 404-ing an old
  * bookmark or a link pasted into a ticket.
  */
-export const VIEWS = ['map', 'risks', 'workloads', 'workload', 'images', 'compliance', 'resources', 'follow-ups', 'clusters', 'health', 'access-log', 'api-keys'] as const;
+export const VIEWS = ['map', 'risks', 'workloads', 'workload', 'images', 'compliance', 'resources', 'follow-ups', 'clusters', 'health', 'access-log', 'api-keys', 'roles'] as const;
 export type View = (typeof VIEWS)[number];
 
 /** Where an unknown or empty hash lands. */
@@ -62,7 +62,7 @@ export function resolveRoute(loc: HashLocation): ResolvedRoute {
 }
 
 /** Views whose data is cluster-wide, so they can drop the namespace scope. */
-export const CLUSTER_SCOPED_VIEWS: ReadonlySet<View> = new Set<View>(['workloads', 'images', 'compliance', 'resources', 'follow-ups', 'clusters', 'health', 'access-log', 'api-keys']);
+export const CLUSTER_SCOPED_VIEWS: ReadonlySet<View> = new Set<View>(['workloads', 'images', 'compliance', 'resources', 'follow-ups', 'clusters', 'health', 'access-log', 'api-keys', 'roles']);
 
 /**
  * Whether a view is showing all namespaces. Cluster-scoped views show all
