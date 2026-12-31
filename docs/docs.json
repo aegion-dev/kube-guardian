@@ -59,7 +59,10 @@
               "concepts/malware",
               "concepts/dns-names",
               "concepts/admission-policies",
-              "concepts/attack-paths"
+              "concepts/attack-paths",
+              "concepts/workload-profile",
+              "concepts/vulnerabilities",
+              "concepts/compliance"
             ]
           },
           {
@@ -71,16 +74,19 @@
               "guides/exceptions",
               "guides/api-keys",
               "guides/siem",
-              "guides/mcp-endpoint"
+              "guides/mcp-endpoint",
+              "guides/scan-images-in-ci"
             ]
           },
           {
             "group": "Access and Operation",
             "pages": [
               "guides/roles",
+              "guides/access-log",
               "guides/scim",
               "guides/several-clusters",
               "guides/health",
+              "guides/nodes",
               "guides/backup-and-upgrade"
             ]
           },
@@ -94,22 +100,6 @@
               "policy-gallery/prometheus",
               "policy-gallery/istio-sidecar",
               "policy-gallery/go-microservice"
-            ]
-          },
-          {
-            "group": "CLI Reference",
-            "pages": [
-              "cli/overview",
-              "cli/gen-networkpolicy",
-              "cli/gen-seccomp",
-              "cli/profile",
-              "cli/compliance",
-              "cli/images",
-              "cli/vulns",
-              "cli/nodes",
-              "cli/compute-findings",
-              "cli/access-log",
-              "cli/api-keys"
             ]
           },
           {
@@ -129,6 +119,7 @@
             "group": "Advanced",
             "pages": [
               "advanced/troubleshooting",
+              "reference/removed-cli",
               "telemetry"
             ]
           },
@@ -239,5 +230,18 @@
     "posthog": {
       "apiKey": "your-posthog-key-here"
     }
-  }
+  },
+  "redirects": [
+    {"source": "/cli/compliance", "destination": "/concepts/compliance"},
+    {"source": "/cli/profile", "destination": "/concepts/workload-profile"},
+    {"source": "/cli/vulns", "destination": "/concepts/vulnerabilities"},
+    {"source": "/cli/nodes", "destination": "/guides/nodes"},
+    {"source": "/cli/access-log", "destination": "/guides/access-log"},
+    {"source": "/cli/images", "destination": "/concepts/vulnerabilities"},
+    {"source": "/cli/api-keys", "destination": "/guides/api-keys"},
+    {"source": "/cli/compute-findings", "destination": "/guides/compute-gauges"},
+    {"source": "/cli/gen-networkpolicy", "destination": "/guides/generating-network-policies"},
+    {"source": "/cli/gen-seccomp", "destination": "/guides/distributing-seccomp-profiles"},
+    {"source": "/cli/overview", "destination": "/reference/removed-cli"}
+  ]
 }

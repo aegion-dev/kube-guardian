@@ -20,7 +20,7 @@ The project consists of ten independently versioned components:
 1. **Controller** - eBPF-based monitoring DaemonSet (Rust)
 2. **Broker** - API server for telemetry storage (Rust)
 3. **Frontend** - Web interface for visualization (React/TypeScript)
-4. **Advisor** - kubectl plugin for policy generation (Go)
+4. **Scan** - `kguardian-scan`, the image scanner for CI, and its GitHub Action (Go)
 5. **Evaluator** - Audit-mode NetworkPolicy evaluator (Go)
 6. **LLM Bridge** - HTTP shim wiring web UI requests to LLM providers, running the AI assistant's tools and policy/seccomp generation in-process (TypeScript)
 7. **Supplychain** - Vulnerability reports and image signatures (Go)
@@ -45,7 +45,7 @@ Each component maintains its version in two places:
    - Controller: `controller/Cargo.toml`
    - Broker: `broker/Cargo.toml`
    - Frontend: `frontend/package.json`
-   - Advisor: Set via ldflags during build
+   - Scan: `scan/VERSION`, and ldflags during build
    - Evaluator: `evaluator/go.mod` (Go module version not bumped; the
      image tag comes from the `evaluator/vX.Y.Z` release tag)
    - LLM Bridge: `llm-bridge/package.json`
@@ -63,7 +63,7 @@ Each component uses a **prefixed tag** format: `<component>/v<semver>`
 - `broker/v1.2.3` - Broker releases
 - `frontend/v2.0.0` - Frontend releases (release-please component name; the
   user-facing product is the "Web UI")
-- `advisor/v1.1.0` - Advisor releases
+- `scan/v0.1.0` - Scan releases
 - `evaluator/v1.0.0` - Evaluator releases
 - `llm-bridge/v1.0.0` - LLM Bridge releases
 - `chart/v1.0.0` - Helm chart releases
@@ -87,7 +87,7 @@ git commit -m "feat(frontend): add real-time syscall heatmap visualization"
 
 # Bug fix commits (patch version bump)
 git commit -m "fix(broker): resolve connection pool exhaustion under load"
-git commit -m "fix(advisor): correct NetworkPolicy port generation"
+git commit -m "fix(scan): count findings of unknown severity"
 
 # Breaking changes (major version bump)
 git commit -m "feat(controller)!: migrate to CO-RE eBPF requiring kernel 5.15+"
@@ -149,7 +149,7 @@ Once the Release PR is merged, release-please automatically:
    - **Frontend**: Docker image to `ghcr.io/kguardian-dev/kguardian/frontend:vX.Y.Z`
    - **Evaluator**: Docker image to `ghcr.io/kguardian-dev/kguardian/evaluator:vX.Y.Z`
    - **LLM Bridge**: Docker image to `ghcr.io/kguardian-dev/kguardian/llm-bridge:vX.Y.Z`
-   - **Advisor**: Binaries to GitHub Releases (linux/darwin, amd64/arm64) with GitHub build-provenance attestations — verify with `gh attestation verify advisor-<os>-<arch> --repo kguardian-dev/kguardian` — plus a Docker image to `ghcr.io/kguardian-dev/kguardian/advisor` via `advisor-image-release.yaml`
+   - **Scan**: Binaries to GitHub Releases (linux/darwin, amd64/arm64) with GitHub build-provenance attestations. Verify one with `gh attestation verify kguardian-scan-<os>-<arch> --repo kguardian-dev/kguardian`
    - **Chart**: Helm package to `oci://ghcr.io/kguardian-dev/charts/kguardian:X.Y.Z`
 5. Tags Docker images with `latest`
 
@@ -169,7 +169,7 @@ images, so for a change that spans components:
    opens one PR per image instead, and a chart published between two of those
    would mix versions.
 4. Merge the chart's release PR.
-5. Merge the Advisor's, whose newer commands need the newer Broker.
+5. Merge the scanner's at any time: it depends on none of the others.
 
 ### Helm Chart Releases
 
@@ -180,7 +180,7 @@ git commit -m "feat(chart): add support for custom annotations"
 # → Creates PR: chart 1.0.0 → 1.1.0
 ```
 
-The chart can reference specific component versions via `values.yaml`. Image tags are bare semver — no `v` prefix (only advisor binary releases use `v`-prefixed versions, e.g. `v1.6.1`):
+The chart can reference specific component versions via `values.yaml`. Image tags are bare semver — no `v` prefix (only git tags have one):
 ```yaml
 controller:
   image:
@@ -238,10 +238,10 @@ All components follow [Semantic Versioning 2.0.0](https://semver.org/):
 - MINOR: New features, new visualizations
 - PATCH: Bug fixes, UX improvements
 
-**Advisor:**
-- MAJOR: Command structure changes, breaking CLI changes
-- MINOR: New commands, new policy types
-- PATCH: Bug fixes, policy generation improvements
+**Scan:**
+- MAJOR: A flag, an exit code or an input of the action changes its meaning
+- MINOR: New flags, new report formats
+- PATCH: Bug fixes
 
 **Chart:**
 - MAJOR: Breaking configuration changes, API version changes
@@ -262,12 +262,6 @@ All components follow [Semantic Versioning 2.0.0](https://semver.org/):
 - UI can be newer MINOR version than Broker
 - UI v1.3.x works with Broker v1.0.x-v1.3.x
 
-### Broker ↔ Advisor
-
-- Same MAJOR version recommended
-- Advisor should match or exceed Broker MINOR version for full feature support
-- Advisor v1.2.x works best with Broker v1.2.x
-
 ### Chart ↔ Components
 
 - Chart MAJOR version should match components' MAJOR version
@@ -283,7 +277,7 @@ All components follow [Semantic Versioning 2.0.0](https://semver.org/):
     "controller": "1.0.0",
     "broker": "1.0.0",
     "frontend": "1.0.0",
-    "advisor": "1.0.0",
+    "scan": "1.0.0",
     "evaluator": "1.0.0",
     "llm-bridge": "1.0.0",
     "charts/kguardian": "1.0.0"
@@ -312,7 +306,7 @@ Each component maintains its own CHANGELOG.md:
 - `frontend/CHANGELOG.md`
 - `evaluator/CHANGELOG.md`
 - `llm-bridge/CHANGELOG.md`
-- `advisor/CHANGELOG.md`
+- `scan/CHANGELOG.md`
 - `charts/kguardian/CHANGELOG.md`
 
 These are automatically updated by release-please based on conventional commits.
@@ -331,7 +325,7 @@ These are automatically updated by release-please based on conventional commits.
 - `.github/workflows/controller-release.yaml` - Triggered by `controller/v*` tags or workflow_dispatch
 - `.github/workflows/broker-release.yaml` - Triggered by `broker/v*` tags or workflow_dispatch
 - `.github/workflows/frontend-release.yaml` - Triggered by `frontend/v*` tags or workflow_dispatch
-- `.github/workflows/advisor-release.yml` - Triggered by workflow_dispatch only (release-please dispatches it with tag + sha inputs); uses a draft-release flow — the draft GitHub release is published once the binaries are attached
+- `.github/workflows/scan-release.yml` - Triggered by workflow_dispatch only (release-please dispatches it with tag + sha inputs); uses a draft-release flow — the draft GitHub release is published once the binaries are attached
 - `.github/workflows/evaluator-release.yaml` - Triggered by `evaluator/v*` tags or workflow_dispatch
 - `.github/workflows/llm-bridge-release.yaml` - Triggered by `llm-bridge/v*` tags or workflow_dispatch
 - `.github/workflows/charts-release.yaml` - Triggered by `chart/v*` tags or workflow_dispatch
@@ -357,9 +351,6 @@ kubectl get pods -n kguardian -l app.kubernetes.io/name=kguardian-frontend -o js
 # Evaluator version (from pod)
 kubectl get pods -n kguardian -l app.kubernetes.io/name=kguardian-evaluator -o jsonpath='{.items[0].spec.containers[0].image}'
 
-# Advisor version (from binary)
-kubectl kguardian version
-
 # Chart version (from Helm)
 helm list -n kguardian
 ```
@@ -376,7 +367,7 @@ docker pull ghcr.io/kguardian-dev/kguardian/frontend
 helm show chart oci://ghcr.io/kguardian-dev/charts/kguardian
 # or browse the GitHub releases page (chart/v* releases)
 
-# Advisor releases
+# All releases
 gh release list --repo kguardian-dev/kguardian
 ```
 

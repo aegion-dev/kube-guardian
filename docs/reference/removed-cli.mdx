@@ -1,0 +1,48 @@
+---
+title: "The kubectl Plugin Was Removed"
+description: "What replaces each kubectl kguardian command"
+icon: "terminal"
+---
+
+Chart 1.30.0 is the first release without the `kubectl kguardian` plugin. Nearly everything it did was in the UI too, and two
+tools for one thing meant that they could disagree. Scanning images in CI, which needs no cluster, is a
+[program of its own](/guides/scan-images-in-ci) now.
+
+The last version, [1.12.0](https://github.com/kguardian-dev/kguardian/releases/tag/advisor%2Fv1.12.0), can still be
+downloaded, but gets no fixes, also not for security. To remove it:
+
+```bash
+rm "$(command -v kubectl-kguardian)"
+```
+
+| Command | Now |
+|---|---|
+| `gen networkpolicy` | **Policy Builder**, for one workload or a whole namespace in one file, or [`GET /pod/policy/{name}`](/api-reference/endpoints/pods#get-podpolicy-name) |
+| `gen seccomp` | **Policy Builder**, or [exporting a `SeccompProfile`](/guides/distributing-seccomp-profiles) |
+| `audit promote`, `audit promote-cluster` | **Audit Verdicts**, **Enforce a policy**, or [`GET /audit/policies`](/concepts/audit-network-policy) |
+| `profile get`, `list`, `diff`, `export` | **Workloads** and [a workload's page](/concepts/workload-profile) |
+| `compliance`, `compliance history` | **Compliance**, with **Export CSV**. [Report](/concepts/compliance) |
+| `images list`, `get`, `vulns`, `sbom`, `signers`, `trust` | **Images** and an image's page. [Vulnerabilities](/concepts/vulnerabilities), [signatures and trust](/concepts/image-trust-policy) |
+| `images admission-policy` | **Images**, **Supply chain**, **Export admission policy** |
+| `images scan` | [`kguardian-scan`](/guides/scan-images-in-ci), with the same flags and exit codes, and a GitHub Action |
+| `vulns list`, `vulns exposure` | **Images**, **Vulnerabilities**. Click one to see where it runs |
+| `nodes` | [`GET /node/checks`](/guides/nodes), and **Compliance** |
+| `nodes packages` | **Images**, **Nodes** |
+| `compute findings` | **Risks**, and `GET /compute/findings` |
+| `access-log` | [**Access Log**](/guides/access-log) under **Tools**, for roles that have it |
+| `api-keys` | [**API Keys**](/guides/api-keys) under **Tools**, for roles that have it |
+
+## In a script
+
+The plugin read everything from the Broker's [API](/api-reference/introduction). A script can do the same, with the `read` token inside the cluster or an
+[API key](/guides/api-keys) from outside:
+
+```bash
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/workloads
+```
+
+A pipeline that failed on a *running* image with `--fail-on` checks the answer itself. Make it fail when there is no
+data as well: [vulnerabilities](/concepts/vulnerabilities#from-a-script), [image trust](/concepts/image-trust-policy#status).

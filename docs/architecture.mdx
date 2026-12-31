@@ -6,7 +6,7 @@ icon: "sitemap"
 
 ## System Architecture
 
-The chart installs the Controller on every node, the Broker with its PostgreSQL database, the UI and the Evaluator. The CLI runs on your machine. Three more parts are off by default: the supplychain component, the cataloger and the LLM Bridge.
+The chart installs the Controller on every node, the Broker with its PostgreSQL database, the UI and the Evaluator. Three more parts are off by default: the supplychain component, the cataloger and the LLM Bridge.
 
 ```mermaid
 graph TB
@@ -30,17 +30,12 @@ graph TB
         Supply[Supplychain<br/>optional]
     end
 
-    subgraph "Developer Machine"
-        CLI[kubectl kguardian<br/>Go CLI]
-    end
-
     Controller1 -->|Network Traffic<br/>Syscall Data| Broker
     Controller2 -->|Network Traffic<br/>Syscall Data| Broker
     Broker --> DB
     Broker -->|flows| Evaluator
     Evaluator -->|would-deny verdicts| Broker
     Supply -.->|Vulnerabilities, SBOMs<br/>signatures| Broker
-    CLI -->|Query Traffic<br/>Generate Policies| Broker
     UI -->|Visualize Data| Broker
 
     Pod1 -.->|Monitors| Controller1
@@ -51,7 +46,6 @@ graph TB
     style Controller1 fill:#4E3AD9
     style Controller2 fill:#4E3AD9
     style Broker fill:#6D5CE6
-    style CLI fill:#3B2BA8
     style UI fill:#6D5CE6
 ```
 
@@ -72,14 +66,6 @@ graph TB
     **Deployment:** Deployment with PostgreSQL
 
     **Purpose:** Stores what was observed, works out findings, serves the API
-  </Card>
-
-  <Card title="CLI" icon="terminal" iconType="duotone">
-    **Language:** Go
-
-    **Deployment:** kubectl plugin
-
-    **Purpose:** Writes policies to files and reads findings from the Broker
   </Card>
 
   <Card title="UI" icon="browser" iconType="duotone">
@@ -172,14 +158,14 @@ graph TB
   </Step>
 
   <Step title="5. Policy Generation" icon="file-shield">
-    The **Broker** makes a network policy when the CLI, the UI or the assistant asks for one:
+    The **Broker** makes a network policy when the UI, the assistant or a script asks for one:
 
     1. Reads the traffic of the pod, or of all the pods the UI shows as one
     2. Takes the peer that was stored with each flow, or finds it by its address at that time ([how peers are attributed](/concepts/peer-attribution))
     3. Groups the flows by peer, and their ports by protocol
     4. Writes a NetworkPolicy or CiliumNetworkPolicy, with comments that say what each selector is made from
 
-    For seccomp, the CLI aggregates all observed syscalls and creates an allowlist.
+    A seccomp profile is the list of every syscall that was seen from the workload.
   </Step>
 
   <Step title="6. Visualization" icon="chart-network">
@@ -249,32 +235,6 @@ graph TB
     - The image inventory (`images`, `workload_containers`) is sized by what runs: running pods refresh their rows continuously, and a digest no running pod has reported for `broker.imageInventory.retention.days` (default 30) is pruned, followed by images nothing references, with the same `intervalSeconds` and `batchSize` knobs. Finished one-off runs (Jobs no CronJob owns, and bare pods) go after `broker.imageInventory.retention.finishedRunDays` (default 1). A digest counts as running while a pod refreshed it within `broker.imageInventory.runningWindowSeconds` (default 900) or while the pod that last reported it is live; every live pod is re-posted every 60 s whether or not it is Ready, so crash-looping workloads stay visible. The container must also be running (or crash-looping) in its latest report: a completed init container is listed as `ranAsInit` and a digest that never started as `waiting`, neither counted as running.
     - Vulnerability and SBOM data from the supplychain component (`vuln_sources`, `image_vulnerabilities`, `image_sbom_components`, `supplychain_image_links`, and the per-CVE summary `vuln_cve_summary` rebuilt each retention pass) is keyed by image digest, never by pod. A payload is deleted once no inventory digest it applies to has had a workload container seen for `broker.supplychain.retention.days` (default 30) and none is running; a payload nothing in the inventory matches is kept for `unlinkedGraceHours` (default 24). Incomplete paged SBOMs expire after `sbomPageTtlSeconds`. See [Vulnerability endpoints](/api-reference/endpoints/vulnerabilities).
     - The cluster-wide `GET /pod/traffic` endpoint is capped to protect the broker: 5000 rows by default, up to 20000 via `?limit=`.
-  </Accordion>
-</AccordionGroup>
-
-### CLI (Go)
-
-<AccordionGroup>
-  <Accordion icon="terminal" title="Why Go?">
-    - **kubectl plugin ecosystem**: Natural fit for K8s tooling
-    - **client-go**: Official Kubernetes Go client
-    - **cobra**: Industry-standard CLI framework
-    - **Cross-platform** binaries without dependencies
-  </Accordion>
-
-  <Accordion icon="network-wired" title="Policy Generation Logic">
-    Network policies:
-    The Broker generates them, and the plugin, the UI and the assistant all ask it at
-    [`/pod/policy/{name}`](/api-reference/endpoints/pods#get-podpolicy-name). The plugin puts in the
-    DNS names you picked, and applies or saves the result.
-  </Accordion>
-
-  <Accordion icon="shield-check" title="Seccomp Generation Logic">
-    1. Query `/pod/syscalls/{pod}` from Broker
-    2. Extract unique syscall names from aggregated data
-    3. Group by architecture (x86_64, arm64, etc.)
-    4. Generate JSON with `defaultAction: SCMP_ACT_ERRNO`
-    5. Add `syscalls` array with `action: SCMP_ACT_ALLOW`
   </Accordion>
 </AccordionGroup>
 
@@ -376,7 +336,7 @@ The Controller **must** run on every node you want to monitor. Use node selector
 
   <Accordion icon="key" title="Data Access">
     - The Broker API asks for [scoped bearer tokens](/api-reference/introduction#authentication) (`broker.auth`, on by default). Every route declares the scope it needs. `/health` and `/metrics` stay open
-    - The scopes are `read` (UI server, LLM Bridge, CLI), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `exceptions`, `roles`, `scim` and `admin`. You only make those you use
+    - The scopes are `read` (UI server, LLM Bridge, Evaluator, your scripts), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `exceptions`, `roles`, `scim` and `admin`. You only make those you use
     - Programs outside the cluster use [API keys](/guides/api-keys), which only read
     - `broker.networkPolicy` restricts who can reach the Broker. Set `allowedNodeCIDRs` with it, or it blocks the Controller
     - The LLM Bridge's chat route is **unauthenticated by default** too. `ai.chat.auth.existingSecret` makes it [require a bearer token](/installation#require-a-token-on-the-chat-route), which the UI server adds to the chat requests it proxies. That needs LLM Bridge and UI images newer than v1.13.2 and v1.21.1, and the chart refuses to render the value on older version tags

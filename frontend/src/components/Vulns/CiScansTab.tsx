@@ -152,7 +152,7 @@ export function CiScansTab({ refreshTick, api }: { refreshTick?: number; api: Vu
         icon={ScanSearch}
         title={enabled ? 'No CI scans recorded' : 'CI scans are not enabled'}
         description={enabled
-          ? 'Add --record to "kubectl kguardian images scan" in a pipeline to list its scans here.'
+          ? 'Run "kguardian-scan --record" in a pipeline to list its scans here.'
           : 'Set broker.ciScans.enabled=true in the chart and add a ci key to the broker auth Secret. Pipelines can then record their image scans here.'}
       />
     );

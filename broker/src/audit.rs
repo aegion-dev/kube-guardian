@@ -1,6 +1,6 @@
 //! Audit-policy bridge: forwards observed pod_traffic events to the
 //! kguardian-evaluator and persists `WouldDeny` verdicts in
-//! `audit_verdicts` for query by the frontend / advisor.
+//! `audit_verdicts` for query by the frontend.
 //!
 //! Best-effort by design: the evaluator can be down, slow, or absent
 //! and the broker's hot-path ingest must keep working. All errors are

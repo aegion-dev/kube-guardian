@@ -17,7 +17,7 @@ The parts of kguardian are released separately, each with its own version. [RELE
 | Not there yet | What there is today |
 |---|---|
 | Choosing a time range for the traffic a policy is made from | A policy uses all traffic the Broker still has for the pod, up to the newest 20,000 rows |
-| Comparing two network policies | [`profile diff`](/cli/profile) compares two revisions of what was observed, and the UI compares a `SeccompProfile` with the deployed one |
+| Comparing two network policies | The **Versions** tab of a workload compares two revisions of what was observed, and the UI compares a `SeccompProfile` with the deployed one |
 | Rules for HTTP and gRPC in Cilium policies | Rules for addresses, ports and [DNS names](/guides/generating-network-policies#names-instead-of-addresses) |
 | Generating a `CiliumClusterwideNetworkPolicy` | One `CiliumNetworkPolicy` for each pod |
 
@@ -51,11 +51,11 @@ The parts of kguardian are released separately, each with its own version. [RELE
 
 Not decided, and some may never be built:
 
-- Labels for Pod Security Admission recommended per namespace. Today each workload has its level, and the [`securityContext` patch](/cli/profile) for it.
+- Labels for Pod Security Admission recommended per namespace. Today each workload has its level, and the [`securityContext` patch](/concepts/workload-profile) for it.
 - [SELinux policies](/roadmap/future-resources#selinux-policies).
 - Help with moving from PodSecurityPolicy.
 - Quotas for namespaces, a connection to the Vertical Pod Autoscaler, and costs. Today there are [suggested CPU and memory requests](/guides/resource-requests) per container.
-- Least-privilege RBAC roles written from use. Today the [profile](/cli/profile) says what a ServiceAccount may do and what is dangerous about it, with `evaluator.rbacInventory.enabled`.
+- Least-privilege RBAC roles written from use. Today the [profile](/concepts/workload-profile) says what a ServiceAccount may do and what is dangerous about it, with `evaluator.rbacInventory.enabled`.
 - `AuthorizationPolicy` for Istio and Linkerd.
 - Rules for Falco, and policies for OPA Gatekeeper. Today there are [admission policies](/concepts/admission-policies) that the API server checks itself, and [image policies](/concepts/image-trust-policy#generating-policies) for Kyverno and policy-controller.
 - More for the network layers of cloud providers: security groups with the AWS VPC CNI, GKE Dataplane V2 and Azure network policies. Today kguardian [reads the settings](/guides/managed-clusters) of EKS, GKE and AKS clusters.
@@ -68,13 +68,13 @@ These were on this page before:
 |---|---|
 | Several clusters | [Several clusters in one UI](/guides/several-clusters) |
 | Alerts | [Alerts](/guides/alerts) |
-| Pod Security Standards | All 18 controls are checked. One is reported as unevaluated when the Controller did not send what it needs, as an older one does not. [profile](/cli/profile) |
+| Pod Security Standards | All 18 controls are checked. One is reported as unevaluated when the Controller did not send what it needs, as an older one does not. [profile](/concepts/workload-profile) |
 | Suggested CPU and memory requests | [CPU and memory requests](/guides/resource-requests) |
 | Admission policies | [Admission policies](/concepts/admission-policies) |
-| Findings about RBAC | [profile](/cli/profile) |
+| Findings about RBAC | [profile](/concepts/workload-profile) |
 | Separating teams by namespace | [Roles](/guides/roles). It limits who sees what; the data stays in one database per cluster |
-| Audit trail | [Access log](/cli/access-log), which can go to a [SIEM](/guides/siem) |
-| SBOMs of your images | [images sbom](/cli/images) |
+| Audit trail | [Access log](/guides/access-log), which can go to a [SIEM](/guides/siem) |
+| SBOMs of your images | [Vulnerabilities](/concepts/vulnerabilities#images) |
 | Export for the Security Profiles Operator | The Policy Builder can write its `SeccompProfile` |
 
 ## Have a say

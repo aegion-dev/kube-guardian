@@ -7,7 +7,7 @@ import { buildSeccompProfile } from "./seccomp.js";
 
 // G2 generator parity — seccomp, assistant side.
 // The assistant's in-process seccomp generator asserts the SAME shared
-// fixtures the frontend TS and advisor Go generators do, so the three cannot
+// fixtures the frontend's generator does, so the two cannot
 // diverge. Compared as parsed objects.
 
 const fixturesDir = path.resolve(

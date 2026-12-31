@@ -6,9 +6,8 @@ import { buildSeccompProfile } from './seccompProfileGenerator';
 
 // G2 generator parity — seccomp, consumer side.
 // Runs every shared fixture through the frontend generator and asserts it
-// produces the advisor-reference profile. The advisor Go suite
-// (advisor/pkg/k8s/seccomp_fixture_test.go) asserts the same fixtures from the
-// other language, so the two generators cannot silently diverge.
+// produces the expected profile. The assistant's generator is held to the
+// same fixtures, so the two cannot silently diverge.
 
 const fixturesDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

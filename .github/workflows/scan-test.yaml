@@ -1,0 +1,89 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Build and Test kguardian-scan
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/scan-test.yaml
+      - 'scan/**'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/scan-test.yaml
+      - 'scan/**'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: ./scan
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # go-version-file keeps the toolchain in step with go.mod, as the other
+      # Go jobs do. A pinned version here fell behind every time a dependency
+      # raised the go directive.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: scan/go.mod
+          cache: false
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: latest
+          working-directory: ./scan
+          args: --timeout=5m
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: scan/go.mod
+
+      - name: Test
+        run: go vet ./... && go test ./...
+
+      - name: Build
+        run: go build -trimpath -o "$RUNNER_TEMP/kguardian-scan-built" .
+
+      # The action as a pipeline uses it, with the program built above. alpine
+      # 3.10 is end of life: it must not pass a gate, and must with allow-eol.
+      - name: Scan an end-of-life image
+        id: eol
+        continue-on-error: true
+        uses: ./scan
+        with:
+          image: docker.io/library/alpine:3.10
+          fail-on: kev
+          sarif: kguardian.sarif
+          binary: ${{ runner.temp }}/kguardian-scan-built
+      - name: Accept it
+        uses: ./scan
+        with:
+          image: docker.io/library/alpine:3.10
+          fail-on: kev
+          allow-eol: "true"
+          binary: ${{ runner.temp }}/kguardian-scan-built
+      - name: Check the first one failed and wrote its report
+        working-directory: .
+        env:
+          OUTCOME: ${{ steps.eol.outcome }}
+        run: |
+          [ "$OUTCOME" = failure ]
+          jq -e '.runs[0].tool.driver.name' kguardian.sarif

@@ -50,7 +50,7 @@ NAME       KIND         WORKLOAD   PROFILE            POSTURE   COVERAGE   ACCEP
 checkout   Deployment   checkout   ProfileRetrieved   warn      0.25       2          4         Changed     3m
 ```
 
-To accept the current profile, review it (the frontend profile page, or `kubectl kguardian profile get payments/Deployment/checkout` and `profile diff`), then set `spec.acceptedRevision` to `status.current.revision`:
+To accept the current profile, review it (its page in the UI, where **Versions** compares revisions), then set `spec.acceptedRevision` to `status.current.revision`:
 
 ```bash
 kubectl -n payments patch asp checkout --type merge \

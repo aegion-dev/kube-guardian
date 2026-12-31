@@ -70,7 +70,7 @@ jobs:
               # A test of the Broker checks it against the code.
               - 'docs/api-reference/openapi.json'
               # The broker's NetworkPolicy generator (broker/src/netpol) is
-              # held to the shared goldens, like the advisor, frontend and
+              # held to the shared goldens, like the frontend and
               # llm-bridge copies: a golden change must re-run its tests.
               - 'test/fixtures/generators/networkpolicy/**'
             frontend:

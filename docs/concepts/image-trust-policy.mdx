@@ -122,8 +122,38 @@ READ-scope token as the broker's read API (`Authorization: Bearer ...`);
 with broker auth off it is open, like the broker. The broker serves them too,
 bounded and with workload filters, at
 [`GET /image-trust`](/api-reference/endpoints/attestations#get-/image-trust);
-that is what [`kubectl kguardian images trust`](/cli/images#images-trust) and
-the assistant's `explain_image_trust` tool read.
+that is what the UI and
+the assistant's `explain_image_trust` tool read. To stop a pipeline unless everything is trusted, check all
+three: that there are results, and that none is denied or unknown.
+
+```bash
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/image-trust?namespace=shop' |
+  jq -e '.available and .trusted > 0 and .wouldDeny == 0 and .unknown == 0'
+```
+
+## What a signature result means
+
+With `supplychain.signatureDiscovery.enabled` kguardian looks for signatures on every running image. The
+result is on the image's page in the UI, and at `GET /images/{digest}/attestation`:
+
+| Verdict | Meaning |
+|---------|---------|
+| `verified` | A signature verified for the signer shown: a keyless identity (certificate SAN via OIDC issuer) or a configured key (name and sha256 of the key). |
+| `key_signed` | Signed with a public key kguardian was not given. The signature was **not** checked, so its signer is not known. |
+| `unsigned` | No signature, and every lookup answered. |
+| `invalid` | Signatures exist and none verified. |
+| `unknown` | Could not be checked (`REASON` says why: `registry_auth` for a private image, `rate_limited`, `timeout`, ...). Not unsigned. |
+
+<Warning>
+**Verified is not trusted.** Anyone with a Fulcio identity or a key can
+sign, and anyone who can push to the repository can attach a signature.
+Whether the signer is one you accept is what an
+ImageTrustPolicy decides.
+</Warning>
+
+An unverified signature shows its error and never a signer: an identity it
+claims is not a fact. An image with no result has not been checked, which is not unsigned.
 
 ## Generating policies
 
@@ -136,7 +166,7 @@ running images, for three engines:
 | `policy-controller` | `ClusterImagePolicy` (`policy.sigstore.dev/v1beta1`) | `mode: warn` (policy-controller admits and warns; it has no audit-only mode) |
 | `kguardian` | `ImageTrustPolicy` / `ClusterImageTrustPolicy` | always report only |
 
-Get them with `kubectl kguardian images admission-policy`, from
+Get them in the UI under **Images**, from
 `GET /attestations/policy`, or as the `admission` artifact of a workload's
 export bundle (`ImageTrustPolicy` in audit, Kyverno `Deny` in enforce).
 
@@ -168,7 +198,7 @@ export bundle (`ImageTrustPolicy` in audit, Kyverno `Deny` in enforce).
 - policy-controller only checks namespaces labelled
   `policy.sigstore.dev/include=true`.
 
-The generated policies were checked with Kyverno CLI 1.19.1 against
+The generated policies were checked with the Kyverno command line tool 1.19.1 against
 `registry.k8s.io/pause:3.10` (keyless: passes; with another identity, fails)
 and with policy-controller's `policy-tester` 0.15.1 against the same image
 and a cosign key-signed image (both verify; another identity or key fails).

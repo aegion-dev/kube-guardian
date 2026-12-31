@@ -2,8 +2,8 @@
 
 `{request, status, body}` captures of `GET /images/{digest}/attestation` and
 `GET /image-trust` from a local broker built from #1698
-(`TELEMETRY_ENABLED=false`, scratch Postgres), used by the llm-bridge and
-advisor tests.
+(`TELEMETRY_ENABLED=false`, scratch Postgres), used by the llm-bridge
+tests.
 
 What is real and what was seeded:
 

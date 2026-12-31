@@ -5,12 +5,12 @@ icon: "images"
 ---
 
 <Warning>
-**Hand-authored illustrations.** The YAML in this gallery illustrates the shape of the policies kguardian generates for each workload — it is not captured generator output. Exact metadata, rule grouping, and selectors produced by `kubectl kguardian gen` will differ, and regeneration from a live cluster is planned. Always verify against your own runtime before applying.
+**Hand-authored illustrations.** The YAML in this gallery illustrates the shape of the policies kguardian generates for each workload — it is not captured generator output. Exact metadata, rule grouping, and selectors in a generated policy will differ, and regeneration from a live cluster is planned. Always verify against your own runtime before applying.
 </Warning>
 
 ## Why a gallery?
 
-Reading the CLI flag reference tells you what kguardian *can* do. Reading a generated policy tells you what kguardian *actually does* — what gets allowed, what gets denied, and how readable the output is.
+A generated policy tells you what kguardian does better than a description: what gets allowed, what gets denied, and how readable it is.
 
 Each page in this gallery walks through one real workload pattern:
 
@@ -45,7 +45,7 @@ Each page in this gallery walks through one real workload pattern:
 
 ## How to read each example
 
-The YAML on each page follows what `kubectl kguardian gen networkpolicy <pod> --output-dir ./policies` writes after the controller has observed the workload for at least a few minutes (add `--type cilium` for the CiliumNetworkPolicy variant — the default output type is `kubernetes`). The seccomp JSON is what `kubectl kguardian gen seccomp <pod> --output-dir ./seccomp` produces.
+The YAML on each page follows what the [Policy Builder](/guides/generating-network-policies) writes after the controller has observed the workload for at least a few minutes, as a NetworkPolicy or a CiliumNetworkPolicy. The seccomp JSON is what it writes for the same workload.
 
 If a workload's observed behavior is empty or noisy in your cluster (no traffic captured yet, very short-lived pods, host-network pods), the generator emits a minimal policy and warns. None of the gallery examples reflect that path — see [Troubleshooting](/advanced/troubleshooting) instead.
 

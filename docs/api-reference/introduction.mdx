@@ -6,7 +6,7 @@ icon: "code"
 
 ## Overview
 
-The kguardian Broker exposes a REST API for querying collected telemetry data. The CLI uses this API internally, but you can also integrate directly with it for custom workflows.
+The kguardian Broker exposes a REST API for querying collected telemetry data. The UI is built on it, and your scripts can use it too.
 
 Everything you can read is listed under **All endpoints**, with its parameters and fields. The same
 list as an [OpenAPI file](https://github.com/kguardian-dev/kguardian/blob/main/docs/api-reference/openapi.json)
@@ -43,7 +43,7 @@ valid token without the required scope gets `403`.
 
 | Scope | Held by | Grants |
 |---|---|---|
-| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the CLI | every `GET` but `/access-log`, `/api-keys`, `/ui-roles`, `/scim`, `/runtime/connection-rules` and `/malware/signatures`, plus `POST /seccomp/profiles/.../export` |
+| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the evaluator, your scripts | every `GET` but `/access-log`, `/api-keys`, `/ui-roles`, `/scim`, `/runtime/connection-rules` and `/malware/signatures`, plus `POST /seccomp/profiles/.../export` |
 | `ingest` | controller | everything the controller writes, plus `read` |
 | `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
 | `catalog` | controller, with `nodeCatalog.enabled` | claiming images and uploading SBOMs for the [node catalog](/reference/node-catalog), and for [known malware](/concepts/malware) reading signatures and sending results. No other reads |
@@ -59,7 +59,7 @@ valid token without the required scope gets `403`.
 
 An [API key](/guides/api-keys) is not one of these tokens. It has the `read` scope, for all namespaces or some.
 
-`GET /access-log` needs `audit` or `admin`: it says [what other people looked at](/cli/access-log).
+`GET /access-log` needs `audit` or `admin`: it says [what other people looked at](/guides/access-log).
 
 `supplychain` is kept separate from `ingest` so that a compromised pod
 holding the controller's token can't post a forged clean scan result.
@@ -141,15 +141,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $READ" \
   -H 'content-type: application/json' -d '{}' localhost:9090/pod/mark_dead              # 403
 ```
 
-The CLI finds the `read` token itself if you may read that Secret. Otherwise
-give it one in `KGUARDIAN_BROKER_TOKEN` or with `--broker-token-file`:
-
-```bash
-export KGUARDIAN_BROKER_TOKEN="$READ"
-kubectl kguardian gen networkpolicy my-app -n my-namespace
-```
-
-The examples on the endpoint pages take the token from there too.
+The examples on the other pages take the token from `KGUARDIAN_BROKER_TOKEN`.
 
 Installed before scoped tokens existed, with a single `token` key? Set
 `broker.auth.mode: shared` to keep that key working. The shared token

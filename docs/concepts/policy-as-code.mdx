@@ -18,8 +18,8 @@ you turn it on. Three opt-in features can refuse things: the
 
 Concretely:
 
-- **The generated manifest is the deliverable.** The CLI writes YAML to a
-  directory; the UI and API export it. Neither applies anything.
+- **The generated manifest is the deliverable.** The UI and the API
+  export YAML. Neither applies anything.
 - **The resource you apply is the source of truth.** For network policies that
   is the policy object your CNI enforces. For seccomp it is the `SeccompProfile`
   CR — the file on each node is a pure rendering of its `spec`, with nothing

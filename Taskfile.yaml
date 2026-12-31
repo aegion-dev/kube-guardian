@@ -3,7 +3,6 @@
 version: '3'
 
 includes:
-  advisor: .taskfiles/Advisor
   broker: .taskfiles/Broker
   controller: .taskfiles/Controller
   frontend: .taskfiles/UI
@@ -16,7 +15,6 @@ tasks:
     # deps: [kind]
     desc: "Run all tasks"
     cmds:
-      # - task: advisor:all
       - task: broker:all
       - task: controller:all
       - task: frontend:all
@@ -44,7 +42,6 @@ tasks:
   preflight:
     desc: "Run preflight checks for all components"
     cmds:
-      - task: advisor:preflight
       - task: broker:preflight
       - task: controller:preflight
       - task: ui:preflight

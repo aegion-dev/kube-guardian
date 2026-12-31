@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn render_matches_the_standard_seccomp_shape() {
-        // Same field names and nesting as advisor/pkg/k8s.SeccompProfile
+        // The field names and nesting the kubelet reads
         // and broker/src/seccomp.rs SeccompProfile: {defaultAction,
         // architectures, syscalls:[{names, action}]}. errnoRet only when
         // set; architectures only when given.

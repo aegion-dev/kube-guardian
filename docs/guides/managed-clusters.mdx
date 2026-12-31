@@ -34,7 +34,7 @@ records reads is a setting of the project.
 
 `cloudNetworkPolicies` only knows what the provider runs. If you installed Calico or
 Cilium yourself, accept the failure as an
-[exception](/cli/compliance#accept-a-failure).
+[exception](/concepts/compliance#accept-a-failure).
 
 ## Give it access
 
@@ -120,11 +120,7 @@ The chart puts the label that Azure asks for on the evaluator's pod.
 
 ## See the result
 
-```bash
-kubectl kguardian nodes
-```
-
-The cluster is listed as `EKS cluster prod` beside the nodes, and the
-[compliance report](/cli/compliance) uses it for the controls about the control
+The cluster is listed as `EKS cluster prod` in [`GET /node/checks`](/guides/nodes#configuration-checks), and the
+[compliance report](/concepts/compliance) uses it for the controls about the control
 plane. If the provider refuses, the evaluator's log says why, and after two hours
 without an answer the results become `unknown`.

@@ -1,10 +1,10 @@
 ---
 title: "Installation Guide"
-description: "Requirements, what kguardian can reach, chart values, the CLI, upgrade and uninstall"
+description: "Requirements, what kguardian can reach, chart values, upgrade and uninstall"
 icon: "download"
 ---
 
-This page covers the Helm chart, the values people change most, and the CLI plugin. For a first look with a test workload, use the [Quickstart](/quickstart).
+This page covers the Helm chart and the values people change most. For a first look with a test workload, use the [Quickstart](/quickstart).
 
 ## Prerequisites
 
@@ -552,7 +552,7 @@ If SSO is on but the UI still shows local mode, check where `/oauth2/userinfo` i
 
 This gates the **UI route only**. The Broker API is a separate Service. It asks for [tokens](/api-reference/introduction#authentication) of its own (`broker.auth.enabled`, on by default). The frontend's `/api` proxy adds the `read` token on the server side and drops the SSO `Authorization` header before the request reaches the broker. SSO also doesn't cover the MCP endpoint above, which has its own bearer token.
 
-SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway. The names in the [access log](/cli/access-log) depend on this too.
+SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway. The names in the [access log](/guides/access-log) depend on this too.
 
 To show people only some clusters, or keep the assistant from them, set up [roles](/guides/roles).
 
@@ -580,70 +580,6 @@ frontend:
 `frontend.allowedHosts` also accepts one comma-separated string. A wildcard is broader than in Kubernetes: `*.corp.example.com` matches `corp.example.com` itself and subdomains at any depth, not just one label.
 
 With none of these set, or with an ingress rule whose host is empty (a catch-all) and no `frontend.allowedHosts`, the server answers every host, as earlier releases did, and logs a warning at startup.
-
----
-
-## Install the CLI Plugin
-
-The CLI is a `kubectl` plugin. It runs on your machine and opens a port-forward to the Broker when it needs one.
-
-<Tabs>
-  <Tab title="Install script">
-    ```bash
-    # One-line installer
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
-
-    # Verify
-    kubectl kguardian --version
-    ```
-
-    This script:
-    - Detects your OS and architecture
-    - Downloads the latest CLI release
-    - Installs to `/usr/local/bin/kubectl-kguardian`
-    - Validates the installation
-  </Tab>
-
-  <Tab title="Manual Download">
-    ```bash
-    # 1. Download binary from GitHub Releases
-    # The CLI's releases are tagged advisor/vX.Y.Z. Pick one from
-    # https://github.com/kguardian-dev/kguardian/releases
-    VERSION="advisor/v<version>"
-    OS="linux"  # or darwin, windows
-    ARCH="amd64"  # or arm64
-
-    curl -LO "https://github.com/kguardian-dev/kguardian/releases/download/${VERSION}/advisor-${OS}-${ARCH}"
-
-    # 2. Verify build provenance (optional but recommended, requires the gh CLI)
-    gh attestation verify advisor-${OS}-${ARCH} --repo kguardian-dev/kguardian
-
-    # 3. Install
-    chmod +x advisor-${OS}-${ARCH}
-    sudo mv advisor-${OS}-${ARCH} /usr/local/bin/kubectl-kguardian
-
-    # 4. Verify
-    kubectl kguardian --version
-    ```
-  </Tab>
-
-  <Tab title="From Source">
-    ```bash
-    # 1. Clone repository
-    git clone https://github.com/kguardian-dev/kguardian.git
-    cd kguardian/advisor
-
-    # 2. Build binary
-    go build -o kubectl-kguardian .
-
-    # 3. Install
-    sudo mv kubectl-kguardian /usr/local/bin/
-
-    # 4. Verify
-    kubectl kguardian --version
-    ```
-  </Tab>
-</Tabs>
 
 ---
 
@@ -691,9 +627,9 @@ curl http://localhost:9090/health
 # means the broker is up but cannot serve requests yet.
 ```
 
-### 4. Test CLI Connection
+### 4. Get a Policy
 
-The CLI needs traffic to write a policy from, so start a pod and send it a few requests. The pauses give the Controller time to learn about it:
+A policy needs traffic, so start a pod and send it a few requests. The pauses give the Controller time to learn about it:
 
 ```bash
 kubectl run test-nginx --image=nginx --port=80 --expose -n default
@@ -703,14 +639,15 @@ kubectl run test-client --image=curlimages/curl -n default --restart=Never \
   --command -- sh -c 'for i in 1 2 3 4 5; do sleep 10; curl -s -o /dev/null http://test-nginx; done'
 sleep 90
 
-kubectl kguardian gen networkpolicy test-nginx -n default --output-dir ./policies
-cat ./policies/default-test-nginx-standard-networkpolicy.yaml
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/pod/policy/test-nginx?namespace=default' | jq -r .yaml
 
 kubectl delete pod test-nginx test-client -n default
 kubectl delete service test-nginx -n default
 ```
 
-`no traffic data found for pod` means that no connection was recorded yet. The Controller's log says whether it runs on that node.
+It allows `test-client` to reach port 80. If it has no rules, no connection was recorded yet. The Controller's log says whether it runs on that node.
 
 ---
 
@@ -760,9 +697,6 @@ helm uninstall kguardian --namespace kguardian
 
 # 2. The namespace, with whatever is left in it: backups, and the Secrets you made
 kubectl delete namespace kguardian
-
-# 3. The CLI plugin
-sudo rm /usr/local/bin/kubectl-kguardian
 ```
 
 Deleting the namespace deletes the volume with the [backups](/guides/backup-and-upgrade). Copy them first if you want to keep them.
@@ -788,7 +722,7 @@ These stay:
     Point Claude Code or another MCP client at your cluster
   </Card>
   <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
-    When a pod does not start or the CLI finds nothing
+    When a pod does not start or nothing is recorded
   </Card>
   <Card title="Architecture" icon="sitemap" href="/architecture">
     The components and how data flows between them

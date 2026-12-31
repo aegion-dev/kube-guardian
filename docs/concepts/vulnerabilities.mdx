@@ -1,0 +1,118 @@
+---
+title: "Vulnerabilities"
+description: "What is found in the images you run, what to fix first, and where one CVE runs"
+icon: "bug"
+---
+
+kguardian lists the vulnerabilities in the images your workloads run. Findings come from Trivy Operator
+reports and, when the [supplychain matcher](/reference/node-catalog) is on, from kguardian's own Grype
+matcher, which matches SBOMs. The list blocks nothing.
+
+In the UI it is under **Images**: **Vulnerabilities** has every CVE in the cluster, **Images** every image.
+To scan an image before it runs, see [Scan images in CI](/guides/scan-images-in-ci).
+
+<Warning>
+**Unknown is not safe.** Images no source has scanned are unknown and do not
+appear here, so an empty list is not "no vulnerabilities". In use `unknown` means no runtime evidence either way: treat the finding as
+potentially reachable. Tiers rank it as in use.
+</Warning>
+
+## In use and tiers
+
+Whether a package is in use comes from the exec and shared-library capture: which files each
+container ran, matched to the packages in the image's SBOM.
+
+| Value | Meaning |
+|-------|---------|
+| `executed`, `loaded` | A binary the package owns ran, or a library it owns was mapped (including by `dlopen()`). |
+| `unknown` | No evidence either way: no capture for the container, an interpreted-language package (npm, pip, jar), or no SBOM file list. |
+| `installed_not_observed` | Capture covered the container for the whole window and nothing the package owns ran. Not proof it never will. |
+
+The tier ranks findings, most urgent first:
+
+| Tier | Rule |
+|------|------|
+| `P0` | In use, in CISA KEV or EPSS at or above 10%, and exposed. A workload with no observed ingress counts as exposed, so a KEV finding there is P0. |
+| `P1` | In use and critical or high, or the P0 factors without exposure. |
+| `P2` | In use and medium or low, or high with no fix and not exposed. |
+| `Background` | Installed and not observed. |
+
+No tier means that it is not computed yet, as in the first minutes after an upgrade. It never means low risk. The EPSS threshold and exposure
+default are Helm values (`broker.supplychain.tiers`); see the
+[vulnerability API](/api-reference/endpoints/vulnerabilities#risk-tiers).
+
+## The list
+
+Each CVE is there once, in tier order, the most severe first within a tier. Its tier is the most
+urgent over every affected container, and in use its strongest state. The counts are distinct images and
+workloads, so two sources reporting the same
+CVE never count twice.
+
+- **KEV** `unknown` means no source said either way. Trivy never reports
+  KEV, so this is not "not exploited".
+- **Fixed** lists every fixed version the sources give, in source order.
+  None is picked, because text order is not version order.
+- **Match** says how a report was matched to what runs: `image_id` and
+  `platform_manifest` are exact. `workload_tag` is by tag only, and the tag may have moved since the scan.
+- **No vulnerability data** for an image means no source has reported on it.
+  That is unknown, not clean.
+
+The Broker builds the list every few minutes; the page says when.
+
+## Where a CVE runs
+
+Click a CVE to see the images it is in, the workloads that run or ran them, and whether those
+can be reached. That is traffic that was observed, not an analysis of what could reach them:
+
+| Exposed | Meaning |
+|-------|---------|
+| `yes` | Ingress seen from another namespace, an unattributed or public IP, or a node IP, or a [way in from outside](/guides/outside-access) was found. A node also covers kubelet probes and NodePort or LoadBalancer traffic. |
+| `no` | Ingress was observed in the window and none of it came from outside. Not proof that none is possible. |
+| `unknown` | No ingress observed in the window, even if the workload had egress. Never "not exposed". |
+
+The window is a week. A CVE that no scanned image has is not proof that the cluster is unaffected.
+
+## Images
+
+kguardian lists images by digest, not by tag, so two nodes that resolved `nginx:latest` differently
+show as two images. One that no longer runs stays until
+retention prunes it. An image's page has its containers, vulnerabilities, SBOM and
+[signatures](/concepts/image-trust-policy#what-a-signature-result-means).
+
+Every source's SBOM is kept, with its trust level, weakest first:
+
+| Trust | Meaning |
+|-------|---------|
+| `attached-unbound` | A bare document attached to the image in its registry |
+| `unverified` | An in-toto statement naming the image; signature not checked |
+| `scanned` | Trivy Operator's in-cluster scan |
+| `verified` | Signature verified. The only level shown as signed. |
+
+A component on the list says nothing about whether it is loaded at runtime.
+
+## From a script
+
+These take the Broker's `read` token, or an [API key](/guides/api-keys) under `/v1` from outside the cluster:
+
+```bash
+api() { curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" "http://localhost:9090$1"; }
+
+# What to fix first
+api '/vulnerabilities?tier=P0'
+# Critical and high, running in production
+api '/vulnerabilities?namespace=production&severity=CRITICAL,HIGH&running=true'
+# The exposed workloads that run one CVE
+api '/vulnerabilities/CVE-2024-3094/exposure' | jq '.workloads[] | select(.network.exposed == true)'
+# An SBOM in CycloneDX
+api "/images/$DIGEST/sbom/cyclonedx" > sbom.cdx.json
+```
+
+To stop a pipeline on what kguardian knows about an image that already runs, check for data too. An image
+nobody scanned has no findings, and that is not a pass:
+
+```bash
+api "/images/$DIGEST/vulnerabilities?tier=P0,P1&limit=1" |
+  jq -e '(.reports | length) > 0 and (.items | length) == 0'
+```
+
+All parameters are in the [API reference](/api-reference/endpoints/vulnerabilities).

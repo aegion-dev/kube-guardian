@@ -58,8 +58,8 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/p
 ```
 
 Syscalls on the wire are a comma-joined string (compact storage in
-a single VARCHAR column). The kguardian advisor's seccomp generator
-splits on `,` when reading this endpoint.
+a single VARCHAR column). Split on `,` when you
+read this endpoint.
 
 A name that doesn't match any rows returns 404 with body
 `"No data found"`.

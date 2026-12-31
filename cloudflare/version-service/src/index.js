@@ -36,7 +36,6 @@ const COMPONENTS = [
   "broker",
   "controller",
   "frontend",
-  "advisor",
   "llm-bridge",
   "evaluator",
 ];

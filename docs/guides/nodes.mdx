@@ -1,0 +1,154 @@
+---
+title: "Nodes and the Control Plane"
+description: "Check how the nodes are configured and which vulnerable packages they have"
+icon: "server"
+---
+
+kguardian can check how the kubelets and the control plane are configured, and list
+[known vulnerabilities in the software of the nodes](#packages-of-the-nodes).
+Each has its own switch in the chart.
+
+## Configuration checks
+
+The checks are off by default. Turn them on in the chart:
+
+```yaml
+controller:
+  nodeChecks:
+    enabled: true
+```
+
+The Controller then looks at each node every half hour. It reads the arguments
+of the running kubelet, API server, controller manager, scheduler and etcd, and
+the config files they name, so it sees what they run with. It works on Talos
+and other systems without a shell, and needs no extra permission.
+
+Only a result and a reason leave the node, never a value. Anyone who can read
+the Broker can see the results, so turn on Broker authentication first.
+
+## What is checked
+
+| Component | Check | Passes when |
+|---|---|---|
+| kubelet | `kubeletAnonymousAuth` | Requests without credentials are refused |
+| | `kubeletAuthorization` | The API server is asked whether a request is allowed |
+| | `kubeletReadOnlyPort` | The unauthenticated port is off |
+| | `kubeletClientCA` | A CA is set to check client certificates |
+| | `kubeletFiles` | Only root can change its config files and kubeconfig, or read the kubeconfig |
+| API server | `apiServerAnonymousAuth` | Requests without credentials are refused |
+| | `apiServerAuthorization` | RBAC and Node authorization are used, and `AlwaysAllow` is not |
+| | `apiServerAuditLog` | An audit policy and somewhere to send the log are set |
+| | `apiServerEncryption` | Never, see below |
+| | `apiServerNodeRestriction` | The `NodeRestriction` admission plugin is on |
+| | `apiServerKubeletCA` | A CA is set to check kubelet certificates |
+| Controller manager | `controllerManagerServiceAccounts` | Each controller uses its own ServiceAccount |
+| | `controllerManagerBindAddress` | It listens on the node itself only |
+| Scheduler | `schedulerBindAddress` | It listens on the node itself only |
+| etcd | `etcdClientAuth` | Clients need a certificate |
+| | `etcdPeerAuth` | Other members need a certificate |
+| Cloud provider | `cloud…` | See [Managed clusters](/guides/managed-clusters) |
+
+`apiServerEncryption` fails when no encryption config is set. When one is set it
+is `unknown`, because the file holds the encryption keys and kguardian does not
+open it.
+
+A setting that is not given counts as its Kubernetes default. Two defaults fail
+here on many clusters: the API server accepts anonymous requests, which kubeadm
+relies on for its health checks, and it does not check kubelet certificates.
+
+The [compliance report](/concepts/compliance) uses these checks for the controls about
+the control plane and the kubelets, and names the nodes that failed.
+
+For every check with its result per node, ask the API:
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/node/checks
+
+# Only what failed, and where
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/node/checks |
+  jq -r '.checks[] | .id as $id | .nodes[] | select(.status == "fail") | "\(.node)  \($id)  \(.detail)"'
+```
+
+## Reading the result
+
+- `passing`: every node the check applies to passed. A node with an agent that was heard
+  from in the last day and not checked is `unknown`.
+- `failing`: at least one node failed.
+- `unknown`: a node has not reported for two hours, or a setting could not be
+  read. A config file that changed after its process started is also unknown,
+  since the process may still run with the old one.
+- `not seen`: no node runs that component as a process of its own. The provider
+  runs a managed control plane, as on EKS, GKE and AKS, and can be
+  [asked about it](/guides/managed-clusters). k3s and MicroK8s run
+  everything in one program, which is not read. A control plane that runs in
+  ordinary pods is not read either: any pod can call itself the API server.
+
+A node that has not reported for a day is taken to be gone and is no longer
+listed.
+
+## Packages of the nodes
+
+Images are scanned separately; this is about the operating system under them:
+its OpenSSL, its systemd, its container runtime and its kubelet.
+
+```yaml
+nodeCatalog:
+  enabled: true
+  nodePackages: true
+supplychain:
+  enabled: true
+  grype:
+    enabled: true
+```
+
+The first part needs what the [node catalog](/reference/node-catalog) needs.
+Without `supplychain` the packages are listed but not compared with anything.
+
+The list is under **Images**, on the **Nodes** tab, and in `GET /node/packages`. The
+[compliance report](/concepts/compliance) counts nodes with an urgent vulnerability.
+
+| Node | Where the list comes from |
+|---|---|
+| Debian, Ubuntu | The dpkg database |
+| Amazon Linux, RHEL, Fedora and others with rpm | The rpm database |
+| Alpine | The apk database |
+| Talos | The component list that Talos ships |
+| Bottlerocket and others without a list | Only the kubelet and containerd, and the node is marked `partial` |
+
+The kubelet is on the list of every node, with the version it gave Kubernetes.
+So is containerd, unless it was installed as a package.
+
+The package database is parsed by the cataloger, which has no access to the node.
+The Controller copies the database and `os-release` to a temporary volume, hands
+over that copy read-only and deletes it. Nothing else of the node is read. This
+needs Linux 5.12 or later; on an older kernel the node is marked `partial`.
+
+The Controller looks for changes every hour and reports at least every six
+hours. Nodes with the same packages are compared once.
+
+### Reading the result
+
+- **Urgent**: used in attacks or likely to be, critical, or high with a fix. This is
+  the rule for P0 and P1 on images, for something that is not exposed.
+- **Not compared yet**: kguardian has the packages, but no result for them. It does not
+  mean that nothing was found.
+- **Not compared**: packages without an exact name in the advisories. On Talos
+  these are the parts written in C, among them the kernel. Matching those by
+  version alone gives thousands of results, most of them for drivers the node
+  does not have, so kguardian does not.
+- **Partial**: there may be packages that are not listed. A warning says why.
+- **Out of date**: the node has not reported for 13 hours.
+- A warning names a kernel that is installed but not running. The node is only
+  protected by its fixes after a restart, and the vulnerabilities of the kernel
+  that does run may be missing from the list, so the compliance report counts
+  the node as unknown until then, or as failing. This is known for Debian, Ubuntu,
+  Amazon Linux, RHEL and Fedora.
+
+A distribution often fixes a vulnerability without changing the version it shows.
+For its own packages kguardian uses the distribution's advisories, which know
+that. For the kubelet and containerd it goes by the upstream version, so a
+provider's build with a fix of its own can still be listed.
+
+A new kernel is only used after a restart. The list has every kernel that is
+installed, so an old one can be listed after an update. The page says which one
+is running.

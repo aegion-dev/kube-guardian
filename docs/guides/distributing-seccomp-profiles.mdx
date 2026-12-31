@@ -513,8 +513,8 @@ The shipped alerts:
 - **Mixed architectures.** A workload on both `amd64` and `arm64` nodes gets
   both in `spec.architectures`. Syscall names are resolved per architecture
   at controller startup.
-- **The CLI still works.** `kubectl kguardian gen seccomp` writes the same
-  profile as plain seccomp JSON for use outside the CR flow.
+- **Without the CR.** `.spec` of the export with `?format=json` is the same
+  profile as plain seccomp JSON, for use outside the CR flow.
 - **Denials age out; the observed syscall set never does.** Unlike the
   monotonic syscall union above, `seccomp_denials` rows are pruned after
   `broker.seccomp.denials.retention.days` (default 30). A workload with a

@@ -13,8 +13,8 @@ Instead, send a private report to:
 
 Please include, where possible:
 
-- The kguardian component affected (Controller, Broker, UI, Advisor CLI, Evaluator, LLM Bridge, supplychain, supplychain-matcher, cataloger, Helm chart).
-- The version (output of `kubectl kguardian version` or the chart `appVersion`).
+- The kguardian component affected (Controller, Broker, UI, Evaluator, LLM Bridge, supplychain, supplychain-matcher, cataloger, kguardian-scan, Helm chart).
+- The version (from **Health** in the UI, `kguardian-scan --version` or the chart `appVersion`).
 - A description of the vulnerability and the impact you believe it has.
 - Steps to reproduce, including manifests or configuration if relevant.
 - Whether the issue requires cluster access, network access, or unauthenticated remote access.
@@ -43,7 +43,7 @@ We will not pursue legal action against researchers who follow this policy in go
 
 Security fixes are backported to currently supported releases only. Older releases receive fixes on a best-effort basis.
 
-This applies uniformly to every independently versioned component — Controller, Broker, UI, Advisor CLI, Evaluator, LLM Bridge, supplychain, supplychain-matcher, cataloger, and the Helm chart: the latest minor release of each receives security fixes; older releases get fixes on a best-effort basis only.
+This applies uniformly to every independently versioned component — Controller, Broker, UI, Evaluator, LLM Bridge, supplychain, supplychain-matcher, cataloger, kguardian-scan, and the Helm chart: the latest minor release of each receives security fixes; older releases get fixes on a best-effort basis only.
 
 "latest minor" means the most recent `MAJOR.MINOR.x` release line for each component. See [`RELEASES.md`](./RELEASES.md) for the per-component versioning model.
 

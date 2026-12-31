@@ -1,0 +1,88 @@
+name: kguardian image scan
+description: Scan an image for vulnerabilities with Grype and fail the job on what it finds. Needs no cluster.
+branding:
+  icon: shield
+  color: purple
+inputs:
+  image:
+    description: The image to scan, from a registry or built in this job
+    required: true
+  fail-on:
+    description: Fail on a finding at or above critical, high, medium or low, or on any known exploited one (kev). Empty reports only.
+    default: ""
+  only-fixed:
+    description: Leave out findings with no fixed version
+    default: "false"
+  allow-eol:
+    description: Let an end-of-life distribution pass fail-on
+    default: "false"
+  allow-unknown-distro:
+    description: Let an image pass whose distribution is not named, as in one built from scratch, or has no vulnerability data
+    default: "false"
+  platform:
+    description: Platform of a multi-platform image, e.g. linux/arm64
+    default: ""
+  sarif:
+    description: Write a SARIF report to this file, for GitHub code scanning
+    default: ""
+  junit:
+    description: Write a JUnit report to this file
+    default: ""
+  grype-config:
+    description: Grype configuration file. One in the repository is not used unless it is named here.
+    default: ""
+  grype-version:
+    description: The Grype version, e.g. v0.124.0. Empty takes the one anchore/scan-action comes with.
+    default: ""
+  broker-url:
+    description: Also list the scan in kguardian. The https address this job reaches the Broker at.
+    default: ""
+  broker-token:
+    description: The Broker's ci token, for broker-url
+    default: ""
+  version:
+    description: The kguardian-scan version, e.g. 0.1.0. Empty takes the one released with this action.
+    default: ""
+  binary:
+    description: A kguardian-scan program to use instead of downloading one
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: grype
+      uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      with:
+        grype-version: ${{ inputs.grype-version }}
+    - id: install
+      if: inputs.binary == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" "$RUNNER_TEMP/kguardian-scan"
+    # Inputs come in through the environment: written into the script they
+    # could end it and run something else.
+    - shell: bash
+      env:
+        SCAN: ${{ inputs.binary || format('{0}/kguardian-scan', runner.temp) }}
+        GRYPE: ${{ steps.grype.outputs.cmd }}
+        IMAGE: ${{ inputs.image }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        ONLY_FIXED: ${{ inputs.only-fixed }}
+        ALLOW_EOL: ${{ inputs.allow-eol }}
+        ALLOW_UNKNOWN_DISTRO: ${{ inputs.allow-unknown-distro }}
+        PLATFORM: ${{ inputs.platform }}
+        SARIF: ${{ inputs.sarif }}
+        JUNIT: ${{ inputs.junit }}
+        GRYPE_CONFIG_FILE: ${{ inputs.grype-config }}
+        KGUARDIAN_BROKER_URL: ${{ inputs.broker-url }}
+        KGUARDIAN_BROKER_TOKEN: ${{ inputs.broker-token }}
+      run: |
+        args=(--grype "$GRYPE" "--only-fixed=$ONLY_FIXED" "--allow-eol=$ALLOW_EOL" "--allow-unknown-distro=$ALLOW_UNKNOWN_DISTRO")
+        [ -z "$FAIL_ON" ] || args+=("--fail-on=$FAIL_ON")
+        [ -z "$PLATFORM" ] || args+=("--platform=$PLATFORM")
+        [ -z "$SARIF" ] || args+=("--sarif=$SARIF")
+        [ -z "$JUNIT" ] || args+=("--junit=$JUNIT")
+        [ -z "$GRYPE_CONFIG_FILE" ] || args+=("--grype-config=$GRYPE_CONFIG_FILE")
+        [ -z "$KGUARDIAN_BROKER_URL" ] || args+=(--record)
+        exec "$SCAN" "${args[@]}" -- "$IMAGE"

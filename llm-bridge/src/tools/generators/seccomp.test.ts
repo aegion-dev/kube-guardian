@@ -5,9 +5,9 @@ import {
 } from "./seccomp.js";
 
 // Regression guard (fix): the assistant's in-process seccomp generator must
-// reproduce the advisor serve handler's build-then-validate behavior. An
-// unrecognized CPU arch produces `architectures: []`, which the advisor's
-// k8s.ValidateProfile rejects — porting the tools in-process originally dropped
+// validate what it built. An
+// unrecognized CPU arch produces `architectures: []`, which
+// validateSeccompProfile rejects: porting the tools in-process originally dropped
 // that guard, so an exotic-arch pod would get a silently-broken profile.
 
 test("seccompFromBrokerSyscalls: unknown arch throws instead of a silent broken profile", () => {
@@ -31,7 +31,7 @@ test("seccompFromBrokerSyscalls: known arch returns a valid, sorted profile", ()
   assert.deepEqual(arm.architectures, ["SCMP_ARCH_AARCH64"]);
 });
 
-test("validateSeccompProfile: mirrors advisor ValidateProfile conditions", () => {
+test("validateSeccompProfile: rejects what would not work", () => {
   assert.throws(
     () => validateSeccompProfile({ defaultAction: "", architectures: ["SCMP_ARCH_X86_64"], syscalls: [{ names: ["read"], action: "SCMP_ACT_ALLOW" }] }),
     /default action is required/,

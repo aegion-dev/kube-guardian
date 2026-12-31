@@ -39,7 +39,7 @@ admissionPolicies:
     - memoryLimit
 ```
 
-The names are the check ids of the [compliance report](/cli/compliance). These can be used:
+The names are the check ids of the [compliance report](/concepts/compliance). These can be used:
 the 18 Pod Security Standards checks, and `hostNetwork`, `hostPID`, `hostIPC`, `netRaw`,
 `readOnlyRootFilesystem`, `secretsInEnv`, `tokenAutomount`, `defaultServiceAccount`,
 `defaultNamespace` and `memoryLimit`. Checks about network policies, permissions and
@@ -120,14 +120,14 @@ vulnerability, so `urgentVulnerabilities` warns about nearly everything.
 **No warning does not mean the image is fine.** kguardian knows the images that run in the
 cluster or ran recently. A new one is unknown, and only `unscanned` says so. To know an
 image before it is deployed, scan it in CI with
-[`kguardian images scan --record`](/cli/images) and set `images.ciScans: true`. Anyone with the
+[`kguardian-scan --record`](/guides/scan-images-in-ci) and set `images.ciScans: true`. Anyone with the
 CI token can then cause a warning about any image, so it is off by default. A CI scan can
 only add: an image that only CI has scanned still counts as `unscanned`.
 
 An image is recognised by its digest, or by its tag if it has no digest. When a tag has
 moved, the newest image kguardian has seen under it counts, so a tag is a best effort and
 only a digest is certain.
-[Compliance exceptions](/cli/compliance) are for a workload that runs, and are not used here.
+[Compliance exceptions](/concepts/compliance) are for a workload that runs, and are not used here.
 
 ### What is left alone
 

@@ -1,5 +1,4 @@
-// DNS names in place of addresses in a CiliumNetworkPolicy. Mirrors the advisor
-// (advisor/pkg/network/cilium_names.go), pinned by the shared fixture
+// DNS names in place of addresses in a CiliumNetworkPolicy. Pinned by the fixture
 // test/fixtures/generators/networkpolicy/cilium_names.json:
 //
 //   - Names are only used when asked for by name. Whoever owns a name decides

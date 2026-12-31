@@ -1,4 +1,4 @@
-//! Image scans from CI: `kguardian images scan --record` posts what it found
+//! Image scans from CI: `kguardian-scan --record` posts what it found
 //! before the image is deployed, and the UI lists it.
 //!
 //! These are a record, not evidence. They live in their own table, which no

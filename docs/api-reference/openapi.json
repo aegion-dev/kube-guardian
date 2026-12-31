@@ -6934,7 +6934,7 @@
      "Images and vulnerabilities"
     ],
     "summary": "Record an image scan from CI",
-    "description": "`kubectl kguardian images scan --record` sends this. Needs the `ci` token.",
+    "description": "`kguardian-scan --record` sends this. Needs the `ci` token.",
     "operationId": "postCiScans",
     "requestBody": {
      "required": true,
@@ -6942,7 +6942,7 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "description": "As `kubectl kguardian images scan --record` sends it."
+        "description": "As `kguardian-scan --record` sends it."
        }
       }
      }

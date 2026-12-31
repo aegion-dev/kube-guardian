@@ -30,7 +30,7 @@ const labelled = (labels: Record<string, string>) => generate((egress) => {
 });
 const comments = (yaml: string): string[] => yaml.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("#"));
 
-test("writes the advisor's policy with names", () => {
+test("writes the policy with names", () => {
   const g = generate();
   const { offers, dns } = offerNames(g, known);
   assert.equal(dns, true);
