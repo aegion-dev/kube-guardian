@@ -44,6 +44,7 @@ fn image(state: &'static str, rated: bool, likely: i64) -> ImageVulnView {
         scanned_at: None,
         counts: Some(TierCounts {
             likely_exploited: likely,
+            exploited_not_in_use: 0,
             ..Default::default()
         }),
         rated,
@@ -58,6 +59,7 @@ fn vulns(status: &'static str, likely: Option<i64>) -> VulnView {
         counts: likely.map(|n| TierCounts {
             p1: 40,
             likely_exploited: n,
+            exploited_not_in_use: 0,
             ..Default::default()
         }),
         images: likely

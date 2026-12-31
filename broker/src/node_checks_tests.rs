@@ -17,7 +17,7 @@ fn report(node: &str, age_mins: i64, components: &[&str], results: &[(&str, &str
 }
 
 fn status(reports: &[NodeReport], id: &str) -> (&'static str, usize, usize, usize) {
-    let v = view(reports, Utc::now());
+    let v = view(reports, &[], Utc::now());
     let c = v.checks.iter().find(|c| c.id == id).unwrap();
     (c.status, c.pass, c.fail, c.unknown)
 }
@@ -84,7 +84,7 @@ fn a_provider_answers_for_the_control_plane_and_not_for_the_nodes() {
     // It does not say, and it is not a kubelet.
     assert_eq!(status(&all, "cloudPrivateNodes"), ("notSeen", 0, 0, 0));
     assert_eq!(status(&all, "kubeletFiles"), ("passing", 1, 0, 0));
-    let v = view(&all, Utc::now());
+    let v = view(&all, &[], Utc::now());
     assert_eq!((v.nodes.len(), v.nodes[0].name.as_str()), (1, "w"));
     assert_eq!(v.managed_cluster.unwrap().name, "EKS cluster prod");
     let mut old = all;
@@ -191,7 +191,7 @@ fn failing_nodes_are_named_first_and_the_list_is_bounded() {
         .map(|i| report(&format!("n{i:02}"), 1, &[KUBELET], &[(ID, "pass")]))
         .collect();
     all.push(report("z", 1, &[KUBELET], &[(ID, "fail")]));
-    let v = view(&all, Utc::now());
+    let v = view(&all, &[], Utc::now());
     let c = v.checks.iter().find(|c| c.id == ID).unwrap();
     assert_eq!((c.pass, c.fail, c.nodes.len()), (60, 1, MAX_NAMED));
     assert_eq!(c.nodes[0].node, "z");
@@ -268,4 +268,24 @@ fn live_database_node_checks_replace_and_forget() {
     let rows = put(&mut c, "pass");
     assert_eq!(rows.len(), 1, "the node that is gone was removed");
     assert_eq!(status(&rows, "kubeletFiles"), ("passing", 1, 0, 0));
+}
+
+#[test]
+fn a_node_that_was_not_checked_is_unknown() {
+    let good = Outcome {
+        status: Status::Pass,
+        detail: "".into(),
+    };
+    let one = NodeReport {
+        node: "a".into(),
+        components: vec!["kubelet".into()],
+        results: BTreeMap::from([("kubeletAnonymousAuth".to_string(), good)]),
+        updated_at: Utc::now().naive_utc(),
+    };
+    let c = find("kubeletAnonymousAuth").unwrap();
+    let seen = ["a".to_string(), "b".to_string()];
+    let got = per_node(c, &[one], &seen, Utc::now());
+    let got: Vec<_> = got.iter().map(|n| (n.node.as_str(), n.status)).collect();
+    assert_eq!(got, [("a", Status::Pass), ("b", Status::Unknown)]);
+    assert!(per_node(c, &[], &seen, Utc::now()).is_empty(), "off");
 }

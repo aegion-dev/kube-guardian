@@ -61,6 +61,12 @@ discovery, runtime capture, the [RBAC inventory](/cli/profile) or the network
 policy inventory below. The CLI
 warns when workloads have no current evidence.
 
+A workload whose pods were only on a node that stopped reporting is unknown
+too, for a day. After that the node is taken to be removed. While older images of a
+workload still run, as during a rollout, their settings count as well. A
+vulnerability that is known to be exploited fails the vulnerability check even if
+the software was not seen running.
+
 Controls list what they leave out. Permission checks, for example, cover the
 ServiceAccounts of running workloads, not users and groups.
 

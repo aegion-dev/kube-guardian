@@ -456,8 +456,14 @@ fn stale(r: &NodeReport, now: DateTime<Utc>) -> bool {
 /// check if it has a result for it, or runs its component without one, as from
 /// an older controller. A provider says what it can. Empty when no node runs the
 /// component.
-pub fn per_node(c: &Check, reports: &[NodeReport], now: DateTime<Utc>) -> Vec<NodeResult> {
-    reports
+/// Once a node has it, the nodes in `seen` that were not checked are unknown.
+pub fn per_node(
+    c: &Check,
+    reports: &[NodeReport],
+    seen: &[String],
+    now: DateTime<Utc>,
+) -> Vec<NodeResult> {
+    let mut out: Vec<NodeResult> = reports
         .iter()
         .filter_map(|r| {
             let found = r.results.get(c.id);
@@ -487,14 +493,23 @@ pub fn per_node(c: &Check, reports: &[NodeReport], now: DateTime<Utc>) -> Vec<No
                 detail,
             })
         })
-        .collect()
+        .collect();
+    let checked = |n: &String| reports.iter().any(|r| r.node == *n);
+    if c.component != PROVIDER && !out.is_empty() {
+        out.extend(seen.iter().filter(|n| !checked(n)).map(|n| NodeResult {
+            node: n.clone(),
+            status: Status::Unknown,
+            detail: "this node was not checked".into(),
+        }));
+    }
+    out
 }
 
-pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
+pub fn view(reports: &[NodeReport], seen: &[String], now: DateTime<Utc>) -> View {
     let checks = CHECKS
         .iter()
         .map(|c| {
-            let mut nodes = per_node(c, reports, now);
+            let mut nodes = per_node(c, reports, seen, now);
             let count = |s: Status| nodes.iter().filter(|n| n.status == s).count();
             let (pass, fail, unknown) = (
                 count(Status::Pass),
@@ -544,7 +559,9 @@ pub fn view(reports: &[NodeReport], now: DateTime<Utc>) -> View {
 pub async fn get_node_checks(pool: web::Data<DbPool>) -> Result<HttpResponse, Error> {
     let out = web::block(move || {
         let mut conn = pool.get()?;
-        Ok::<_, DbError>(view(&read(&mut conn)?, Utc::now()))
+        let now = Utc::now();
+        let seen = crate::node_status::recent(&mut conn, now.naive_utc())?;
+        Ok::<_, DbError>(view(&read(&mut conn)?, &seen, now))
     })
     .await?
     .map_err(crate::db_error_response)?;

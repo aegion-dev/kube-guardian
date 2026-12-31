@@ -298,6 +298,7 @@ fn old_or_missing_evidence_is_unknown() {
         name: "a".into(),
         compliance,
         computed_at: Some((now - Duration::hours(hours)).naive_utc()),
+        quiet_node: None,
     };
     let v = json!({ "pass": ["privileged"], "fail": { "netRaw": "app" }, "unknown": { "seLinux": "why" } });
     let r = row(Some(v.clone()), 1);
@@ -394,6 +395,42 @@ fn live_database_compliance_report_counts_every_live_workload() {
         (&p["status"], &p["pass"], &p["fail"], &p["unknown"]),
         (&json!("failing"), &json!(1), &json!(1), &json!(2))
     );
+    // The node of `bad` goes quiet and its pod is given up. That fixes nothing.
+    // What was deleted earlier stays away, and so does what runs elsewhere too.
+    c.batch_execute(&format!(
+        "UPDATE pod_details SET node_name = 'cl-n2', is_dead = true, \
+             time_stamp = timezone('UTC', NOW()) - interval '3 hours' \
+          WHERE pod_namespace = '{ns}' AND workload_name = 'bad'; \
+         INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
+         VALUES ('cl-before', '10.9.0.8', '{ns}', timezone('UTC', NOW()) - interval '4 hours', 'cl-n2', true, 'Deployment', 'before'), \
+                ('cl-good-2', '10.9.0.9', '{ns}', timezone('UTC', NOW()) - interval '3 hours', 'cl-n2', true, 'Deployment', 'good')"
+    ))
+    .unwrap();
+    let quiet = report(&mut c, Some(ns), framework("cis"), &none, now).unwrap();
+    assert_eq!(
+        quiet["workloads"],
+        json!({ "total": 4, "evaluated": 1, "truncated": false })
+    );
+    let l = quiet["frameworks"][0]["controls"].as_array().unwrap();
+    let q = l.iter().find(|x| x["id"] == "5.2.2").unwrap();
+    assert_eq!(
+        (&q["status"], &q["pass"], &q["fail"], &q["unknown"]),
+        (&json!("unknown"), &json!(1), &json!(0), &json!(3))
+    );
+    // After a day the node counts as removed.
+    c.batch_execute(&format!(
+        "UPDATE pod_details SET time_stamp = time_stamp - interval '1 day' \
+         WHERE pod_namespace = '{ns}' AND node_name = 'cl-n2'"
+    ))
+    .unwrap();
+    let removed = report(&mut c, Some(ns), framework("cis"), &none, now).unwrap();
+    assert_eq!(removed["workloads"]["total"], 3);
+    c.batch_execute(&format!(
+        "DELETE FROM pod_details WHERE pod_namespace = '{ns}' AND pod_name IN ('cl-before', 'cl-good-2'); \
+         UPDATE pod_details SET node_name = 'n1', is_dead = false, time_stamp = timezone('UTC', NOW()) \
+         WHERE pod_namespace = '{ns}' AND workload_name = 'bad'"
+    ))
+    .unwrap();
     assert_eq!(ctl("5.6.4")["status"], "unknown");
     let cut = report_within(&mut c, Some(ns), None, &none, now, 3).unwrap();
     assert_eq!(cut["workloads"]["truncated"], true);
@@ -728,6 +765,7 @@ fn live_database_node_controls_are_reported_listed_and_kept() {
     c.begin_test_transaction().unwrap();
     c.batch_execute(
         "DELETE FROM node_checks; DELETE FROM compliance_history; \
+         DELETE FROM pod_details; DELETE FROM node_compute_latest; \
          INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
            VALUES ('nc-1', '10.99.0.9', 'kg-nc', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'nc');",
     )
@@ -949,4 +987,30 @@ fn missing_provenance_fails_only_where_it_was_looked_for() {
     off.status = "not_configured";
     assert_eq!(status(&off), "unknown");
     assert_eq!(provenance(None).status(), "unknown");
+}
+
+#[test]
+fn what_an_older_image_fails_counts_while_it_runs() {
+    let pod = json!({ "volumeTypes": [], "sysctls": [], "automountServiceAccountToken": false });
+    let good = profile("shop", pod.clone(), hardened());
+    let mut bad = hardened();
+    bad["privileged"] = json!(true);
+    let mut p = good.clone();
+    p.dimensions.pod_security.also_running =
+        vec![profile("shop", pod, bad).dimensions.pod_security.analysis];
+    p.dimensions.pod_security.all_compared = true;
+    assert_eq!(evaluate(&good)["privileged"], Pass);
+    let got = evaluate(&p);
+    assert!(
+        matches!(&got["privileged"], Fail(e) if e.contains("app") && e.contains("older image")),
+        "{:?}",
+        got["privileged"]
+    );
+    assert_eq!(got["readOnlyRootFilesystem"], Pass);
+    p.dimensions.pod_security.all_compared = false;
+    assert_eq!(evaluate(&p)["readOnlyRootFilesystem"].status(), "unknown");
+    p.dimensions.pod_security.all_compared = true;
+    // One nobody could read is not a pass.
+    p.dimensions.pod_security.also_running[0].unevaluated_checks = vec!["sysctls"];
+    assert_eq!(evaluate(&p)["sysctls"].status(), "unknown");
 }

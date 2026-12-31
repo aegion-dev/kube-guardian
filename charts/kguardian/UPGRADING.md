@@ -101,6 +101,17 @@ With `supplychain.grype.enabled`:
   fully scanned. Its findings stay; finding none there means nothing.
 - The image page names the packages that could not be looked up.
 
+### Fewer controls pass in the compliance report
+
+Some passed without the evidence for it. Now:
+
+- Workloads stay in the report as unknown for a day when their node stops reporting.
+  They used to leave it after 15 minutes, with their failures.
+- A node that was not checked is unknown. It was left out.
+- Settings of older images that still run count, and not only those of the newest.
+- A vulnerability known to be exploited fails, whether or not the software was seen
+  running.
+
 ### If `namespace.name` is not the namespace you install into
 
 Every namespaced object now goes to `namespace.name`. Some used to land in the

@@ -70,6 +70,7 @@ fn a_node_that_sent_no_packages_is_unknown_once_another_did() {
     let mut n = Nodes {
         reports: vec![report],
         packages: vec![],
+        seen: vec![],
     };
     assert!(n.per_node(c, Utc::now()).is_empty());
     assert!(n.not_seen(&[c.id]).contains("nodePackages"));

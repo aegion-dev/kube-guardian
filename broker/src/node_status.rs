@@ -107,6 +107,20 @@ pub fn node_status(
         .collect())
 }
 
+/// A node that sent nothing for this long is taken to be removed.
+pub const GONE_HOURS: i64 = 24;
+
+/// The nodes an agent was heard from within [`GONE_HOURS`].
+pub fn recent(conn: &mut PgConnection, now: NaiveDateTime) -> Result<Vec<String>, DbError> {
+    let all = node_status(conn, now, crate::peer::stale_alive_window())?;
+    let since = now - chrono::Duration::hours(GONE_HOURS);
+    Ok(all
+        .into_iter()
+        .filter(|n| n.last_pod_post_at.max(n.last_heartbeat_at) > Some(since))
+        .map(|n| n.node)
+        .collect())
+}
+
 /// The sweep's own arithmetic (`peer::window_cutoff`): a post older
 /// than `now - stale_after` is stale, one exactly at the cutoff is not,
 /// and a node with no post at all is stale.
