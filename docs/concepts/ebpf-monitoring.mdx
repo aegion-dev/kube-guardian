@@ -37,7 +37,8 @@ the way to the Broker is found again. Only TCP has such a list.
 first packet, as a firewall does. A DNS server's answers belong to the
 questions and are not recorded as connections of its own. After two minutes
 without a packet the flow counts as over, and whoever sends next opens a new
-one.
+one. In the first two minutes after a Controller starts, a flow may have begun
+before it was watched. Then the side with a random port counts as the caller.
 
 A socket whose port the kernel picked is a client's, and what arrives there is
 an answer. So a program that lets the kernel pick a port and then tells others
