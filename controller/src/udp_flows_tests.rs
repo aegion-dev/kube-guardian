@@ -179,3 +179,83 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     both.sort();
     assert_eq!(both, ["in 10.99.0.2 on 6000", "out 10.99.0.1:6000"]);
 }
+
+#[test]
+#[ignore = "needs root, cgroup v2 and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
+fn a_socket_on_the_nodes_network_says_who_made_it() {
+    use std::net::{TcpListener, TcpStream};
+    own_network([10, 98, 0, 1]);
+    let mut storage = MaybeUninit::uninit();
+    let mut skel = NetworkProbeSkelBuilder::default()
+        .open(&mut storage)
+        .unwrap()
+        .load()
+        .unwrap();
+    skel.attach().unwrap();
+    let inum = std::fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
+    let register = |skel: &crate::network::network_probe::NetworkProbeSkel| {
+        let flags = crate::models::pod_flags::pack(crate::capture_tiers::CaptureLevel::Full, 1);
+        let (k, v) = (inum.to_ne_bytes(), flags.to_ne_bytes());
+        skel.maps.inode_num.update(&k, &v, MapFlags::ANY).unwrap();
+    };
+    skel.maps.bss_data.as_deref_mut().unwrap().node_netns = inum;
+    register(&skel);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    let mut rb = RingBufferBuilder::new();
+    rb.add(&skel.maps.network_events, move |d: &[u8]| {
+        let e: NetworkEventData = unsafe { std::ptr::read_unaligned(d.as_ptr().cast()) };
+        sink.lock().unwrap().push((e.kind, e.cgroup));
+        0
+    })
+    .unwrap();
+    let rb = rb.build().unwrap();
+    let seen = || {
+        rb.consume().unwrap();
+        let mut all = std::mem::take(&mut *got.lock().unwrap());
+        all.sort();
+        all
+    };
+    // This process, in the cgroup of one container and then of another.
+    let enter = |path: &str| {
+        let dir = format!("/sys/fs/cgroup/{path}");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            format!("{dir}/cgroup.procs"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        std::fs::metadata(dir).unwrap().ino()
+    };
+    let server_pod = "kubepods/pod1b5a7c1e-6f7d-4b7a-9a50-6d1f3c2b1a01/a";
+    let client_pod = "kubepods/pod1b5a7c1e-6f7d-4b7a-9a50-6d1f3c2b1a02/b";
+    let server = enter(server_pod);
+    let tcp = TcpListener::bind("10.98.0.1:7000").unwrap();
+    let udp = socket("10.98.0.1:53");
+    let client = enter(client_pod);
+    assert_ne!(server, client);
+    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    // Who takes the call does not matter, but whose port it is.
+    let _taken = tcp.accept().unwrap();
+    assert_eq!(
+        seen(),
+        [(KIND_EGRESS_TCP, client), (KIND_INGRESS_TCP, server)]
+    );
+    send(&socket("10.98.0.1:0"), &udp);
+    assert_eq!(
+        seen(),
+        [(KIND_EGRESS_UDP, client), (KIND_INGRESS_UDP, server)]
+    );
+
+    // The same from another program: told of again, as it is another's.
+    let other = enter("node/kubelet");
+    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    let _taken = tcp.accept().unwrap();
+    assert_eq!(seen(), [(KIND_EGRESS_TCP, other)]);
+
+    // A pod with a network of its own: the network says it all.
+    skel.maps.bss_data.as_deref_mut().unwrap().node_netns = 0;
+    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    let _taken = tcp.accept().unwrap();
+    assert_eq!(seen(), [(KIND_EGRESS_TCP, 0), (KIND_INGRESS_TCP, 0)]);
+}

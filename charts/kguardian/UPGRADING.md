@@ -78,6 +78,12 @@ more arrows:
 - **UDP that arrives**, with the direction by who spoke first. A DNS server now
   shows who asks it, and no longer connections to its clients' random ports.
 - **TCP connections that were open** before the Controller started.
+- **Pods on the node's network** (`hostNetwork: true`) have their own connections
+  now, and only those. Until now one of them on each node was credited with all of
+  them, and with those of the kubelet and everything else on the node. The Broker
+  deletes these rows when it starts, as they do not say whose they were; the new
+  Controllers record the pods' connections again. This needs cgroup v2. On a node
+  with v1 such pods show no connections, and the Controller logs a warning.
 
 Generate the policies of a pod again before you apply one that was made from what
 earlier versions recorded.

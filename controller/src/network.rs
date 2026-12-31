@@ -1,4 +1,5 @@
-use crate::models::{lookup_pod, ContainerMap};
+use crate::models::ContainerMap;
+use crate::network_owner::pod_of;
 use crate::traffic_mode::TrafficMode;
 use crate::{api_post_call, Error, PodInspect, PodTraffic};
 use chrono::Utc;
@@ -17,13 +18,6 @@ use uuid::Uuid;
 // Network event kind constants (from eBPF program). The eBPF probe in
 // network_probe.bpf.c emits these values; userspace must agree on the
 // numeric → (direction, protocol) mapping.
-//
-// Known gap: there is NO kind for INGRESS UDP. The eBPF probe traces
-// `udp_sendmsg` and emits kind=3, treated here as EGRESS UDP. Inbound
-// UDP (e.g. CoreDNS receiving queries, syslog, NTP) is not tracked.
-// Adding it requires a new udp_recvmsg-side tracepoint in the eBPF
-// program — out of scope for this comment, but pin the gap so a
-// future contributor doesnt assume INGRESS_UDP exists silently.
 pub(crate) const KIND_EGRESS_TCP: u16 = 1;
 pub(crate) const KIND_INGRESS_TCP: u16 = 2;
 const KIND_EGRESS_UDP: u16 = 3;
@@ -68,9 +62,10 @@ pub const WIRE_ADDR_LEN: usize = 16;
 /// on the same offsets (`_Static_assert` in the .bpf.c, the
 /// `wire_layout_*` tests below); change one and you must change both.
 ///
-/// C layout (48 bytes):
+/// C layout (56 bytes):
 ///   0  u64 inum | 8  u8 saddr[16] | 24 u8 daddr[16]
 ///   40 u16 sport | 42 u16 dport | 44 u16 kind | 46 u16 _pad
+///   48 u64 cgroup
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NetworkEventData {
@@ -81,16 +76,18 @@ pub struct NetworkEventData {
     pub(crate) dport: u16,
     pub kind: u16,
     pub(crate) _pad: u16,
+    /// Who made the socket, on the node's own network. See `network_owner`.
+    pub(crate) cgroup: u64,
 }
 
 /// Mirror of `struct policy_drop_event` in
 /// controller/src/bpf/netpolicy_drop.bpf.c. Same pointer-cast contract
 /// as `NetworkEventData` above.
 ///
-/// C layout (64 bytes):
+/// C layout (72 bytes):
 ///   0  u64 timestamp | 8  u64 inum | 16 u8 saddr[16] | 32 u8 daddr[16]
 ///   48 u16 sport | 50 u16 dport | 52 u32 syn_retries | 56 u8 protocol
-///   57 u8 _pad[7]
+///   57 u8 _pad[7] | 64 u64 cgroup
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PolicyDropEvent {
@@ -103,6 +100,7 @@ pub struct PolicyDropEvent {
     pub syn_retries: u32,
     pub protocol: u8,
     pub _pad: [u8; 7],
+    pub cgroup: u64,
 }
 
 /// Turn the 16-byte wire address the eBPF probes emit into an `IpAddr`,
@@ -174,13 +172,11 @@ pub async fn handle_network_events(
     container_map: ContainerMap,
 ) -> Result<(), Error> {
     let build = |event: NetworkEventData| {
-        // Resolve the pod BEFORE awaiting. Written inline as
-        // `if let Some(p) = container_map.get(..) { ...await }` this held
-        // the shard's read guard across build_traffic_event's await, which
-        // deadlocked the whole controller against the pod watcher's insert.
-        // See ContainerMap in models.rs.
-        let pod = lookup_pod(&container_map, event.inum);
-        async move { build_traffic_event(&event, &*recorded(pod)?).await }
+        let pods = Arc::clone(&container_map);
+        async move {
+            let pod = pod_of(&pods, event.inum, event.cgroup).await;
+            build_traffic_event(&event, &*recorded(pod)?).await
+        }
     };
     deliver(event_receiver, build, post_flows, Duration::from_secs(1)).await;
     Ok(())
@@ -462,9 +458,11 @@ pub async fn handle_policy_drop_events(
     container_map: ContainerMap,
 ) -> Result<(), Error> {
     let build = |event: PolicyDropEvent| {
-        // Before awaiting, as in handle_network_events.
-        let pod = lookup_pod(&container_map, event.inum);
-        async move { build_policy_drop_event(&event, &*recorded(pod)?).await }
+        let pods = Arc::clone(&container_map);
+        async move {
+            let pod = pod_of(&pods, event.inum, event.cgroup).await;
+            build_policy_drop_event(&event, &*recorded(pod)?).await
+        }
     };
     deliver(event_receiver, build, post_flows, Duration::from_secs(2)).await;
     Ok(())
@@ -586,7 +584,7 @@ mod tests {
     #[test]
     fn wire_layout_network_event_data() {
         use std::mem::{align_of, offset_of, size_of};
-        assert_eq!(size_of::<NetworkEventData>(), 48);
+        assert_eq!(size_of::<NetworkEventData>(), 56);
         assert_eq!(align_of::<NetworkEventData>(), 8);
         assert_eq!(offset_of!(NetworkEventData, inum), 0);
         assert_eq!(offset_of!(NetworkEventData, saddr), 8);
@@ -595,12 +593,13 @@ mod tests {
         assert_eq!(offset_of!(NetworkEventData, dport), 42);
         assert_eq!(offset_of!(NetworkEventData, kind), 44);
         assert_eq!(offset_of!(NetworkEventData, _pad), 46);
+        assert_eq!(offset_of!(NetworkEventData, cgroup), 48);
     }
 
     #[test]
     fn wire_layout_policy_drop_event() {
         use std::mem::{align_of, offset_of, size_of};
-        assert_eq!(size_of::<PolicyDropEvent>(), 64);
+        assert_eq!(size_of::<PolicyDropEvent>(), 72);
         assert_eq!(align_of::<PolicyDropEvent>(), 8);
         assert_eq!(offset_of!(PolicyDropEvent, timestamp), 0);
         assert_eq!(offset_of!(PolicyDropEvent, inum), 8);
@@ -611,6 +610,7 @@ mod tests {
         assert_eq!(offset_of!(PolicyDropEvent, syn_retries), 52);
         assert_eq!(offset_of!(PolicyDropEvent, protocol), 56);
         assert_eq!(offset_of!(PolicyDropEvent, _pad), 57);
+        assert_eq!(offset_of!(PolicyDropEvent, cgroup), 64);
     }
 
     /// Decode a wire event the way bpf.rs does — raw bytes straight out
@@ -619,7 +619,7 @@ mod tests {
     /// ever drifts from the C one, this reads garbage and fails.
     #[test]
     fn wire_bytes_decode_as_the_c_struct_laid_them_out() {
-        let mut raw = [0u8; 48];
+        let mut raw = [0u8; 56];
         raw[0..8].copy_from_slice(&4026531840u64.to_ne_bytes()); // inum
 
         // saddr = ::ffff:10.0.0.1
@@ -634,7 +634,7 @@ mod tests {
         raw[42..44].copy_from_slice(&53u16.to_ne_bytes()); // dport
         raw[44..46].copy_from_slice(&KIND_EGRESS_UDP.to_ne_bytes()); // kind
 
-        // read_unaligned, not a deref: a local [u8; 48] has no alignment
+        // read_unaligned, not a deref: a local [u8; 56] has no alignment
         // guarantee, and a plain `*(ptr as *const NetworkEventData)` is UB
         // that aborts under the misaligned-pointer check whenever the
         // array lands off an 8-byte boundary. The production path in

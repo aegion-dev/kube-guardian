@@ -1,4 +1,5 @@
 pub mod network;
+pub mod network_owner;
 pub mod seccomp_crd;
 /// Kernel seccomp verdicts (`type=SECCOMP` audit records), captured on
 /// the node and reported to the Broker.

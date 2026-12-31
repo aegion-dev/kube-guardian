@@ -4,6 +4,7 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_tracing.h>
 #include "helper.h"
+#include "flow_owner.h"
 
 // TCP states (include/net/tcp_states.h). Frozen values: tcp_set_state
 // carries BUILD_BUG_ONs pinning each TCP_* to the BPF_TCP_* UAPI enum
@@ -34,9 +35,11 @@ struct network_event_data
     __u16 kind;                  // 44 - 1 TCP egress, 2 TCP ingress,
                                  //      3 UDP egress, 4 UDP ingress
     __u16 _pad;                  // 46
+    __u64 cgroup;                // 48 - who made the socket, on the node's own
+                                 //      network; 0 elsewhere (flow_owner.h)
 };
 
-_Static_assert(sizeof(struct network_event_data) == 48,
+_Static_assert(sizeof(struct network_event_data) == 56,
                "network_event_data layout changed; update NetworkEventData in network.rs");
 _Static_assert(__builtin_offsetof(struct network_event_data, saddr) == 8, "saddr offset");
 _Static_assert(__builtin_offsetof(struct network_event_data, daddr) == 24, "daddr offset");
@@ -229,6 +232,7 @@ struct tcp_connect_ctx {
     __u32 generation; // carried alongside inum so the kretprobe can build the
                       // same generation-qualified conn_key as every other
                       // emitter; the accepted socket is not available on entry
+    __u64 cgroup;     // of the listening socket, which the accepted one takes
 };
 
 // Use LRU map to automatically evict stale entries if thread dies
@@ -398,7 +402,7 @@ static __always_inline void udp_expect_answer(struct udp_flow_key *key, __u64 no
 // Tells userspace of a UDP flow that `peer` opened, unless it was told or that
 // is more than a pod may have.
 static __always_inline void report_udp_ingress(struct udp_flow_key *flow, const __u8 *local,
-                                               __u64 first, __u64 now)
+                                               __u64 cgroup, __u64 first, __u64 now)
 {
     struct conn_key conn = {
         .inum = flow->inum,
@@ -424,6 +428,7 @@ static __always_inline void report_udp_ingress(struct udp_flow_key *flow, const 
             event->dport = flow->pport;
             event->kind = 4; // UDP ingress
             event->_pad = 0; // ring-buffer memory is not zeroed on reserve
+            event->cgroup = cgroup;
             bpf_ringbuf_submit(event, 0);
             mark_connection_seen(&conn);
         }
@@ -436,13 +441,14 @@ static __always_inline void report_udp_ingress(struct udp_flow_key *flow, const 
 
 // Notes a send on a socket whose port the program chose. True when it answers
 // a peer that spoke first: then it is no connection of this pod's.
-static __always_inline bool udp_note_send(struct udp_flow_key *key, const __u8 *local)
+static __always_inline bool udp_note_send(struct udp_flow_key *key, const __u8 *local,
+                                          __u64 cgroup)
 {
     __u64 now = bpf_ktime_get_ns();
     __u64 first = udp_first(key, now);
     __u64 opened = first ? first : udp_guess_first(key, now, UDP_WE_SPOKE_FIRST);
     if (opened == UDP_PEER_UNREPORTED)
-        report_udp_ingress(key, local, first, now);
+        report_udp_ingress(key, local, cgroup, first, now);
     if (opened >= UDP_PEER_SPOKE_FIRST)
         return true;
     if (!first)
@@ -489,7 +495,8 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
     // Validate socket and get inode - single lookup
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Read socket common structure once (batch read) - ports only; the
@@ -545,7 +552,7 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
             .pport = dport,
         };
         __builtin_memcpy(flow.peer, daddr, IPV6_ADDR_LEN);
-        if (udp_note_send(&flow, saddr))
+        if (udp_note_send(&flow, saddr, cgroup))
             return 0; // An answer
     }
 
@@ -578,6 +585,7 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
     event->dport = dport;
     event->kind = 3; // UDP
     event->_pad = 0; // ring-buffer memory is not zeroed on reserve
+    event->cgroup = cgroup;
 
     // Submit to userspace
     bpf_ringbuf_submit(event, 0);
@@ -616,7 +624,8 @@ int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
 {
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
     if (!port_was_chosen(sk))
         return 0; // A client's socket: this is an answer
@@ -672,7 +681,7 @@ int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
     // recorded. If it is not, the flow is reported once the guessing ends.
     if (!first && udp_guess_first(&key, now, UDP_PEER_SPOKE_FIRST) == UDP_WE_SPOKE_FIRST)
         return 0;
-    report_udp_ingress(&key, local, first, now);
+    report_udp_ingress(&key, local, cgroup, first, now);
     return 0;
 }
 
@@ -703,7 +712,8 @@ int BPF_PROG(trace_tcp_state_change, struct sock *sk, int state)
     // Get network namespace inode
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Apply common filtering helper
@@ -771,6 +781,7 @@ int BPF_PROG(trace_tcp_state_change, struct sock *sk, int state)
     tcp_event->dport = dport;
     tcp_event->kind = direction; // 1=Egress or 2=Ingress
     tcp_event->_pad = 0;
+    tcp_event->cgroup = cgroup;
 
     // Submit to userspace
     bpf_ringbuf_submit(tcp_event, 0);
@@ -785,7 +796,8 @@ int BPF_KPROBE(tcp_accept_entry, struct sock *sk)
     // Early validation - only store context if socket is in tracked namespace
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Store both listening socket and inum for kretprobe
@@ -794,6 +806,7 @@ int BPF_KPROBE(tcp_accept_entry, struct sock *sk)
         .sk = NULL, // Will use new_sk from kretprobe
         .inum = inum,
         .generation = generation,
+        .cgroup = cgroup,
     };
 
     __u32 tid = bpf_get_current_pid_tgid();
@@ -814,6 +827,7 @@ int BPF_KRETPROBE(tcp_accept_exit, struct sock *new_sk)
 
     __u64 inum = ctx_data->inum;
     __u32 generation = ctx_data->generation;
+    __u64 ctx_cgroup = ctx_data->cgroup;
     bpf_map_delete_elem(&tcp_ctx, &tid);
 
     // Check for failed accept
@@ -869,6 +883,7 @@ int BPF_KRETPROBE(tcp_accept_exit, struct sock *new_sk)
     accept_event->dport = dport;
     accept_event->kind = 2; // TCP Ingress
     accept_event->_pad = 0;
+    accept_event->cgroup = ctx_cgroup;
 
     // Submit to userspace
     bpf_ringbuf_submit(accept_event, 0);

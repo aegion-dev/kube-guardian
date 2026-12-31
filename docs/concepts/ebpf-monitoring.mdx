@@ -56,6 +56,15 @@ call. It deletes only rows from before the upgrade. Those about addresses on the
 internet stay until the pod is replaced.
 </Note>
 
+#### Pods on the node's network
+
+Pods with `hostNetwork: true` share one network with each other, the kubelet and
+everything else that runs on the node. There kguardian looks at the cgroup of the
+program that opened the socket, so that each of them has its own connections.
+What the node itself does is recorded only where it reaches a pod: that pod shows
+the node as its peer. This needs cgroup v2; with v1 these pods show no
+connections.
+
 ### Syscall Monitoring
 
 **Hook points:**

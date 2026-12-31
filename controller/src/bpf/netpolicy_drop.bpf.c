@@ -4,6 +4,7 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 #include "helper.h"
+#include "flow_owner.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -72,9 +73,10 @@ struct policy_drop_event {
     __u8 _pad[7];                // 57 explicit: ring-buffer memory is not
                                  //    zeroed on reserve, so unnamed padding
                                  //    would leak kernel bytes to userspace
+    __u64 cgroup;                // 64 as in network_event_data
 };
 
-_Static_assert(sizeof(struct policy_drop_event) == 64,
+_Static_assert(sizeof(struct policy_drop_event) == 72,
                "policy_drop_event layout changed; update PolicyDropEvent in network.rs");
 _Static_assert(__builtin_offsetof(struct policy_drop_event, saddr) == 16, "saddr offset");
 _Static_assert(__builtin_offsetof(struct policy_drop_event, daddr) == 32, "daddr offset");
@@ -106,7 +108,8 @@ int BPF_PROG(trace_tcp_retransmit, struct sock *sk, struct sk_buff *skb, int seg
     // Get network namespace inode
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Read socket info - ports only; addresses come from
@@ -176,6 +179,7 @@ int BPF_PROG(trace_tcp_retransmit, struct sock *sk, struct sk_buff *skb, int seg
                 evt->syn_retries = state_ptr->syn_count;
                 // ring-buffer memory is not zeroed on reserve
                 __builtin_memset(evt->_pad, 0, sizeof(evt->_pad));
+                evt->cgroup = cgroup;
 
                 // Submit to userspace
                 bpf_ringbuf_submit(evt, 0);
@@ -199,7 +203,8 @@ int BPF_PROG(trace_tcp_connect, struct sock *sk, struct sockaddr *uaddr, int add
     // Get network namespace inode
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Read socket info - ports only; addresses come from read_sock_addrs
@@ -251,7 +256,8 @@ int BPF_PROG(trace_tcp_state_change, struct sock *sk, int state)
         // Get network namespace inode
         __u64 inum = 0;
         __u32 generation = 0;
-        if (!get_and_validate_inum(sk, &inum, &generation))
+        __u64 cgroup = 0;
+        if (!flow_owner(sk, &inum, &generation, &cgroup))
             return 0;
 
         // Read socket info - ports only; addresses come from read_sock_addrs
@@ -309,7 +315,8 @@ static __always_inline int handle_udp_send(struct sock *sk, struct msghdr *msg, 
     // Get network namespace inode
     __u64 inum = 0;
     __u32 generation = 0;
-    if (!get_and_validate_inum(sk, &inum, &generation))
+    __u64 cgroup = 0;
+    if (!flow_owner(sk, &inum, &generation, &cgroup))
         return 0;
 
     // Read socket info - ports only; addresses come from read_sock_addrs

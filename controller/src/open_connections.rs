@@ -11,9 +11,10 @@
 use crate::error::Error;
 use crate::models::{ContainerMap, PodInspect};
 use crate::network::{ip_to_wire_addr, NetworkEventData, KIND_EGRESS_TCP, KIND_INGRESS_TCP};
+use crate::network_owner::{generation_of_path, IS_GENERATION};
 use crate::pod_watcher::is_ignored_address;
 use procfs::net::{TcpNetEntry, TcpState};
-use procfs::process::Process;
+use procfs::process::{all_processes, FDTarget, Process};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
@@ -40,7 +41,8 @@ pub async fn run(pods: ContainerMap, out: Sender<NetworkEventData>) -> Result<()
         let mut found = 0;
         for (inum, pod) in due(&pods, &mut seen, now) {
             let Some(pid) = pod.pid else { continue };
-            let events = tokio::task::spawn_blocking(move || read(pid, inum))
+            let shared = pod.host_network;
+            let events = tokio::task::spawn_blocking(move || read(pid, inum, shared))
                 .await
                 .unwrap_or_default();
             found += events.len();
@@ -90,8 +92,9 @@ fn due(pods: &ContainerMap, seen: &mut Seen, now: Instant) -> Vec<(u64, Arc<PodI
         .collect()
 }
 
-/// The open connections of the network `inum`, in which `pid` runs.
-fn read(pid: u32, inum: u64) -> Vec<NetworkEventData> {
+/// The open connections of the network `inum`, in which `pid` runs. `shared`: it
+/// is the node's, and only those of hostNetwork pods are wanted.
+fn read(pid: u32, inum: u64, shared: bool) -> Vec<NetworkEventData> {
     let of = |p: &Process| {
         let all = p.namespaces().ok()?;
         Some(all.0.get(&OsString::from("net"))?.identifier)
@@ -106,10 +109,37 @@ fn read(pid: u32, inum: u64) -> Vec<NetworkEventData> {
     if of(&process) != Some(inum) || !process.is_alive() {
         return Vec::new();
     }
-    events(&all, inum)
+    let owners = shared.then(socket_owners);
+    events(&all, inum, owners.as_ref())
 }
 
-fn events(all: &[TcpNetEntry], inum: u64) -> Vec<NetworkEventData> {
+/// The pods' sockets by number, each with the generation of its pod.
+fn socket_owners() -> HashMap<u64, u32> {
+    let mut owners = HashMap::new();
+    for process in all_processes().into_iter().flatten().flatten() {
+        let of = |p: &Process| {
+            let paths = p.cgroups().ok()?;
+            paths.0.iter().find_map(|c| generation_of_path(&c.pathname))
+        };
+        let Some(generation) = of(&process) else {
+            continue;
+        };
+        for fd in process.fd().into_iter().flatten().flatten() {
+            if let FDTarget::Socket(number) = fd.target {
+                owners.insert(number, generation);
+            }
+        }
+    }
+    owners
+}
+
+/// `owners` where the network is not of one pod: what is not in there is left
+/// out.
+fn events(
+    all: &[TcpNetEntry],
+    inum: u64,
+    owners: Option<&HashMap<u64, u32>>,
+) -> Vec<NetworkEventData> {
     let listening: HashSet<u16> = all
         .iter()
         .filter(|e| e.state == TcpState::Listen)
@@ -128,13 +158,17 @@ fn events(all: &[TcpNetEntry], inum: u64) -> Vec<NetworkEventData> {
             {
                 return None;
             }
+            let cgroup = match owners {
+                Some(owners) => IS_GENERATION | u64::from(*owners.get(&e.inode)?),
+                None => 0,
+            };
             // One for each peer and service, whatever port the client has.
             let service = if kind == KIND_INGRESS_TCP {
                 e.local_address.port()
             } else {
                 e.remote_address.port()
             };
-            told.insert((kind, peer, service))
+            told.insert((cgroup, kind, peer, service))
                 .then(|| NetworkEventData {
                     inum,
                     saddr: ip_to_wire_addr(local),
@@ -143,6 +177,7 @@ fn events(all: &[TcpNetEntry], inum: u64) -> Vec<NetworkEventData> {
                     dport: e.remote_address.port(),
                     kind,
                     _pad: 0,
+                    cgroup,
                 })
         })
         .collect()
