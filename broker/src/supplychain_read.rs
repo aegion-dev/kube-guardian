@@ -2295,6 +2295,10 @@ struct NetRow {
     /// Pods whose traffic is not recorded.
     #[diesel(sql_type = BigInt)]
     unrecorded: i64,
+    /// A Service, Ingress or host port opens one of its pods to addresses
+    /// outside the cluster.
+    #[diesel(sql_type = Bool)]
+    opened: bool,
 }
 
 /// Observed network exposure of one workload. See the endpoint docs for
@@ -2324,7 +2328,8 @@ pub struct NetworkExposure {
     /// `exposedVia`) but never makes `exposed` true on its own.
     pub ingress_from_nodes: i64,
     /// true: ingress from outside the namespace, an unattributed peer or
-    /// a public IP was observed; `exposedVia` says which. false: INGRESS
+    /// a public IP was observed, or something opens it to addresses outside
+    /// the cluster; `exposedVia` says which. false: INGRESS
     /// flows were observed in the window and none came from outside
     /// (node-only ingress reads false, with `node` in `exposedVia`).
     /// null: unknown (no pods, or no ingress flows captured in the
@@ -2332,7 +2337,8 @@ pub struct NetworkExposure {
     /// reached".
     pub exposed: Option<bool>,
     /// The ingress classes observed from outside the workload's pods:
-    /// any of `other_namespace`, `unattributed`, `public_ip`, `node`.
+    /// any of `other_namespace`, `unattributed`, `public_ip`, `node`, and
+    /// `outside_access` for what is configured rather than observed.
     /// `exposed` is true when any class other than `node` is present.
     pub exposed_via: Vec<&'static str>,
 }
@@ -2499,9 +2505,14 @@ SELECT w.idx, \
         FILTER (WHERE i.ingress AND (i.peer_kind IS NULL OR i.peer_kind = 'internet') AND i.traffic_in_out_ip IS NOT NULL)) \
         [1:$6], '{}') AS unresolved_ips, \
     count(DISTINCT i.traffic_in_out_ip) FILTER (WHERE i.ingress AND (i.peer_kind IS NULL OR i.peer_kind = 'internet')) \
-        AS unresolved \
+        AS unresolved, \
+    EXISTS (SELECT 1 FROM outside_access o CROSS JOIN LATERAL jsonb_array_elements(o.groups) g \
+        WHERE o.cluster_id = 'primary' AND o.namespace = w.ns AND g ->> 'state' = 'open' \
+          AND o.updated_at >= timezone('UTC', NOW()) - make_interval(secs => $7) \
+          AND g -> 'pods' ?| ARRAY(SELECT pods.pod_name::text FROM pods WHERE pods.idx = w.idx)) \
+        AS opened \
 FROM w LEFT JOIN flows i ON i.idx = w.idx \
-GROUP BY w.idx ORDER BY w.idx";
+GROUP BY w.idx, w.ns ORDER BY w.idx";
 
 /// Observed network exposure of each (namespace, kind, name) in `keys`,
 /// in the same order. One statement for all of them. Shared by the
@@ -2522,6 +2533,7 @@ pub(crate) fn network_exposure_for(
         .bind::<Integer, _>(window_hours as i32)
         .bind::<BigInt, _>(EXPOSURE_PODS_PER_WORKLOAD)
         .bind::<Integer, _>(EXPOSURE_PEERS_PER_WORKLOAD as i32)
+        .bind::<Double, _>(crate::outside_access::STALE_SECS as f64)
         .load(conn)?;
     Ok((0..keys.len())
         .map(|p| network_from(net.iter().find(|n| n.idx == p as i64 + 1), window_hours))
@@ -2568,6 +2580,13 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
     if r.from_nodes > 0 {
         via.push("node");
     }
+    if r.pods == 0 || r.ingress_flows == 0 {
+        via.clear();
+    }
+    if r.opened {
+        // Whoever comes through it can look like a node, or not have come yet.
+        via.push("outside_access");
+    }
     NetworkExposure {
         window_hours,
         pods_observed: r.pods,
@@ -2579,7 +2598,9 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
         ingress_from_nodes: r.from_nodes,
         // No pods or no captured ingress: nothing inbound was observed, so
         // unknown (egress proves nothing).
-        exposed: if r.pods == 0
+        exposed: if r.opened {
+            Some(true)
+        } else if r.pods == 0
             || r.ingress_flows == 0
             // Nothing seen from outside, and nobody looked.
             || (!outside && r.unrecorded > 0)
@@ -2588,11 +2609,7 @@ fn network_from(row: Option<&NetRow>, window_hours: i64) -> NetworkExposure {
         } else {
             Some(outside)
         },
-        exposed_via: if r.pods == 0 || r.ingress_flows == 0 {
-            Vec::new()
-        } else {
-            via
-        },
+        exposed_via: via,
     }
 }
 
@@ -3030,6 +3047,7 @@ mod tests {
         assert_eq!(n.exposed, None);
         let row = NetRow {
             unrecorded: 0,
+            opened: false,
             idx: 1,
             pods: 0,
             flows: 0,
@@ -3039,6 +3057,22 @@ mod tests {
             unresolved_ips: vec![],
             unresolved: 0,
         };
+        // Open by configuration: exposed before anybody called.
+        for (pods, from_nodes) in [(1, 0), (1, 2)] {
+            let open = network_from(
+                Some(&NetRow {
+                    opened: true,
+                    pods,
+                    from_nodes,
+                    ingress_flows: from_nodes,
+                    ..row.clone()
+                }),
+                24,
+            );
+            assert_eq!(open.exposed, Some(true));
+            assert_eq!(open.exposed_via.last(), Some(&"outside_access"));
+            assert_eq!(open.exposed_via.len(), 1 + usize::from(from_nodes > 0));
+        }
         assert_eq!(network_from(Some(&row), 24).exposed, None, "no pods");
         let silent = NetRow {
             unrecorded: 0,

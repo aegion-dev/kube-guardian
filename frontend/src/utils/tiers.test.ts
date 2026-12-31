@@ -163,6 +163,9 @@ test('IMG-06: ingress from nodes alone is a neutral chip that names kubelet prob
   expect(later.title).not.toMatch(/still counts/);
   // Anything beyond the node is exposure; so is "exposed" with no source named, since the Broker said so.
   expect(exposureFactor(true, ['node', 'other_namespace'])!.tone).toBe('risk');
+  const open = exposureFactor(true, ['node', 'outside_access'])!;
+  expect(open.label).toBe('Exposed: open from outside the cluster, node');
+  expect(open.title).toMatch(/opens it to addresses outside/);
   expect(exposureFactor(true, ['public_ip'])!.label).toBe('Exposed: public IP');
   expect(exposureFactor(true, [])!.tone).toBe('risk');
   expect(exposureFactor(false)!.tone).toBe('neutral');

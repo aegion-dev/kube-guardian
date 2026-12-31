@@ -97,7 +97,7 @@ export interface ExposedImage {
   packages: ExposedPackage[];
 }
 
-export type ExposedVia = 'other_namespace' | 'unattributed' | 'public_ip' | 'node';
+export type ExposedVia = 'other_namespace' | 'unattributed' | 'public_ip' | 'node' | 'outside_access';
 
 export interface NetworkExposure {
   windowHours: number;

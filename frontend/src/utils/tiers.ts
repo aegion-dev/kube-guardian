@@ -178,11 +178,12 @@ const VIA_LABEL: Record<ExposedVia, string> = {
   other_namespace: 'other namespace',
   unattributed: 'unattributed peer',
   node: 'node',
+  outside_access: 'open from outside the cluster',
 };
 
 export function exposedViaText(via: ExposedVia[]): string {
   // Most alarming first.
-  const order: ExposedVia[] = ['public_ip', 'unattributed', 'other_namespace', 'node'];
+  const order: ExposedVia[] = ['public_ip', 'outside_access', 'unattributed', 'other_namespace', 'node'];
   return order.filter((v) => via.includes(v)).map((v) => VIA_LABEL[v]).join(', ');
 }
 
@@ -205,7 +206,9 @@ export function exposureFactor(exposed: boolean | null | undefined, via: Exposed
   if (exposed === true) {
     return {
       key: 'exposure', tone: 'risk', label: `Exposed: ${exposedViaText(via) || 'outside ingress'}`,
-      title: `Observed ingress from outside the workload's namespace in the last ${days}d. Observed flows only.`,
+      title: via.includes('outside_access')
+        ? 'A Service, Ingress, route or host port opens it to addresses outside the cluster. Its profile lists them under outside access.'
+        : `Observed ingress from outside the workload's namespace in the last ${days}d. Observed flows only.`,
     };
   }
   if (exposed === false) {

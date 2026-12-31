@@ -333,7 +333,7 @@ export function trimCveList(
 // --- GET /vulnerabilities/{id}/exposure ---------------------------------------
 
 export const EXPOSURE_NOTE =
-  "Exposure is observed traffic, not reachability analysis. network.exposed true means ingress was seen from outside the workload's namespace, from unattributed or public IPs, or from node IPs (exposedVia names which: other_namespace, unattributed, public_ip, node; node also covers kubelet probes and NodePort/LoadBalancer traffic). false means ingress flows were observed in the window (ingressFlowsObserved > 0) and none came from outside; it is not proof that none is possible. null means no ingress was observed at all, even if the workload had egress: UNKNOWN, never 'not exposed'. " +
+  "Exposure is observed traffic, and what is configured to open the workload to the outside where that is reported. network.exposed true means ingress was seen from outside the workload's namespace or from unattributed or public IPs, or that a Service, Ingress, route or host port opens it to addresses outside the cluster (exposedVia names which: other_namespace, unattributed, public_ip, outside_access). node in exposedVia is not exposure by itself: it covers kubelet probes and NodePort/LoadBalancer traffic. false means ingress flows were observed in the window (ingressFlowsObserved > 0) and none came from outside; it is not proof that none is possible. null means no ingress was observed at all, even if the workload had egress: UNKNOWN, never 'not exposed'. " +
   "running false means the workload is not running this image now. " +
   IN_USE_NOTE;
 
