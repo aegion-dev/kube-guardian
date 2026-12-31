@@ -295,7 +295,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
 ]
 
 [[package]]
@@ -1342,7 +1342,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -1421,7 +1421,7 @@ dependencies = [
  "pest_derive",
  "regex",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
 ]
 
 [[package]]
@@ -1476,7 +1476,7 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "serde_norway",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "time",
  "tokio",
  "tracing",
@@ -1527,7 +1527,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "tokio",
  "tokio-util",
  "tower",
@@ -1552,7 +1552,7 @@ dependencies = [
  "serde",
  "serde-value",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
 ]
 
 [[package]]
@@ -1590,7 +1590,7 @@ dependencies = [
  "pin-project",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2194,7 +2194,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "tokio",
  "tracing",
  "web-time",
@@ -2217,7 +2217,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.27",
+ "thiserror 2.0.28",
  "tinyvec",
  "tracing",
  "web-time",
@@ -2901,11 +2901,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.27"
+version = "2.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
+checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
 dependencies = [
- "thiserror-impl 2.0.27",
+ "thiserror-impl 2.0.28",
 ]
 
 [[package]]
@@ -2921,9 +2921,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.27"
+version = "2.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
+checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
 dependencies = [
  "proc-macro2",
  "quote",
