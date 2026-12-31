@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kguardian-dev/kguardian/supplychain-matcher/internal/engine"
 )
 
 func envMap(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -47,7 +49,7 @@ func TestProbeAndCommands(t *testing.T) {
 		t.Error("probe status mapping")
 	}
 	var out bytes.Buffer
-	if run([]string{"version"}, envMap(nil), &out, &errb) != 0 || !strings.Contains(out.String(), "v0.119.0") {
+	if run([]string{"version"}, envMap(nil), &out, &errb) != 0 || !strings.Contains(out.String(), engine.GrypeVersion) {
 		t.Errorf("version: %q", out.String())
 	}
 	if run(nil, envMap(nil), &out, &errb) != 2 || run([]string{"bogus"}, envMap(nil), &out, &errb) != 2 {

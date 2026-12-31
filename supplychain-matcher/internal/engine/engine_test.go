@@ -14,10 +14,12 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anchore/grype/grype/distro"
 	"github.com/anchore/grype/grype/match"
 	"github.com/anchore/grype/grype/pkg"
 	"github.com/anchore/grype/grype/vulnerability"
@@ -188,11 +190,11 @@ func TestRefreshSwapsKeepsAndCloses(t *testing.T) {
 	built := time.Date(2026, 9, 25, 6, 31, 49, 0, time.UTC)
 	var next *fakeProvider
 	var nextErr error
-	e.load = func(bool) (vulnerability.Provider, *vulnerability.ProviderStatus, error) {
+	e.load = func(bool) (loaded, error) {
 		if nextErr != nil {
-			return nil, nil, nextErr
+			return loaded{}, nextErr
 		}
-		return next, &vulnerability.ProviderStatus{Built: built, SchemaVersion: "v6.1.9"}, nil
+		return loaded{prov: next, status: &vulnerability.ProviderStatus{Built: built, SchemaVersion: "v6.1.9"}}, nil
 	}
 	if _, err := e.Match(context.Background(), nil); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("match before load: %v", err)
@@ -250,10 +252,11 @@ func TestMatchRealDB(t *testing.T) {
 	os12 := wire.Component{Name: "debian", Version: "12", Type: "operating-system"}
 	count := func(cs ...wire.Component) int {
 		start := time.Now()
-		vs, err := e.Match(context.Background(), cs)
+		res, err := e.Match(context.Background(), cs)
 		if err != nil {
 			t.Fatal(err)
 		}
+		vs := res.Vulnerabilities
 		t.Logf("%d vulnerabilities in %v", len(vs), time.Since(start))
 		return len(vs)
 	}
@@ -272,6 +275,117 @@ func TestMatchRealDB(t *testing.T) {
 	// The alpine 3.20 SBOM (distro only in PURL qualifiers) must match
 	// without error; this release has no open distro advisories.
 	_ = count(alpineComponents(t)...)
+
+	// What a clean result says nothing about, with packages of real images.
+	match := func(cs ...wire.Component) *wire.Result {
+		t.Helper()
+		res, err := e.Match(context.Background(), cs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	musl := func(v string) []wire.Component {
+		return []wire.Component{{Name: "alpine", Version: v, Type: "operating-system"},
+			{Name: "musl", Version: "1.2.4_git20230717-r4", Type: "apk", PURL: "pkg:apk/alpine/musl@1.2.4_git20230717-r4?arch=x86_64"}}
+	}
+	for _, c := range []struct {
+		what string
+		res  *wire.Result
+		eosl bool
+		left int
+	}{
+		{"debian 9", match(wire.Component{Name: "debian", Version: "9.12", Type: "operating-system"}, libc6), true, 0},
+		{"debian 13", match(wire.Component{Name: "debian", Version: "13.8", Type: "operating-system"}, libc6), false, 0},
+		{"alpine 3.19", match(musl("3.19.9")...), true, 0},
+		{"alpine 3.24", match(musl("3.24.4")...), false, 0},
+		{"no distribution", match(libc6), false, 1},
+		{"unknown distribution", match(wire.Component{Name: "myos", Version: "1", Type: "operating-system"}, libc6), false, 1},
+	} {
+		if c.res.OS.EOSL != c.eosl || c.res.NotCompared.Total != c.left {
+			t.Errorf("%s: %+v %+v", c.what, c.res.OS, c.res.NotCompared)
+		}
+	}
+	node := match(wire.Component{Name: "node", Version: "18.0.0", Type: "binary", PURL: "pkg:generic/node@18.0.0", FilePaths: []string{"/usr/local/bin/node"}})
+	if len(node.Vulnerabilities) == 0 || node.NotCompared.Total != 0 {
+		t.Errorf("node 18.0.0 has known vulnerabilities: %d, %+v", len(node.Vulnerabilities), node.NotCompared)
+	} else if v := node.Vulnerabilities[0]; v.Package.Name != "node" || len(v.FilePaths) != 1 {
+		t.Errorf("%+v", v)
+	}
+	java := match(wire.Component{Name: "openjdk", Version: "17.0.1+12", Type: "binary", PURL: "pkg:generic/oracle/openjdk@17.0.1%2B12"})
+	if len(java.Vulnerabilities) == 0 || java.NotCompared.Total != 0 {
+		t.Errorf("openjdk 17.0.1: %d, %+v", len(java.Vulnerabilities), java.NotCompared)
+	}
+	t.Logf("node 18.0.0: %d, openjdk 17.0.1: %d", len(node.Vulnerabilities), len(java.Vulnerabilities))
+	for _, p := range []string{"node@24.24.0", "node@26.15.1", "busybox@1.38.0", "python@3.14.11", "postgresql@19.0", "postgresql@18.7", "redis@7.0.0"} {
+		name, version, _ := strings.Cut(p, "@")
+		res := match(wire.Component{Name: name, Version: version, Type: "binary", PURL: "pkg:generic/" + p})
+		var ids []string
+		for _, v := range res.Vulnerabilities {
+			ids = append(ids, v.ID)
+			// Entries without a version: Debian's packaging, and Lua there.
+			if v.ID == "CVE-2017-8806" || v.ID == "CVE-2022-0543" {
+				t.Errorf("%s: %s", p, v.ID)
+			}
+		}
+		t.Logf("%s: %d %.200v", p, len(ids), ids)
+		if res.NotCompared.Total != 0 {
+			t.Errorf("%s: %+v", p, res.NotCompared)
+		}
+	}
+}
+
+func TestWhatIsNotCompared(t *testing.T) {
+	debian := distro.New(distro.Debian, "12", "")
+	other := distro.New(distro.Type("myos"), "1", "")
+	known := func(d *distro.Distro) bool { return d.Type == distro.Debian }
+	pkgs := []pkg.Package{
+		{Name: "libc6", Version: "2.36", Type: "deb", Distro: debian},
+		{Name: "libssl3", Version: "3.0", Type: "deb"},
+		{Name: "libz", Version: "1", Type: "deb", Distro: other},
+		{Name: "express", Version: "4.18.2", Type: "npm", PURL: "pkg:npm/express@4.18.2"},
+		{Name: "app", Version: "UNKNOWN", Type: "go-module", PURL: "pkg:golang/example.com/app"},
+		{Name: "node", Version: "24.24.0", Type: "binary", PURL: "pkg:generic/node@24.24.0"},
+		{Name: "openjdk", Version: "21", Type: "binary", PURL: "pkg:generic/oracle/openjdk@21"},
+		{Name: "libavif", Version: "1.4.2", Type: "UnknownPackage", PURL: "pkg:generic/libavif"},
+		{Name: "gui-64", Version: "UNKNOWN", Type: "binary"},
+	}
+	cs := []wire.Component{
+		{Name: "gui-64", Version: "UNKNOWN", FilePaths: []string{"/usr/lib/python3/setuptools/gui-64.exe"}},
+		{Name: "node", Version: "24.24.0", FilePaths: []string{"/usr/local/bin/node"}},
+	}
+	got := prepare(pkgs, cs, known)
+	want := []wire.NotComparedPackage{
+		{Name: "libssl3", Version: "3.0", Why: wire.NoDistro},
+		{Name: "libz", Version: "1", Why: wire.NoDistro},
+		{Name: "app", Version: "UNKNOWN", Why: wire.NoVersion},
+		{Name: "libavif", Version: "1.4.2", Why: wire.NoAdvisories},
+	}
+	if got.Total != len(want) || !slices.Equal(got.Packages, want) {
+		t.Errorf("%+v", got)
+	}
+	if n := len(pkgs[5].CPEs); n == 0 || pkgs[5].CPEs[0].Attributes.Version != "24.24.0" {
+		t.Errorf("node: %+v", pkgs[5].CPEs)
+	}
+	for _, p := range programCPEs()["/node"] {
+		if p.Attributes.Version == "24.24.0" {
+			t.Error("the list itself was changed")
+		}
+	}
+	many := make([]pkg.Package, 3*wire.MaxNotCompared)
+	if got := prepare(many, nil, known); got.Total != len(many) || len(got.Packages) != wire.MaxNotCompared {
+		t.Errorf("%d, %d named", got.Total, len(got.Packages))
+	}
+}
+
+func TestGrypeVersionIsTheOneInGoMod(t *testing.T) {
+	mod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mod), "github.com/anchore/grype "+GrypeVersion+"\n") {
+		t.Errorf("reported as %s", GrypeVersion)
+	}
 }
 
 // A NaN or Inf CVSS score is no score: that finding is kept without it, and

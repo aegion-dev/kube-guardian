@@ -47,6 +47,7 @@ fn image(state: &'static str, rated: bool, likely: i64) -> ImageVulnView {
             ..Default::default()
         }),
         rated,
+        not_compared: None,
         top: Value::Null,
     }
 }

@@ -471,6 +471,52 @@ pub struct WireOs {
     pub eosl: Option<bool>,
 }
 
+/// Packages the scanner found and could not look up: nothing found in them does
+/// not mean there is nothing.
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
+pub struct WireNotCompared {
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub packages: Vec<WireNotComparedPackage>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
+pub struct WireNotComparedPackage {
+    pub name: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub why: String,
+}
+
+/// Packages of [`WireNotCompared`] kept by name.
+const MAX_NOT_COMPARED: usize = 50;
+/// No version stated, a distribution the database does not have, or a kind of
+/// package nobody publishes advisories for.
+const NOT_COMPARED_REASONS: [&str; 3] = ["no_version", "no_distro", "no_advisories"];
+
+fn normalise_not_compared(n: WireNotCompared) -> WireNotCompared {
+    let packages: Vec<_> = n
+        .packages
+        .into_iter()
+        .filter(|p| NOT_COMPARED_REASONS.contains(&p.why.as_str()))
+        .filter_map(|p| {
+            Some(WireNotComparedPackage {
+                name: clean(Some(&p.name), LEN_NAME)?,
+                version: clean(p.version.as_deref(), LEN_VERSION),
+                why: p.why,
+            })
+        })
+        .take(MAX_NOT_COMPARED)
+        .collect();
+    WireNotCompared {
+        total: n
+            .total
+            .clamp(packages.len() as i64, MAX_SBOM_COMPONENTS as i64),
+        packages,
+    }
+}
+
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
 pub struct WireWorkloadRef {
     #[serde(default)]
@@ -562,6 +608,8 @@ pub struct WireImageVulnerabilities {
     pub db_updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub os: WireOs,
+    #[serde(default)]
+    pub not_compared: Option<WireNotCompared>,
     #[serde(default, deserialize_with = "de_observed_in")]
     pub observed_in: Vec<WireWorkloadRef>,
     #[serde(default, deserialize_with = "de_vulnerabilities")]
@@ -682,6 +730,7 @@ pub struct Header {
     pub os_family: Option<String>,
     pub os_name: Option<String>,
     pub os_eosl: bool,
+    pub not_compared: Option<WireNotCompared>,
     pub observed_in: Vec<WireWorkloadRef>,
     pub content_hash: String,
     pub sbom_format: Option<String>,
@@ -1048,6 +1097,7 @@ fn build_header(
         os_family: None,
         os_name: None,
         os_eosl: false,
+        not_compared: None,
         observed_in: obs,
         content_hash: String::new(),
         sbom_format: None,
@@ -1098,6 +1148,7 @@ pub fn normalise_vulnerabilities(
     header.os_family = clean(p.os.family.as_deref(), LEN_SHORT);
     header.os_name = clean(p.os.name.as_deref(), LEN_SHORT);
     header.os_eosl = p.os.eosl.unwrap_or(false);
+    header.not_compared = p.not_compared.map(normalise_not_compared);
     header.sbom_sources = p
         .sbom_source
         .iter()
@@ -1415,14 +1466,14 @@ const HEADER_UPSERT_SQL: &str = "\
 INSERT INTO vuln_sources (digest, source, kind, digest_kind, platform_manifests, manifest_digests, \
     index_digest, \
     image_ref, registry, repository, norm_repository, tag, scanner_name, scanner_vendor, \
-    scanner_version, scanned_at, db_updated_at, os_family, os_name, os_eosl, observed_in, \
+    scanner_version, scanned_at, db_updated_at, os_family, os_name, os_eosl, not_compared, observed_in, \
     content_hash, sbom_format, sbom_spec_version, item_count, sbom_sources, sbom_trust, \
     attestation, received_at) \
 SELECT r.digest, r.source, r.kind, r.digest_kind, r.platform_manifests, r.manifest_digests, \
     r.index_digest, \
     r.image_ref, r.registry, r.repository, r.norm_repository, r.tag, r.scanner_name, \
     r.scanner_vendor, r.scanner_version, r.scanned_at, r.db_updated_at, r.os_family, r.os_name, \
-    r.os_eosl, r.observed_in, r.content_hash, r.sbom_format, r.sbom_spec_version, r.item_count, \
+    r.os_eosl, r.not_compared, r.observed_in, r.content_hash, r.sbom_format, r.sbom_spec_version, r.item_count, \
     r.sbom_sources, r.sbom_trust, r.attestation, timezone('UTC', NOW()) \
 FROM jsonb_populate_record(NULL::vuln_sources, $1::jsonb) r \
 ON CONFLICT (digest, source, kind) DO UPDATE SET \
@@ -1434,7 +1485,8 @@ ON CONFLICT (digest, source, kind) DO UPDATE SET \
     scanner_name = EXCLUDED.scanner_name, scanner_vendor = EXCLUDED.scanner_vendor, \
     scanner_version = EXCLUDED.scanner_version, scanned_at = EXCLUDED.scanned_at, \
     db_updated_at = EXCLUDED.db_updated_at, os_family = EXCLUDED.os_family, \
-    os_name = EXCLUDED.os_name, os_eosl = EXCLUDED.os_eosl, observed_in = EXCLUDED.observed_in, \
+    os_name = EXCLUDED.os_name, os_eosl = EXCLUDED.os_eosl, \
+    not_compared = EXCLUDED.not_compared, observed_in = EXCLUDED.observed_in, \
     content_hash = EXCLUDED.content_hash, sbom_format = EXCLUDED.sbom_format, \
     sbom_spec_version = EXCLUDED.sbom_spec_version, item_count = EXCLUDED.item_count, \
     sbom_sources = EXCLUDED.sbom_sources, sbom_trust = EXCLUDED.sbom_trust, \

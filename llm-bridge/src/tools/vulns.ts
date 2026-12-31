@@ -178,6 +178,13 @@ function trimReport(r: unknown): unknown {
   if (!isRecord(r)) return r;
   const o = pick(r, REPORT_KEYS);
   capInto(o, r, "sbomSources", VULN_CAPS.sbomSources);
+  if (isRecord(r.notCompared)) {
+    o.notCompared = { total: r.notCompared.total };
+    if (Array.isArray(r.notCompared.packages)) {
+      (o.notCompared as Record<string, unknown>).packages = r.notCompared.packages.slice(0, 10)
+        .filter(isRecord).map((p) => pick(p, ["name", "version", "why"]));
+    }
+  }
   return o;
 }
 

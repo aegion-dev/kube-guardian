@@ -33,7 +33,7 @@ type failMatcher struct {
 	calls  int
 }
 
-func (f *failMatcher) Match(ctx context.Context, _ *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (f *failMatcher) Match(ctx context.Context, _ *types.ImageSBOM) (*Result, error) {
 	f.mu.Lock()
 	f.calls++
 	p, err, block := f.panics, f.err, f.block
@@ -45,7 +45,7 @@ func (f *failMatcher) Match(ctx context.Context, _ *types.ImageSBOM) ([]types.Vu
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return nil, err
+	return &Result{}, err
 }
 func (f *failMatcher) setErr(err error) { f.mu.Lock(); f.err = err; f.mu.Unlock() }
 func (f *failMatcher) DB() DBInfo {

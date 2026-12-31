@@ -37,7 +37,7 @@ const (
 
 // Engine is the slice of *engine.Engine the server uses.
 type Engine interface {
-	Match(ctx context.Context, cs []wire.Component) ([]wire.Vulnerability, error)
+	Match(ctx context.Context, cs []wire.Component) (*wire.Result, error)
 	DB() wire.DB
 	Loaded() bool
 }
@@ -118,7 +118,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	vulns, err := s.Engine.Match(ctx, req.Components)
+	res, err := s.Engine.Match(ctx, req.Components)
 	switch {
 	case errors.Is(err, engine.ErrNotReady):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -128,6 +128,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "match failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	vulns := res.Vulnerabilities
 	if len(vulns) > wire.MaxFindings {
 		s.Log.WithFields(logrus.Fields{"digest": req.Image.Digest, "findings": len(vulns), "max": wire.MaxFindings}).
 			Warn("match result too large: answering 413")
@@ -135,7 +136,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 			http.StatusRequestEntityTooLarge)
 		return
 	}
-	n, err := writeMatch(w, s.Engine.DB(), vulns)
+	n, err := writeMatch(w, s.Engine.DB(), res)
 	switch {
 	case errors.Is(err, errEncode):
 		// Our bug, not the client. If nothing has reached the client yet
@@ -160,16 +161,20 @@ var errEncode = errors.New("encoding match response")
 // writeMatch streams a wire.MatchResponse one finding at a time, so the
 // whole body is never held in memory, and returns the bytes written and
 // the first write error (the client went away).
-func writeMatch(w http.ResponseWriter, db wire.DB, vulns []wire.Vulnerability) (int64, error) {
+func writeMatch(w http.ResponseWriter, db wire.DB, res *wire.Result) (int64, error) {
 	w.Header().Set("Content-Type", "application/json")
 	cw := &countingWriter{w: w}
 	bw := bufio.NewWriterSize(cw, 64<<10)
-	dbJSON, err := json.Marshal(db)
+	head, err := json.Marshal(struct {
+		DB          wire.DB          `json:"db"`
+		OS          wire.OS          `json:"os"`
+		NotCompared wire.NotCompared `json:"not_compared"`
+	}{db, res.OS, res.NotCompared})
 	if err != nil {
-		return 0, fmt.Errorf("%w: db: %w", errEncode, err)
+		return 0, fmt.Errorf("%w: head: %w", errEncode, err)
 	}
-	_, _ = bw.WriteString(`{"db":`)
-	_, _ = bw.Write(dbJSON)
+	vulns := res.Vulnerabilities
+	_, _ = bw.Write(head[:len(head)-1])
 	_, _ = bw.WriteString(`,"vulnerabilities":[`)
 	for i := range vulns {
 		if i > 0 {

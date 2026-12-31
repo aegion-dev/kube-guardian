@@ -11,7 +11,9 @@ function caveatOf(state: string): string | null {
     case 'scanned':
       return null;
     case 'stale':
-      return 'The last scan is more than 30 days old, so newer vulnerabilities are missing.';
+      return 'The last scan, or the vulnerability database it used, is more than 30 days old, so newer vulnerabilities are missing.';
+    case 'os_unsupported':
+      return "The image's operating system release is past its end of life. Nobody writes advisories for it any more, so newer vulnerabilities are missing.";
     case 'platform_unknown':
       return 'This image has several platforms, and the scan may not cover the one running here.';
     case 'partial_sbom':
@@ -49,6 +51,11 @@ function ImageRow({ i }: { i: ImageVulnState }) {
         <p className="text-secondary">Not scanned. Its vulnerabilities are unknown, not zero.</p>
       )}
       {caveat && <p className="text-severity-medium">{caveat}</p>}
+      {!!i.notCompared && (
+        <p className="text-tertiary">
+          {i.notCompared} {i.notCompared === 1 ? 'package' : 'packages'} could not be looked up, so {i.notCompared === 1 ? 'its' : 'their'} vulnerabilities are unknown. The image page names {i.notCompared === 1 ? 'it' : 'them'}.
+        </p>
+      )}
       {i.top.length > 0 && (
         <ul className="space-y-1">
           {i.top.map((v) => (

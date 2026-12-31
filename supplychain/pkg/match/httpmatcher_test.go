@@ -35,6 +35,7 @@ func TestHTTPMatcherRoundTrip(t *testing.T) {
 			_ = json.NewDecoder(zr).Decode(&req)
 			gotDigest, gotComps = req.Image.Digest, len(req.Components)
 			_, _ = w.Write([]byte(`{"db":{"built":"2026-09-25T06:31:49Z","schema_version":"v6.1.9","loaded":true,"scanner":"grype v0.119.0"},
+			"os":{"family":"debian","name":"9.12","eosl":true},"not_compared":{"total":2,"packages":[{"name":"libavif","version":"1.4.2","why":"no_advisories"}]},
 			"vulnerabilities":[{"id":"CVE-2099-1","package":{"name":"libc6","version":"2.36-9+deb12u10","type":"deb","purl":"pkg:deb/debian/libc6@2.36-9%2Bdeb12u10"},
 			"fixed_version":"2.36-9+deb12u11","severity":"HIGH","score":7.8,"kev":true,"kev_date_added":"2024-01-02T00:00:00Z","epss":0.42,"epss_percentile":0.97,
 			"cvss":{"nvd@nist.gov":{"v3_score":7.8,"v3_vector":"CVSS:3.1/AV:L"}},"class":"os-pkgs","file_paths":["lib/x86_64-linux-gnu/libc.so.6"]}]}`))
@@ -49,7 +50,7 @@ func TestHTTPMatcherRoundTrip(t *testing.T) {
 	if db.Built.IsZero() || db.SchemaVersion != "v6.1.9" {
 		t.Fatalf("db %+v", db)
 	}
-	vs, err := m.Match(context.Background(), &types.ImageSBOM{Image: types.ImageRef{Digest: "sha256:abc"},
+	res, err := m.Match(context.Background(), &types.ImageSBOM{Image: types.ImageRef{Digest: "sha256:abc"},
 		Components: []types.Component{{Name: "libc6"}, {Name: "debian", Type: "operating-system"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,10 @@ func TestHTTPMatcherRoundTrip(t *testing.T) {
 	if gotDigest != "sha256:abc" || gotComps != 2 {
 		t.Errorf("request: %s %d", gotDigest, gotComps)
 	}
+	if !res.OS.EOSL || res.OS.Name != "9.12" || res.NotCompared == nil || res.NotCompared.Total != 2 || res.NotCompared.Packages[0].Why != "no_advisories" {
+		t.Errorf("coverage: %+v %+v", res.OS, res.NotCompared)
+	}
+	vs := res.Vulnerabilities
 	v := vs[0]
 	if len(vs) != 1 || !v.KnownExploited || v.KEVDateAdded == nil || v.EPSS == nil || *v.EPSS != 0.42 ||
 		v.EPSSPercentile == nil || v.FixedVersion != "2.36-9+deb12u11" || v.CVSS["nvd@nist.gov"].V3Score == nil || len(v.FilePaths) != 1 {

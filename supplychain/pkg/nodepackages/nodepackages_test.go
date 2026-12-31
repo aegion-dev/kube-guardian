@@ -27,7 +27,7 @@ type fakeMatcher struct {
 
 func (m *fakeMatcher) DB() match.DBInfo       { return match.DBInfo{Built: m.db} }
 func (m *fakeMatcher) Scanner() types.Scanner { return types.Scanner{Name: "grype", Version: "v1"} }
-func (m *fakeMatcher) Match(_ context.Context, s *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (m *fakeMatcher) Match(_ context.Context, s *types.ImageSBOM) (*match.Result, error) {
 	var names []string
 	for _, c := range s.Components {
 		names = append(names, c.Name)
@@ -36,7 +36,7 @@ func (m *fakeMatcher) Match(_ context.Context, s *types.ImageSBOM) ([]types.Vuln
 	if m.err != nil {
 		return nil, m.err
 	}
-	return []types.Vulnerability{{ID: "CVE-1", Severity: "HIGH", Package: types.Package{Name: names[0], Version: s.Components[0].Version}}}, nil
+	return &match.Result{Vulnerabilities: []types.Vulnerability{{ID: "CVE-1", Severity: "HIGH", Package: types.Package{Name: names[0], Version: s.Components[0].Version}}}}, nil
 }
 
 // fakeBroker speaks the broker's HTTP interface.

@@ -22,8 +22,8 @@ import (
 // fixedEngine answers every match with vulns.
 type fixedEngine struct{ vulns []wire.Vulnerability }
 
-func (f fixedEngine) Match(context.Context, []wire.Component) ([]wire.Vulnerability, error) {
-	return f.vulns, nil
+func (f fixedEngine) Match(context.Context, []wire.Component) (*wire.Result, error) {
+	return &wire.Result{Vulnerabilities: f.vulns}, nil
 }
 func (fixedEngine) DB() wire.DB  { return wire.DB{Loaded: true, Scanner: "grype v0.119.0"} }
 func (fixedEngine) Loaded() bool { return true }

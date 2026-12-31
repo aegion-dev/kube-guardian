@@ -276,7 +276,8 @@ severe first.
     {"source": "trivy-operator", "reportDigest": "sha256:9f86…", "join": "platform_manifest",
      "digestKind": "index", "scannedAt": "2026-09-20T08:00:00", "dbUpdatedAt": null,
      "scannerName": "Trivy", "scannerVersion": "0.58.1", "osFamily": "alpine",
-     "osName": "3.20.3", "osEosl": false, "itemCount": 12, "sbomSources": [],
+     "osName": "3.20.3", "osEosl": false, "notCompared": null,
+     "itemCount": 12, "sbomSources": [],
      "sbomTrust": "scanned", "…": "…"}
   ],
   "items": [
@@ -295,6 +296,15 @@ severe first.
   "nextAfter": "3.4812"
 }
 ```
+
+`osEosl` is `true` when the distribution's release is past its end of life:
+nobody writes advisories for it any more, so a short list there is not good
+news. `notCompared` is `{"total": 2, "packages": [{"name": "libavif",
+"version": "1.4.2", "why": "no_advisories"}]}`: packages in the image the scanner
+could not look up, at most 50 by name. `why` is `no_version`, `no_distro` (its
+distribution is unknown, or not in the database) or `no_advisories` (nobody
+publishes advisories for that kind of package). It is `null` when the source
+does not say, as with Trivy Operator.
 
 An empty `reports` list means no vulnerability data for this image. That
 is unknown, not clean. `title` and `primaryUrl` are third-party text:

@@ -1,10 +1,36 @@
 import { vulnErrorMessage } from '../../services/vulnApi';
-import type { Finding, Report } from '../../types/vulns';
+import type { Finding, NotCompared, Report } from '../../types/vulns';
 import { formatAgo, formatTimestamp, shortDigest } from '../../utils/posture';
 import { backgroundCaveat, brokerTier, IN_USE_UNKNOWN_TITLE, LIST_FACTORS } from '../../utils/tiers';
 import { asUtc, findingFactors, sourceLabel } from '../../utils/vulnView';
 import { Button } from '../ui/Button';
 import { FactorChips, JoinBadge, SeverityBadge, TierBadge, TrustBadge } from './parts';
+
+const WHY_NOT: Record<string, string> = {
+  no_version: 'the package list gives no version',
+  no_distro: 'its distribution is unknown, or not in the vulnerability database',
+  no_advisories: 'the vulnerability database has nothing for this kind of package',
+};
+
+/** The packages a report says nothing about, behind a click. */
+function NotLookedUp({ n }: { n: NotCompared }) {
+  const named = n.packages ?? [];
+  return (
+    <details className="basis-full text-tertiary" data-testid="not-compared">
+      <summary className="cursor-pointer w-fit">
+        {n.total} {n.total === 1 ? 'package' : 'packages'} could not be looked up. No finding there does not mean no vulnerability.
+      </summary>
+      <ul className="mt-1 ml-3 space-y-0.5">
+        {named.map((p) => (
+          <li key={`${p.name}@${p.version ?? ''}`} className="[overflow-wrap:anywhere]">
+            <span className="font-mono text-secondary">{p.name}{p.version && p.why !== 'no_version' ? ` ${p.version}` : ''}</span>: {WHY_NOT[p.why] ?? 'it could not be compared'}
+          </li>
+        ))}
+        {n.total > named.length && <li>and {n.total - named.length} more</li>}
+      </ul>
+    </details>
+  );
+}
 
 /** The reports behind an image's findings: source, match, scanner, freshness, SBOM trust. */
 export function ReportList({ reports }: { reports: Report[] }) {
@@ -21,6 +47,12 @@ export function ReportList({ reports }: { reports: Report[] }) {
           {r.sbomSources.length > 0 && <span className="text-tertiary">matched from {r.sbomSources.map(sourceLabel).join(', ')}</span>}
           {(r.sbomSources.length > 0 || r.sbomTrust !== null) && <TrustBadge trust={r.sbomTrust} />}
           {r.digestKind === 'index' && <span className="text-tertiary" title={r.reportDigest}>reported on index {shortDigest(r.reportDigest)}</span>}
+          {r.osEosl && (
+            <span className="basis-full text-severity-medium">
+              {[r.osFamily, r.osName].filter(Boolean).join(' ') || 'The operating system release'} is past its end of life. Nobody writes advisories for it any more, so newer vulnerabilities are missing here.
+            </span>
+          )}
+          {!!r.notCompared?.total && <NotLookedUp n={r.notCompared} />}
         </li>
       ))}
     </ul>

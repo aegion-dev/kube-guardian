@@ -187,14 +187,14 @@ type leanMatcher struct {
 	calls map[string]int
 }
 
-func (m *leanMatcher) Match(_ context.Context, s *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (m *leanMatcher) Match(_ context.Context, s *types.ImageSBOM) (*Result, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.calls == nil {
 		m.calls = map[string]int{}
 	}
 	m.calls[s.Image.Digest]++
-	return nil, nil
+	return &Result{}, nil
 }
 func (m *leanMatcher) DB() DBInfo             { return DBInfo{Built: time.Unix(100, 0)} }
 func (m *leanMatcher) Scanner() types.Scanner { return types.Scanner{Name: "grype"} }
@@ -315,7 +315,7 @@ type tooLargeFor struct {
 	digest string
 }
 
-func (m *tooLargeFor) Match(ctx context.Context, s *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (m *tooLargeFor) Match(ctx context.Context, s *types.ImageSBOM) (*Result, error) {
 	v, _ := m.mockMatcher.Match(ctx, s)
 	if s.Image.Digest == m.digest {
 		return nil, fmt.Errorf("%w: matcher response exceeds 64 MiB", ErrTooLarge)

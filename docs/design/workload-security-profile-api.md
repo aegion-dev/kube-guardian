@@ -974,8 +974,10 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
     `vulnerabilities_partial`, `vulnerabilities_not_scanned`. Only `complete` gives `coverage.level: "full"`.
   - `counts`: `{p0, p1, p2, background, p0Fixable, p1Fixable}`, distinct vulnerability ids at their worst
     tier over the workload; `null` when no image is scanned.
-  - `images[]`: `{container, digest, state, sources, scannedAt, counts, top}`. `state` is the best of the
-    image's reports: `scanned`; `stale` (over 30 days old); `platform_unknown` (the
+  - `images[]`: `{container, digest, state, sources, scannedAt, counts, notCompared, top}`. `state` is the best of the
+    image's reports: `scanned`; `os_unsupported` (the operating system release is past its end of life, by any of the
+    reports about this image: nobody writes advisories for it any more); `stale` (the scan, or the vulnerability database it
+    used, is over 30 days old); `platform_unknown` (the
     image is, or may be, a multi-platform index and the report was not made from a complete node catalog matching the platform of every
     node with a tracked or live pod of the workload); `partial_sbom` (matched from a node catalog
     that is not `full`, or not known to be for the platform of every node running the image); `unverified_sbom` (a matcher's report whose `sbomTrust` is not `scanned` or
@@ -983,7 +985,8 @@ From `GET /workloads/payments/Deployment/ledger/profile` -> 200 (capture `profil
     repository and tag, so it may describe another build); `not_scanned` (`counts: null`, unknown and not
     zero). Only `scanned` supports `ok`; findings count from any report. A truncated container list
     (`truncated: true`) is never `complete`. `top`: the worst P0/P1, at most 5,
-    `{id, tier, severity, packages (at most 3), kev, epss, fixable}`.
+    `{id, tier, severity, packages (at most 3), kev, epss, fixable}`. `notCompared`: how many packages no
+    report could look up (`null` when none says). It does not change the state; the reason names the total.
   - Findings: `images.vulnerabilitiesP0/<container>` (critical) and `images.vulnerabilitiesP1/<container>`
     (medium). Their `tier` is the vulnerability tier, not the one implied by `severity`. A container on two
     digests has `@sha256:<12 hex>` appended.

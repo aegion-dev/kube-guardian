@@ -26,9 +26,9 @@ import (
 //     added from the component's src_name/src_version (TestMatchRealDB:
 //     libc6 matches through upstream glibc, 0 without it).
 //
-// No CPEs are sent, so Grype's CPE-based matching (which, for alpine:3.20,
-// produced its only 4 results from syft's own SBOM) does not run: fewer
-// false positives, at the cost of binaries that have no PURL.
+// No CPEs are sent: for a distribution's packages, matching by CPE finds what the
+// distribution fixed long ago. Programs that no package manager installed get
+// theirs afterwards (coverage.go).
 
 type cdxComponent struct {
 	Type    string `json:"type"`

@@ -429,12 +429,14 @@ export interface ImageVulnTop {
 export interface ImageVulnState {
   container: string;
   digest: string;
-  /** scanned | stale | platform_unknown | partial_sbom | unverified_sbom | tag_match | not_scanned. Only `scanned` can support an ok. */
+  /** scanned | os_unsupported | stale | platform_unknown | partial_sbom | unverified_sbom | tag_match | not_scanned. Only `scanned` can support an ok. */
   state: string;
   sources: string[];
   scannedAt: string | null;
   /** null = not scanned: unknown, not zero. */
   counts: VulnTierCounts | null;
+  /** Packages no report could look up; null or absent when none says. */
+  notCompared?: number | null;
   /** The worst P0/P1 vulnerabilities, at most 5. */
   top: ImageVulnTop[];
 }

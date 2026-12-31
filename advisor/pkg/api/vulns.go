@@ -23,21 +23,26 @@ import (
 
 // VulnReport is one source's report on an image.
 type VulnReport struct {
-	Source         string   `json:"source"`
-	ReportDigest   string   `json:"reportDigest"`
-	Join           string   `json:"join"`
-	DigestKind     string   `json:"digestKind"`
-	ScannedAt      string   `json:"scannedAt"`
-	DBUpdatedAt    *string  `json:"dbUpdatedAt"`
-	ScannerName    *string  `json:"scannerName"`
-	ScannerVersion *string  `json:"scannerVersion"`
-	OSFamily       *string  `json:"osFamily"`
-	OSName         *string  `json:"osName"`
-	ItemCount      int      `json:"itemCount"`
-	SbomFormat     *string  `json:"sbomFormat"`
-	SbomSources    []string `json:"sbomSources"`
-	SbomTrust      *string  `json:"sbomTrust"`
-	Attestation    *struct {
+	Source         string  `json:"source"`
+	ReportDigest   string  `json:"reportDigest"`
+	Join           string  `json:"join"`
+	DigestKind     string  `json:"digestKind"`
+	ScannedAt      string  `json:"scannedAt"`
+	DBUpdatedAt    *string `json:"dbUpdatedAt"`
+	ScannerName    *string `json:"scannerName"`
+	ScannerVersion *string `json:"scannerVersion"`
+	OSFamily       *string `json:"osFamily"`
+	OSName         *string `json:"osName"`
+	OSEOSL         bool    `json:"osEosl"`
+	// NotCompared is nil when the source, or an older broker, does not say.
+	NotCompared *struct {
+		Total int `json:"total"`
+	} `json:"notCompared"`
+	ItemCount   int      `json:"itemCount"`
+	SbomFormat  *string  `json:"sbomFormat"`
+	SbomSources []string `json:"sbomSources"`
+	SbomTrust   *string  `json:"sbomTrust"`
+	Attestation *struct {
 		Mechanism     *string `json:"mechanism"`
 		PredicateType *string `json:"predicate_type"`
 		Verified      bool    `json:"verified"`

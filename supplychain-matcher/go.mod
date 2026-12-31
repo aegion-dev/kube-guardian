@@ -7,6 +7,8 @@ toolchain go1.27.5
 require (
 	github.com/anchore/clio v0.1.2
 	github.com/anchore/grype v0.124.0
+	github.com/anchore/packageurl-go v0.2.0
+	github.com/anchore/syft v1.58.0
 	github.com/klauspost/compress v1.21.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/wagoodman/go-progress v0.0.0-20260303201901-10176f79b2c0
@@ -55,9 +57,7 @@ require (
 	github.com/anchore/go-struct-converter v0.2.0-rc2 // indirect
 	github.com/anchore/go-sync v0.1.2 // indirect
 	github.com/anchore/go-version v1.2.2-0.20210903204242-51efa5b487c4 // indirect
-	github.com/anchore/packageurl-go v0.2.0 // indirect
 	github.com/anchore/stereoscope v0.4.3 // indirect
-	github.com/anchore/syft v1.58.0 // indirect
 	github.com/andybalholm/brotli v1.2.8 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect

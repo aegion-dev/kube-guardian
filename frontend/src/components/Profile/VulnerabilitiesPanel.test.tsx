@@ -60,6 +60,7 @@ describe('VulnerabilitiesPanel', () => {
 
   it.each([
     ['stale', /more than 30 days old/],
+    ['os_unsupported', /past its end of life/],
     ['tag_match', /another build/],
     ['platform_unknown', /several platforms/],
     ['partial_sbom', /may be incomplete for this image/],
@@ -68,6 +69,12 @@ describe('VulnerabilitiesPanel', () => {
   ])('says why a %s report cannot vouch for the image', (state, text) => {
     render(<VulnerabilitiesPanel dim={dim({ status: 'partial', counts: null, images: [image({ state })] })} />);
     expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it('says how many packages could not be looked up', () => {
+    render(<VulnerabilitiesPanel dim={dim({ status: 'complete', counts: null, images: [image({ notCompared: 1 }), image({ container: 'b', notCompared: 0 }), image({ container: 'c' })] })} />);
+    expect(screen.getAllByText(/could not be looked up/)).toHaveLength(1);
+    expect(screen.getByText(/1 package could not be looked up/)).toBeTruthy();
   });
 
   it('tells a failed read from no source', () => {

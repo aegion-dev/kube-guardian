@@ -531,7 +531,7 @@ type heldCheckMatcher struct {
 	bad []string
 }
 
-func (h *heldCheckMatcher) Match(ctx context.Context, sb *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (h *heldCheckMatcher) Match(ctx context.Context, sb *types.ImageSBOM) (*Result, error) {
 	h.c.mu.Lock()
 	want := map[string]bool{}
 	for _, m := range h.c.membersLocked(sb.Image.Digest) {

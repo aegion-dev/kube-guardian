@@ -48,6 +48,22 @@ type OS struct {
 	EOSL bool `json:"eosl,omitempty"`
 }
 
+// NotCompared lists packages the scanner knows are there and could not look up,
+// so that finding nothing in them is not finding them clean.
+type NotCompared struct {
+	Total int `json:"total"`
+	// Packages names the first ones.
+	Packages []NotComparedPackage `json:"packages,omitempty"`
+}
+
+// NotComparedPackage is one of them. Why is "no_version", "no_distro" or
+// "no_advisories".
+type NotComparedPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	Why     string `json:"why"`
+}
+
 // ImageRef is the human-readable identity of the image that was scanned.
 type ImageRef struct {
 	// Digest is the content digest ("sha256:<64 hex>") that keys the
@@ -165,8 +181,10 @@ type ImageVulnerabilities struct {
 	// trivy-operator, whose scanner read the image itself.
 	SBOMSources []string `json:"sbom_sources,omitempty"`
 	// SBOMTrust is the weakest trust among the inputs (see SBOMTrust*).
-	SBOMTrust       string          `json:"sbom_trust"`
-	OS              OS              `json:"os"`
+	SBOMTrust string `json:"sbom_trust"`
+	OS        OS     `json:"os"`
+	// NotCompared is nil when the source does not say.
+	NotCompared     *NotCompared    `json:"not_compared,omitempty"`
 	ObservedIn      []WorkloadRef   `json:"observed_in,omitempty"`
 	Vulnerabilities []Vulnerability `json:"vulnerabilities"`
 }

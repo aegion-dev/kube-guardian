@@ -149,6 +149,12 @@ export interface Exposure {
 }
 
 // ── GET /images/{digest}/vulnerabilities and /sbom ───────────────────────
+export interface NotCompared {
+  total: number;
+  /** The first ones, at most 50. */
+  packages?: { name: string; version?: string | null; why: 'no_version' | 'no_distro' | 'no_advisories' | string }[];
+}
+
 export interface Report {
   source: VulnSource | string;
   reportDigest: string;
@@ -161,6 +167,8 @@ export interface Report {
   osFamily: string | null;
   osName: string | null;
   osEosl: boolean;
+  /** Packages it could not look up; null = the source does not say, absent = an older Broker. */
+  notCompared?: NotCompared | null;
   imageRef: string | null;
   itemCount: number;
   sbomFormat: string | null;
