@@ -81,8 +81,9 @@ more arrows:
 - **Pods on the node's network** (`hostNetwork: true`) have their own connections
   now, and only those. Until now one of them on each node was credited with all of
   them, and with those of the kubelet and everything else on the node. The Broker
-  deletes these rows when it starts, as they do not say whose they were; the new
-  Controllers record the pods' connections again. This needs cgroup v2. On a node
+  deletes these rows when it starts, as they do not say whose they were, and stores
+  no more of them from an older Controller; the new ones record the pods'
+  connections again. This needs cgroup v2. On a node
   with v1 such pods show no connections, and the Controller logs a warning.
 
 Generate the policies of a pod again before you apply one that was made from what

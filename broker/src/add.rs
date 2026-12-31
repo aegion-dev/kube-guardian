@@ -13,6 +13,42 @@ use tracing::{debug, info};
 type DbPool = r2d2::Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
 
+#[derive(serde::Deserialize)]
+pub struct Sent {
+    owners: Option<String>,
+}
+
+impl Sent {
+    /// A Controller before 1.18 credits a hostNetwork pod with everything on the
+    /// node's network. One still runs on each node for a while after the Broker
+    /// was updated, and what it reports then would stay.
+    fn tells_host_pods_apart(&self) -> bool {
+        self.owners.as_deref() == Some("sockets")
+    }
+}
+
+/// Drops the flows of hostNetwork pods.
+fn without_host_pods(
+    conn: &mut PgConnection,
+    rows: Vec<PodTraffic>,
+) -> QueryResult<Vec<PodTraffic>> {
+    use schema::pod_details::dsl as p;
+    let named: Vec<&str> = rows.iter().filter_map(|r| r.pod_name.as_deref()).collect();
+    let host: std::collections::HashSet<(Option<String>, String)> = p::pod_details
+        .filter(p::pod_name.eq_any(named).and(p::host_network.eq(true)))
+        .select((p::pod_namespace, p::pod_name))
+        .load(conn)?
+        .into_iter()
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter(|r| {
+            let name = r.pod_name.clone().unwrap_or_default();
+            !host.contains(&(r.pod_namespace.clone(), name))
+        })
+        .collect())
+}
+
 #[post(
     "/pod/traffic/batch",
     wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
@@ -21,8 +57,10 @@ pub async fn add_pods_batch(
     pool: web::Data<DbPool>,
     audit: web::Data<AuditClient>,
     agent: Agent,
+    sent: web::Query<Sent>,
     mut form: web::Json<Vec<PodTraffic>>,
 ) -> Result<HttpResponse, Error> {
+    let apart = sent.tells_host_pods_apart();
     fn of(e: &PodTraffic) -> (Option<&str>, Option<&str>) {
         (e.pod_namespace.as_deref(), e.pod_name.as_deref())
     }
@@ -35,7 +73,10 @@ pub async fn add_pods_batch(
             .partition(|e| held.has(of(e).0, of(e).1));
         form.0 = now;
         let audit = audit.clone();
-        held.retry(pool.clone(), later, of, move |conn, rows| {
+        held.retry(pool.clone(), later, of, move |conn, mut rows| {
+            if !apart {
+                rows = without_host_pods(conn, rows)?;
+            }
             for event in create_pod_traffic_batch(conn, web::Json(rows))? {
                 audit.try_enqueue(event);
             }
@@ -56,6 +97,9 @@ pub async fn add_pods_batch(
     let pool_for_insert = pool.clone();
     let inserted: Vec<PodTraffic> = web::block(move || {
         let mut conn = pool_for_insert.get()?;
+        if !apart {
+            form.0 = without_host_pods(&mut conn, form.0)?;
+        }
         create_pod_traffic_batch(&mut conn, form)
     })
     .await?
