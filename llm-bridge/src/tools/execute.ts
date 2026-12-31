@@ -60,6 +60,9 @@ async function networkOf(pod: PodPolicy): Promise<unknown> {
   }
 }
 
+/** Connections read for a summary. */
+const TRAFFIC_ROWS = 5000;
+
 export interface InProcessResult {
   text: string;
   isError: boolean;
@@ -87,8 +90,15 @@ const handlers: Record<string, Handler> = {
   get_pod_details: async (a) => compactPodsSummary(await brokerGetJSON(`/pod/ip/${enc(s(a.ip))}`)),
   get_service_details: async (a) => compactSvc(await brokerGetJSON(`/svc/ip/${enc(s(a.ip))}`)),
   get_cluster_traffic: async (a) => {
-    const data = await brokerGetJSON(`/pod/traffic`);
-    const summary = compactTrafficSummary(filterByNamespace(data, s(a.namespace)));
+    // The broker limits the rows, so it has to filter: after that a quiet
+    // namespace may have none left. An older one ignores the parameter.
+    const ns = s(a.namespace);
+    const data = await brokerGetJSON(`/pod/traffic?limit=${TRAFFIC_ROWS}${ns ? `&namespace=${enc(ns)}` : ""}`);
+    const summary = compactTrafficSummary(filterByNamespace(data, ns));
+    if (Array.isArray(data) && data.length >= TRAFFIC_ROWS) {
+      summary.incomplete = `Only the ${TRAFFIC_ROWS} connections that are newest by first appearance were read. ` +
+        "Counts are too low, and pods may be missing. Ask for one namespace, or one pod.";
+    }
     if (s(a.namespace)) (summary as Record<string, unknown>).filtered_namespace = s(a.namespace);
     return summary;
   },

@@ -109,6 +109,7 @@ struct AuditVerdictInsert {
     /// "Allow" or "WouldDeny". NotApplicable verdicts are dropped at
     /// the filter site and never reach this struct.
     verdict: String,
+    peer_ip: Option<String>,
 }
 
 /// Long-lived client cached by the actix application state. Holds the
@@ -647,6 +648,7 @@ impl AuditClient {
                 },
                 observed_at: now,
                 verdict: r.verdict,
+                peer_ip: traffic.traffic_in_out_ip.clone(),
             })
             .collect();
 
@@ -700,6 +702,7 @@ fn store(conn: &mut PgConnection, all: Vec<AuditVerdictInsert>) -> QueryResult<u
             .filter(verdict.eq(&v.verdict))
             .filter(protocol.eq(&v.protocol))
             .filter(dst_port.eq(v.dst_port))
+            .filter(peer_ip.eq(&v.peer_ip))
             .filter(observed_at.ge(v.observed_at - chrono::Duration::hours(SAME_VERDICT_HOURS)))
             .into_boxed();
         // `=` or IS NULL, which an index can serve.
@@ -1964,6 +1967,7 @@ mod tests {
             reason: None,
             observed_at: now - chrono::Duration::hours(hours),
             verdict: what.into(),
+            peer_ip: Some(src.map_or("203.0.113.7", |_| "10.0.0.2").into()),
         };
         conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
             let mut add = |v| store(conn, vec![v]).unwrap();
@@ -1975,6 +1979,11 @@ mod tests {
             // Other flows and other answers.
             assert_eq!(add(v(None, "WouldDeny", 1)), 1);
             assert_eq!(add(v(None, "WouldDeny", 0)), 0);
+            let other = AuditVerdictInsert {
+                peer_ip: Some("203.0.113.8".into()),
+                ..v(None, "WouldDeny", 0)
+            };
+            assert_eq!(add(other), 1, "nor the same caller without a name");
             assert_eq!(add(v(Some("a"), "Allow", 1)), 1);
             use schema::audit_verdicts::dsl::*;
             let times: Vec<chrono::NaiveDateTime> = audit_verdicts

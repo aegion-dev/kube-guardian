@@ -188,6 +188,8 @@ export interface AuditVerdict {
   reason: string | null;
   observed_at: string; // ISO 8601
   verdict: AuditVerdictKind | string;
+  /** Address of the other side. Null on older rows, absent from an older Broker. */
+  peer_ip?: string | null;
 }
 
 /**

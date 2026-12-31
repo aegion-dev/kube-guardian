@@ -2201,6 +2201,13 @@ mod tests {
             }
             assert_eq!(judged, 1);
 
+            // The limit counts the rows of the namespace asked for.
+            for (ns, n) in [("again", 2), ("no-such", 0)] {
+                let rows = crate::get::pod_traffic(conn, Some(ns), 2).unwrap().unwrap();
+                assert_eq!(rows.len(), n);
+                assert!(rows.iter().all(|r| r.pod_namespace.as_deref() == Some(ns)));
+            }
+
             // Neither the row nor a time to come is for a client to choose.
             let theirs: String = crate::schema::pod_traffic::table
                 .filter(crate::schema::pod_traffic::pod_name.eq("api-1"))

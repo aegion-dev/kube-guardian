@@ -55,7 +55,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "get_cluster_traffic",
     description:
-      "Get a summary of network traffic across the cluster. Returns per-pod counts (ingress/egress, allow/drop, unique peers) plus a cluster-wide total_drop_count — not raw records. Dropped flows (decision=DROP) come from the eBPF network-policy-drop probe, so this also answers 'what traffic is being blocked/dropped'. Accepts an optional namespace filter. Use for overall traffic patterns, 'what pods are communicating', or 'where is traffic being dropped'.",
+      "Get a summary of network traffic across the cluster. Returns counts per pod, keyed namespace/pod (ingress/egress, allow/drop, unique peers), plus total_drop_count — not raw records. A count is of different connections (peer and port) ever seen of the pod, not of how often they were made or what is open now. DROP means nobody answered: a policy is one possible cause, and it may have been long ago (last_seen on the pod's own traffic says when). If `incomplete` is set, say so. Accepts an optional namespace filter. Use for overall traffic patterns, 'what pods are communicating', or 'where is traffic being dropped'.",
     parameters: { type: "object", properties: { namespace: str("Optional Kubernetes namespace to filter results. If omitted, returns a summary of all namespaces.") }, required: [] },
   },
   {

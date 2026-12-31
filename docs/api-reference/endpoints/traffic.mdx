@@ -71,6 +71,7 @@ single batch ingest. The query is backed by the
 | Parameter | Type    | Default | Description |
 |-----------|---------|---------|-------------|
 | `limit`   | integer | 5000    | Cap rows returned. Clamped to `[1, 20000]`; values outside that range are silently clamped to the nearest bound. Non-numeric input returns 400. |
+| `namespace` | string | all | Connections of the pods in this namespace. The limit counts these only. |
 
 ### Example
 

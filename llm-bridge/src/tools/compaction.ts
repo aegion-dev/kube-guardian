@@ -31,8 +31,9 @@ export function compactTrafficSummary(data: unknown): Rec {
 
   for (const item of data) {
     if (!isRecord(item)) continue;
-    const podName = typeof item.pod_name === "string" ? item.pod_name : "";
-    if (!podName) continue;
+    if (typeof item.pod_name !== "string" || !item.pod_name) continue;
+    // Two namespaces can have a pod of the same name.
+    const podName = typeof item.pod_namespace === "string" ? `${item.pod_namespace}/${item.pod_name}` : item.pod_name;
     let s = pods.get(podName);
     if (!s) { s = { ingress: 0, egress: 0, allow: 0, drop: 0, peers: new Set() }; pods.set(podName, s); }
 

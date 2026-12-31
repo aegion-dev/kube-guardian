@@ -68,7 +68,8 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/a
     "protocol": "TCP",
     "reason": "policy has no ingress rules — default-deny",
     "observed_at": "2026-05-12T10:32:14.123456",
-    "verdict": "WouldDeny"
+    "verdict": "WouldDeny",
+    "peer_ip": "203.0.113.7"
   }
 ]
 ```
@@ -81,9 +82,10 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/a
 | `direction` | `"Ingress"` or `"Egress"` — case-sensitive on the wire (matches the upstream `networking.k8s.io/v1.PolicyType` casing). |
 | `src_namespace` / `src_pod` | For `direction=Ingress`: the peer pod when the Broker resolved the source address to one at ingest, otherwise `null` (a host-network pod, an external address, or one the Broker had not resolved yet). For `direction=Egress`: the subject pod's identity. The peer is the Broker's attribution of the address; the Evaluator matches selectors on it only if that pod still holds the address. |
 | `dst_namespace` / `dst_pod` | Mirror of above. For `direction=Egress` the peer is also `null` when the destination is a Service ClusterIP. |
+| `peer_ip` | The address of the other side: the source for `Ingress`, the destination for `Egress`. `null` on rows an older Broker wrote. |
 | `dst_port` / `protocol` | The flow's destination port + protocol (`"TCP"`/`"UDP"`/`"SCTP"`). |
 | `reason` | Free-text rationale from the matcher when `verdict=WouldDeny`; JSON `null` (not an empty string) for `Allow`. |
-| `observed_at` | UTC timestamp the broker stamped when the verdict was inserted (microsecond precision). |
+| `observed_at` | UTC timestamp of when the verdict was last given (microsecond precision). A flow that goes on is judged about every 6 hours, and the same verdict within a day moves this time instead of adding a row. |
 | `verdict` | `"Allow"` (a rule matched and permitted the flow) or `"WouldDeny"` (no rule matched, or `NotApplicable` results are dropped before insert). |
 
 Returns an empty array `[]` when no rows match — never `null`. Status
