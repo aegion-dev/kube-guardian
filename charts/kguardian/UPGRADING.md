@@ -101,7 +101,6 @@ With `supplychain.grype.enabled`:
   fully scanned. Its findings stay; finding none there means nothing.
 - The image page names the packages that could not be looked up.
 
-<<<<<<< HEAD
 ### Fewer controls pass in the compliance report
 
 Some passed without the evidence for it. Now:
@@ -112,7 +111,7 @@ Some passed without the evidence for it. Now:
 - Settings of older images that still run count, and not only those of the newest.
 - A vulnerability known to be exploited fails, whether or not the software was seen
   running.
-=======
+
 ### Some checks of a workload change their answer
 
 - A ServiceAccount that may update or patch pods fails "cannot create or change
@@ -122,7 +121,6 @@ Some passed without the evidence for it. Now:
 - Four more sysctls are safe, as in Kubernetes: `tcp_rmem` and `tcp_wmem` since 1.32,
   `tcp_slow_start_after_idle` and `tcp_notsent_lowat` since 1.37. An older cluster
   that enforces Pod Security refuses them.
->>>>>>> a3a9389f1 (docs: checks that change their answer)
 
 ### If `namespace.name` is not the namespace you install into
 
