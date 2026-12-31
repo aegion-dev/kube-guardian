@@ -1216,6 +1216,15 @@ pub fn ebpf_handle(
                         .update(&generation.to_ne_bytes(), &1u8.to_ne_bytes(), MapFlags::ANY)
                         .map_err(|e| eprintln!("Failed to update hostnet_gens: {}", e));
                 }
+                if reg.host_network {
+                    // Before inode_num: from then on its flows are reported.
+                    if let Some(vars) = network_sk.maps.bss_data.as_deref_mut() {
+                        vars.node_netns = reg.netns_inode;
+                    }
+                    if let Some(vars) = netpolicy_sk.maps.bss_data.as_deref_mut() {
+                        vars.node_netns = reg.netns_inode;
+                    }
+                }
                 let _ = network_sk
                     .maps
                     .inode_num

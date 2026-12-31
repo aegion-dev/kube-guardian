@@ -1611,19 +1611,22 @@ async fn register_netns(
                 // any more — see ContainerMap and lookup_pod in models.rs.
                 let pod_inspect = Arc::new(pod_inspect);
                 let host_network = pod_inspect.host_network;
-                if host_network {
-                    crate::early_capture::note_host_network_pod(Arc::clone(&pod_inspect));
-                }
+                let alias_gen = static_pod_alias_generation(pod);
+                let more = host_network
+                    && crate::early_capture::note_host_network_pod(
+                        Arc::clone(&pod_inspect),
+                        alias_gen,
+                    );
                 let (uid, traffic) = (identity.uid.as_str(), pod_inspect.traffic);
                 let before = container_map.insert(inode_num, pod_inspect);
                 let less =
                     |p: &Arc<PodInspect>| p.info.config.metadata.uid == uid && p.traffic > traffic;
-                if before.as_ref().is_some_and(less) {
+                if more || (!host_network && before.as_ref().is_some_and(less)) {
                     // What was left out so far counts as reported.
                     crate::network::report_all_again();
                 }
                 return Some(PodRegistration {
-                    alias_gen: static_pod_alias_generation(pod),
+                    alias_gen,
                     host_network,
                     ..PodRegistration::register(inode_num, flags)
                 });

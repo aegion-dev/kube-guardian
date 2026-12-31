@@ -73,7 +73,7 @@ fn open_connections_are_read_from_the_kernel() {
             .filter(|e| e.sport == port || e.dport == port)
             .count()
     };
-    assert_eq!(about(read(me, inum)), 0);
+    assert_eq!(about(read(me, inum, false)), 0);
 
     // The same with the addresses of two pods in their place.
     let mut all = Process::myself().unwrap().tcp().unwrap();
@@ -91,7 +91,7 @@ fn open_connections_are_read_from_the_kernel() {
         e.local_address.set_ip(l.parse().unwrap());
         e.remote_address.set_ip(r.parse().unwrap());
     }
-    let ends = events(&all, 7);
+    let ends = events(&all, 7, None);
     let mut said: Vec<_> = ends
         .iter()
         .map(|e| {
@@ -120,9 +120,24 @@ fn open_connections_are_read_from_the_kernel() {
     );
     // Of several connections of a peer to one port, one is said.
     let twice: Vec<_> = all.iter().chain(&all).cloned().collect();
-    assert_eq!(events(&twice, 7).len(), 2);
+    assert_eq!(events(&twice, 7, None).len(), 2);
+
+    // On the node's network: the server's socket is one pod's, the client's is
+    // of nobody known.
+    let accepted = all
+        .iter()
+        .find(|e| e.state == TcpState::Established && e.local_address.port() == port)
+        .unwrap();
+    let owners = HashMap::from([(accepted.inode, 77)]);
+    let of_pods: Vec<_> = events(&all, 7, Some(&owners))
+        .iter()
+        .map(|e| (e.kind, e.cgroup))
+        .collect();
+    assert_eq!(of_pods, [(KIND_INGRESS_TCP, IS_GENERATION | 77)]);
+    // This test runs in no pod.
+    assert_eq!(about(read(me, inum, true)), 0);
 
     // The number is another process's by now, or of nobody.
-    assert!(read(me, inum + 1).is_empty());
-    assert!(read(u32::MAX >> 1, inum).is_empty());
+    assert!(read(me, inum + 1, false).is_empty());
+    assert!(read(u32::MAX >> 1, inum, false).is_empty());
 }

@@ -509,11 +509,9 @@ assert_render_fails "mcp-no-auth" "requires ai.mcp.auth.existingSecret" \
   --set ai.enabled=true --set ai.mcp.enabled=true
 
 # ---------------------------------------------------------------------------
-# Compute gauges (values.yaml `compute`). The master switch owns BOTH the
-# read-only /sys/fs/cgroup hostPath and the controller's COMPUTE_* env; the
-# broker's retention/threshold env renders regardless so a disabled cluster
-# still prunes what it collected. Pinned here so a refactor cannot start
-# mounting cgroupfs on an operator who turned the feature off.
+# Compute gauges (values.yaml `compute`). The master switch owns the
+# controller's COMPUTE_* env; the broker's retention/threshold env renders
+# regardless so a disabled cluster still prunes what it collected.
 # ---------------------------------------------------------------------------
 
 # 9. Defaults: gauges on, scheduler probe off, cgroupfs mounted read-only.
@@ -538,14 +536,7 @@ render "compute-defaults" && {
 # controller must not fall back to its own default), and no sampler env, no
 # probe env.
 #
-# The cgroup mount is deliberately NOT asserted absent here any more. It used
-# to be compute-specific, and this case pinned that. Denial attribution now
-# resolves a cgroup id to a container through the same registry — that is how
-# a `hostNetwork: true` pod's denials reach the right workload, since every
-# such pod shares one network namespace inode — so the mount renders under
-# `or compute.enabled seccomp.denials.enabled`. Asserting it absent on
-# compute alone would pin the coupling that made the denial fix inert.
-# 9b-ii below covers the case where it really must not render.
+# The read-only cgroup mount is always there: see 9b-ii.
 render "compute-off" --set compute.enabled=false && {
   assert_has    "compute-off" "name: COMPUTE_ENABLED"
   assert_absent "compute-off" "COMPUTE_SAMPLE_INTERVAL_SECS"
@@ -569,13 +560,12 @@ render "compute-off" --set compute.enabled=false && {
   assert_cgroup_volume "compute-off"
 }
 
-# 9b-ii. Both consumers off: the mount and its volume disappear entirely.
-# This is the assertion that keeps the mount honest — it must be tied to
-# something wanting it, not rendered unconditionally.
+# 9b-ii. Both off: the mount stays. The flows of hostNetwork pods need it too,
+# and are not recorded without it.
 render "cgroup-consumers-off" --set compute.enabled=false \
   --set seccomp.denials.enabled=false && {
-  assert_absent "cgroup-consumers-off" "name: cgroupfs"
-  assert_absent "cgroup-consumers-off" "path: /sys/fs/cgroup"
+  assert_has "cgroup-consumers-off" "mountPath: /sys/fs/cgroup"
+  assert_cgroup_volume "cgroup-consumers-off"
 }
 
 # 9c. Scheduler probe on: same mount, probe env flips, filter propagates.

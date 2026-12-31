@@ -285,11 +285,9 @@ spec:
           - name: seccomp-profiles
             mountPath: {{ .Values.seccomp.kubeletRoot }}/seccomp
           {{- end }}
-          {{- if or $compute.enabled .Values.seccomp.denials.enabled }}
           - name: cgroupfs
             mountPath: /sys/fs/cgroup
             readOnly: true
-          {{- end }}
           - mountPath: /sys/kernel/debug
             name: debugfs
             readOnly: true
@@ -454,10 +452,10 @@ spec:
           path: {{ .Values.seccomp.kubeletRoot }}/seccomp
           type: DirectoryOrCreate
       {{- end }}
-      {{- if or (.Values.compute | default dict).enabled .Values.seccomp.denials.enabled }}
-      # cgroup v2 root, read-only. Two features need it and they are
-      # switched independently:
+      # cgroup v2 root, read-only. Used by:
       #
+      #   * the network flows of hostNetwork pods: a socket's cgroup says
+      #     which of them it belongs to, or that it is the node's own;
       #   * the compute sampler reads cpu.stat, cpu.pressure, memory.*
       #     per container and /sys/fs/cgroup/cgroup.controllers for the
       #     node facts;
@@ -469,14 +467,11 @@ spec:
       #
       # Without the mount the second degrades to counting and dropping
       # those verdicts, and a workload nothing can attribute reports no
-      # denials, which reads as no denials. Keep this condition in step
-      # with the registry's in controller/src/main.rs. Nothing is ever
-      # written here.
+      # denials, which reads as no denials. Nothing is ever written here.
       - name: cgroupfs
         hostPath:
           path: /sys/fs/cgroup
           type: Directory
-      {{- end }}
       {{- if $nc.enabled }}
       # Shared by the Controller and the cataloger; holds the socket, and the
       # malware signatures when those are used (about 5 MB, 64 at most).

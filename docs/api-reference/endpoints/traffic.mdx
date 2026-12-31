@@ -14,8 +14,7 @@ in one request. Needs the `ingest` scope when broker auth is on.
 An event that repeats a stored one is skipped. A repeat has the same
 `pod_namespace`, `pod_name`, `pod_ip`, `pod_port`, `ip_protocol`,
 `traffic_type`, `traffic_in_out_ip`, `traffic_in_out_port` and
-`decision`. For host-network pods the name and namespace do not count,
-and for UDP the number of peer ports kept is limited:
+`decision`. For UDP the number of peer ports kept is limited:
 [one row per flow and pod](/concepts/peer-attribution#one-row-per-flow-and-pod).
 Only events that were stored go to the evaluator, when
 `evaluator.enabled` is true.

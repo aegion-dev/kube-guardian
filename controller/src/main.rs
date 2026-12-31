@@ -155,10 +155,7 @@ async fn main() -> Result<(), Error> {
     // one-line reversals of it were each shown to leave the whole suite
     // green. It now lives in `seccomp_denial::wire_registry`, which is
     // pinned by a test; this file destructures the answer and has
-    // nothing left to get wrong. The chart mounts the host cgroupfs
-    // under the matching condition
-    // (`templates/controller/daemonset.yaml`) — without that mount there
-    // is nothing to resolve a cgroup path against, so the two must agree.
+    // nothing left to get wrong. The chart always mounts the host cgroupfs.
     let RegistryWiring {
         registry: compute_map,
         compute_events,

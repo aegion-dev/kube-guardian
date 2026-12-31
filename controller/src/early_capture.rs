@@ -392,11 +392,20 @@ static HOST_NETWORK_PODS: std::sync::LazyLock<
     std::sync::RwLock<HashMap<u32, std::sync::Arc<crate::PodInspect>>>,
 > = std::sync::LazyLock::new(Default::default);
 
-pub fn note_host_network_pod(pod: std::sync::Arc<crate::PodInspect>) {
+/// `alias` is the generation in a static pod's cgroup path, 0 for any other.
+/// True when flows that were of nobody, or of a pod whose traffic was not
+/// recorded, are to be reported now.
+pub fn note_host_network_pod(pod: std::sync::Arc<crate::PodInspect>, alias: u32) -> bool {
     let generation = pod_flags::generation(pod.capture_flags);
-    if let Ok(mut pods) = HOST_NETWORK_PODS.write() {
-        pods.insert(generation, pod);
+    let Ok(mut pods) = HOST_NETWORK_PODS.write() else {
+        return false;
+    };
+    let traffic = pod.traffic;
+    if alias != 0 {
+        pods.insert(alias, std::sync::Arc::clone(&pod));
     }
+    let before = pods.insert(generation, pod);
+    before.is_none_or(|p| p.traffic > traffic)
 }
 
 pub fn host_network_pod(generation: u32) -> Option<std::sync::Arc<crate::PodInspect>> {

@@ -190,7 +190,7 @@ pub(crate) fn create_pod_traffic_batch(
             .pod()
             .and_then(|pod| subjects.get(&pod).copied())
             .unwrap_or_default();
-        if !seen_in_batch.insert(event.key(of)) {
+        if !seen_in_batch.insert(event.key()) {
             debug!(
                 "Skipping in-batch duplicate traffic event for pod: {:?}",
                 event.pod_name
@@ -211,7 +211,7 @@ pub(crate) fn create_pod_traffic_batch(
         }
         if let Some(summary) = summary.as_mut().filter(|_| event.is_inbound_udp()) {
             let internet = summary.is_internet(event);
-            let mut key = event.key(of);
+            let mut key = event.key();
             key.6 = None;
             let kept = match udp_senders.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -245,7 +245,7 @@ pub(crate) fn create_pod_traffic_batch(
             .then(|| udp_limit(event.traffic_in_out_port.as_deref()))
             .flatten();
         if let Some((range, max)) = limit {
-            let mut key = event.key(of);
+            let mut key = event.key();
             // The range stands in for the port.
             key.7 = Some(range.start().to_string());
             let kept = match udp_ports.entry(key) {
@@ -371,10 +371,6 @@ fn udp_limit(port: Option<&str>) -> Option<(std::ops::RangeInclusive<u16>, usize
 /// What decides which stored rows a pod's flow is compared with.
 #[derive(Debug, Clone, Copy, Default)]
 struct Subject {
-    /// The pods on a node's network share it, and a flow there is reported as
-    /// whichever of them the Controller has at hand: the same flow under one
-    /// name now and another later. Only the address counts for them.
-    host_network: bool,
     /// Older rows are of an earlier pod with this name and address, and
     /// retention deletes them ([`crate::retention`]).
     since: Option<chrono::NaiveDateTime>,
@@ -393,29 +389,18 @@ fn subjects(
     type Row = (
         String,
         Option<String>,
-        Option<bool>,
         Option<chrono::NaiveDateTime>,
         Option<String>,
     );
     let rows: Vec<Row> = pod_details
         .filter(pod_name.eq_any(names))
-        .select((
-            pod_name,
-            pod_namespace,
-            host_network,
-            started_at,
-            traffic_mode,
-        ))
+        .select((pod_name, pod_namespace, started_at, traffic_mode))
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .filter_map(|(name, namespace, host, started, mode)| {
-            let host = host == Some(true);
+        .filter_map(|(name, namespace, started, mode)| {
             let of = Subject {
-                host_network: host,
-                since: started
-                    .filter(|_| !host)
-                    .map(|at| at - chrono::Duration::hours(1)),
+                since: started.map(|at| at - chrono::Duration::hours(1)),
                 mode: Mode::of(mode.as_deref()),
             };
             Some(((namespace?, name), of))
@@ -437,15 +422,13 @@ impl PodTraffic {
             .filter(traffic_in_out_ip.eq(&self.traffic_in_out_ip))
             .filter(decision.eq(&self.decision))
             .filter(ip_protocol.is_not_distinct_from(&self.ip_protocol))
+            .filter(pod_namespace.is_not_distinct_from(&self.pod_namespace))
             .into_boxed();
-        if !of.host_network {
-            rows = rows.filter(pod_namespace.is_not_distinct_from(&self.pod_namespace));
-            // `=` can use the index on the name.
-            rows = match &self.pod_name {
-                Some(name) => rows.filter(pod_name.eq(name)),
-                None => rows.filter(pod_name.is_null()),
-            };
-        }
+        // `=` can use the index on the name.
+        rows = match &self.pod_name {
+            Some(name) => rows.filter(pod_name.eq(name)),
+            None => rows.filter(pod_name.is_null()),
+        };
         if let Some(since) = of.since {
             rows = rows.filter(time_stamp.ge(since));
         }
@@ -523,12 +506,8 @@ impl PodTraffic {
     }
 
     /// What makes it the same flow within a batch.
-    fn key(&self, of: Subject) -> TrafficContentKey {
-        let mut key = traffic_content_key(self);
-        if of.host_network {
-            (key.0, key.1) = (None, None);
-        }
-        key
+    fn key(&self) -> TrafficContentKey {
+        traffic_content_key(self)
     }
 }
 
@@ -1804,7 +1783,7 @@ mod tests {
             assert_eq!(send(conn, "game", &ports(28000)), 2);
             assert_eq!(send(conn, "game", &[("UDP", 53)]), 1);
 
-            // Two pods on the node's network: one flow, whoever it is said of.
+            // Two pods on the node's network have one address, and each its flows.
             let pod = |conn: &mut PgConnection, name: &str, host: bool, started: &str| {
                 diesel::sql_query(format!(
                     "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, is_dead, time_stamp, \
@@ -1819,7 +1798,8 @@ mod tests {
             pod(conn, "agent-a", true, "0");
             pod(conn, "agent-b", true, "0");
             assert_eq!(send(conn, "agent-a", &[("TCP", 9100)]), 1);
-            assert_eq!(send(conn, "agent-b", &[("TCP", 9100), ("TCP", 9101)]), 1);
+            assert_eq!(send(conn, "agent-b", &[("TCP", 9100), ("TCP", 9101)]), 2);
+            assert_eq!(send(conn, "agent-b", &[("TCP", 9100)]), 0);
 
             // The record is of a pod elsewhere with the same name: it says
             // nothing about this one.
