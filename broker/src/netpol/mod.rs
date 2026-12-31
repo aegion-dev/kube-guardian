@@ -102,6 +102,8 @@ pub struct PodTraffic {
     /// Carried for completeness; not rendered.
     #[serde(deserialize_with = "null_default")]
     pub peer_workload_name: String,
+    /// It was tried and never answered.
+    pub failed: bool,
 }
 
 /// A pod record — the subset of (a `pod_details` row
@@ -1294,6 +1296,8 @@ struct PeerRule {
     stamps: Vec<String>,
     /// Observed Service ports that `spec.ports` could not map to a targetPort.
     unmapped: Vec<Port>,
+    /// Ports of it something answered on.
+    answered: Vec<Port>,
 }
 
 /// `mergeOrAppendResolvedRule` (+ `noteUnmappedPort`), keyed on (peer IP,
@@ -1305,7 +1309,9 @@ fn merge_rule(
     port: Port,
     time_stamp: &str,
     unmapped: Option<Port>,
+    failed: bool,
 ) {
+    let answered = (!failed).then(|| port.clone());
     let key = peer.identity_key();
     let idx = match rules
         .iter()
@@ -1332,10 +1338,12 @@ fn merge_rule(
                     vec![time_stamp.to_string()]
                 },
                 unmapped: Vec::new(),
+                answered: Vec::new(),
             });
             rules.len() - 1
         }
     };
+    rules[idx].answered.extend(answered);
     if let Some(u) = unmapped {
         rules[idx].unmapped.push(u);
     }
@@ -1419,7 +1427,23 @@ fn rule_comment_lines(rule: &PeerRule, peer_comment: Option<String>) -> Vec<Stri
         .into_iter()
         .filter(|c| !c.is_empty())
         .chain(unmapped_port_comments(&rule.peer, &rule.unmapped))
+        .chain(unanswered_comment(rule))
         .collect()
+}
+
+/// A rule for what never worked is one to think about.
+fn unanswered_comment(rule: &PeerRule) -> Option<String> {
+    let ports: Vec<String> = dedup_ports(&rule.ports)
+        .into_iter()
+        .filter(|p| !rule.answered.contains(p))
+        .map(|(p, proto)| format!("{p}/{proto}"))
+        .collect();
+    (!ports.is_empty()).then(|| {
+        format!(
+            "never answered on {}: leave out what nothing needs",
+            ports.join(", ")
+        )
+    })
 }
 
 /// `groupPeerRules`: rules are already unique per (IP, identity); order them
@@ -1434,8 +1458,7 @@ fn sort_rules(rules: &mut [PeerRule]) {
 ///
 /// INGRESS: peer = `traffic_in_out_ip`, port = the target's `pod_port`.
 /// EGRESS: peer = `traffic_in_out_ip`, port = the peer's `traffic_in_out_port`.
-/// Rows with no peer, a peer equal to the target's `pod_ip`, or a bad port are
-/// skipped.
+/// Rows with no peer, of a pod with itself, or with a bad port are skipped.
 fn process_traffic(
     traffic: &[PodTraffic],
     target: &PodDetail,
@@ -1456,7 +1479,13 @@ fn process_traffic(
             continue;
         };
         let peer = row.traffic_in_out_ip.as_str();
-        if peer.is_empty() || peer == target.pod_ip || peer == row.pod_ip {
+        // Only the pod that made the row: another replica is a peer like any other.
+        let own = if row.pod_ip.is_empty() {
+            &target.pod_ip
+        } else {
+            &row.pod_ip
+        };
+        if peer.is_empty() || peer == own {
             continue;
         }
         if row.peer_kind == PEER_KIND_INTERNET && port_str == OTHER_PORTS {
@@ -1487,6 +1516,7 @@ fn process_traffic(
                 (p, proto),
                 &row.time_stamp,
                 unmapped.clone(),
+                row.failed,
             );
         }
     }

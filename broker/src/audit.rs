@@ -822,12 +822,14 @@ mod live_tests {
     use crate::netpolicy_inventory::State;
 
     #[test]
+    #[ignore = "needs KG_TEST_DATABASE_URL"]
     fn live_database_a_service_goes_along_and_both_ends_count() {
-        let Ok(url) = std::env::var("BROKER_TEST_DATABASE_URL") else {
-            return;
-        };
-        let mut conn = PgConnection::establish(&url).unwrap();
-        crate::migrate(&mut conn);
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS).expect("migrations");
         conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
             use diesel::connection::SimpleConnection;
             conn.batch_execute(

@@ -527,6 +527,7 @@ fn flows_of(
             peer_uid: r.peer_uid.unwrap_or_default(),
             peer_workload_kind: r.peer_workload_kind.unwrap_or_default(),
             peer_workload_name: r.peer_workload_name.unwrap_or_default(),
+            failed: r.decision.as_deref() == Some("DROP"),
         })
         .collect())
 }
