@@ -1,5 +1,54 @@
 # Changelog
 
+## [1.18.0](https://github.com/kguardian-dev/kguardian/compare/controller/v1.17.2...controller/v1.18.0) (2026-12-31)
+
+
+### Features
+
+* check how kubelets and the control plane are configured ([#2212](https://github.com/kguardian-dev/kguardian/issues/2212)) ([646cb35](https://github.com/kguardian-dev/kguardian/commit/646cb358e05c8395c201d0b3ba2022abc263a104))
+* choose how much of a pod's traffic is recorded ([#2310](https://github.com/kguardian-dev/kguardian/issues/2310)) ([46f839f](https://github.com/kguardian-dev/kguardian/commit/46f839f58237a4c474e7ca050a796aa026c8c45d))
+* compare the files of running containers with ClamAV's malware signatures ([#2242](https://github.com/kguardian-dev/kguardian/issues/2242)) ([ef3f633](https://github.com/kguardian-dev/kguardian/commit/ef3f633513c85307901c66ea6c76eaf5a79731c4))
+* connections that were already open are on the map, and what DaemonSet pods do ([#2314](https://github.com/kguardian-dev/kguardian/issues/2314)) ([7346971](https://github.com/kguardian-dev/kguardian/commit/73469715cceb0cc863f0ede95062f7f4353c6fae))
+* **controller:** report or refuse programs the image did not ship ([#2224](https://github.com/kguardian-dev/kguardian/issues/2224)) ([4b599bc](https://github.com/kguardian-dev/kguardian/commit/4b599bc6422af5b8f9dfcc37c3a0b254e7631a5f))
+* **controller:** treat the runs of a one-off Job as one workload ([#2235](https://github.com/kguardian-dev/kguardian/issues/2235)) ([856554f](https://github.com/kguardian-dev/kguardian/commit/856554f50836fae9013b7c294db85b84ce3ad48a)), refs [#2073](https://github.com/kguardian-dev/kguardian/issues/2073)
+* count agent writes that are about another node ([#2240](https://github.com/kguardian-dev/kguardian/issues/2240)) ([954f310](https://github.com/kguardian-dev/kguardian/commit/954f3105973523f062c10e8baa31ec39fd99cb54)), refs [#1500](https://github.com/kguardian-dev/kguardian/issues/1500)
+* detect whether Cilium and Calico enforce network policies ([#2207](https://github.com/kguardian-dev/kguardian/issues/2207)) ([ddf7ab0](https://github.com/kguardian-dev/kguardian/commit/ddf7ab07747960d0c1be13c60845979700896028))
+* evaluate probe and lifecycle hosts so a Pod Security level can be confirmed ([#2191](https://github.com/kguardian-dev/kguardian/issues/2191)) ([050a20c](https://github.com/kguardian-dev/kguardian/commit/050a20c02996bd5dd7de79e6417e2d679876f26c))
+* evaluate the extended Pod Security Standards checks ([#2180](https://github.com/kguardian-dev/kguardian/issues/2180)) ([ff56e26](https://github.com/kguardian-dev/kguardian/commit/ff56e2620d3a96842a9c722efdfe5f47714f0618)), refs [#1533](https://github.com/kguardian-dev/kguardian/issues/1533)
+* find known vulnerabilities in the nodes' own packages ([#2214](https://github.com/kguardian-dev/kguardian/issues/2214)) ([68f0671](https://github.com/kguardian-dev/kguardian/commit/68f0671889c30309ca8fb61cf1fde03d1ec557b7))
+* find secrets in the ConfigMaps running pods use ([#2218](https://github.com/kguardian-dev/kguardian/issues/2218)) ([1e337cd](https://github.com/kguardian-dev/kguardian/commit/1e337cd878065948719c41b07662ac36448fada8))
+* find secrets in the files of running images ([#2219](https://github.com/kguardian-dev/kguardian/issues/2219)) ([e4ced98](https://github.com/kguardian-dev/kguardian/commit/e4ced98c3f46f03815bbc0382ac8efc06518a884))
+* find secrets written in plain text into workload settings ([#2216](https://github.com/kguardian-dev/kguardian/issues/2216)) ([684cfde](https://github.com/kguardian-dev/kguardian/commit/684cfde499e0179fe5e1799f5460fb768558c96a))
+* refuse or report connections that no network policy allows ([#2245](https://github.com/kguardian-dev/kguardian/issues/2245)) ([3b2eb76](https://github.com/kguardian-dev/kguardian/commit/3b2eb7618768f10e31356254c602e6dd1ae44752))
+* report changes to programs, logins and other files that matter ([#2241](https://github.com/kguardian-dev/kguardian/issues/2241)) ([cb8c5b8](https://github.com/kguardian-dev/kguardian/commit/cb8c5b8330f201226af2e87a662ba26d5ed5ce25))
+* scan images in CI with kguardian-scan, and remove the kubectl plugin ([#2333](https://github.com/kguardian-dev/kguardian/issues/2333)) ([1248f15](https://github.com/kguardian-dev/kguardian/commit/1248f159d83075163449393c38a9188c694b8d0c))
+* show the names behind addresses outside the cluster ([#2254](https://github.com/kguardian-dev/kguardian/issues/2254)) ([ef2a44d](https://github.com/kguardian-dev/kguardian/commit/ef2a44db26c5689e24475e1cbbc8d2de86c16512))
+* show what the connection guard refused or reported ([#2247](https://github.com/kguardian-dev/kguardian/issues/2247)) ([6ee09fa](https://github.com/kguardian-dev/kguardian/commit/6ee09faffc15640741145cfcfa4d3bea8f3e5e83))
+* show what the exec guard refused, and warn about it ([#2225](https://github.com/kguardian-dev/kguardian/issues/2225)) ([4952da2](https://github.com/kguardian-dev/kguardian/commit/4952da2b261e36d64abc6d139179c93b58d27c05))
+* suggest CPU and memory requests from what containers used ([#2248](https://github.com/kguardian-dev/kguardian/issues/2248)) ([856319c](https://github.com/kguardian-dev/kguardian/commit/856319c1f7e94f596bbfd8ed17599a8a1553a346))
+* tell whether a ServiceAccount token is mounted ([#2229](https://github.com/kguardian-dev/kguardian/issues/2229)) ([b971b02](https://github.com/kguardian-dev/kguardian/commit/b971b026239795c44fbea3ecf4ee253c88881a48))
+* UDP that arrives at a pod is recorded, and a server's replies are not ([#2313](https://github.com/kguardian-dev/kguardian/issues/2313)) ([36a97fd](https://github.com/kguardian-dev/kguardian/commit/36a97fd7a0bc9a01e89dd0ffd6002b06c09b2afe))
+
+
+### Bug Fixes
+
+* a deleted Service is no longer listed ([#2330](https://github.com/kguardian-dev/kguardian/issues/2330)) ([14456fb](https://github.com/kguardian-dev/kguardian/commit/14456fbf0f9c5fe8fb6e69e043d9f355bd3b618b))
+* a flow says when it was last seen, not only when it was first ([#2321](https://github.com/kguardian-dev/kguardian/issues/2321)) ([5963f4c](https://github.com/kguardian-dev/kguardian/commit/5963f4cf1c6de9f870943912daf9364b77b36d18))
+* an older Controller's host-network traffic is not stored ([#2319](https://github.com/kguardian-dev/kguardian/issues/2319)) ([3f04539](https://github.com/kguardian-dev/kguardian/commit/3f04539c4090ba538548ee2a59c890459be41a28))
+* **broker:** keep a new pod's flows on a reused address ([#2258](https://github.com/kguardian-dev/kguardian/issues/2258)) ([c003a24](https://github.com/kguardian-dev/kguardian/commit/c003a242d39cc1f6c329c89c8bed99e1d3b484de))
+* **broker:** keep pods of one name in different namespaces apart ([#2300](https://github.com/kguardian-dev/kguardian/issues/2300)) ([41632c4](https://github.com/kguardian-dev/kguardian/commit/41632c4674c9716f76697ced74ae7fe06d62cf0d))
+* **controller:** catalog the images of static pods ([#2227](https://github.com/kguardian-dev/kguardian/issues/2227)) ([7284095](https://github.com/kguardian-dev/kguardian/commit/7284095e7e6c0f1139b705b4c0ded4faea7a17ca))
+* **controller:** close two ways past the exec guard ([#2232](https://github.com/kguardian-dev/kguardian/issues/2232)) ([df07904](https://github.com/kguardian-dev/kguardian/commit/df07904c23a6883fb062eee32f6e00c80a3f6b68))
+* **controller:** do not lose flows while the Broker is away ([#2233](https://github.com/kguardian-dev/kguardian/issues/2233)) ([327cf3b](https://github.com/kguardian-dev/kguardian/commit/327cf3b826e1afff47a7e854f15e08a427b9a3a3)), refs [#1523](https://github.com/kguardian-dev/kguardian/issues/1523) [#1504](https://github.com/kguardian-dev/kguardian/issues/1504)
+* current safe sysctls, and patching pods and sidecars count ([#2323](https://github.com/kguardian-dev/kguardian/issues/2323)) ([133fe50](https://github.com/kguardian-dev/kguardian/commit/133fe50f8f362ab221207c0ac359bc2363be6a57))
+* **deps:** update kube to 5.3 and k8s-openapi to 0.29 ([#2280](https://github.com/kguardian-dev/kguardian/issues/2280)) ([de3eb6d](https://github.com/kguardian-dev/kguardian/commit/de3eb6d0db406661ca420bda0a1c1291386342cf))
+* **deps:** update libbpf-rs and libbpf-cargo to 0.28 and libbpf-sys to 2.0 ([#2155](https://github.com/kguardian-dev/kguardian/issues/2155)) ([28dbf0e](https://github.com/kguardian-dev/kguardian/commit/28dbf0eaccedff76ff57a074a531379cc858768a))
+* each pod on the node's network has its own connections ([#2317](https://github.com/kguardian-dev/kguardian/issues/2317)) ([34dbff8](https://github.com/kguardian-dev/kguardian/commit/34dbff8e2abe88a01b871fb968ba4ad1a05cbc88))
+* headless Services are no warning ([#2305](https://github.com/kguardian-dev/kguardian/issues/2305)) ([ad8bd91](https://github.com/kguardian-dev/kguardian/commit/ad8bd9134a999cc5d6ceb801728559ae115a3783))
+* recognise overlayfs on kernels built with link-time optimisation ([#2246](https://github.com/kguardian-dev/kguardian/issues/2246)) ([acd31a7](https://github.com/kguardian-dev/kguardian/commit/acd31a7c550283749a95002a85f760b240de690f))
+* record what a pod connects to before it is ready ([#2331](https://github.com/kguardian-dev/kguardian/issues/2331)) ([6566015](https://github.com/kguardian-dev/kguardian/commit/65660157fc3a3575b76932071d239889d153320b))
+* refuse follow-ups while Broker auth is off, and never pass on a caller's token ([#2291](https://github.com/kguardian-dev/kguardian/issues/2291)) ([d5dc860](https://github.com/kguardian-dev/kguardian/commit/d5dc860356f8d5c79ed22c2d39f7013f6620dd6a))
+
 ## [1.17.2](https://github.com/kguardian-dev/kguardian/compare/controller/v1.17.1...controller/v1.17.2) (2026-09-30)
 
 
