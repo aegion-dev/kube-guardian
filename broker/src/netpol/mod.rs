@@ -821,6 +821,12 @@ fn host_node_name<'a>(p: &'a PodDetail, peer_ip: &'a str) -> &'a str {
 }
 
 fn host_network_peer_comment(p: &PodDetail, peer_ip: &str, selector: &str) -> String {
+    if p.pod_namespace.is_empty() {
+        return format!(
+            "node {}, or something on its network — {selector} cannot match host traffic",
+            p.pod_name
+        );
+    }
     format!(
         "host-network peer {}/{} on node {} — {} cannot match host traffic",
         p.pod_namespace,
@@ -1156,6 +1162,8 @@ impl<'a> PeerResolver<'a> {
             (_, Some(svc)) => Some(svc.svc_namespace.as_str()),
             _ => (!row.peer_name.is_empty()).then_some(row.peer_namespace.as_str()),
         };
+        // A node is in no namespace.
+        let ns = ns.filter(|ns| !ns.is_empty());
         let p = if ns.is_some_and(|ns| !self.data.shows(ns)) {
             ResolvedPeer {
                 elsewhere: true,
@@ -1178,6 +1186,19 @@ impl<'a> PeerResolver<'a> {
                 if row.peer_name.is_empty() {
                     // A bare node IP with no host-network pod: nothing to select.
                     return ResolvedPeer::cidr(peer_ip);
+                }
+                if row.peer_kind == "node" && row.peer_namespace.is_empty() {
+                    return ResolvedPeer {
+                        ip: peer_ip.to_string(),
+                        pod: Some(PodDetail {
+                            pod_name: row.peer_name.clone(),
+                            node_name: row.peer_name.clone(),
+                            pod_ip: peer_ip.to_string(),
+                            host_network: Some(true),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
                 }
                 let data = self.data;
                 let named = self

@@ -1844,3 +1844,26 @@ fn a_rule_for_what_never_answered_says_so() {
         assert_eq!(yaml.matches("never answered").count(), 1, "{yaml}");
     }
 }
+
+#[test]
+fn a_node_nobody_could_name_a_pod_on_is_still_a_node() {
+    let node = |t| stored(t, "node", "", "worker-1", "");
+    let s = Scenario {
+        stub: Stub::default(),
+        target: pod("web", "prod", "10.0.0.1", &[("app", "web")]),
+        traffic: vec![node(egress("10.0.0.1", "192.168.1.7", "9999"))],
+    };
+    let std = run(PolicyKind::Standard, &s);
+    assert_eq!(
+        rules(&std, "egress")[0]["to"][0]["ipBlock"]["cidr"],
+        "192.168.1.7/32"
+    );
+    assert!(
+        std.yaml
+            .contains("# node worker-1, or something on its network"),
+        "{}",
+        std.yaml
+    );
+    let cil = run(PolicyKind::Cilium, &s);
+    assert!(cil.yaml.contains("remote-node"), "{}", cil.yaml);
+}

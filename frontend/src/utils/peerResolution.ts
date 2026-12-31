@@ -244,6 +244,25 @@ export function placeholderPod(row: NetworkTraffic): PlaceholderPod {
   };
 }
 
+/** A node, where nobody can say which of its processes the peer was. */
+function nodePeer(row: NetworkTraffic): PodInfo {
+  const name = row.peer_name ?? '';
+  return {
+    pod_name: name,
+    pod_ip: row.traffic_in_out_ip ?? '',
+    pod_namespace: null,
+    time_stamp: row.time_stamp,
+    node_name: name,
+    is_dead: false,
+    pod_identity: null,
+    workload_selector_labels: null,
+    workload_kind: null,
+    workload_name: null,
+    host_network: true,
+    started_at: null,
+  };
+}
+
 export function isPlaceholderPod(pod: PodInfo): pod is PlaceholderPod {
   return (pod as PlaceholderPod).placeholder === true;
 }
@@ -251,8 +270,8 @@ export function isPlaceholderPod(pod: PodInfo): pod is PlaceholderPod {
 export type PeerResolution =
   /** A pod-network pod (`peer_kind` pod, or the guarded by-IP choice). */
   | { kind: 'pod'; pod: PodInfo; stored: boolean }
-  /** A host-network pod: the IP is a node IP (`peer_kind` node, or a by-IP
-   *  choice whose record says host_network). */
+  /** A node's address. `pod` is the host-network pod that answers there, or, in
+   *  no namespace and by the node's name, the node itself. */
   | { kind: 'node'; pod: PodInfo; stored: boolean }
   /** A Service ClusterIP: stamped by the broker (`stored`), or the row's IP
    *  IS a ClusterIP in the listing (by-IP; only when no pod ever held the
@@ -297,6 +316,7 @@ export function resolvePeer(row: NetworkTraffic, index: PeerIndex): PeerResoluti
 
   if (hasStoredPeer(row)) {
     const kind = row.peer_kind;
+    if (kind === 'node' && row.peer_name && !row.peer_namespace) return { kind, pod: nodePeer(row), stored: true };
     if ((kind === 'pod' || kind === 'node') && row.peer_name) {
       const record = index.podsByNsName.get(`${row.peer_namespace ?? ''}/${row.peer_name}`);
       const uid = record ? podUid(record) : undefined;

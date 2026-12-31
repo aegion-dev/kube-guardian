@@ -136,6 +136,14 @@ policies of the calling pod only. It now takes the other pod's into account and,
 with `evaluator.networkPolicyInventory.enabled`, those of Cilium. Without that, on
 Cilium, Calico and others with policies of their own, the cause is unknown.
 
+### Connections with a node name the node
+
+Everything on a node's network shares its address. The other end of such a
+connection had the name of one of the pods there, whichever started last. It is a
+pod now only when that pod is the one that answers on the port, and else the node.
+The Broker corrects stored connections once, about a minute after it starts.
+Policies do not change: they allow the address, or in Cilium's case the node.
+
 ### Generate seccomp profiles again
 
 `kubectl kguardian gen seccomp`, the assistant and the UI's editor for a pod made a profile from what was seen
