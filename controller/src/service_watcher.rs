@@ -8,7 +8,97 @@ use kube::{
     Api, Client, ResourceExt,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
+
+/// How long after the last deletion the Broker hears which Services there are.
+/// It leaves alone what it heard of in the last five minutes, so that a node
+/// that is behind does not remove a new Service: by now what was deleted is older.
+const SETTLE: Duration = Duration::from_secs(360);
+
+/// The addresses of every Service, by what the watch said.
+#[derive(Default)]
+struct Known {
+    services: BTreeMap<String, Vec<String>>,
+    /// A list that is still coming in.
+    coming: Option<BTreeMap<String, Vec<String>>>,
+    /// Since when there may be one less than the Broker has.
+    fewer: Option<Instant>,
+}
+
+impl Known {
+    /// Take in an event; what it holds is to be stored.
+    fn take(&mut self, event: watcher::Event<Service>, now: Instant) -> Option<Service> {
+        use watcher::Event::*;
+        let of = |s: &Service| {
+            let spec = s.spec.as_ref();
+            let ips = routable_cluster_ips(
+                spec.and_then(|s| s.cluster_ip.as_deref()),
+                spec.and_then(|s| s.cluster_ips.as_deref()),
+            );
+            let ns = s.metadata.namespace.as_deref().unwrap_or_default();
+            (format!("{ns}/{}", s.name_any()), ips)
+        };
+        match event {
+            Init => {
+                self.coming = Some(BTreeMap::new());
+                None
+            }
+            InitApply(s) => {
+                self.coming
+                    .get_or_insert_with(BTreeMap::new)
+                    .extend([of(&s)]);
+                Some(s)
+            }
+            InitDone => {
+                self.services = self.coming.take().unwrap_or_default();
+                self.fewer = Some(now);
+                None
+            }
+            Apply(s) => {
+                let (name, ips) = of(&s);
+                // Made anew between two events, or no longer with an address.
+                let before = self.services.insert(name, ips.clone());
+                if before.is_some_and(|b| b.iter().any(|ip| !ips.contains(ip))) {
+                    self.fewer = Some(now);
+                }
+                Some(s)
+            }
+            Delete(s) => {
+                self.services.remove(&of(&s).0);
+                self.fewer = Some(now);
+                None
+            }
+        }
+    }
+
+    /// Every address, once nothing went for [`SETTLE`]. Never while a list is
+    /// coming in.
+    fn due(&mut self, now: Instant) -> Option<Vec<String>> {
+        if self.coming.is_some() || now.duration_since(self.fewer?) < SETTLE {
+            return None;
+        }
+        self.fewer = None;
+        Some(self.services.values().flatten().cloned().collect())
+    }
+}
+
+async fn report_present(known: &Mutex<Known>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let due = known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .due(Instant::now());
+        let Some(ips) = due else { continue };
+        if let Err(e) = api_post_call(json!({ "svc_ips": ips }), "svc/present").await {
+            warn!("Failed to tell the Broker which Services there are: {e}");
+            known.lock().unwrap_or_else(|e| e.into_inner()).fewer = Some(Instant::now());
+        }
+    }
+}
 
 pub async fn watch_service() -> Result<(), Error> {
     let c = Client::try_default().await?;
@@ -25,40 +115,44 @@ pub async fn watch_service() -> Result<(), Error> {
     // 2026-09-04. Service metadata going stale for a few minutes is a
     // degraded correlation lookup; losing the eBPF maps is a hole in
     // the observed baseline that nothing can backfill. See watch_loop.
-    run_watch(
+    let known = Mutex::new(Known::default());
+    let watch = run_watch(
         "service",
-        move || {
-            watcher(svc.clone(), wc.clone())
-                .default_backoff()
-                .applied_objects()
-        },
-        |p| async move {
-            if let Some(unready_reason) = svc_unready(&p) {
-                warn!("{}", unready_reason);
-            } else {
-                // debug not info — fires for every Service watch
-                // event including the full re-sync on startup
-                // (one line per Service in the cluster). Same
-                // noise class as the per-pod-event info logs
-                // dropped in becf12c7 / da590498 / faf10771. The
-                // controller is correctly tracking Services
-                // either way; operators don't need the per-event
-                // confirmation at INFO. Symmetric with the broker
-                // side's add_svc_details info → debug in 482cae24.
-                debug!("SVC  {} Ready", p.name_any());
+        move || watcher(svc.clone(), wc.clone()).default_backoff(),
+        |event| {
+            let p = known
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(event, Instant::now());
+            async move {
+                let Some(p) = p else { return };
+                if let Some(unready_reason) = svc_unready(&p) {
+                    warn!("{}", unready_reason);
+                } else {
+                    // debug not info — fires for every Service watch
+                    // event including the full re-sync on startup
+                    // (one line per Service in the cluster). Same
+                    // noise class as the per-pod-event info logs
+                    // dropped in becf12c7 / da590498 / faf10771. The
+                    // controller is correctly tracking Services
+                    // either way; operators don't need the per-event
+                    // confirmation at INFO. Symmetric with the broker
+                    // side's add_svc_details info → debug in 482cae24.
+                    debug!("SVC  {} Ready", p.name_any());
 
-                let ep = update_serviceinfo(p).await;
-                // log the error and proceed
-                if let Err(e) = ep {
-                    error!(
-                        "Failed while updating the endpoint slice info {}",
-                        e.to_string()
-                    );
+                    let ep = update_serviceinfo(p).await;
+                    // log the error and proceed
+                    if let Err(e) = ep {
+                        error!(
+                            "Failed while updating the endpoint slice info {}",
+                            e.to_string()
+                        );
+                    }
                 }
             }
         },
-    )
-    .await;
+    );
+    tokio::join!(watch, report_present(&known));
 
     // Unreachable: `run_watch` loops forever. The supervisor holds
     // this task until shutdown cancels it; if this line is ever
@@ -189,6 +283,37 @@ mod tests {
     use super::*;
     use k8s_openapi::api::core::v1::ServiceStatus;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+
+    #[test]
+    fn what_is_gone_is_told_once_it_settled() {
+        use watcher::Event::*;
+        let svc = |name: &str, ip: &str| -> Service {
+            serde_json::from_value(json!({
+                "metadata": {"name": name, "namespace": "a"},
+                "spec": {"clusterIP": ip}
+            }))
+            .unwrap()
+        };
+        let (mut k, t) = (Known::default(), Instant::now());
+        let later = |s: u64| t + Duration::from_secs(s);
+        assert_eq!(k.due(later(9999)), None, "nothing listed yet");
+        k.take(Init, t);
+        assert!(k.take(InitApply(svc("one", "10.0.0.1")), t).is_some());
+        k.take(InitApply(svc("two", "10.0.0.2")), t);
+        k.take(InitApply(svc("headless", "None")), t);
+        assert_eq!(k.due(later(9999)), None, "half a list");
+        k.take(InitDone, t);
+        assert_eq!(k.due(later(359)), None);
+        assert_eq!(k.due(later(360)), Some(ips(&["10.0.0.1", "10.0.0.2"])));
+        assert_eq!(k.due(later(9999)), None, "told once");
+
+        k.take(Apply(svc("three", "10.0.0.3")), later(400));
+        assert_eq!(k.due(later(9999)), None, "one more is not one less");
+        assert!(k.take(Delete(svc("one", "10.0.0.1")), later(500)).is_none());
+        assert_eq!(k.due(later(860)), Some(ips(&["10.0.0.3", "10.0.0.2"])));
+        k.take(Apply(svc("two", "10.0.0.9")), later(900));
+        assert_eq!(k.due(later(1260)), Some(ips(&["10.0.0.3", "10.0.0.9"])));
+    }
 
     fn ips(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

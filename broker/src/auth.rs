@@ -205,6 +205,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("POST", "/pod/mark_dead", INGEST),
     rule("POST", "/pod/syscalls", INGEST),
     rule("POST", "/svc/spec", INGEST),
+    rule("POST", "/svc/present", INGEST),
     rule("POST", "/node/facts", INGEST),
     rule("POST", "/node/checks", INGEST),
     rule("POST", "/node/packages", INGEST),
