@@ -631,6 +631,9 @@ pub fn generate(
     comments
         .header
         .extend(crate::traffic_mode::crowd_note(&crowded));
+    comments
+        .header
+        .extend(size_note(&policy, target.traffic_mode));
     comments.header.extend(notes.unwrap_or_default());
     comments.keep_to_their_lines();
     let yaml = render_yaml(&policy, &comments)
@@ -647,6 +650,28 @@ pub fn generate(
         comments: comment_lines,
         comment_set: comments,
     })
+}
+
+/// What `kubectl apply` can take: it keeps a copy of the object in an
+/// annotation, and Kubernetes limits those to this many bytes.
+const APPLY_MAX_BYTES: usize = 256 * 1024;
+/// Room for the names and annotations an export adds.
+const APPLY_SPARE_BYTES: usize = 8 * 1024;
+
+fn size_note(policy: &Value, mode: Mode) -> Option<String> {
+    let size = policy.to_string().len();
+    if size + APPLY_SPARE_BYTES <= APPLY_MAX_BYTES {
+        return None;
+    }
+    let shorter = if mode == Mode::Full {
+        "For one that can be read, annotate the workload with kguardian.dev/traffic=summary, which records the internet by port."
+    } else {
+        "It gets shorter as the addresses recorded before the current kguardian.dev/traffic setting are cleaned up."
+    };
+    Some(format!(
+        "WARNING: this policy has {} KiB, more than kubectl apply takes. It needs kubectl apply --server-side. {shorter}",
+        size / 1024
+    ))
 }
 
 /// Render a policy as YAML with `comments` spliced in. Rule comments are keyed by rule index, so the caller

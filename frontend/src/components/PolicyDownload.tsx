@@ -60,6 +60,9 @@ export function PolicyDownload({ workloads, cilium }: { workloads: PolicyWorkloa
       {result && (
         <div role="status" className="mt-2 text-xs text-secondary">
           {result.count} {result.count === 1 ? 'policy' : 'policies'} written. {format === 'audit' ? 'They block nothing.' : 'They are enforced once applied: review them first.'}
+          {result.text.includes('--server-side') && (
+            <p className="mt-1 text-hubble-warning">A policy in it is too large for a plain kubectl apply. Use <code>kubectl apply --server-side</code>; the file says which one and how to make it shorter.</p>
+          )}
           {result.left.length > 0 && (
             <details className="mt-1 text-hubble-warning">
               <summary className="cursor-pointer">

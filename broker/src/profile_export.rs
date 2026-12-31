@@ -55,8 +55,8 @@ use diesel::prelude::*;
 use diesel::r2d2::{self, ConnectionManager};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type DbPool = r2d2::Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
@@ -349,6 +349,8 @@ struct DbData<'a> {
     by_ip: RefCell<HashMap<String, Option<NpPod>>>,
     holders: RefCell<HashMap<String, Vec<NpPod>>>,
     svc: RefCell<HashMap<String, Option<NpSvc>>>,
+    /// Read on the first lookup; `None` inside when that failed.
+    known: OnceCell<Option<KnownAddresses>>,
     only: &'a crate::namespace_limit::Only,
 }
 
@@ -359,8 +361,51 @@ impl<'a> DbData<'a> {
             by_ip: RefCell::default(),
             holders: RefCell::default(),
             svc: RefCell::default(),
+            known: OnceCell::new(),
             only,
         }
+    }
+
+    /// Whether a pod or a Service may be found at `ip`. Most peers of a pod that
+    /// talks to the internet are at neither, and asking for each of them made
+    /// the policy of one with thousands take 18 seconds.
+    fn maybe(&self, ip: &str, of: fn(&KnownAddresses) -> &HashSet<String>) -> bool {
+        let known = self.known.get_or_init(|| {
+            logged(
+                KnownAddresses::load(&mut self.conn.borrow_mut()),
+                "known_addresses",
+            )
+        });
+        known
+            .as_ref()
+            .is_none_or(|k| of(k).contains(&crate::ip::canonical_ip(ip)))
+    }
+}
+
+/// Every address on record, as stored, which is what the lookups compare with.
+struct KnownAddresses {
+    pods: HashSet<String>,
+    services: HashSet<String>,
+}
+
+impl KnownAddresses {
+    fn load(conn: &mut PgConnection) -> Result<Self, DbError> {
+        use crate::schema::{pod_details::dsl as pd, svc_details::dsl as sd};
+        let mut pods = HashSet::new();
+        let rows: Vec<(String, Option<Value>)> = pd::pod_details
+            .select((pd::pod_ip, pd::pod_ips))
+            .load(conn)?;
+        for (ip, ips) in rows {
+            pods.insert(ip);
+            let ips = ips.as_ref().and_then(Value::as_array);
+            let ips = ips.into_iter().flatten().filter_map(Value::as_str);
+            pods.extend(ips.map(String::from));
+        }
+        let services = sd::svc_details.select(sd::svc_ip).load(conn)?;
+        Ok(KnownAddresses {
+            pods,
+            services: services.into_iter().collect(),
+        })
     }
 }
 
@@ -380,6 +425,9 @@ impl BrokerData for DbData<'_> {
     }
 
     fn pod_by_ip(&self, ip: &str) -> Option<NpPod> {
+        if !self.maybe(ip, |k| &k.pods) {
+            return None;
+        }
         if let Some(v) = self.by_ip.borrow().get(ip) {
             return v.clone();
         }
@@ -394,6 +442,9 @@ impl BrokerData for DbData<'_> {
     }
 
     fn service_by_ip(&self, ip: &str) -> Option<NpSvc> {
+        if !self.maybe(ip, |k| &k.services) {
+            return None;
+        }
         if let Some(v) = self.svc.borrow().get(ip) {
             return v.clone();
         }
@@ -435,6 +486,9 @@ impl BrokerData for DbData<'_> {
     }
 
     fn pods_holding_ip(&self, ip: &str) -> Vec<NpPod> {
+        if !self.maybe(ip, |k| &k.pods) {
+            return Vec::new();
+        }
         if let Some(v) = self.holders.borrow().get(ip) {
             return v.clone();
         }
@@ -2430,6 +2484,36 @@ mod live_tests {
         let sc = find(&d, "seccompprofile");
         assert!(sc.available);
         assert!(sc.content.as_deref().unwrap().contains("SCMP_ACT_ERRNO"));
+        reset(&mut conn);
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_peers_are_found_by_every_address_on_record() {
+        let mut conn = live_conn();
+        reset(&mut conn);
+        seed(&mut conn, "full");
+        conn.batch_execute(&format!(
+            "UPDATE pod_details SET pod_ips = '[\"10.77.0.9\", \"fd00:77::9\"]' WHERE pod_name = 'kgx-db-1'; \
+             INSERT INTO svc_details (svc_ip, svc_name, svc_namespace, service_spec, time_stamp) VALUES \
+             ('10.77.9.9', 'db', '{NS}-db', '{{\"selector\": {{\"app\": \"db\"}}}}', timezone('UTC', NOW()));"
+        ))
+        .unwrap();
+        let only = crate::namespace_limit::Only::default();
+        let data = DbData::new(&mut conn, &only);
+        for ip in ["10.77.0.9", "fd00:77::9", "FD00:77:0::9"] {
+            assert_eq!(data.pod_by_ip(ip).unwrap().pod_name, "kgx-db-1", "{ip}");
+            assert_eq!(data.pods_holding_ip(ip).len(), 1, "{ip}");
+            assert!(data.service_by_ip(ip).is_none(), "{ip}");
+        }
+        assert_eq!(data.service_by_ip("10.77.9.9").unwrap().svc_name, "db");
+        assert!(data.pod_by_ip("203.0.113.50").is_none());
+        assert!(data.pods_holding_ip("203.0.113.50").is_empty());
+        // Nothing was asked about the address that nobody has.
+        assert!(!data.by_ip.borrow().contains_key("203.0.113.50"));
+        drop(data);
+        conn.batch_execute("DELETE FROM svc_details WHERE svc_ip = '10.77.9.9'")
+            .unwrap();
         reset(&mut conn);
     }
 

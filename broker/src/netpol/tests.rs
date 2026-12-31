@@ -1867,3 +1867,41 @@ fn a_node_nobody_could_name_a_pod_on_is_still_a_node() {
     let cil = run(PolicyKind::Cilium, &s);
     assert!(cil.yaml.contains("remote-node"), "{}", cil.yaml);
 }
+
+#[test]
+fn a_policy_too_large_for_kubectl_apply_says_so() {
+    let target = pod("client", "media", "10.0.0.1", &[("app", "client")]);
+    let made = |peers: usize, mode: Mode| {
+        let rows: Vec<PodTraffic> = (0..peers)
+            .map(|i| PodTraffic {
+                traffic_type: "EGRESS".into(),
+                traffic_in_out_ip: format!("203.{}.{}.1", i / 256, i % 256),
+                traffic_in_out_port: "443".into(),
+                ip_protocol: "TCP".into(),
+                time_stamp: "2026-07-01T10:00:00".into(),
+                ..Default::default()
+            })
+            .collect();
+        let target = PodDetail {
+            traffic_mode: mode,
+            ..target.clone()
+        };
+        generate(
+            PolicyKind::Standard,
+            "client",
+            &rows,
+            &target,
+            &Stub::default(),
+            None,
+        )
+        .unwrap()
+        .comment_set
+        .header
+        .join("\n")
+    };
+    assert!(!made(100, Mode::Full).contains("server-side"));
+    let full = made(4000, Mode::Full);
+    assert!(full.contains("kubectl apply --server-side"), "{full}");
+    assert!(full.contains("kguardian.dev/traffic=summary"), "{full}");
+    assert!(made(4000, Mode::Summary).contains("cleaned up"));
+}
