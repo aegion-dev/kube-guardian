@@ -259,6 +259,8 @@ pub struct AuditVerdict {
     pub reason: Option<String>,
     pub observed_at: NaiveDateTime,
     pub verdict: String, // "Allow" | "WouldDeny"
+    /// The address of the other side. Null on rows from before it was kept.
+    pub peer_ip: Option<String>,
 }
 
 /// One node's coarse environment facts, POSTed by the controller at

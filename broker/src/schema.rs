@@ -123,6 +123,7 @@ diesel::table! {
         reason -> Nullable<Varchar>,
         observed_at -> Timestamp,
         verdict -> Varchar,
+        peer_ip -> Nullable<Varchar>,
     }
 }
 

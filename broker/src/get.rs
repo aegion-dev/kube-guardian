@@ -34,7 +34,8 @@ pub async fn get_pod_traffic(
     // per-pod `/pod/traffic/{name}` below logged at `info!`. Logging the
     // resolved `row_limit` (not the raw param) means the log line states the
     // cost that was actually incurred.
-    info!(row_limit, "select pod traffic table (cluster-wide)");
+    let namespace = query.into_inner().namespace.filter(|n| !n.is_empty());
+    info!(row_limit, namespace, "select pod traffic table");
 
     // Bound concurrent whole-result-set reads by memory, not by pool size.
     // Held until this fn returns, i.e. across both the query and the
@@ -49,7 +50,7 @@ pub async fn get_pod_traffic(
 
     let pod_traffic = web::block(move || {
         let mut conn = pool.get()?;
-        pod_traffic(&mut conn, row_limit)
+        pod_traffic(&mut conn, namespace.as_deref(), row_limit)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -65,6 +66,8 @@ pub async fn get_pod_traffic(
 pub struct PodTrafficQuery {
     /// Cap rows returned (most-recent-first). Defaults to 5000, hard cap 20000.
     pub limit: Option<i64>,
+    /// Pods of this namespace only.
+    pub namespace: Option<String>,
 }
 
 /// Clamp the caller-supplied row limit into [1, 20000] with a default of
@@ -106,6 +109,7 @@ pub(crate) fn clamp_pod_traffic_limit(raw: Option<i64>) -> i64 {
 
 pub fn pod_traffic(
     conn: &mut PgConnection,
+    namespace: Option<&str>,
     row_limit: i64,
 ) -> Result<Option<Vec<PodTraffic>>, DbError> {
     use schema::pod_traffic::dsl::*;
@@ -123,7 +127,11 @@ pub fn pod_traffic(
     // the idx_pod_traffic_time_stamp index (time_stamp DESC, uuid DESC) lets
     // this ORDER BY ... LIMIT run as an index scan of `row_limit` rows instead
     // of a full seq-scan + sort of the millions-of-rows table.
-    let pod = pod_traffic
+    let mut rows = pod_traffic.into_boxed();
+    if let Some(namespace) = namespace {
+        rows = rows.filter(pod_namespace.eq(namespace));
+    }
+    let pod = rows
         .order((time_stamp.desc(), uuid.desc()))
         .limit(row_limit)
         .load::<PodTraffic>(conn)

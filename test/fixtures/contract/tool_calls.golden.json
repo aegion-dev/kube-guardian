@@ -47,7 +47,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"pod_count\":2,\"pods\":{\"batch-1\":{\"allow_count\":0,\"drop_count\":1,\"egress_count\":1,\"ingress_count\":0,\"unique_peer_count\":1},\"web-1\":{\"allow_count\":2,\"drop_count\":0,\"egress_count\":1,\"ingress_count\":1,\"unique_peer_count\":2}},\"total_drop_count\":1,\"total_records\":3}"
+        "text": "{\"pod_count\":2,\"pods\":{\"jobs/batch-1\":{\"allow_count\":0,\"drop_count\":1,\"egress_count\":1,\"ingress_count\":0,\"unique_peer_count\":1},\"prod/web-1\":{\"allow_count\":2,\"drop_count\":0,\"egress_count\":1,\"ingress_count\":1,\"unique_peer_count\":2}},\"total_drop_count\":1,\"total_records\":3}"
       }
     ],
     "structuredContent": {

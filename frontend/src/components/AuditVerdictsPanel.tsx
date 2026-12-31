@@ -365,8 +365,8 @@ const AuditVerdictsPanel: React.FC<Props> = ({ isOpen, onClose }) => {
                           )}
                         </td>
                         <td className="px-4 py-2 text-secondary">{v.direction}</td>
-                        <td className="px-4 py-2 font-mono text-xs">{formatPodRef(v.src_namespace, v.src_pod)}</td>
-                        <td className="px-4 py-2 font-mono text-xs">{formatPodRef(v.dst_namespace, v.dst_pod)}</td>
+                        <td className="px-4 py-2 font-mono text-xs">{formatPodRef(v.src_namespace, v.src_pod, v.direction === 'Ingress' ? v.peer_ip : null)}</td>
+                        <td className="px-4 py-2 font-mono text-xs">{formatPodRef(v.dst_namespace, v.dst_pod, v.direction === 'Egress' ? v.peer_ip : null)}</td>
                         <td className="px-4 py-2 font-mono text-xs">
                           {v.dst_port}/{v.protocol}
                         </td>
@@ -488,8 +488,9 @@ function emptyDescription(
   return noMatch;
 }
 
-function formatPodRef(ns: string | null, name: string | null): string {
-  if (!ns && !name) return '—';
+/** A pod, or the address of what is not known to be one. */
+function formatPodRef(ns: string | null, name: string | null, address?: string | null): string {
+  if (!ns && !name) return address || '—';
   if (!ns) return name || '—';
   if (!name) return `${ns}/?`;
   return `${ns}/${name}`;
