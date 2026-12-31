@@ -1175,7 +1175,7 @@ render "rbac-default-off" --set broker.auth.enabled=true --set broker.auth.exist
   assert_absent "rbac-default-off" "clusterrolebindings"
 }
 # On: list and nothing more on RBAC objects; both sides read the rbac key;
-# the evaluator still holds neither the ingest token nor, for this alone, read.
+# the evaluator has read, by which it knows the broker, and not ingest or admin.
 render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.auth.existingSecret=kg-auth \
   --set broker.networkPolicy.enabled=true --set 'broker.networkPolicy.allowedNodeCIDRs={10.0.0.0/16}' && {
   ev="$(workload Deployment kguardian-evaluator)"
@@ -1187,9 +1187,11 @@ render "rbac-on" "${RBAC_ON[@]}" --set broker.auth.enabled=true --set broker.aut
     { echo "FAIL [rbac-on]: evaluator must present the rbac token"; fail=1; }
   grep -A5 'name: BROKER_TOKEN_RBAC' <<<"$br" | grep -q 'optional: true' || \
     { echo "FAIL [rbac-on]: broker BROKER_TOKEN_RBAC must be optional"; fail=1; }
-  if grep -qE 'key: (ingest|read|admin)|name: BROKER_AUTH_TOKEN' <<<"$ev"; then
-    echo "FAIL [rbac-on]: evaluator must hold only the rbac token"; fail=1
+  if grep -qE 'key: (ingest|admin)' <<<"$ev"; then
+    echo "FAIL [rbac-on]: evaluator must hold only the rbac and read tokens"; fail=1
   fi
+  grep -A5 'name: BROKER_AUTH_TOKEN' <<<"$ev" | grep -q 'key: read' || \
+    { echo "FAIL [rbac-on]: evaluator must know the read token"; fail=1; }
   workload NetworkPolicy kguardian-broker | grep -q 'app.kubernetes.io/name: kguardian-evaluator' || \
     { echo "FAIL [rbac-on]: broker NetworkPolicy must admit the evaluator"; fail=1; }
 }

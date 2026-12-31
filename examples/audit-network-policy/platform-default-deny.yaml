@@ -3,11 +3,8 @@
 # team=platform. The kguardian-evaluator will report flows that would
 # be denied — without dropping any traffic.
 #
-# Promotion path:
-#   kguardian audit promote-cluster platform-default-deny-ingress \
-#     | kubectl apply -f -
-#
-# This emits one networking.k8s.io/v1.NetworkPolicy per namespace
+# To enforce it, "Enforce a policy" under Audit Verdicts in the UI
+# gives you one networking.k8s.io/v1 NetworkPolicy per namespace
 # matched by spec.namespaceSelector. (If your CNI supports cluster-wide
 # enforcement — Calico GlobalNetworkPolicy, upstream AdminNetworkPolicy
 # — you can instead translate the spec to those by hand.)

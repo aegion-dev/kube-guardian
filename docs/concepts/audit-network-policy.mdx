@@ -90,14 +90,21 @@ spec:
 
 When you're satisfied the would-deny set is empty (or the false positives have all been triaged), promote:
 
-```sh
-kubectl get auditnetworkpolicy payments-isolation -n prod -o yaml \
-  | sed 's|kind: AuditNetworkPolicy|kind: NetworkPolicy|' \
-  | sed 's|kguardian.dev/v1alpha1|networking.k8s.io/v1|' \
-  | kubectl apply -f -
+Open **Audit Verdicts** in the UI and choose **Enforce a policy**. It shows the audit policy as a `NetworkPolicy`, with a warning when connections it would deny were seen, or when the namespace already has a `NetworkPolicy` of that name. Copy or download it, review it, and apply it:
 
+```sh
+kubectl apply -f prod-payments-isolation-networkpolicy.yaml
 kubectl delete auditnetworkpolicy payments-isolation -n prod
 ```
+
+A script gets the same from the Broker, with a [read token or an API key](/guides/api-keys):
+
+```sh
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/audit/policies \
+  | jq -r '.policies[] | select(.namespace == "prod" and .name == "payments-isolation") | .documents[].yaml'
+```
+
+The rules are the same. Labels are kept, except those by which Argo CD, Flux and Helm recognise what they manage: with such a label on it, they could delete the new policy. Annotations are not copied.
 
 Your CNI now enforces the policy. The evaluator stops watching it.
 
@@ -153,44 +160,7 @@ spec:
   # any namespace labelled team=platform
 ```
 
-Promotion works the same way but you'll typically expand a single cluster-scoped policy into N per-namespace `NetworkPolicy` resources (one per matched namespace) for actual enforcement, since upstream `NetworkPolicy` is namespaced. Calico's `GlobalNetworkPolicy` and upstream's `AdminNetworkPolicy` are the cluster-wide enforcement counterparts if your CNI supports them.
-
-## CLI helper — `kguardian audit promote`
-
-```sh
-# print the equivalent NetworkPolicy YAML
-kguardian audit promote payments-isolation -n prod
-
-# pipe straight to kubectl
-kguardian audit promote payments-isolation -n prod | kubectl apply -f -
-
-# dump every audit policy in the namespace
-kguardian audit promote --all -n prod
-
-# write one file per policy across the whole cluster
-kguardian audit promote --all --all-namespaces --output-dir ./promoted/
-```
-
-The promoted YAML strips the audit-side status and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it'd be wrong for the new kind). Existing labels and other annotations are preserved.
-
-### Cluster-scoped — `kguardian audit promote-cluster`
-
-`AuditClusterNetworkPolicy` promotes to one `networking.k8s.io/v1.NetworkPolicy` per matching namespace (since native NetworkPolicy is namespaced; the cluster-scope `namespaceSelector` is dropped from each emitted spec).
-
-```sh
-# discover namespaces matching spec.namespaceSelector and emit one
-# NetworkPolicy per match
-kguardian audit promote-cluster platform-default-deny-ingress
-
-# explicit namespace list — skip the namespaceSelector discovery,
-# useful when promoting to a subset
-kguardian audit promote-cluster platform-default-deny-ingress \
-  --target-namespace prod --target-namespace staging
-
-# write one file per namespace
-kguardian audit promote-cluster platform-default-deny-ingress \
-  --output-dir ./promoted/
-```
+Enforcing it works the same way. A `NetworkPolicy` is about one namespace, so you get one for each namespace the `namespaceSelector` matches at that moment. A namespace created later is not covered: export again, or use your CNI's own cluster-wide policy, such as Calico's `GlobalNetworkPolicy` or the upstream `AdminNetworkPolicy`.
 
 ## What kguardian does *not* do
 

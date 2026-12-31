@@ -113,3 +113,34 @@ Set `AUDIT_VERDICTS_RETENTION_DAYS=0` (or
 `broker.audit.retention.days: 0` in chart values) to disable retention
 entirely. The `audit_verdicts` table will grow unbounded — only useful
 when you're exporting to long-term storage out-of-band.
+
+## GET /audit/policies
+
+The audit policies in the cluster, each as the `NetworkPolicy` that enforces it. Nothing is applied. Needs Broker 1.21.0 and Evaluator 0.6.0.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/audit/policies
+```
+
+```json
+{
+  "available": true,
+  "reason": null,
+  "policies": [
+    {
+      "kind": "AuditNetworkPolicy",
+      "namespace": "prod",
+      "name": "payments-isolation",
+      "problem": null,
+      "documents": [
+        { "namespace": "prod", "replaces": false, "yaml": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\n..." }
+      ]
+    }
+  ]
+}
+```
+
+- `available: false` means the Evaluator could not be asked, and `reason` says why. It does not mean there are no policies.
+- A cluster policy has no `namespace`, and one document for each namespace it matches now.
+- `replaces` is true when the namespace has a `NetworkPolicy` of that name, which applying this one overwrites. It is null when that is not known.
+- A reader limited to some namespaces gets the documents for those only.

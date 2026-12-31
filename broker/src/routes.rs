@@ -11,14 +11,14 @@ use crate::{
     add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_present_services,
     add_rbac_spec, add_svc_details, attestation_resource, compute_ingest_scope, delete_seccomp_cr,
     export_seccomp_profile, export_seccomp_profile_post, get_attestation_policy, get_attestations,
-    get_audit_verdicts, get_cluster_environment, get_compute_contention, get_compute_findings,
-    get_compute_history, get_compute_latest, get_compute_nodes, get_image, get_image_runtime,
-    get_image_trust, get_images, get_node_status, get_pod_by_ip, get_pod_by_name, get_pod_details,
-    get_pod_namespaces, get_pod_policy, get_pod_syscall_name, get_pod_traffic,
-    get_pod_traffic_name, get_pods_by_node, get_running_attestations, get_seccomp_profile,
-    get_seccomp_profile_file, get_svc_by_ip, get_svc_details, get_version, get_vulnerabilities,
-    get_vulnerability_exposure, get_workload_capabilities, get_workload_containers,
-    get_workload_export, get_workload_profile, get_workload_profile_diff,
+    get_audit_policies, get_audit_verdicts, get_cluster_environment, get_compute_contention,
+    get_compute_findings, get_compute_history, get_compute_latest, get_compute_nodes, get_image,
+    get_image_runtime, get_image_trust, get_images, get_node_status, get_pod_by_ip,
+    get_pod_by_name, get_pod_details, get_pod_namespaces, get_pod_policy, get_pod_syscall_name,
+    get_pod_traffic, get_pod_traffic_name, get_pods_by_node, get_running_attestations,
+    get_seccomp_profile, get_seccomp_profile_file, get_svc_by_ip, get_svc_details, get_version,
+    get_vulnerabilities, get_vulnerability_exposure, get_workload_capabilities,
+    get_workload_containers, get_workload_export, get_workload_profile, get_workload_profile_diff,
     get_workload_profile_version, get_workload_profile_versions, get_workload_runtime,
     get_workloads, image_sbom_cyclonedx_resource, image_sbom_resource,
     image_vulnerabilities_resource, list_seccomp_profiles, mark_pod_dead, post_seccomp_node_status,
@@ -117,6 +117,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_running_attestations)
         .service(get_attestation_policy)
         .service(get_attestations)
+        .service(get_audit_policies)
         .service(get_image_trust)
         .service(crate::connection_rules::get_connection_rules)
         .service(crate::admission_images::get_admission_images)

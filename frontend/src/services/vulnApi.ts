@@ -286,6 +286,11 @@ export class VulnApi {
     return this.read('/attestations/policy', { format: q.format, mode: 'audit', namespace: q.namespace }, NO_SIGNATURES, 'application/yaml', signal);
   }
 
+  /** A workload's whole export bundle as YAML, in audit mode. */
+  workloadBundle(ns: string, kind: string, name: string): Promise<string> {
+    return this.read(`/workloads/${seg(ns)}/${seg(kind)}/${seg(name)}/export`, { mode: 'audit' }, false, 'application/yaml');
+  }
+
   /** The `admission` artifact of a workload's export bundle, in audit mode (`GET …/export`, read-only). */
   async workloadAdmission(ns: string, kind: string, name: string, signal?: AbortSignal): Promise<ExportManifest> {
     return this.json<ExportManifest>(`/workloads/${seg(ns)}/${seg(kind)}/${seg(name)}/export`, { artifacts: 'admission', mode: 'audit', format: 'zip-manifest' }, false, signal);

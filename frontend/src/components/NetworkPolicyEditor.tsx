@@ -2422,7 +2422,7 @@ const NetworkPolicyEditor: React.FC<NetworkPolicyEditorProps> = ({ isOpen, onClo
                     : incompleteNotice
                       ? 'This policy was generated from the newest part of the observed traffic: peers seen only before that are missing.'
                       : networkFormat === 'audit'
-                        ? 'Generated from observed traffic, exported as a kguardian.dev AuditNetworkPolicy: same spec, nothing is dropped; the evaluator reports what it would deny. Promote with kubectl kguardian audit promote when it is quiet.'
+                        ? 'Generated from observed traffic, exported as a kguardian.dev AuditNetworkPolicy: same spec, nothing is dropped; the evaluator reports what it would deny. When it is quiet, Audit Verdicts has the NetworkPolicy that enforces it.'
                         : 'This policy was generated from observed network traffic. Review and customize before applying.'}
               </p>
               <div className="flex gap-2">

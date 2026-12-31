@@ -25,6 +25,7 @@ import (
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/netpolicyinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/outsideaccess"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/podlocations"
+	"github.com/kguardian-dev/kguardian/evaluator/pkg/promote"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/rbacinventory"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/server"
 	"github.com/kguardian-dev/kguardian/evaluator/pkg/status"
@@ -131,9 +132,10 @@ func run() error {
 	}
 
 	srv := server.New(addr, st, agg, log)
+	// BROKER_AUTH_TOKEN is the token the Broker shows here as well.
+	srv.Handle("/audit-policies", promote.Handler(st, os.Getenv("BROKER_AUTH_TOKEN")))
 
 	if rules != nil {
-		// BROKER_AUTH_TOKEN is the token the Broker shows here as well.
 		srv.Handle("/connection-rules", rules.Handler(os.Getenv("BROKER_AUTH_TOKEN")))
 		go rules.Run(ctx)
 		log.Info("rules for the connection guard enabled")

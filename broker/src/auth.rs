@@ -237,6 +237,7 @@ pub const ROUTES: &[RouteRule] = &[
     rule("GET", "/svc/info", READ),
     rule("GET", "/svc/ip/{ip}", READ),
     rule("GET", "/audit/verdicts", READ),
+    rule("GET", "/audit/policies", READ),
     rule("GET", "/compute/latest", READ),
     rule("GET", "/compute/history/{pod_uid}", READ),
     rule("GET", "/compute/contention", READ),

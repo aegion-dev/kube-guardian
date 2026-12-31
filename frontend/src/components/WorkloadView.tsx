@@ -16,6 +16,7 @@ import { EmptyState } from './ui/EmptyState';
 import { Tabs } from './ui/Tabs';
 import { PROFILE_TABS, parseRevision, parseTab, tabPanelProps, type ProfileTab } from '../utils/profileView';
 import { SeccompProfileDrawer } from './Seccomp/SeccompProfileDrawer';
+import { BundleExport } from './Profile/BundleExport';
 import { PostureStrip } from './Profile/PostureStrip';
 import { OverviewTab } from './Profile/OverviewTab';
 import { NetworkTab } from './Profile/NetworkTab';
@@ -201,11 +202,14 @@ export function WorkloadView({ ns, kind, name, tab: tabParam, from, to, onParams
                 )}
               </p>
             </div>
-            {node && (
-              <Button variant="secondary" size="sm" leftIcon={Share2} onClick={() => onOpenInMap(node.id)}>
-                Open in map
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {profile && <BundleExport namespace={ns} kind={kind} name={name} />}
+              {node && (
+                <Button variant="secondary" size="sm" leftIcon={Share2} onClick={() => onOpenInMap(node.id)}>
+                  Open in map
+                </Button>
+              )}
+            </div>
           </div>
         </div>
         {body}

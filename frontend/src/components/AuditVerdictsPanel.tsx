@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { X, RefreshCw, AlertTriangle, CheckCircle2, Filter } from 'lucide-react';
+import { X, FileCode, RefreshCw, AlertTriangle, CheckCircle2, Filter } from 'lucide-react';
 import type { AuditVerdict, AuditVerdictKind } from '../types';
 import api from '../services/api';
 import { brokerTimeMs, formatBrokerTime } from '../utils/brokerTime';
 import { Modal } from './ui/Modal';
 import { EmptyState } from './ui/EmptyState';
 import { Button } from './ui/Button';
+import { AuditPolicyExport } from './AuditPolicyExport';
 import { verdictSubjectNamespace } from '../utils/workloads';
 
 interface Props {
@@ -50,6 +51,7 @@ const AuditVerdictsPanel: React.FC<Props> = ({ isOpen, onClose }) => {
   const [olderExist, setOlderExist] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [policyFilter, setPolicyFilter] = useState('');
   const [namespaceFilter, setNamespaceFilter] = useState('');
   const [verdictTab, setVerdictTab] = useState<VerdictTab>('WouldDeny');
@@ -142,6 +144,8 @@ const AuditVerdictsPanel: React.FC<Props> = ({ isOpen, onClose }) => {
       });
   }, [verdicts, verdictTab, policyFilter, namespaceFilter]);
 
+  const denied = useMemo(() => new Map(Array.from(byPolicy, ([key, c]) => [key, c.deny])), [byPolicy]);
+
   const hasFilters = policyFilter !== '' || namespaceFilter !== '';
   const clearFilters = () => {
     setPolicyFilter('');
@@ -184,6 +188,9 @@ const AuditVerdictsPanel: React.FC<Props> = ({ isOpen, onClose }) => {
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </button>
+            <Button variant="secondary" size="sm" leftIcon={FileCode} onClick={() => setExporting(true)}>
+              Enforce a policy
+            </Button>
             <button
               onClick={onClose}
               className="p-2 text-tertiary hover:text-primary transition-colors"
@@ -389,6 +396,15 @@ const AuditVerdictsPanel: React.FC<Props> = ({ isOpen, onClose }) => {
           {' '}<span className="text-accent-fg">{counts.allow} allow</span>.
           Backed by <code className="font-mono">audit_verdicts</code>; rotated by the broker's retention loop.
         </footer>
+        {exporting && (
+          <AuditPolicyExport
+            selected={policyFilter}
+            denied={denied}
+            // Another direction is not loaded at all.
+            denialsPartial={olderExist || directionFilter !== 'All'}
+            onClose={() => setExporting(false)}
+          />
+        )}
       </>
     </Modal>
   );

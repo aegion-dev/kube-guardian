@@ -198,9 +198,8 @@ spec:
             - name: BROKER_URL
               value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
             {{- end }}
-            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $aiOn $connOn }}
+            {{- /* Also what the Broker shows when it reads from the evaluator. */}}
             {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
-            {{- end }}
             {{- with .Values.evaluator.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
