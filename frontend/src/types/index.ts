@@ -73,7 +73,11 @@ export interface NetworkTraffic {
   traffic_in_out_ip: string | null;
   traffic_in_out_port: string | null;
   decision: string | null; // ALLOW or DROP
+  /** When it was seen first. */
   time_stamp: string;
+  /** When it was seen last, to about an hour. Null on a row from before the
+   *  Broker wrote it that was not seen since; absent from an older Broker. */
+  last_seen?: string | null;
   /** Why a DROP row was recorded: 'no-policy' | 'policy-governs' |
    *  'unknown'. Null on an ALLOW row, on a row written before
    *  classification existed, or when the evaluator could not classify

@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Lock,
 } from 'lucide-react';
+import { isRecentDrop } from '../utils/dropCause';
 import type { PodNodeData, AuditVerdict } from '../types';
 import type { ComputeFinding, ComputeFindingKind, ComputeFindingsMeta } from '../types/compute';
 import { findingAction, type FindingKind } from '../utils/findingPolicyType';
@@ -186,7 +187,7 @@ export function RisksView({
 
   const dropFindings = useMemo<DropFinding[]>(() => {
     return workloads
-      .map((pod) => ({ pod, drops: (pod.traffic ?? []).filter((t) => t.decision === 'DROP').length }))
+      .map((pod) => ({ pod, drops: (pod.traffic ?? []).filter((t) => isRecentDrop(t)).length }))
       .filter((f) => f.drops > 0)
       .sort((a, b) => b.drops - a.drops);
   }, [workloads]);
@@ -322,7 +323,7 @@ export function RisksView({
     // still counts when the traffic and syscall reads fail. Deliberately not
     // interactive: there is no "workloads" section to go to.
     { label: 'Workloads', value: workloads.length, icon: ShieldCheck, tone: 'text-hubble-accent', ...unknownTile(workloads.length, podsUnknown, podsWhy) },
-    { label: 'Blocked connections', value: totalDrops, icon: ShieldAlert, tone: totalDrops > 0 ? 'text-hubble-error' : 'text-secondary', onClick: focusSection('risks-drops', totalDrops), ...unknownTile(totalDrops, trafficUnknown, podsWhy) },
+    { label: 'Failed connections', value: totalDrops, icon: ShieldAlert, tone: totalDrops > 0 ? 'text-hubble-error' : 'text-secondary', onClick: focusSection('risks-drops', totalDrops), ...unknownTile(totalDrops, trafficUnknown, podsWhy) },
     { label: 'Sensitive syscalls', value: syscallFindings.length, icon: Terminal, tone: syscallFindings.length > 0 ? SEVERITY_TEXT_CLASS[syscallFindings[0].worst] : 'text-secondary', onClick: focusSection('risks-syscalls', syscallFindings.length), ...unknownTile(syscallFindings.length, syscallsUnknown, podsWhy) },
     { label: 'Egress fan-out', value: fanoutFindings.length, icon: Radar, tone: fanoutFindings.length > 0 ? 'text-hubble-warning' : 'text-secondary', onClick: focusSection('risks-fanout', fanoutFindings.length), ...unknownTile(fanoutFindings.length, trafficUnknown, podsWhy) },
     ...(computeEnabled
@@ -390,7 +391,7 @@ export function RisksView({
               Could not read the workloads in {namespace}: {podsError}.{' '}
               {workloads.length > 0
                 ? 'The findings below are from the last successful read.'
-                : 'Blocked connections, sensitive syscalls and egress fan-out are unknown, not zero.'}
+                : 'Failed connections, sensitive syscalls and egress fan-out are unknown, not zero.'}
             </p>
           </div>
         ) : partialNote !== null ? (
@@ -454,13 +455,13 @@ export function RisksView({
 
             {/* Denied traffic */}
             {dropFindings.length > 0 && (
-              <Section icon={ShieldAlert} tone="text-hubble-error" title="Blocked connections" id="risks-drops" hint="Outbound connections that never completed. The cause is shown per flow: a policy is only one possibility">
+              <Section icon={ShieldAlert} tone="text-hubble-error" title="Failed connections" id="risks-drops" hint="Outbound connections nobody answered in the last 24 hours, by peer and port. The cause is shown per flow: a policy is only one possibility">
                 <ul className="divide-y divide-hubble-border">
                   {dropFindings.slice(0, 8).map(({ pod, drops }) => (
                     <FindingRow
                       key={pod.id}
                       title={podLabel(pod)}
-                      badge={<Badge className="bg-hubble-error/15 text-hubble-error border-hubble-error/30">{drops} dropped</Badge>}
+                      badge={<Badge className="bg-hubble-error/15 text-hubble-error border-hubble-error/30">{drops} failed</Badge>}
                       onView={() => onSelectPod(pod)}
                       onBuildPolicy={() => onBuildPolicy(pod, 'denied-traffic')}
                     />

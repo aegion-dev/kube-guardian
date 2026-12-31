@@ -88,12 +88,14 @@ struct conn_key {
 _Static_assert(sizeof(struct conn_key) == 48, "conn_key must have no implicit padding");
 
 struct conn_state {
-    __u64 first_seen;
+    __u64 published;
     __u64 last_seen;
     __u32 event_count;
 };
 
-// Per-flow-class dedup so each observed flow crosses into userspace once.
+// Per-flow-class dedup so each observed flow crosses into userspace once in
+// REPORT_AGAIN_NS. Without the second time nobody could tell a flow that goes on
+// from one that stopped months ago.
 //
 // INVARIANT: an entry here means "userspace HAS this flow". It is
 // written only by mark_connection_seen, and only after a successful
@@ -105,11 +107,9 @@ struct conn_state {
 // produced was not a dropped packet but a dropped flow CLASS: conn_key
 // carries no source port, so one entry marked-but-never-delivered
 // silences every later connection matching (netns, saddr, daddr, dport,
-// proto, direction). Nothing recovers it either. This is a common LRU
-// with no TTL and no reaper, so eviction only happens under allocation
-// pressure; a node that never approaches 65536 keys never evicts, and a
-// lookup marks a node referenced, so a recurring suppressed flow keeps
-// refreshing its own entry and is evicted last.
+// proto, direction). Nothing recovers it for an hour, which a short-lived
+// pod does not have: this is a common LRU with no reaper, so eviction only
+// happens under allocation pressure.
 //
 // helper.h records what that costs in practice: a pod silenced for a
 // single-tuple class like `pod -> kube-dns:53` yields a policy with no
@@ -145,7 +145,10 @@ struct
     __type(value, struct conn_state);
 } connections SEC(".maps");
 
-// True when this flow class has already been published to userspace.
+#define REPORT_AGAIN_NS (3600ULL * 1000000000ULL)
+
+// True when this flow class has been published to userspace within
+// REPORT_AGAIN_NS.
 //
 // A miss does NOT insert; that is mark_connection_seen's job, and it
 // runs only after bpf_ringbuf_submit, which is what makes "marked but
@@ -168,9 +171,10 @@ static __always_inline bool connection_already_seen(struct conn_key *key)
     if (!state)
         return false;
 
-    state->last_seen = bpf_ktime_get_ns();
+    __u64 now = bpf_ktime_get_ns();
+    state->last_seen = now;
     state->event_count++;
-    return true;
+    return now - state->published < REPORT_AGAIN_NS;
 }
 
 // Record that this flow class has been published. Call ONLY after a
@@ -181,8 +185,7 @@ static __always_inline bool connection_already_seen(struct conn_key *key)
 // duplicates are free. A lost class is unrecoverable and silently wrong:
 // conn_key has no source port, so one missing entry silences every later
 // connection matching (netns, saddr, daddr, dport, proto, direction),
-// and this is a common LRU with no TTL that never reclaims it on a node
-// below 65536 keys.
+// for an hour.
 //
 // A duplicate is bounded and recoverable, but be precise about why. For
 // the GENERATED POLICY it is genuinely idempotent: the output is a set
@@ -210,7 +213,7 @@ static __always_inline bool connection_already_seen(struct conn_key *key)
 // Bounded, sub-microsecond, and absorbed by the same idempotency.
 //
 // One caveat if conn_state ever grows a consumer: when two CPUs both
-// mark, the second write is a fresh struct under BPF_ANY, so first_seen
+// mark, the second write is a fresh struct under BPF_ANY, so `published`
 // and event_count reset. They are internal to this dedup map today, so
 // nothing observes it, but they are not reliable as flow duration or
 // occurrence counts without changing this to an update-in-place.
@@ -218,7 +221,7 @@ static __always_inline void mark_connection_seen(struct conn_key *key)
 {
     __u64 now = bpf_ktime_get_ns();
     struct conn_state new_state = {
-        .first_seen = now,
+        .published = now,
         .last_seen = now,
         .event_count = 1,
     };

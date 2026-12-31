@@ -3,6 +3,7 @@ use crate::node_identity::{About, Agent};
 use crate::traffic_mode::Mode;
 use crate::{schema, AuditClient, PodDetail, PodInputSyscalls, PodSyscalls, PodTraffic, SvcDetail};
 use actix_web::{post, web, Error, HttpResponse};
+use chrono::NaiveDateTime;
 use diesel::pg::PgConnection;
 use diesel::r2d2::{self, ConnectionManager};
 use std::clone::Clone;
@@ -130,7 +131,7 @@ pub async fn add_pods_batch(
 }
 
 /// The content columns that identify a duplicate `PodTraffic` event —
-/// the same set `PodTraffic::is_stored` compares. `uuid` and `time_stamp` differ on
+/// the same set `PodTraffic::stored` compares. `uuid` and `time_stamp` differ on
 /// every eBPF emit by design and are intentionally excluded so that
 /// repeated emits of the same flow collapse to one row.
 type TrafficContentKey = (
@@ -163,7 +164,7 @@ fn traffic_content_key(e: &PodTraffic) -> TrafficContentKey {
 /// in place.
 ///
 /// This has to run ahead of the dedup, not just ahead of the insert.
-/// `traffic_content_key` and `PodTraffic::is_stored` both compare these
+/// `traffic_content_key` and `PodTraffic::stored` both compare these
 /// strings, so the same IPv6 flow rendered "FD00::1" on one eBPF emit
 /// and "fd00::1" on the next looks like two distinct flows — duplicate
 /// rows in pod_traffic AND a duplicate evaluator round-trip for each.
@@ -194,6 +195,14 @@ pub(crate) fn create_pod_traffic_batch(
     debug!("Processing batch of {} network traffic events", batch.len());
 
     canonicalise_traffic_ips(&mut batch);
+    let now = chrono::Utc::now().naive_utc();
+    for event in batch.iter_mut() {
+        // Which row it is, and that it was before now, is not for a client to say:
+        // it could move the time of any row, or keep one for good.
+        event.uuid = ::uuid::Uuid::new_v4().to_string();
+        event.time_stamp = event.time_stamp.min(now);
+        event.last_seen = Some(event.time_stamp);
+    }
 
     // Filter out duplicates by checking each event against existing records.
     // The returned vec is what the HTTP handler uses to drive audit
@@ -204,10 +213,10 @@ pub(crate) fn create_pod_traffic_batch(
     // Collapse byte-identical events within THIS batch before the
     // per-event DB check. eBPF re-emits the same flow every cycle and a
     // batch accumulates over BATCH_TIMEOUT, so identical events commonly
-    // arrive together. Without this, both pass is_stored (neither is
+    // arrive together. Without this, both pass stored (neither is
     // committed yet), double-insert into pod_traffic, AND double-fire
     // the audit evaluator — inflating verdict/flow counts. Key on the
-    // same content columns is_stored compares; uuid/time_stamp differ per
+    // same content columns stored compares; uuid/time_stamp differ per
     // event by design and are excluded.
     let mut seen_in_batch = std::collections::HashSet::new();
     // Ports kept per pod, address and range of ports: those stored and those
@@ -229,6 +238,7 @@ pub(crate) fn create_pod_traffic_batch(
     }
     let mut summary = crate::traffic_mode::batch(conn, &may_summarise)?;
     let mut udp_senders = std::collections::HashMap::new();
+    let mut repeats = Vec::new();
     for event in batch.iter() {
         let of = event
             .pod()
@@ -246,7 +256,9 @@ pub(crate) fn create_pod_traffic_batch(
                 continue;
             }
         }
-        if event.is_stored(conn, of)? {
+        let rows = event.stored(conn, of)?;
+        if !rows.is_empty() {
+            repeats.push((event.clone(), rows));
             debug!(
                 "Skipping duplicate traffic event for pod: {:?}",
                 event.pod_name
@@ -309,6 +321,11 @@ pub(crate) fn create_pod_traffic_batch(
         }
         events_to_insert.push(event.clone());
     }
+
+    let (mut again, new_peers) = of_the_same_peer(conn, repeats)?;
+    events_to_insert.extend(new_peers);
+    again.extend(summary.iter_mut().flat_map(|s| s.again.drain(..)));
+    mark_seen(conn, &again)?;
 
     let callers: Vec<PodTraffic> = summary.as_ref().map_or_else(Vec::new, |s| {
         let of_the_cluster = |e: &&PodTraffic| e.is_inbound_udp() && !s.is_internet(e);
@@ -452,6 +469,78 @@ fn subjects(
         .collect())
 }
 
+/// A row that is there already.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredRow {
+    pub uuid: String,
+    pub last_seen: NaiveDateTime,
+}
+
+impl StoredRow {
+    pub fn of(row: &PodTraffic) -> Self {
+        StoredRow {
+            uuid: row.uuid.clone(),
+            last_seen: row.last_seen.unwrap_or(row.time_stamp),
+        }
+    }
+
+    /// The row and the time to write, unless that would tell nothing new: an
+    /// open connection is reported every ten minutes.
+    pub fn seen_again(&self, flow: &PodTraffic) -> Option<(String, NaiveDateTime)> {
+        self.last_seen
+            .checked_add_signed(chrono::Duration::minutes(30))
+            .is_some_and(|at| flow.time_stamp >= at)
+            .then(|| (self.uuid.clone(), flow.time_stamp))
+    }
+}
+
+type Seen = (String, NaiveDateTime);
+
+/// Of flows that have a row: the rows they are seen again on, and those that need
+/// one of their own since another peer has the address now.
+fn of_the_same_peer(
+    conn: &mut PgConnection,
+    repeats: Vec<(PodTraffic, Vec<PodTraffic>)>,
+) -> Result<(Vec<Seen>, Vec<PodTraffic>), DbError> {
+    let (mut flows, rows): (Vec<PodTraffic>, Vec<Vec<PodTraffic>>) = repeats.into_iter().unzip();
+    crate::peer::resolve_batch(conn, &mut flows)?;
+    let (mut again, mut new) = (Vec::new(), Vec::new());
+    for (flow, rows) in flows.into_iter().zip(rows) {
+        if let Some(row) = rows.iter().find(|row| row.has_peer_of(&flow)) {
+            again.extend(StoredRow::of(row).seen_again(&flow));
+        } else if flow.peer_kind.is_none() {
+            // Who has it is not known, as after a restart, when flows are here
+            // before the pods. It is reported again in an hour.
+        } else if rows.iter().any(|row| row.peer_kind.is_some())
+            // One nobody was known at may yet get its name: see peer.rs.
+            || StoredRow::of(&rows[0]).seen_again(&flow).is_some()
+        {
+            new.push(flow);
+        }
+    }
+    Ok((again, new))
+}
+
+pub(crate) fn mark_seen(
+    conn: &mut PgConnection,
+    rows: &[(String, NaiveDateTime)],
+) -> Result<(), DbError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let (ids, times): (Vec<&str>, Vec<NaiveDateTime>) =
+        rows.iter().map(|(id, at)| (id.as_str(), *at)).unzip();
+    diesel::sql_query(
+        "UPDATE pod_traffic t SET last_seen = GREATEST(t.last_seen, v.at) \
+         FROM (SELECT uuid, max(at) AS at FROM unnest($1::text[], $2::timestamp[]) AS u(uuid, at) \
+               GROUP BY uuid) v WHERE t.uuid = v.uuid",
+    )
+    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(ids)
+    .bind::<diesel::sql_types::Array<diesel::sql_types::Timestamp>, _>(times)
+    .execute(conn)?;
+    Ok(())
+}
+
 impl PodTraffic {
     /// The stored rows of this pod with this peer. The pod's name is part of
     /// the question: addresses are used again, and what an earlier pod on this
@@ -513,15 +602,31 @@ impl PodTraffic {
         Ok((internet, of_whom.len() - internet))
     }
 
-    fn is_stored(&self, conn: &mut PgConnection, of: Subject) -> Result<bool, DbError> {
+    /// The rows this flow has already, the newest first. More than one where
+    /// others had the peer's address before.
+    fn stored(&self, conn: &mut PgConnection, of: Subject) -> Result<Vec<PodTraffic>, DbError> {
         use schema::pod_traffic::dsl::*;
-        let row: Option<String> = self
+        Ok(self
             .stored_with_peer(of)
             .filter(traffic_in_out_port.eq(&self.traffic_in_out_port))
-            .select(uuid)
-            .first(conn)
-            .optional()?;
-        Ok(row.is_some())
+            .order(time_stamp.desc())
+            .limit(100)
+            .load(conn)?)
+    }
+
+    /// Whether both are with the same peer: the pods of a workload are one. A
+    /// node's name here is that of some pod on it, so its address has to do.
+    fn has_peer_of(&self, other: &PodTraffic) -> bool {
+        let of = |t: &PodTraffic| {
+            let node = t.peer_kind.as_deref() == Some(crate::peer::PEER_KIND_NODE);
+            let name = match &t.peer_workload_name {
+                Some(name) => (t.peer_workload_kind.clone(), Some(name.clone())),
+                None => (None, t.peer_name.clone()),
+            };
+            let who = (!node).then(|| (t.peer_namespace.clone(), name));
+            (t.peer_kind.clone(), who)
+        };
+        of(self) == of(other)
     }
 
     /// How many ports in this range are stored for this pod and peer.
@@ -1867,9 +1972,159 @@ mod tests {
         });
     }
 
+    /// A row says when its flow was seen first and last, and what looks at a
+    /// window goes by the last.
     #[test]
     #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
-    fn live_udp_that_arrives_is_stored_and_replies_are_forgotten() {
+    fn live_a_flow_that_goes_on_is_seen_again() {
+        use crate::supplychain_read::network_exposure_for;
+        use chrono::Duration;
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("./db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS)
+            .expect("apply the shipped migrations");
+        let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0)
+            .unwrap()
+            .naive_utc();
+        conn.test_transaction::<_, DbError, _>(|conn| {
+            for (name, mode) in [("api-1", "full"), ("dl-1", "summary")] {
+                diesel::sql_query(format!(
+                    "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, is_dead, time_stamp, \
+                         node_name, traffic_mode) \
+                     VALUES ('{name}', '10.99.6.1', 'again', false, now(), 'n1', '{mode}')"
+                ))
+                .execute(conn)?;
+            }
+            // From an address on the internet, `ago` before now.
+            let flow = |pod: &str, from: &str, ago: Duration| PodTraffic {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                pod_name: Some(pod.into()),
+                pod_namespace: Some("again".into()),
+                pod_ip: Some("10.99.6.1".into()),
+                pod_port: Some("8443".into()),
+                ip_protocol: Some("TCP".into()),
+                traffic_type: Some("INGRESS".into()),
+                traffic_in_out_ip: Some(from.into()),
+                traffic_in_out_port: Some("0".into()),
+                decision: Some("ALLOW".into()),
+                time_stamp: now - ago,
+                // Not for a client to say.
+                last_seen: Some(now + Duration::days(9)),
+                ..Default::default()
+            };
+            let add = |conn: &mut PgConnection, flows: Vec<PodTraffic>| {
+                create_pod_traffic_batch(conn, web::Json(flows)).unwrap().len()
+            };
+            let times = |conn: &mut PgConnection, pod: &str| {
+                use crate::schema::pod_traffic::dsl::*;
+                let mut rows: Vec<(NaiveDateTime, Option<NaiveDateTime>)> = pod_traffic
+                    .filter(pod_name.eq(pod))
+                    .select((time_stamp, last_seen))
+                    .load(conn)
+                    .unwrap();
+                assert_eq!(rows.len(), 1);
+                let (first, last) = rows.remove(0);
+                ((now - first).num_minutes(), (now - last.unwrap()).num_minutes())
+            };
+            let exposed = |conn: &mut PgConnection| {
+                let key = ("again".into(), "Pod".into(), "api-1".into());
+                network_exposure_for(conn, &[key], 7 * 24).unwrap()[0].exposed
+            };
+            let (month, day) = (Duration::days(30), Duration::days(1));
+            let m = Duration::minutes;
+            for pod in ["api-1", "dl-1"] {
+                // Two addresses are one row where the internet is summarised.
+                let other = if pod == "dl-1" { "203.0.113.2" } else { "203.0.113.1" };
+                assert_eq!(add(conn, vec![flow(pod, "203.0.113.1", month)]), 1);
+                assert_eq!(times(conn, pod), (30 * 1440, 30 * 1440));
+                if pod == "api-1" {
+                    assert_ne!(exposed(conn), Some(true), "nothing for a month");
+                }
+                add(conn, vec![flow(pod, other, day), flow(pod, "203.0.113.1", day)]);
+                assert_eq!(times(conn, pod), (30 * 1440, 1440));
+                // One that waited in the Controller does not set it back, and one
+                // that comes soon after is not worth a write.
+                add(conn, vec![flow(pod, other, day + day)]);
+                add(conn, vec![flow(pod, other, day - m(29))]);
+                assert_eq!(times(conn, pod), (30 * 1440, 1440));
+                add(conn, vec![flow(pod, other, day - m(31))]);
+                assert_eq!(times(conn, pod), (30 * 1440, 1440 - 31));
+            }
+            assert_eq!(exposed(conn), Some(true));
+
+            // Its address goes to one pod and then to another.
+            let holder = |conn: &mut PgConnection, name: &str, of: &str| {
+                diesel::sql_query("DELETE FROM pod_details WHERE pod_ip = '10.99.6.7'")
+                    .execute(conn)
+                    .unwrap();
+                if name.is_empty() {
+                    return;
+                }
+                diesel::sql_query(format!(
+                    "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, is_dead, time_stamp, \
+                         node_name, workload_kind, workload_name, started_at) \
+                     VALUES ('{name}', '10.99.6.7', 'again', false, now(), 'n1', 'Deployment', '{of}', \
+                         timezone('UTC', now()) - interval '2 days')"
+                ))
+                .execute(conn)
+                .unwrap();
+            };
+            let callers = |conn: &mut PgConnection| {
+                use crate::schema::pod_traffic::dsl::*;
+                pod_traffic
+                    .filter(pod_name.eq("db-1"))
+                    .order(time_stamp)
+                    .select((peer_workload_name, time_stamp, last_seen.assume_not_null()))
+                    .load::<(Option<String>, NaiveDateTime, NaiveDateTime)>(conn)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(who, first, last)| {
+                        let ago = |t: NaiveDateTime| (now - t).num_minutes();
+                        (who.unwrap_or_default(), ago(first), ago(last))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let call = |conn: &mut PgConnection, ago| add(conn, vec![flow("db-1", "10.99.6.7", m(ago))]);
+            let is = |who: &str, first, last| (who.to_string(), first, last);
+            holder(conn, "a-1", "a");
+            assert_eq!(call(conn, 600), 1);
+            holder(conn, "b-1", "b");
+            assert_eq!(call(conn, 590), 1, "at once, for it is another's");
+            assert_eq!(callers(conn), [is("a", 600, 600), is("b", 590, 590)]);
+            // Another pod of the same workload is the same caller.
+            holder(conn, "b-2", "b");
+            assert_eq!(call(conn, 500), 0);
+            holder(conn, "a-2", "a");
+            assert_eq!(call(conn, 400), 0);
+            // Nobody known there: it is not taken for either.
+            holder(conn, "", "");
+            assert_eq!(call(conn, 300), 0);
+            assert_eq!(callers(conn), [is("a", 600, 400), is("b", 590, 500)]);
+
+            // Neither the row nor a time to come is for a client to choose.
+            let theirs: String = crate::schema::pod_traffic::table
+                .filter(crate::schema::pod_traffic::pod_name.eq("api-1"))
+                .select(crate::schema::pod_traffic::uuid)
+                .first(conn)?;
+            let of_another = PodTraffic {
+                uuid: theirs,
+                ..flow("dl-2", "203.0.113.9", -Duration::days(9))
+            };
+            assert_eq!(add(conn, vec![of_another]), 1);
+            let (first, last) = times(conn, "dl-2");
+            assert_eq!(first, last);
+            assert!((-2..=0).contains(&first), "{first}");
+            assert_eq!(times(conn, "api-1"), (30 * 1440, 1440 - 31));
+            Ok(())
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_udp_that_arrives_stored_and_replies_are_forgotten() {
         use diesel_migrations::MigrationHarness;
         const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
             diesel_migrations::embed_migrations!("./db/migrations");

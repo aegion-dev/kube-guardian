@@ -83,6 +83,7 @@ diesel::table! {
         // so these stay last too.
         drop_cause -> Nullable<Varchar>,
         syn_retries -> Nullable<Int4>,
+        last_seen -> Nullable<Timestamp>,
     }
 }
 

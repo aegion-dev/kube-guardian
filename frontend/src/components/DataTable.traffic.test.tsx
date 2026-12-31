@@ -73,7 +73,7 @@ test('a flow with no usable port summarises as the protocol alone', () => {
   expect(container.textContent).not.toMatch(/TCP :0/);
 });
 
-test('the tally counts allowed, dropped and the completion ratio', () => {
+test('the tally counts connections that completed and that nobody answered', () => {
   openTraffic(withTraffic([
     flow({ decision: 'ALLOW', traffic_in_out_port: '8080' }),
     flow({ decision: 'ALLOW', traffic_in_out_port: '8081' }),
@@ -81,8 +81,9 @@ test('the tally counts allowed, dropped and the completion ratio', () => {
   ]));
   expect(screen.getByText('2')).toBeTruthy();
   expect(screen.getByText('1')).toBeTruthy();
-  // 2 of 3 completed.
-  expect(screen.getByText('67% completed')).toBeTruthy();
+  // They are different connections, not attempts: a share of them would read
+  // as how often connecting works.
+  expect(document.body.textContent).not.toMatch(/% completed/);
 });
 
 test('the tally reflects the whole workload, not the filtered page', () => {
@@ -93,15 +94,15 @@ test('the tally reflects the whole workload, not the filtered page', () => {
     flow({ decision: 'ALLOW', traffic_in_out_port: '8080' }),
     flow({ decision: 'DROP', traffic_in_out_port: '8081' }),
   ]));
-  expect(screen.getByText('50% completed')).toBeTruthy();
+  expect(document.body.textContent).toContain('Completed: 1');
 
-  // Narrow to denied only: the tally must not become 0% completed.
+  // Narrow to the failed ones only: the tally stays.
   const decisionSelect = [...document.querySelectorAll('select')].find((sel) =>
     [...sel.options].some((o) => o.value === 'DROP'),
   )!;
   fireEvent.change(decisionSelect, { target: { value: 'DROP' } });
   expect(decisionSelect.value).toBe('DROP');
-  expect(screen.getByText('50% completed')).toBeTruthy();
+  expect(document.body.textContent).toContain('Completed: 1');
 });
 
 // F-17: the table must agree with the map. A stored peer whose pod record
@@ -144,4 +145,14 @@ test('a row with no stored identity that the start-time guard excluded stays Una
   fireEvent.click(screen.getByRole('button', { name: /Network Traffic/ }));
   expect(screen.getByText('Unattributed')).toBeTruthy();
   expect(screen.queryByText('argocd-redis-ha-server')).toBeNull();
+});
+
+test('a flow shows when it was seen last, and when first on hover', () => {
+  openTraffic(withTraffic([
+    flow({ time_stamp: '2026-09-01T10:00:00', last_seen: '2026-12-30T10:00:00' }),
+  ]));
+  const cell = document.querySelector('td[title^="First seen"]')!;
+  expect(cell.textContent).toContain('2026');
+  expect(cell.textContent).toMatch(/12|Dec/);
+  expect(cell.getAttribute('title')).toMatch(/9|Sep/);
 });

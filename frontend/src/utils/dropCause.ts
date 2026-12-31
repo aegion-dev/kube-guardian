@@ -1,3 +1,6 @@
+import { parseBrokerTime } from './peerResolution';
+import { lastSeenOf } from './brokerTime';
+
 /**
  * How to describe a dropped flow to an operator.
  *
@@ -93,4 +96,20 @@ export function describeDrop(cause: string | null | undefined, synRetries?: numb
  */
 export function isDrop(decision: string | null | undefined): boolean {
   return decision === 'DROP';
+}
+
+const RECENT_MS = 24 * 3600 * 1000;
+
+/**
+ * A failed connection seen within the last day. Its row stays for the life of
+ * the pod, so without this a problem fixed months ago looks like one of now. A
+ * time that cannot be read counts as recent.
+ */
+export function isRecentDrop(
+  t: { decision: string | null; time_stamp: string; last_seen?: string | null },
+  now = Date.now(),
+): boolean {
+  if (!isDrop(t.decision?.toUpperCase())) return false;
+  const at = parseBrokerTime(lastSeenOf(t));
+  return at === null || now - at <= RECENT_MS;
 }

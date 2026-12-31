@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeDrop, isDrop } from './dropCause';
+import { describeDrop, isDrop, isRecentDrop } from './dropCause';
 
 describe('describeDrop', () => {
   it('states plainly that a policy is not the cause when none governs the pod', () => {
@@ -68,5 +68,19 @@ describe('isDrop', () => {
     expect(isDrop('ALLOW')).toBe(false);
     expect(isDrop(null)).toBe(false);
     expect(isDrop(undefined)).toBe(false);
+  });
+});
+
+describe('isRecentDrop', () => {
+  const now = Date.parse('2026-12-31T12:00:00Z');
+  const row = (last_seen: string | null, decision = 'DROP') => ({ decision, time_stamp: '2026-06-01T00:00:00', last_seen });
+  it('goes by when it last failed, not by when it first did', () => {
+    expect(isRecentDrop(row('2026-12-31T00:00:00'), now)).toBe(true);
+    expect(isRecentDrop(row('2026-12-30T11:00:00'), now)).toBe(false);
+    expect(isRecentDrop(row(null), now)).toBe(false);
+    expect(isRecentDrop(row('2026-12-31T00:00:00', 'ALLOW'), now)).toBe(false);
+  });
+  it('a time that cannot be read is not called old', () => {
+    expect(isRecentDrop({ decision: 'DROP', time_stamp: '?' }, now)).toBe(true);
   });
 });

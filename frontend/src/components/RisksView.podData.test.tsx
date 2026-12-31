@@ -37,7 +37,7 @@ test('while the namespace is loading: no clean empty state, the pod counts are u
   await new Promise((r) => setTimeout(r, 0));
   expect(screen.queryByText('No standout findings')).toBeNull();
   expect(screen.getByRole('status', { name: /Reading the workloads in payments/ })).not.toBeNull();
-  for (const label of ['Workloads', 'Blocked connections', 'Sensitive syscalls', 'Egress fan-out']) {
+  for (const label of ['Workloads', 'Failed connections', 'Sensitive syscalls', 'Egress fan-out']) {
     expect(tile(label).textContent).toContain('—');
   }
 });
@@ -50,7 +50,7 @@ test('the pod listing failed: an error, never "No standout findings"', async () 
   const alert = screen.getByRole('alert');
   expect(alert.textContent).toMatch(/Could not read the workloads in payments: timeout of 35000ms exceeded/);
   expect(alert.textContent).toMatch(/unknown, not zero/);
-  expect(tile('Blocked connections').textContent).toContain('—');
+  expect(tile('Failed connections').textContent).toContain('—');
 });
 
 test('every read of the only pod failed: its zeros are unknown, and the empty state does not claim otherwise', async () => {
@@ -59,7 +59,7 @@ test('every read of the only pod failed: its zeros are unknown, and the empty st
   await new Promise((r) => setTimeout(r, 0));
   expect(screen.queryByText('No standout findings')).toBeNull();
   expect(screen.getByText(/1 traffic read and 1 syscall read failed/)).not.toBeNull();
-  expect(tile('Blocked connections').textContent).toContain('—');
+  expect(tile('Failed connections').textContent).toContain('—');
   expect(tile('Sensitive syscalls').textContent).toContain('—');
   expect(tile('Egress fan-out').textContent).toContain('—');
   expect(tile('Workloads').textContent).toContain('1');
@@ -79,9 +79,9 @@ test('a tile with findings takes you to them; a tile counting nothing is not a b
   // Scoped to the strip: with findings present, the section header carries the
   // same words as the tile.
   const strip = () => within(screen.getByRole('group', { name: 'Posture' }));
-  await waitFor(() => expect(strip().getByRole('button', { name: /Blocked connections/ }).textContent).toContain('2'));
+  await waitFor(() => expect(strip().getByRole('button', { name: /Failed connections/ }).textContent).toContain('2'));
 
-  fireEvent.click(strip().getByRole('button', { name: /Blocked connections/ }));
+  fireEvent.click(strip().getByRole('button', { name: /Failed connections/ }));
   expect(scrollIntoView).toHaveBeenCalled();
 
   // Nothing to show means nothing to scroll to: the tile stays a plain number.
@@ -94,7 +94,7 @@ test('a tile with findings takes you to them; a tile counting nothing is not a b
 test('a loaded namespace with nothing to report still reads "No standout findings"', async () => {
   render(view({ pods: [node()] }));
   await waitFor(() => expect(screen.getByText('No standout findings')).not.toBeNull());
-  expect(tile('Blocked connections').textContent).toContain('0');
+  expect(tile('Failed connections').textContent).toContain('0');
 });
 
 test('the compute feed is down with no cached findings: compute is unknown, not "no compute contention"', async () => {

@@ -14,6 +14,7 @@
 //! Private addresses are always kept: one may be a pod the Broker has not heard
 //! of yet, and a server in the company network is worth a rule of its own.
 
+use crate::add::StoredRow;
 use crate::schema::{pod_details, pod_traffic, svc_details};
 use crate::PodTraffic;
 use diesel::prelude::*;
@@ -167,36 +168,36 @@ type Key = (String, String, String, String, String, &'static str);
 /// What the rows about the internet are of one pod.
 #[derive(Default)]
 struct Stored {
-    keys: HashSet<Key>,
+    keys: HashMap<Key, StoredRow>,
     /// Ports from 1024 on that have a row, by the key without the port.
     ports: HashMap<Key, HashSet<String>>,
 }
 
 impl Stored {
-    fn add(&mut self, key: Key) {
+    fn add(&mut self, key: Key, row: StoredRow) {
         if is_high(&key.4) {
             self.ports
                 .entry(without_port(&key))
                 .or_default()
                 .insert(key.4.clone());
         }
-        self.keys.insert(key);
+        self.keys.insert(key, row);
     }
 
-    /// The row this flow goes into, or `None` if it is there already.
-    fn place(&mut self, mut key: Key) -> Option<Key> {
-        if self.keys.contains(&key) {
-            return None;
+    /// The key of the row this flow gets, or the row it has already.
+    fn place(&mut self, mut key: Key, flow: &PodTraffic) -> Result<Key, StoredRow> {
+        if let Some(row) = self.keys.get(&key) {
+            return Err(row.clone());
         }
         let ports = self.ports.get(&without_port(&key)).map_or(0, HashSet::len);
         if is_high(&key.4) && ports >= PORTS_MAX {
             key.4 = OTHER_PORTS.into();
-            if self.keys.contains(&key) {
-                return None;
+            if let Some(row) = self.keys.get(&key) {
+                return Err(row.clone());
             }
         }
-        self.add(key.clone());
-        Some(key)
+        self.add(key.clone(), StoredRow::of(flow));
+        Ok(key)
     }
 }
 
@@ -254,6 +255,8 @@ pub struct Batch {
     pub rows: Vec<PodTraffic>,
     /// The first flow of each, with its address, for the audit policies.
     pub first: Vec<PodTraffic>,
+    /// Rows that were there and were seen once more, and when.
+    pub again: Vec<(String, chrono::NaiveDateTime)>,
 }
 
 /// `pods` are those of the batch some flow of which may be summarised, each with
@@ -285,6 +288,7 @@ pub fn batch(
         stored,
         rows: Vec::new(),
         first: Vec::new(),
+        again: Vec::new(),
     }))
 }
 
@@ -295,7 +299,7 @@ fn add_stored(
 ) {
     let v6 = row.traffic_in_out_ip.as_deref() == Some(INTERNET_V6);
     let key = key_of(row, if v6 { INTERNET_V6 } else { INTERNET_V4 });
-    stored.entry(pod).or_default().add(key);
+    stored.entry(pod).or_default().add(key, StoredRow::of(row));
 }
 
 impl Batch {
@@ -314,9 +318,12 @@ impl Batch {
         let pod = flow.pod_namespace.clone().zip(flow.pod_name.clone());
         if let Some(pod) = pod {
             let stored = self.stored.entry(pod).or_default();
-            if let Some(key) = stored.place(key_of(flow, net)) {
-                self.rows.push(summarised(flow, key));
-                self.first.push(flow.clone());
+            match stored.place(key_of(flow, net), flow) {
+                Ok(key) => {
+                    self.rows.push(summarised(flow, key));
+                    self.first.push(flow.clone());
+                }
+                Err(row) => self.again.extend(row.seen_again(flow)),
             }
         }
         true
@@ -383,23 +390,27 @@ fn fold_pod(
             .load(conn)?;
         let Some(last) = rows.last() else { break };
         after.clone_from(&last.uuid);
-        let (mut old, mut new) = (Vec::new(), Vec::new());
+        let (mut old, mut new, mut again) = (Vec::new(), Vec::new(), Vec::new());
         for row in &rows {
             let Some(net) = internet(row.traffic_in_out_ip.as_deref(), own) else {
                 continue;
             };
             old.push(row.uuid.as_str());
-            let place = stored.place(key_of(row, net));
-            new.extend(place.map(|key| PodTraffic {
+            let row = PodTraffic {
                 uuid: uuid::Uuid::new_v4().to_string(),
-                ..summarised(row, key)
-            }));
+                ..row.clone()
+            };
+            match stored.place(key_of(&row, net), &row) {
+                Ok(key) => new.push(summarised(&row, key)),
+                Err(kept) => again.push((kept.uuid, StoredRow::of(&row).last_seen)),
+            }
         }
         if !old.is_empty() {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.transaction::<_, DbError, _>(|conn| {
                 made += diesel::insert_into(pt::pod_traffic)
                     .values(&new)
                     .execute(conn)?;
+                crate::add::mark_seen(conn, &again)?;
                 gone +=
                     diesel::delete(pt::pod_traffic.filter(pt::uuid.eq_any(&old))).execute(conn)?;
                 Ok(())
