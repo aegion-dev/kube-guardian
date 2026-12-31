@@ -2,6 +2,17 @@
 
 ## Upgrading to 1.30.0
 
+### The enterprise features now need a license key
+kguardian stays free to use under the Elastic License 2.0, and everything that
+protects a cluster keeps working untouched. Some features built for larger
+organisations now need a license key: several clusters in one UI, roles you
+write yourself or edit in the UI, SCIM, the access-log audit view and SIEM
+forwarding, exception approval, Jira tickets and scheduled reports. If any of
+those is switched on, set `license.existingSecret` to a Secret holding the key,
+or the install stops with a message naming the feature. Read
+[docs/license.mdx](https://docs.kguardian.dev/license). Without a key these
+features are simply off; nothing you had configured becomes less safe.
+
 Nothing in this release has to be configured for an upgrade with the default
 values, and no custom resource definition changes. Four groups need to act
 first: those who upgrade with `--reuse-values` or pin image tags, those who

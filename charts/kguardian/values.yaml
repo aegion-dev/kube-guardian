@@ -21,11 +21,12 @@ telemetry:
   # -- Enable the daily anonymous version check-in. The broker asks the
   # kguardian version service for the latest released versions (surfacing an
   # update notice in the UI and at GET /version); the request doubles as the
-  # project's only usage signal. 13 fields are sent: a random install UUID;
+  # project's only usage signal. 14 fields are sent: a random install UUID;
   # the broker, chart and Kubernetes versions; the node count and CPU
   # architecture; the cloud provider, distribution, CNI, IP family and node
-  # OS, each from a fixed list; a size bucket for the number of pods; and
-  # which of AI, audit, broker NetworkPolicy and SSO are on. No names,
+  # OS, each from a fixed list; a size bucket for the number of pods; which
+  # of AI, audit, broker NetworkPolicy and SSO are on; and the license
+  # standing (none, active, grace or ended), never the customer. No names,
   # addresses or workload data. Each field is described at
   # https://docs.kguardian.dev/telemetry.
   # Set to false to disable entirely: no task is spawned and no request is
@@ -35,6 +36,17 @@ telemetry:
   # -- Version service the broker calls once a day. Override to self-host
   # or point at a mock; unreachable endpoints are ignored silently.
   endpoint: https://version.kguardian.dev/v1/check
+
+license:
+  # -- Name of an existing Secret in the release namespace that holds the
+  # enterprise license key. Leave empty to run free: everything that
+  # protects the cluster works without it. The enterprise features (several
+  # clusters in one UI, custom and UI-made roles, SCIM, the access-log audit
+  # view and SIEM forwarding, exception approval, Jira tickets and scheduled
+  # reports) need a key. See https://docs.kguardian.dev/license.
+  existingSecret: ""
+  # -- Key in that Secret holding the license text.
+  secretKey: license-key
 
 namespace:
   # -- Namespace name. If empty, uses the release namespace
@@ -51,7 +63,7 @@ controller:
     # -- Controller image pull policy
     pullPolicy: IfNotPresent
     # -- Controller version tag (bumped by Renovate or by hand, not by release-please)
-    tag: "1.17.2"
+    tag: "1.18.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
   initContainer:
@@ -667,7 +679,7 @@ nodeCatalog:
       # -- Cataloger image pull policy
       pullPolicy: IfNotPresent
       # -- Cataloger version tag
-      tag: "v0.1.4"
+      tag: "v0.2.0"
       # -- Overrides the image tag using SHA digest
       sha: ""
     # -- Heap cap of each scan child (`CATALOG_MEMORY_LIMIT`): whole bytes
@@ -726,7 +738,7 @@ broker:
     # -- Broker image pull policy
     pullPolicy: IfNotPresent
     # -- Broker version tag (bumped by Renovate or by hand, not by release-please)
-    tag: "1.20.1"
+    tag: "1.21.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
   initContainer:
@@ -1876,7 +1888,7 @@ frontend:
     # -- Frontend image pull policy
     pullPolicy: IfNotPresent
     # -- Frontend version tag (bumped by Renovate or by hand, not by release-please)
-    tag: "1.21.1"
+    tag: "1.22.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
 
@@ -2362,7 +2374,7 @@ llmBridge:
     # -- LLM Bridge image pull policy
     pullPolicy: IfNotPresent
     # -- LLM Bridge version tag (bumped by Renovate or by hand, not by release-please)
-    tag: "1.13.2"
+    tag: "1.14.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
 
@@ -2577,7 +2589,7 @@ evaluator:
     # -- Evaluator image pull policy
     pullPolicy: IfNotPresent
     # -- Evaluator version tag (bumped by Renovate or by hand, not by release-please)
-    tag: "v0.5.2"
+    tag: "v0.6.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
 
@@ -2876,7 +2888,7 @@ supplychain:
     # -- Supplychain image pull policy
     pullPolicy: IfNotPresent
     # -- Supplychain version tag
-    tag: "v0.2.2"
+    tag: "v0.3.0"
     # -- Overrides the image tag using SHA digest
     sha: ""
 
@@ -2960,7 +2972,7 @@ supplychain:
       # -- Matcher image pull policy
       pullPolicy: IfNotPresent
       # -- Matcher version tag
-      tag: "v0.1.2"
+      tag: "v0.1.3"
       # -- Overrides the image tag using SHA digest
       sha: ""
     # -- Loopback port the matcher listens on inside the pod

@@ -1,0 +1,60 @@
+---
+title: "License key"
+description: "kguardian is free to use; the features for larger organisations need a key"
+icon: "key"
+---
+
+kguardian is free to use, under the [Elastic License 2.0](https://www.elastic.co/licensing/elastic-license).
+Everything that protects a cluster — the workload profiles, the guards, network
+policies, seccomp profiles, vulnerability and supply-chain scanning, compliance,
+single sign-on, Slack and the other alert destinations, the CI image scanner and
+read-only API keys — works without a key and always will.
+
+A license key turns on the features built for larger organisations:
+
+- several clusters in one UI
+- roles you write yourself, and roles edited in the UI
+- people and groups from your identity provider by SCIM
+- the access-log audit view and forwarding it to a SIEM
+- an approval process for compliance exceptions
+- Jira tickets from findings
+- scheduled reports by mail
+
+Without a key those features are off. **Nothing you set up is ever less safe for
+the lack of one** — a role limited to some namespaces simply grants nothing until
+there is a key, rather than falling back to the whole cluster, and people removed
+in your identity provider still lose access.
+
+## Install a key
+
+Put the key in a Secret in the release namespace and name it in the chart:
+
+```bash
+kubectl create secret generic kguardian-license \
+  --namespace kguardian \
+  --from-file=license-key=license.key
+```
+
+```yaml
+license:
+  existingSecret: kguardian-license
+```
+
+The Broker and the UI read it at startup, offline — nothing is sent anywhere to
+check it. The **License key** line on the Health page (under Tools) shows whom it
+is for and when it ends. If an enterprise feature is switched on in the chart
+without a key, the install stops with a message naming the feature, so it never
+silently does nothing.
+
+## When a key expires
+
+For **30 days** after the last day, everything keeps working, and the Health page
+warns that it has lapsed. After that the features you set up keep running and keep
+restricting people as before, but nothing new can be added: no new exception
+request or approval, no new Jira ticket, no new report. Renew the key — replace
+the Secret's contents — and everything returns at once. Taking access away is
+never blocked, with or without a key.
+
+## Getting a key
+
+Write to [sales@kguardian.dev](mailto:sales@kguardian.dev).

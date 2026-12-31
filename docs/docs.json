@@ -87,7 +87,8 @@
               "guides/several-clusters",
               "guides/health",
               "guides/nodes",
-              "guides/backup-and-upgrade"
+              "guides/backup-and-upgrade",
+              "license"
             ]
           },
           {
@@ -232,16 +233,49 @@
     }
   },
   "redirects": [
-    {"source": "/cli/compliance", "destination": "/concepts/compliance"},
-    {"source": "/cli/profile", "destination": "/concepts/workload-profile"},
-    {"source": "/cli/vulns", "destination": "/concepts/vulnerabilities"},
-    {"source": "/cli/nodes", "destination": "/guides/nodes"},
-    {"source": "/cli/access-log", "destination": "/guides/access-log"},
-    {"source": "/cli/images", "destination": "/concepts/vulnerabilities"},
-    {"source": "/cli/api-keys", "destination": "/guides/api-keys"},
-    {"source": "/cli/compute-findings", "destination": "/guides/compute-gauges"},
-    {"source": "/cli/gen-networkpolicy", "destination": "/guides/generating-network-policies"},
-    {"source": "/cli/gen-seccomp", "destination": "/guides/distributing-seccomp-profiles"},
-    {"source": "/cli/overview", "destination": "/reference/removed-cli"}
+    {
+      "source": "/cli/compliance",
+      "destination": "/concepts/compliance"
+    },
+    {
+      "source": "/cli/profile",
+      "destination": "/concepts/workload-profile"
+    },
+    {
+      "source": "/cli/vulns",
+      "destination": "/concepts/vulnerabilities"
+    },
+    {
+      "source": "/cli/nodes",
+      "destination": "/guides/nodes"
+    },
+    {
+      "source": "/cli/access-log",
+      "destination": "/guides/access-log"
+    },
+    {
+      "source": "/cli/images",
+      "destination": "/concepts/vulnerabilities"
+    },
+    {
+      "source": "/cli/api-keys",
+      "destination": "/guides/api-keys"
+    },
+    {
+      "source": "/cli/compute-findings",
+      "destination": "/guides/compute-gauges"
+    },
+    {
+      "source": "/cli/gen-networkpolicy",
+      "destination": "/guides/generating-network-policies"
+    },
+    {
+      "source": "/cli/gen-seccomp",
+      "destination": "/guides/distributing-seccomp-profiles"
+    },
+    {
+      "source": "/cli/overview",
+      "destination": "/reference/removed-cli"
+    }
   ]
 }
