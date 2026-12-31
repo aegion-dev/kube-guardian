@@ -326,18 +326,16 @@ fn narrow(r: &PolicyRule) -> Vec<Hit> {
     }
 
     // Creating or rewriting pods / workload controllers (a path to scheduling
-    // a privileged pod on a node). Bare pods only matter on `create`, but a
-    // controller's pod template can be swapped with `update`/`patch` too, so
-    // those count for controller resources.
-    if (on(r, "", "pods") && can(r, &["create"]))
-        || (WORKLOAD_CONTROLLERS.iter().any(|(g, t)| on(r, g, t))
-            && can(r, &["create", "update", "patch"]))
+    // a privileged pod on a node). A change is enough: the image of a running
+    // container can be swapped, and so can a controller's pod template.
+    if (on(r, "", "pods") || WORKLOAD_CONTROLLERS.iter().any(|(g, t)| on(r, g, t)))
+        && can(r, &["create", "update", "patch"])
     {
         out.push((
             "rbac.workloadWrite",
             "medium",
             "Can create or rewrite pods or controllers",
-            "Can create pods, or create/change controllers that own a pod template — a path to scheduling a privileged pod on a node".into(),
+            "Can create pods or controllers, or change the image that running ones use — a way to run code of its own with their permissions, or on a node".into(),
         ));
     }
 
@@ -345,7 +343,7 @@ fn narrow(r: &PolicyRule) -> Vec<Hit> {
 }
 
 /// Workload controllers whose pod template an attacker can swap to run a
-/// chosen pod. Bare `pods` is handled separately (create only).
+/// chosen pod. Bare `pods` is handled separately.
 const WORKLOAD_CONTROLLERS: [(&str, &str); 7] = [
     ("apps", "deployments"),
     ("apps", "daemonsets"),
@@ -646,9 +644,13 @@ mod tests {
             let a = analyse_one(false, vec![rule(&["apps"], &["deployments"], &[verb])]);
             assert_eq!(ids(&a), vec!["rbac.workloadWrite"], "verb {verb}");
         }
-        // But a bare `pods` grant only matters on create, not get/patch.
-        let read = analyse_one(false, vec![rule(&[""], &["pods"], &["patch"])]);
-        assert!(read.findings.is_empty(), "{:?}", read.findings);
+        // The image of a container that runs can be changed too.
+        let pods = analyse_one(false, vec![rule(&[""], &["pods"], &["patch"])]);
+        assert_eq!(ids(&pods), vec!["rbac.workloadWrite"]);
+        for (what, verb) in [("pods", "get"), ("pods/status", "patch")] {
+            let other = analyse_one(false, vec![rule(&[""], &[what], &[verb])]);
+            assert!(other.findings.is_empty(), "{:?}", other.findings);
+        }
     }
 
     #[test]

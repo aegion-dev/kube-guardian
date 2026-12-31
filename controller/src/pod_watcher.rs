@@ -12,7 +12,7 @@ use crate::{api_post_call, Error, PodDetail, PodInfo, PodInspect};
 use chrono::Utc;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet};
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{Pod, PodIP, ResourceRequirements};
+use k8s_openapi::api::core::v1::{ContainerStatus, Pod, PodIP, ResourceRequirements};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::{
     api::ListParams,
@@ -1672,19 +1672,45 @@ pub fn resource_spec_from(r: Option<&ResourceRequirements>) -> ResourceSpec {
 pub fn container_resources(pod: &Pod, container_name: &str) -> ResourceSpec {
     let from_status = pod
         .status
-        .as_ref()
-        .and_then(|s| s.container_statuses.as_ref())
-        .and_then(|cs| cs.iter().find(|c| c.name == container_name))
+        .iter()
+        .flat_map(|s| [&s.container_statuses, &s.init_container_statuses])
+        .flat_map(|l| l.iter().flatten())
+        .find(|c| c.name == container_name)
         .and_then(|c| c.resources.as_ref());
     if from_status.is_some() {
         return resource_spec_from(from_status);
     }
     let from_spec = pod
         .spec
-        .as_ref()
-        .and_then(|s| s.containers.iter().find(|c| c.name == container_name))
+        .iter()
+        .flat_map(|s| {
+            s.containers
+                .iter()
+                .chain(s.init_containers.iter().flatten())
+        })
+        .find(|c| c.name == container_name)
         .and_then(|c| c.resources.as_ref());
     resource_spec_from(from_spec)
+}
+
+/// The containers that stay for as long as the pod does: its own, and sidecars,
+/// which are init containers that are always started again.
+fn lasting_containers(pod: &Pod) -> impl Iterator<Item = &ContainerStatus> {
+    let sidecar = |name: &str| {
+        let inits = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.init_containers.iter().flatten());
+        inits
+            .filter(|c| c.restart_policy.as_deref() == Some("Always"))
+            .any(|c| c.name == name)
+    };
+    let status = pod.status.iter();
+    let own = status
+        .clone()
+        .flat_map(|s| s.container_statuses.iter().flatten());
+    let inits = status.flat_map(|s| s.init_container_statuses.iter().flatten());
+    own.chain(inits.filter(move |c| sidecar(&c.name)))
 }
 
 /// The generation of [`static_pod_hash`] (which the probe maps to the
@@ -1832,14 +1858,7 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
     };
     let namespace = pod.metadata.namespace.clone().unwrap_or_default();
     let pod_name = pod.name_any();
-    let Some(statuses) = pod
-        .status
-        .as_ref()
-        .and_then(|s| s.container_statuses.as_ref())
-    else {
-        return;
-    };
-    for status in statuses {
+    for status in lasting_containers(pod) {
         let Some(raw_id) = status.container_id.as_deref() else {
             continue;
         };
@@ -1936,7 +1955,7 @@ async fn register_compute(pod: &Pod, ctx: &ComputeContext) {
 }
 
 /// Whether the container before the one that runs was killed for want of memory.
-fn was_oom_killed(status: &k8s_openapi::api::core::v1::ContainerStatus) -> bool {
+fn was_oom_killed(status: &ContainerStatus) -> bool {
     status
         .last_state
         .as_ref()
@@ -3603,7 +3622,7 @@ mod tests {
     // pod_unready is mis-named: it returns Some(container_ids) when
     // the pod IS ready and None when unready / status missing.
     // Renaming would be churn; document and pin the contract instead.
-    use k8s_openapi::api::core::v1::{ContainerStatus, PodCondition, PodStatus};
+    use k8s_openapi::api::core::v1::{PodCondition, PodStatus};
 
     fn pod_with_status(status: PodStatus) -> Pod {
         Pod {
@@ -3703,6 +3722,34 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resource_spec_from(Some(&bad)), ResourceSpec::default());
+    }
+
+    #[test]
+    fn a_sidecar_is_measured_with_the_containers_and_a_plain_init_container_is_not() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "spec": {
+                "containers": [{ "name": "api" }],
+                "initContainers": [
+                    { "name": "migrate" },
+                    { "name": "proxy", "restartPolicy": "Always",
+                      "resources": { "limits": { "memory": "64Mi" } } }
+                ]
+            },
+            "status": {
+                "containerStatuses": [
+                    { "name": "api", "image": "a", "imageID": "", "ready": true, "restartCount": 0 }
+                ],
+                "initContainerStatuses": [
+                    { "name": "migrate", "image": "m", "imageID": "", "ready": true, "restartCount": 0 },
+                    { "name": "proxy", "image": "p", "imageID": "", "ready": true, "restartCount": 0 }
+                ]
+            }
+        }))
+        .unwrap();
+        let names: Vec<_> = lasting_containers(&pod).map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["api", "proxy"]);
+        let r = container_resources(&pod, "proxy");
+        assert_eq!(r.memory_limit_bytes, Some(64 << 20));
     }
 
     #[test]

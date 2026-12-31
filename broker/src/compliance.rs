@@ -458,10 +458,19 @@ fn pod_checks(
     // Compute samples cover running containers only, and may miss some.
     let compute = &p.dimensions.compute;
     let sampled = |n: &str| compute.containers.iter().any(|c| c.container == n);
+    // A sidecar is an init container that runs beside the others.
+    let runs = |n: &str| {
+        p.dimensions.images.containers.iter().any(|c| {
+            c.name == n
+                && c.running
+                    .iter()
+                    .any(|d| d.state.as_deref() == Some("running"))
+        })
+    };
     let missing = a
         .containers
         .iter()
-        .any(|c| c.kind == "regular" && !sampled(&c.name));
+        .any(|c| (c.kind == "regular" || c.kind == "init" && runs(&c.name)) && !sampled(&c.name));
     let mut unlimited: Vec<String> = compute
         .containers
         .iter()

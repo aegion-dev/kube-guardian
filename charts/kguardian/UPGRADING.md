@@ -112,6 +112,16 @@ Some passed without the evidence for it. Now:
 - A vulnerability known to be exploited fails, whether or not the software was seen
   running.
 
+### Some checks of a workload change their answer
+
+- A ServiceAccount that may update or patch pods fails "cannot create or change
+  workloads": the image of a running container can be changed.
+- Sidecars, which are init containers that stay running, are measured, and need a
+  memory limit like the others.
+- Four more sysctls are safe, as in Kubernetes: `tcp_rmem` and `tcp_wmem` since 1.32,
+  `tcp_slow_start_after_idle` and `tcp_notsent_lowat` since 1.37. An older cluster
+  that enforces Pod Security refuses them.
+
 ### If `namespace.name` is not the namespace you install into
 
 Every namespaced object now goes to `namespace.name`. Some used to land in the
