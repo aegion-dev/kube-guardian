@@ -668,11 +668,10 @@ int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
     __u64 first = udp_first(&key, now);
     if (udp_is_answer(&key, first, now))
         return 0;
+    // Not kept: if this pod really is the client, its next send says so and is
+    // recorded. If it is not, the flow is reported once the guessing ends.
     if (!first && udp_guess_first(&key, now, UDP_PEER_SPOKE_FIRST) == UDP_WE_SPOKE_FIRST)
-    {
-        udp_set_first(&key, now, UDP_WE_SPOKE_FIRST);
         return 0;
-    }
     report_udp_ingress(&key, local, first, now);
     return 0;
 }

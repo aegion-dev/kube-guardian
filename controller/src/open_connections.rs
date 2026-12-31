@@ -118,11 +118,8 @@ fn events(all: &[TcpNetEntry], inum: u64) -> Vec<NetworkEventData> {
     let mut told = HashSet::new();
     all.iter()
         .filter(|e| matches!(e.state, TcpState::Established | TcpState::CloseWait))
-        .flat_map(|e| {
-            let kinds = direction(&listening, e.local_address, e.remote_address);
-            kinds.iter().map(move |kind| (e, *kind))
-        })
-        .filter_map(|(e, kind)| {
+        .filter_map(|e| {
+            let kind = direction(&listening, e.local_address, e.remote_address)?;
             let (local, peer) = (e.local_address.ip(), e.remote_address.ip());
             if is_local(local)
                 || is_local(peer)
@@ -152,20 +149,20 @@ fn events(all: &[TcpNetEntry], inum: u64) -> Vec<NetworkEventData> {
 }
 
 /// Who opened it. The socket does not say; that something listens on its port
-/// does. Nobody when a server has stopped listening and still has clients: it
-/// would look like one that calls them. Both when the two use one port: members
-/// of a group that also call from the port they listen on, each the others.
-fn direction(listening: &HashSet<u16>, local: SocketAddr, peer: SocketAddr) -> &'static [u16] {
+/// does. `None` when a server has stopped listening and still has clients: it
+/// would look like one that calls them.
+///
+/// Members of a group may call from the port they listen on. Then each end says
+/// that the other one called, which is all that can be known here: a caller can
+/// choose its port, and must not get a rule that lets this pod call it.
+fn direction(listening: &HashSet<u16>, local: SocketAddr, peer: SocketAddr) -> Option<u16> {
     if listening.contains(&local.port()) {
-        if local.port() == peer.port() {
-            return &[KIND_INGRESS_TCP, KIND_EGRESS_TCP];
-        }
-        return &[KIND_INGRESS_TCP];
+        return Some(KIND_INGRESS_TCP);
     }
     if local.port() < EPHEMERAL && peer.port() >= EPHEMERAL {
-        return &[];
+        return None;
     }
-    &[KIND_EGRESS_TCP]
+    Some(KIND_EGRESS_TCP)
 }
 
 fn is_local(ip: IpAddr) -> bool {

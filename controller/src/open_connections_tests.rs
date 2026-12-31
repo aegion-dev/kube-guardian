@@ -11,19 +11,18 @@ fn addr(s: &str) -> SocketAddr {
 fn what_listens_is_called_and_the_rest_calls() {
     let listening = HashSet::from([5432, 50413]);
     let of = |local, peer| direction(&listening, addr(local), addr(peer));
-    let (called, calls) = ([KIND_INGRESS_TCP], [KIND_EGRESS_TCP]);
+    let (called, calls) = (Some(KIND_INGRESS_TCP), Some(KIND_EGRESS_TCP));
     assert_eq!(of("10.0.0.1:5432", "10.0.0.2:41000"), called);
     // A server on a port from where clients have theirs.
     assert_eq!(of("10.0.0.1:50413", "203.0.113.7:50414"), called);
     // Members of a group that call from the port they listen on.
-    let both = [KIND_INGRESS_TCP, KIND_EGRESS_TCP];
-    assert_eq!(of("10.0.0.1:5432", "10.0.0.2:5432"), both);
+    assert_eq!(of("10.0.0.1:5432", "10.0.0.2:5432"), called);
     assert_eq!(of("10.0.0.1:41000", "10.0.0.2:5432"), calls);
     assert_eq!(of("[fd00::1]:41000", "[fd00::2]:443"), calls);
     // Both ports are chosen: a member of a storage cluster calls another.
     assert_eq!(of("10.0.0.1:41000", "10.0.0.2:50000"), calls);
     // A server that no longer listens and still has a client.
-    assert_eq!(of("10.0.0.1:8080", "10.0.0.2:41000"), [0u16; 0]);
+    assert_eq!(of("10.0.0.1:8080", "10.0.0.2:41000"), None);
 }
 
 #[test]
