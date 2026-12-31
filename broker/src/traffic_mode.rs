@@ -196,15 +196,8 @@ impl Stored {
                 return Err(row.clone());
             }
         }
-        self.add(key.clone(), row_of(flow));
+        self.add(key.clone(), StoredRow::of(flow));
         Ok(key)
-    }
-}
-
-fn row_of(row: &PodTraffic) -> StoredRow {
-    StoredRow {
-        uuid: row.uuid.clone(),
-        last_seen: row.last_seen.unwrap_or(row.time_stamp),
     }
 }
 
@@ -306,7 +299,7 @@ fn add_stored(
 ) {
     let v6 = row.traffic_in_out_ip.as_deref() == Some(INTERNET_V6);
     let key = key_of(row, if v6 { INTERNET_V6 } else { INTERNET_V4 });
-    stored.entry(pod).or_default().add(key, row_of(row));
+    stored.entry(pod).or_default().add(key, StoredRow::of(row));
 }
 
 impl Batch {
@@ -409,7 +402,7 @@ fn fold_pod(
             };
             match stored.place(key_of(&row, net), &row) {
                 Ok(key) => new.push(summarised(&row, key)),
-                Err(kept) => again.push((kept.uuid, row_of(&row).last_seen)),
+                Err(kept) => again.push((kept.uuid, StoredRow::of(&row).last_seen)),
             }
         }
         if !old.is_empty() {
