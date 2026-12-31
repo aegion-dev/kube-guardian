@@ -9,27 +9,59 @@
 --   * an SBOM whose signature was not checked may add findings and never take one
 --     away (supplychain/README.md), and here it did.
 
+-- Interpreted() in cataloger/internal/scan/output.go, for a list that does not
+-- say which files are executable: one that may be counts as well. The Broker's
+-- tests run this over the cataloger's own examples.
+CREATE OR REPLACE FUNCTION kg_path_interpreted(p text)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $fn$
+SELECT p ~* ('\.(py|pyc|pyo|pyz|pl|pm|rb|js|mjs|cjs|ts|wasm|php|phar|lua|luac|tcl|r|sh|bash|'
+        'zsh|ksh|csh|fish|awk|ps1|jar|class|groovy|beam|ex|exs|el|elc|scm|ss|xsl|xslt|dll)$')
+    OR p ~* '(^|/)polkit-1/(.*/)?[^/]*\.rules$'
+    OR p ~* '(^|/)guile/(.*/)?[^/]*\.go$'
+    -- What a shell reads when it starts.
+    OR p ~ ('^/?etc/(profile|bash\.bashrc|bash_completion|zsh/(zshrc|zprofile|zshenv|zlogin|zlogout)|'
+        'csh\.cshrc|csh\.login|(profile\.d|bash_completion\.d|X11/Xsession\.d|default)/.+|'
+        'skel/\.[^/]*)$')
+    OR p ~ '(\.bashrc|\.profile|\.zshrc)$'
+    -- What something else may load, unless it is known to be data.
+    OR (p ~ '^/?(usr/(local/)?libexec|(usr/)?lib(64|32)?|usr/libx32|usr/local/lib|usr/(local/)?share)/'
+        AND p !~ '\.so(\.[^/]*)?$'
+        AND p !~* '\.(a|la|pc|h)$'
+        AND p !~ '/(gconv/gconv-modules(\.cache)?|gconv-modules\.d/[^/]*\.conf)$'
+        AND p !~ ('^/?usr/(local/)?share/(doc|man|info|locale|licenses|lintian|doc-base|'
+            'common-licenses|menu|bug/[^/]+/(control|presubj)|zoneinfo|terminfo|mime|xml|icons|'
+            'pixmaps|applications|metainfo|pkgconfig|polkit-1/actions|dbus-1|'
+            'debianutils/shells\.d|binfmts)(/|$)')
+        AND p !~ ('^/?((usr/)?lib(64|32)?|usr/libx32|usr/local/lib)/(terminfo|locale|tmpfiles\.d|'
+            'sysctl\.d|sysusers\.d|modprobe\.d|modules-load\.d|binfmt\.d|environment\.d|'
+            'udev/rules\.d|udev/hwdb\.d|udev/hwdb\.bin|systemd/system|systemd/user|'
+            'systemd/network|systemd/[^/]*-preset|systemd/catalog|kernel/install\.conf|'
+            'os-release|mime/packages)(/|$)'))
+$fn$;
+
 -- What the lists of the other sources say of p_pkg: 'ok' when one of them can
 -- support installed_not_observed, else why none can; NULL when none has files.
--- One of scripts counts whoever says so.
+-- One of scripts counts whoever says so. A source may list a name more than once
+-- (another version, another architecture), and what was run could belong to any
+-- of them, so all of its lists have to be good.
 CREATE OR REPLACE FUNCTION kg_listed_files_reason(p_image text, p_pkg text)
 RETURNS text LANGUAGE sql STABLE AS $fn$
 SELECT r FROM (
     SELECT CASE
-        -- The extensions are interpretedExts in cataloger/internal/scan/output.go.
-        WHEN EXISTS (SELECT 1 FROM unnest(sc.file_paths) p WHERE p ~*
-            ('\.(py|pyc|pyo|pyz|pl|pm|rb|js|mjs|cjs|ts|wasm|php|phar|lua|luac|tcl|r|sh|bash|'
-             'zsh|ksh|csh|fish|awk|ps1|jar|class|groovy|beam|ex|exs|el|elc|scm|ss|xsl|xslt|dll)$'))
+        WHEN bool_or(EXISTS (SELECT 1 FROM unnest(sc.file_paths) p WHERE kg_path_interpreted(p)))
             THEN 'interpreted_content'
-        WHEN s.sbom_trust IN ('unverified', 'attached-unbound') THEN 'sbom_unverified'
+        WHEN max(s.sbom_trust) IN ('unverified', 'attached-unbound') THEN 'sbom_unverified'
         -- supplychain::MAX_FILE_PATHS: there may be more.
-        WHEN cardinality(sc.file_paths) >= 16 THEN 'sbom_incomplete'
+        WHEN max(cardinality(sc.file_paths)) >= 16 OR min(cardinality(sc.file_paths)) = 0
+            THEN 'sbom_incomplete'
         ELSE 'ok' END AS r
     FROM supplychain_image_links l
     JOIN image_sbom_components sc ON sc.digest = l.digest AND sc.source = l.source
         AND sc.name = p_pkg
     LEFT JOIN vuln_sources s ON s.digest = l.digest AND s.source = l.source AND s.kind = 'sbom'
-    WHERE l.image_digest = p_image AND l.source <> 'node' AND cardinality(sc.file_paths) > 0
+    WHERE l.image_digest = p_image AND l.source <> 'node'
+    GROUP BY l.digest, l.source
+    HAVING max(cardinality(sc.file_paths)) > 0
 ) x
 ORDER BY array_position(ARRAY['interpreted_content', 'ok', 'sbom_incomplete', 'sbom_unverified'], r)
 LIMIT 1
@@ -57,9 +89,13 @@ CREATE OR REPLACE FUNCTION kg_pkg_in_use(
             ELSE (
                 SELECT CASE
                     WHEN f.node IS NULL AND f.other IS NULL THEN 'unknown:no_package_files'
-                    WHEN 'interpreted_content' IN (f.node, f.other)
+                    WHEN f.other = 'interpreted_content' THEN 'unknown:interpreted_content'
+                    WHEN f.node = 'ok' THEN 'installed_not_observed'
+                    -- The node saw scripts, however good its list is otherwise.
+                    WHEN f.other = 'ok'
+                        AND kg_node_pkg_flags(p_image, p_pkg) = 'interpreted_content'
                         THEN 'unknown:interpreted_content'
-                    WHEN 'ok' IN (f.node, f.other) THEN 'installed_not_observed'
+                    WHEN f.other = 'ok' THEN 'installed_not_observed'
                     ELSE 'unknown:' || COALESCE(f.node, f.other) END
                 FROM (SELECT
                     CASE WHEN EXISTS (

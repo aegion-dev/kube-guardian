@@ -537,18 +537,23 @@ pub fn in_use_of(e: &Evidence) -> (InUse, Option<UnknownReason>) {
     if !e.has_files {
         return (InUse::Unknown, Some(UnknownReason::NoPackageFiles));
     }
-    let lists = [
-        e.node_files.map(|n| n.guard()),
-        e.other_files.map(|o| o.guard()),
-    ];
-    let scripts = Some(Some(UnknownReason::InterpretedContent));
-    let doubt = match lists {
-        _ if lists.contains(&scripts) => UnknownReason::InterpretedContent,
-        _ if lists.contains(&Some(None)) => return (InUse::InstalledNotObserved, None),
-        [Some(Some(r)), _] | [_, Some(Some(r))] => r,
-        _ => UnknownReason::NoPackageFiles,
+    let node = e.node_files.map(|n| n.guard());
+    let other = e.other_files.map(|o| o.guard());
+    let scripts = Some(UnknownReason::InterpretedContent);
+    // The node saw scripts, however good its list is otherwise.
+    let node_scripts = e.node_files.is_some_and(|n| n.interpreted_content);
+    let doubt = match (node, other) {
+        (_, Some(r)) if r == scripts => r,
+        (Some(None), _) => None,
+        (_, Some(None)) if node_scripts => scripts,
+        (_, Some(None)) => None,
+        (Some(r), _) | (None, Some(r)) => r,
+        (None, None) => Some(UnknownReason::NoPackageFiles),
     };
-    (InUse::Unknown, Some(doubt))
+    match doubt {
+        Some(why) => (InUse::Unknown, Some(why)),
+        None => (InUse::InstalledNotObserved, None),
+    }
 }
 
 /// Risk tiers (team/04-ux.md section 3). Ordered most urgent first.
@@ -1143,6 +1148,56 @@ mod tests {
             InUse::Unknown < InUse::InstalledNotObserved,
             "unknown ranks above not-observed"
         );
+    }
+
+    /// One good list is enough, unless the other shows scripts, whatever else
+    /// is wrong with it.
+    #[test]
+    fn scripts_count_whoever_lists_them() {
+        let good = NodeFiles {
+            full: true,
+            libraries_tracked: true,
+            platform_match: true,
+            ..Default::default()
+        };
+        let state = |node: NodeFiles, other: ListedFiles| {
+            in_use_of(&Evidence {
+                covered: true,
+                observable: true,
+                has_files: true,
+                node_files: Some(node),
+                other_files: Some(other),
+                ..Default::default()
+            })
+        };
+        let fine = ListedFiles::default();
+        let unchecked = ListedFiles {
+            unverified: true,
+            ..fine
+        };
+        let partial = NodeFiles {
+            full: false,
+            ..good
+        };
+        let unused = (InUse::InstalledNotObserved, None);
+        assert_eq!(state(good, unchecked), unused);
+        assert_eq!(state(partial, fine), unused);
+        assert_eq!(
+            state(partial, unchecked),
+            (InUse::Unknown, Some(UnknownReason::SbomIncomplete))
+        );
+        let scripts = (InUse::Unknown, Some(UnknownReason::InterpretedContent));
+        let of_scripts = NodeFiles {
+            interpreted_content: true,
+            ..partial
+        };
+        assert_eq!(state(of_scripts, fine), scripts);
+        let listed = ListedFiles {
+            interpreted_content: true,
+            unverified: true,
+            cut: true,
+        };
+        assert_eq!(state(good, listed), scripts);
     }
 
     /// Design node-catalog.md section 5: installed_not_observed from a

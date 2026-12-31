@@ -52,3 +52,4 @@ CREATE OR REPLACE FUNCTION kg_pkg_in_use(
 $$;
 
 DROP FUNCTION IF EXISTS kg_listed_files_reason(text, text);
+DROP FUNCTION IF EXISTS kg_path_interpreted(text);
