@@ -295,7 +295,7 @@ export function buildExternalNodes(input: ExternalNodesInput): PodNodeData[] {
     // when that pod is dead now: the identity was captured when the flow
     // happened, and a finished Job is a real peer a policy must allow.
     if (ext.podInfo && (ext.stored || !ext.podInfo.is_dead)) {
-      const ns = ext.podInfo.pod_namespace || 'unknown';
+      const ns = ext.podInfo.pod_namespace || (ext.podInfo.host_network ? 'node' : 'unknown');
       const key = `external-${ns}-${peerGroupIdentity(ext.podInfo)}`;
       const g = group(key);
       const wk = workloadKey(ext.podInfo);

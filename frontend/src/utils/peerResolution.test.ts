@@ -422,3 +422,15 @@ describe('a pod whose peers on the internet are recorded as one', () => {
     expect(peerAddress({ ...row, peer_kind: null, traffic_in_out_ip: '1.1.1.1' })).toBe('1.1.1.1');
   });
 });
+
+describe('a node nobody could name a pod on', () => {
+  const r = row({ traffic_in_out_ip: '192.168.50.101', peer_kind: 'node', peer_namespace: null, peer_name: 'worker-1' });
+
+  test('is the node, not a pod that is gone', () => {
+    const peer = resolvePeer(r, buildPeerIndex([], []));
+    expect(peer.kind).toBe('node');
+    if (peer.kind !== 'node') return;
+    expect(isPlaceholderPod(peer.pod)).toBe(false);
+    expect(peer.pod).toMatchObject({ pod_name: 'worker-1', node_name: 'worker-1', pod_namespace: null, host_network: true, is_dead: false });
+  });
+});

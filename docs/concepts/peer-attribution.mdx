@@ -21,8 +21,8 @@ and everything else, even when an earlier pod on its address made the same
 connections. So does a pod that comes back with the same name and address, once it is an hour
 younger than the old rows.
 
-Pods on the node's own network are the exception. They share it, so nobody can tell which of them
-a flow belongs to, and it is stored once for the node's address.
+Pods on the node's own network share its address, and are told apart by their
+cgroup: each has its own rows for what it opens and what it accepts.
 
 UDP has limits. For one pod and one peer address the Broker keeps every port
 below 1024 that the pod sends to, the first eight from 1024 to 32767, and one from 32768
@@ -55,7 +55,7 @@ The precedence is fixed:
 | Order | Match | `peer_kind` |
 |-------|-------|-------------|
 | 1 | A pod-network pod holding the IP at the flow's `time_stamp`. An alive pod wins; otherwise the dead pod with the newest `started_at` not later than `time_stamp`. | `pod` |
-| 2 | A host-network pod holding the IP (`host_network: true`, so the IP is a node IP) | `node` |
+| 2 | A host-network pod holding the IP, so the IP is a node IP | `node` |
 | 3 | No pod held the IP and it is a Service ClusterIP | `service` |
 | 4 | Nothing matched | `null` |
 
@@ -67,8 +67,13 @@ StatefulSet replica restarting, a CronJob firing hourly — are still told
 apart. `peer_workload_kind`/`peer_workload_name` name the owning
 Deployment, StatefulSet, DaemonSet, Job or CronJob so the map can group
 short-lived Job pods under their controller instead of drawing one node
-per pod name. For a `node` peer, `peer_name` is the host-network pod
-(typically a DaemonSet member), not the node.
+per pod name.
+
+A `node` peer has an address that everything on the node's network shares. For a
+connection to it, the pod is named when exactly one host-network pod there was seen
+to answer on the port, or declares it. Otherwise, and for every connection from it,
+`peer_name` is the node and `peer_namespace` is `null`: the kubelet's probes come
+from the same address, and nothing says who made the connection.
 
 A stored peer outlives its record. Dead pods leave `pod_details` well
 before their traffic rows expire, and a StatefulSet replica that restarts

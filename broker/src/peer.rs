@@ -63,7 +63,8 @@ type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 /// `peer_kind` for a pod-network pod.
 pub const PEER_KIND_POD: &str = "pod";
-/// `peer_kind` for a host-network pod: the IP is a node IP.
+/// `peer_kind` for an address of a node. The name is that of the one pod on the
+/// node's network that can be it, with its namespace, or else of the node.
 pub const PEER_KIND_NODE: &str = "node";
 /// `peer_kind` for a Service ClusterIP.
 pub const PEER_KIND_SERVICE: &str = "service";
@@ -109,6 +110,18 @@ impl PeerIdentity {
             uid: manifest_uid(pod.pod_obj.as_ref()),
             workload_kind: pod.workload_kind.clone(),
             workload_name: pod.workload_name.clone(),
+        }
+    }
+
+    /// A node, where nobody can say which of its processes it was.
+    fn from_node(name: &str) -> Self {
+        PeerIdentity {
+            kind: PEER_KIND_NODE.to_string(),
+            namespace: None,
+            name: Some(name.to_string()),
+            uid: None,
+            workload_kind: None,
+            workload_name: None,
         }
     }
 
@@ -239,6 +252,164 @@ pub fn choose(cands: &Candidates, at: NaiveDateTime) -> Option<PeerIdentity> {
     cands.service.as_ref().map(PeerIdentity::from_service)
 }
 
+/// Ports that pods on a node's network were seen to answer on: namespace, name,
+/// protocol, port.
+type Answered = std::collections::HashSet<(String, String, String, String)>;
+
+fn load_answered(conn: &mut PgConnection, pods: &[PodDetail]) -> Result<Answered, DbError> {
+    use schema::pod_traffic::dsl as pt;
+    let names: Vec<&str> = pods
+        .iter()
+        .filter(|p| p.host_network == Some(true) && !p.is_dead)
+        .map(|p| p.pod_name.as_str())
+        .collect();
+    if names.is_empty() {
+        return Ok(Answered::new());
+    }
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = pt::pod_traffic
+        .filter(pt::pod_name.eq_any(names))
+        .filter(pt::traffic_type.eq("INGRESS"))
+        .select((
+            pt::pod_namespace,
+            pt::pod_name,
+            pt::ip_protocol,
+            pt::pod_port,
+        ))
+        .distinct()
+        .limit(5_000)
+        .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(ns, name, proto, port)| Some((ns?, name?, proto?, port?)))
+        .collect())
+}
+
+/// Whether the pod's manifest says that it listens there.
+fn declares(pod: &PodDetail, proto: &str, port: &str) -> bool {
+    let containers = pod
+        .pod_obj
+        .as_ref()
+        .and_then(|o| o.pointer("/spec/containers"))
+        .and_then(serde_json::Value::as_array);
+    containers
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.get("ports")?.as_array())
+        .flatten()
+        .any(|p| {
+            let is = p.get("protocol").and_then(|v| v.as_str()).unwrap_or("TCP");
+            let number = p.get("containerPort").and_then(|v| v.as_i64());
+            is == proto && number.map(|n| n.to_string()).as_deref() == Some(port)
+        })
+}
+
+/// Who a node's address was for this row. Every process on the node's network
+/// has it, so a pod is named only when it is the one that answers on the port.
+/// Of a connection from the node nothing says who made it: it can as well be
+/// the kubelet.
+fn on_node(
+    any: &PodDetail,
+    pods: &[PodDetail],
+    answered: &Answered,
+    row: &PodTraffic,
+) -> PeerIdentity {
+    let node = PeerIdentity::from_node(&any.node_name);
+    if !row
+        .traffic_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("EGRESS"))
+    {
+        return node;
+    }
+    let (Some(port), Some(proto)) = (&row.traffic_in_out_port, &row.ip_protocol) else {
+        return node;
+    };
+    let on_it: Vec<&PodDetail> = pods
+        .iter()
+        .filter(|p| p.host_network == Some(true) && passes_guard(p, row.time_stamp))
+        .collect();
+    let seen = |p: &&&PodDetail| {
+        p.pod_namespace.as_ref().is_some_and(|ns| {
+            answered.contains(&(ns.clone(), p.pod_name.clone(), proto.clone(), port.clone()))
+        })
+    };
+    let mut who: Vec<&&PodDetail> = on_it.iter().filter(seen).collect();
+    if who.is_empty() {
+        who = on_it.iter().filter(|p| declares(p, proto, port)).collect();
+    }
+    match who.as_slice() {
+        [one] => PeerIdentity::from_pod(one),
+        _ => node,
+    }
+}
+
+/// Name the nodes in rows that an earlier version gave the name of some pod on
+/// them. Rows that are right already are left alone.
+pub fn rename_nodes(conn: &mut PgConnection) -> Result<usize, DbError> {
+    use diesel::sql_types::{Array, Nullable, Text};
+    use schema::pod_traffic::dsl as pt;
+    type Key = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let keys: Vec<Key> = pt::pod_traffic
+        .filter(pt::peer_kind.eq(PEER_KIND_NODE))
+        .select((
+            pt::traffic_type,
+            pt::ip_protocol,
+            pt::traffic_in_out_ip,
+            pt::traffic_in_out_port,
+        ))
+        .distinct()
+        .load(conn)?;
+    let mut rows: Vec<PodTraffic> = keys
+        .into_iter()
+        .map(|(kind, proto, ip, port)| PodTraffic {
+            traffic_type: kind,
+            ip_protocol: proto,
+            traffic_in_out_ip: ip,
+            traffic_in_out_port: port,
+            time_stamp: chrono::Utc::now().naive_utc(),
+            ..Default::default()
+        })
+        .collect();
+    resolve_batch(conn, &mut rows)?;
+    // An address that no pod has now keeps the name it has.
+    rows.retain(|r| r.peer_kind.as_deref() == Some(PEER_KIND_NODE));
+    let col = |f: fn(&PodTraffic) -> &Option<String>| {
+        rows.iter().map(|r| f(r).clone()).collect::<Vec<_>>()
+    };
+    Ok(diesel::sql_query(
+        "UPDATE pod_traffic t SET peer_namespace = n.ns, peer_name = n.name, peer_uid = n.uid, \
+             peer_workload_kind = n.wk, peer_workload_name = n.wn \
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], \
+             $7::text[], $8::text[], $9::text[]) AS n(kind, proto, ip, port, ns, name, uid, wk, wn) \
+         WHERE t.peer_kind = 'node' AND t.traffic_in_out_ip = n.ip \
+           AND t.traffic_type IS NOT DISTINCT FROM n.kind \
+           AND t.ip_protocol IS NOT DISTINCT FROM n.proto \
+           AND t.traffic_in_out_port IS NOT DISTINCT FROM n.port \
+           AND (t.peer_namespace IS DISTINCT FROM n.ns OR t.peer_name IS DISTINCT FROM n.name)",
+    )
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.traffic_type))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.ip_protocol))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.traffic_in_out_ip))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.traffic_in_out_port))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.peer_namespace))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.peer_name))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.peer_uid))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.peer_workload_kind))
+    .bind::<Array<Nullable<Text>>, _>(col(|r| &r.peer_workload_name))
+    .execute(conn)?)
+}
+
 /// Resolve the peer of every row in `rows`, in place. One candidate
 /// lookup per distinct `traffic_in_out_ip`; the per-row choice is pure.
 /// Rows with no peer IP, or whose IP matches nothing, get every
@@ -253,12 +424,22 @@ pub fn resolve_batch(conn: &mut PgConnection, rows: &mut [PodTraffic]) -> Result
             }
         }
     }
+    let mut answered: HashMap<String, Answered> = HashMap::new();
     for row in rows.iter_mut() {
-        let identity = row
+        let cands = row
             .traffic_in_out_ip
             .as_deref()
-            .and_then(|ip| by_ip.get(ip))
-            .and_then(|c| choose(c, row.time_stamp));
+            .and_then(|ip| by_ip.get(ip));
+        let mut identity = cands.and_then(|c| choose(c, row.time_stamp));
+        if let (Some(c), Some(ip)) = (cands, row.traffic_in_out_ip.as_deref()) {
+            let pod = choose_pod(&c.pods, row.time_stamp);
+            if let Some(any) = pod.filter(|p| p.host_network == Some(true)) {
+                if !answered.contains_key(ip) {
+                    answered.insert(ip.to_string(), load_answered(conn, &c.pods)?);
+                }
+                identity = Some(on_node(any, &c.pods, &answered[ip], row));
+            }
+        }
         PeerIdentity::apply(identity.as_ref(), row, now);
     }
     Ok(())
@@ -392,11 +573,24 @@ pub fn spawn(pool: DbPool) {
         "peer late-resolve / stale-alive loop scheduled"
     );
     actix_web::rt::spawn(async move {
+        let mut renamed = false;
         loop {
             tokio::time::sleep(every).await;
             // Leader only (leader.rs): both passes rewrite shared rows.
             if !crate::leader::is_leader() {
                 continue;
+            }
+            if !std::mem::replace(&mut renamed, true) {
+                let pool = pool.clone();
+                let result = tokio::task::spawn_blocking(move || -> Result<usize, DbError> {
+                    rename_nodes(&mut *pool.get()?)
+                })
+                .await;
+                match result {
+                    Ok(Ok(rows)) => info!(rows, "peers that are a node have its name"),
+                    Ok(Err(e)) => warn!(error = %e, "naming the nodes among peers failed"),
+                    Err(e) => warn!(error = %e, "naming the nodes among peers panicked"),
+                }
             }
             if window > 0 {
                 let pool = pool.clone();
@@ -1078,6 +1272,79 @@ mod tests {
         });
         with_env("PEER_LATE_RESOLVE_INTERVAL_SECS", Some("1"), || {
             assert_eq!(interval(), Duration::from_secs(MIN_INTERVAL_SECS));
+        });
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs KG_TEST_DATABASE_URL"]
+    fn live_database_a_pod_on_a_node_is_named_only_by_its_port() {
+        use diesel::connection::SimpleConnection;
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS).expect("migrations");
+        conn.test_transaction::<_, DbError, _>(|conn| {
+            // Other tests' node peers in the shared database.
+            conn.batch_execute(
+                r#"DELETE FROM pod_traffic WHERE peer_kind = 'node';
+                INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, node_name, is_dead, time_stamp, started_at, host_network, pod_obj) VALUES
+                  ('scheduler', '192.168.77.1', 'kube', 'nn-1', false, timezone('UTC', now()), timezone('UTC', now()) - interval '1 hour', true, '{}'),
+                  ('api', '192.168.77.1', 'kube', 'nn-1', false, timezone('UTC', now()), timezone('UTC', now()) - interval '2 hours', true, '{}'),
+                  ('exporter', '192.168.77.1', 'mon', 'nn-1', false, timezone('UTC', now()), timezone('UTC', now()) - interval '2 hours', true,
+                   '{"spec":{"containers":[{"ports":[{"containerPort":9100},{"containerPort":7000}]}]}}'),
+                  ('agent', '192.168.77.1', 'kube', 'nn-1', false, timezone('UTC', now()), timezone('UTC', now()) - interval '2 hours', true,
+                   '{"spec":{"containers":[{"ports":[{"containerPort":7000}]}]}}');
+                INSERT INTO pod_traffic (uuid, pod_name, pod_namespace, pod_ip, pod_port, traffic_type, ip_protocol, traffic_in_out_ip, traffic_in_out_port, time_stamp, peer_kind, peer_namespace, peer_name) VALUES
+                  ('nn-a', 'api', 'kube', '192.168.77.1', '6443', 'INGRESS', 'TCP', '10.7.7.7', '0', now(), NULL, NULL, NULL),
+                  ('nn-b', 'web', 'shop', '10.7.7.7', '0', 'EGRESS', 'TCP', '192.168.77.1', '6443', now(), 'node', 'kube', 'scheduler'),
+                  ('nn-c', 'web', 'shop', '10.7.7.7', '80', 'INGRESS', 'TCP', '192.168.77.1', '0', now(), 'node', 'kube', 'scheduler'),
+                  ('nn-d', 'web', 'shop', '10.7.7.7', '0', 'EGRESS', 'TCP', '192.168.78.9', '443', now(), 'node', 'kube', 'gone');"#,
+            )?;
+            let mut who = |kind: &str, port: &str, proto: &str| {
+                let mut row = [PodTraffic {
+                    traffic_type: Some(kind.into()),
+                    ip_protocol: Some(proto.into()),
+                    traffic_in_out_ip: Some("192.168.77.1".into()),
+                    traffic_in_out_port: Some(port.into()),
+                    time_stamp: chrono::Utc::now().naive_utc(),
+                    ..Default::default()
+                }];
+                resolve_batch(conn, &mut row).unwrap();
+                let [row] = row;
+                assert_eq!(row.peer_kind.as_deref(), Some("node"));
+                (row.peer_namespace.unwrap_or_default(), row.peer_name.unwrap())
+            };
+            let named = |ns: &str, name: &str| (ns.to_string(), name.to_string());
+            // It was seen to answer there, or says that it listens there.
+            assert_eq!(who("EGRESS", "6443", "TCP"), named("kube", "api"));
+            assert_eq!(who("EGRESS", "9100", "TCP"), named("mon", "exporter"));
+            // Two may, none does, another protocol, and whoever called from it.
+            assert_eq!(who("EGRESS", "7000", "TCP"), named("", "nn-1"));
+            assert_eq!(who("EGRESS", "22", "TCP"), named("", "nn-1"));
+            assert_eq!(who("EGRESS", "9100", "UDP"), named("", "nn-1"));
+            assert_eq!(who("INGRESS", "9100", "TCP"), named("", "nn-1"));
+
+            // What was stored under the wrong name.
+            assert_eq!(rename_nodes(conn)?, 2);
+            assert_eq!(rename_nodes(conn)?, 0);
+            use schema::pod_traffic::dsl as pt;
+            let names: Vec<(Option<String>, Option<String>)> = pt::pod_traffic
+                .filter(pt::uuid.eq_any(["nn-b", "nn-c", "nn-d"]))
+                .order(pt::uuid)
+                .select((pt::peer_namespace, pt::peer_name))
+                .load(conn)?;
+            let kube = Some("kube".to_string());
+            assert_eq!(names[0], (kube.clone(), Some("api".into())));
+            assert_eq!(names[1], (None, Some("nn-1".into())));
+            assert_eq!(names[2], (kube, Some("gone".into())));
+            Ok(())
         });
     }
 }
