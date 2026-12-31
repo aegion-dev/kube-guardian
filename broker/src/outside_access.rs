@@ -27,7 +27,7 @@ type DbPool = Pool<ConnectionManager<PgConnection>>;
 type DbError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Older reports are not trusted. The evaluator posts at least every 15 min.
-const STALE_SECS: i64 = 3600;
+pub const STALE_SECS: i64 = 3600;
 const MAX_GROUPS: usize = 2_000;
 const MAX_PODS: usize = 20_000;
 const MAX_WAYS: usize = 50;

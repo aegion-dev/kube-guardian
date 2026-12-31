@@ -1263,6 +1263,33 @@ fn live_database_exposure_reports_images_workloads_and_observed_ingress() {
     assert_eq!(node.exposed, Some(false));
     assert_eq!(node.exposed_via, vec!["node"]);
     assert_eq!(node.ingress_from_nodes, 1);
+    // Behind a LoadBalancer the callers have a node's address too.
+    let mut via = |updated: &str, state: &str, pod: &str| {
+        exec(
+            &mut conn,
+            &format!(
+                "INSERT INTO outside_access (cluster_id, namespace, groups, updated_at) \
+                 VALUES ('primary', '{NS}', '[{{\"pods\":[\"{pod}\"],\"state\":\"{state}\"}}]', \
+                     timezone('UTC', NOW()) - INTERVAL '{updated}') \
+                 ON CONFLICT (cluster_id, namespace) DO UPDATE \
+                     SET groups = EXCLUDED.groups, updated_at = EXCLUDED.updated_at"
+            ),
+        );
+        let key = (NS.to_string(), "Deployment".into(), "viaNode".into());
+        crate::supplychain_read::network_exposure_for(&mut conn, &[key], 168)
+            .unwrap()
+            .remove(0)
+    };
+    let open = via("0", "open", "sc-node-1");
+    assert_eq!(open.exposed, Some(true));
+    assert_eq!(open.exposed_via, vec!["node", "outside_access"]);
+    assert_eq!(via("0", "none", "sc-node-1").exposed, Some(false));
+    assert_eq!(via("0", "open", "sc-api-1").exposed, Some(false));
+    assert_eq!(via("2 hours", "open", "sc-node-1").exposed, Some(false));
+    exec(
+        &mut conn,
+        &format!("DELETE FROM outside_access WHERE namespace = '{NS}'"),
+    );
     // Same-namespace ingress only: observed, and not exposed. The pod of
     // the same NAME in another namespace (public and cross-namespace
     // ingress) must not leak in.
