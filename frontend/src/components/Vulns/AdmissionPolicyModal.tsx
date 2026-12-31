@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Copy, Download } from 'lucide-react';
 import type { VulnApi } from '../../services/vulnApi';
 import { vulnErrorMessage } from '../../services/vulnApi';
 import type { AdmissionFormat } from '../../types/attestations';
+import { downloadText } from '../../utils/downloadText';
 import { copyText } from '../../utils/clipboard';
 import { splitHeader } from '../../utils/signatures';
 import { groupNotCovered } from '../../utils/vulnView';
@@ -21,17 +22,6 @@ const FORMATS: Array<{ id: AdmissionFormat; label: string; what: string }> = [
 ];
 
 type Doc = { status: 'error'; error: unknown } | { status: 'unavailable'; reason: string } | { status: 'ok'; text: string; fileName: string };
-
-function download(filename: string, content: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/yaml' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
 
 /** A header line's role: the review warning, an identity, what it was seen on, or an image left out. */
 function headerTone(line: string): string {
@@ -125,7 +115,7 @@ export function AdmissionPolicyModal({ api, scope, onClose }: { api: VulnApi; sc
           >
             {copied ? 'Copied' : 'Copy YAML'}
           </Button>
-          <Button variant="primary" size="sm" leftIcon={Download} disabled={!text} onClick={() => text && doc?.status === 'ok' && download(doc.fileName, text)}>
+          <Button variant="primary" size="sm" leftIcon={Download} disabled={!text} onClick={() => text && doc?.status === 'ok' && downloadText(doc.fileName, text)}>
             Download YAML
           </Button>
         </>

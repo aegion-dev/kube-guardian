@@ -63,6 +63,7 @@ const RULES: &[(&str, Rule)] = &[
     ("/svc/info", Rule::Handler),
     ("/svc/ip/{ip}", Rule::Handler),
     ("/audit/verdicts", Rule::Handler),
+    ("/audit/policies", Rule::Handler),
     ("/compute/latest", Rule::Query),
     ("/compute/contention", Rule::Query),
     ("/compute/findings", Rule::Query),

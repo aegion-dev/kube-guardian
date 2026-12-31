@@ -2,11 +2,8 @@
 # kguardian's evaluator will report flows that would be denied if this
 # policy were enforced — without dropping any traffic. Once you've
 # reviewed the audit results (see .status.evaluation.flowsWouldDeny
-# and the broker's /audit/verdicts endpoint), promote with:
-#
-#   kguardian audit promote payments-isolation -n prod | kubectl apply -f -
-#
-# This emits the equivalent networking.k8s.io/v1.NetworkPolicy.
+# and Audit Verdicts in the UI), "Enforce a policy" there gives you the
+# networking.k8s.io/v1 NetworkPolicy with the same rules.
 apiVersion: kguardian.dev/v1alpha1
 kind: AuditNetworkPolicy
 metadata:

@@ -5060,7 +5060,10 @@
               "type": "boolean"
              },
              "notCompared": {
-              "type": ["object", "null"],
+              "type": [
+               "object",
+               "null"
+              ],
               "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
              },
              "imageRef": {
@@ -5354,7 +5357,10 @@
               "type": "boolean"
              },
              "notCompared": {
-              "type": ["object", "null"],
+              "type": [
+               "object",
+               "null"
+              ],
               "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
              },
              "imageRef": {
@@ -5442,7 +5448,10 @@
              "type": "boolean"
             },
             "notCompared": {
-             "type": ["object", "null"],
+             "type": [
+              "object",
+              "null"
+             ],
              "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
             },
             "imageRef": {
@@ -8793,6 +8802,109 @@
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
+     },
+     "429": {
+      "$ref": "#/components/responses/TooMany"
+     },
+     "503": {
+      "$ref": "#/components/responses/Busy"
+     }
+    }
+   }
+  },
+  "/audit/policies": {
+   "get": {
+    "tags": [
+     "Network"
+    ],
+    "summary": "List audit policies as NetworkPolicies",
+    "operationId": "getAuditPolicies",
+    "description": "The audit policies in the cluster, each with the NetworkPolicies that enforce it: one for each namespace it is about. Nothing is applied.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "available": {
+           "type": "boolean",
+           "description": "False when the evaluator could not be asked."
+          },
+          "reason": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Why it could not."
+          },
+          "policies": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "kind": {
+              "type": "string",
+              "enum": [
+               "AuditNetworkPolicy",
+               "AuditClusterNetworkPolicy"
+              ]
+             },
+             "namespace": {
+              "type": [
+               "string",
+               "null"
+              ],
+              "description": "Null for a cluster policy."
+             },
+             "name": {
+              "type": "string"
+             },
+             "problem": {
+              "type": [
+               "string",
+               "null"
+              ],
+              "description": "Why there are no documents."
+             },
+             "documents": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "properties": {
+                "namespace": {
+                 "type": "string"
+                },
+                "replaces": {
+                 "type": [
+                  "boolean",
+                  "null"
+                 ],
+                 "description": "The namespace has a NetworkPolicy of this name, which applying this one overwrites. Null: not known."
+                },
+                "yaml": {
+                 "type": "string"
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
      },
      "429": {
       "$ref": "#/components/responses/TooMany"

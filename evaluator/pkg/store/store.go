@@ -477,6 +477,17 @@ func (s *Store) GetNamespaceLabels(name string) map[string]string {
 	return ns.Labels
 }
 
+// NamespaceLabels returns the labels of every known namespace.
+func (s *Store) NamespaceLabels() map[string]map[string]string {
+	out := map[string]map[string]string{}
+	for _, obj := range s.nsInformer.GetStore().List() {
+		if ns, ok := obj.(*corev1.Namespace); ok {
+			out[ns.Name] = ns.Labels
+		}
+	}
+	return out
+}
+
 // PolicyCoverageKnown reports whether the NetworkPolicy cache has
 // synced, and therefore whether a "no policy governs this pod" answer
 // can be trusted.

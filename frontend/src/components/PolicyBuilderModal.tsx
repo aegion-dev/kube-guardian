@@ -5,6 +5,7 @@ import { Modal } from './ui/Modal';
 import { EmptyState } from './ui/EmptyState';
 import NetworkPolicyEditor, { type PolicyWorkload } from './NetworkPolicyEditor';
 import type { PolicyType } from '../hooks/policyEditor';
+import { PolicyDownload } from './PolicyDownload';
 
 interface PolicyBuilderModalProps {
   onClose: () => void;
@@ -19,6 +20,8 @@ interface PolicyBuilderModalProps {
   loading?: boolean;
   /** The pod listing failed: the picker says so instead of "No workloads". */
   error?: string | null;
+  /** The cluster runs Cilium: its policies are offered too. */
+  cilium?: boolean;
 }
 
 function label(pod: PodNodeData): string {
@@ -43,6 +46,7 @@ export function PolicyBuilderModal({
   initialPolicyType,
   loading = false,
   error = null,
+  cilium = false,
 }: PolicyBuilderModalProps) {
   const [chosen, setChosen] = useState<PolicyWorkload | null>(initialPod);
 
@@ -57,7 +61,7 @@ export function PolicyBuilderModal({
       />
     );
   }
-  return <WorkloadPicker workloads={workloads} onPick={setChosen} onClose={onClose} loading={loading} error={error} />;
+  return <WorkloadPicker workloads={workloads} onPick={setChosen} onClose={onClose} loading={loading} error={error} cilium={cilium} />;
 }
 
 function WorkloadPicker({
@@ -66,12 +70,14 @@ function WorkloadPicker({
   onClose,
   loading,
   error,
+  cilium,
 }: {
   workloads: PolicyWorkload[];
   onPick: (pod: PolicyWorkload) => void;
   onClose: () => void;
   loading: boolean;
   error: string | null;
+  cilium: boolean;
 }) {
   const [query, setQuery] = useState('');
   // Workloads with at least one failed traffic read: their "0 conns" is unknown, not zero.
@@ -207,6 +213,7 @@ function WorkloadPicker({
           })}
         </ul>
       )}
+      {workloads.length > 0 && <PolicyDownload workloads={matches} cilium={cilium} />}
     </Modal>
   );
 }

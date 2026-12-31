@@ -10,6 +10,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Skeleton } from '../ui/Skeleton';
 import { PartialCaptureWarning } from './PartialCaptureWarning';
+import { downloadText } from '../../utils/downloadText';
 import { copyText } from '../../utils/clipboard';
 
 interface ExportCrModalProps {
@@ -21,18 +22,6 @@ interface ExportCrModalProps {
   edits: StagedEdits;
   capture: CaptureInfo;
   onClose: () => void;
-}
-
-function download(filename: string, content: string) {
-  const blob = new Blob([content], { type: 'text/yaml' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
 }
 
 /**
@@ -119,7 +108,7 @@ export function ExportCrModal({ api, detail, edited, crName, edits, capture, onC
           <Button variant="secondary" size="sm" leftIcon={copied ? Check : Copy} onClick={() => void onCopy()} disabled={!yaml}>
             {copied ? 'Copied' : 'Copy YAML'}
           </Button>
-          <Button variant={partial ? 'danger' : 'primary'} size="sm" leftIcon={Download} onClick={() => yaml && download(`${crName}.yaml`, yaml)} disabled={!yaml}>
+          <Button variant={partial ? 'danger' : 'primary'} size="sm" leftIcon={Download} onClick={() => yaml && downloadText(`${crName}.yaml`, yaml)} disabled={!yaml}>
             {partial ? 'Download anyway' : 'Download YAML'}
           </Button>
         </>

@@ -1126,6 +1126,7 @@ function App() {
             // on its way.
             loading={podsSettling}
             error={error}
+            cilium={recommendedPolicyType(cni) === 'cilium'}
           />
         </Suspense>
       )}

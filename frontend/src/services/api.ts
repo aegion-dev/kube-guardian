@@ -1,3 +1,4 @@
+import type { AuditPolicies } from '../types/auditPolicies';
 import type { PodPolicy } from '../utils/brokerPolicy';
 import axios from 'axios';
 import { ACTIVE_CLUSTER, apiBaseOf } from './cluster';
@@ -95,6 +96,11 @@ class BrokerAPIClient {
     if (opts.limit) params.limit = opts.limit;
     const response = await this.client.get('/audit/verdicts', { params });
     return response.data || [];
+  }
+
+  /** `GET /audit/policies`. Rejects on failure. */
+  async getAuditPolicies(): Promise<AuditPolicies> {
+    return (await this.client.get('/audit/policies')).data;
   }
 
   /**

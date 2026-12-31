@@ -224,9 +224,33 @@ pub async fn fetch_bounded(
         .into_iter()
         .filter_map(|(k, v)| Some((k, v?)))
         .collect();
+    let a: EvaluatorAnswer = ask(
+        base_url,
+        "/image-trust",
+        "image trust evaluation is off in the evaluator (evaluator.imageTrust; it follows supplychain.signatureDiscovery)",
+        token,
+        &filters,
+        max_body,
+        timeout,
+    )
+    .await?;
+    Ok((a.evaluated_at, a.results))
+}
+
+/// `GET {path}` of the evaluator. `absent` is the reason when it does not
+/// have the path.
+pub(crate) async fn ask<T: serde::de::DeserializeOwned>(
+    base_url: &str,
+    path: &'static str,
+    absent: &str,
+    token: Option<&str>,
+    filters: &[(&str, &str)],
+    max_body: usize,
+    timeout: Duration,
+) -> Result<T, String> {
     let mut req = client()
-        .get(format!("{}/image-trust", base_url.trim_end_matches('/')))
-        .query(&filters)
+        .get(format!("{}{path}", base_url.trim_end_matches('/')))
+        .query(filters)
         .timeout(timeout);
     if let Some(t) = token {
         req = req.bearer_auth(t);
@@ -238,16 +262,14 @@ pub async fn fetch_bounded(
     let mut resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            warn!(error = %e, "image trust: evaluator request failed");
+            warn!(path, error = %e, "evaluator request failed");
             return Err(Cause::from_send(&e).reason(timeout));
         }
     };
     match resp.status().as_u16() {
         200 => {}
         404 => {
-            return Err(String::from(
-                "image trust evaluation is off in the evaluator (evaluator.imageTrust; it follows supplychain.signatureDiscovery)",
-            ))
+            return Err(absent.to_string())
         }
         401 | 403 => {
             return Err(String::from(
@@ -257,7 +279,7 @@ pub async fn fetch_bounded(
         s => {
             // Server-side log only: the operator needs to know which
             // evaluator answered.
-            warn!(status = s, url = %resp.url(), "image trust: evaluator answered an unexpected status");
+            warn!(status = s, url = %resp.url(), "evaluator answered an unexpected status");
             return Err(Cause::Status(s).reason(timeout));
         }
     }
@@ -274,7 +296,7 @@ pub async fn fetch_bounded(
             }
             Ok(None) => break,
             Err(e) => {
-                warn!(error = %e, "image trust: reading the evaluator's answer failed");
+                warn!(path, error = %e, "reading the evaluator's answer failed");
                 return Err(if e.is_timeout() {
                     Cause::BodyTimeout
                 } else {
@@ -284,10 +306,10 @@ pub async fn fetch_bounded(
             }
         }
     }
-    match serde_json::from_slice::<EvaluatorAnswer>(&body) {
-        Ok(a) => Ok((a.evaluated_at, a.results)),
+    match serde_json::from_slice(&body) {
+        Ok(a) => Ok(a),
         Err(e) => {
-            warn!(error = %e, "image trust: the evaluator's answer did not parse");
+            warn!(path, error = %e, "the evaluator's answer did not parse");
             Err(Cause::Invalid.reason(timeout))
         }
     }

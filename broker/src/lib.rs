@@ -8,6 +8,7 @@ pub mod api_keys;
 pub mod attack_path;
 mod attestation;
 mod audit;
+mod audit_policies;
 pub mod auth;
 mod background_index;
 pub mod ci_scans;
@@ -92,6 +93,7 @@ pub use attestation::{
     render_metrics as attestation_metrics, spawn_retention as spawn_attestation_retention,
 };
 pub use audit::AuditClient;
+pub use audit_policies::get_audit_policies;
 pub use compute::{compute_findings, ComputeThresholds};
 pub use compute_api::{
     add_compute_batch, add_compute_history_batch, compute_ingest_scope, get_compute_contention,

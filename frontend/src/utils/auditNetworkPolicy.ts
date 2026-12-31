@@ -1,7 +1,7 @@
 // AuditNetworkPolicy is byte-identical to NetworkPolicy apart from its
 // apiVersion/kind (docs/concepts/audit-network-policy.mdx): the evaluator
 // reports what the policy WOULD deny instead of dropping anything, and
-// promotion (kubectl kguardian audit promote) is the reverse rename. Keeping
+// enforcing it (Audit Verdicts, evaluator/pkg/promote) is the reverse rename. Keeping
 // the same name and spec is what makes that round trip lossless.
 
 import type { NetworkPolicy } from '../types/networkPolicy';

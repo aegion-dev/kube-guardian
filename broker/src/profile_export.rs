@@ -825,7 +825,7 @@ fn network_doc(
     };
     let mut header = doc_header(artifact, mode);
     if audit_kind {
-        header.push_str("# AuditNetworkPolicy: same spec as a NetworkPolicy; the kguardian evaluator reports would-deny flows without dropping anything. Promote with `kubectl kguardian audit promote`.\n");
+        header.push_str("# AuditNetworkPolicy: same spec as a NetworkPolicy; the kguardian evaluator reports would-deny flows without dropping anything. To enforce it, take the NetworkPolicy from Audit Verdicts in the UI.\n");
     }
     if p.dimensions.network.truncated {
         header.push_str(
