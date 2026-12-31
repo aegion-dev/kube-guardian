@@ -765,6 +765,7 @@ fn live_database_node_controls_are_reported_listed_and_kept() {
     c.begin_test_transaction().unwrap();
     c.batch_execute(
         "DELETE FROM node_checks; DELETE FROM compliance_history; \
+         DELETE FROM pod_details; DELETE FROM node_compute_latest; \
          INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, is_dead, workload_kind, workload_name) \
            VALUES ('nc-1', '10.99.0.9', 'kg-nc', timezone('UTC', NOW()), 'n1', false, 'Deployment', 'nc');",
     )
