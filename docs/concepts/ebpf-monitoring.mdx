@@ -33,6 +33,14 @@ Controller, and every ten minutes after that. So a database client that connecte
 last month is on the map a few seconds after the install, and what got lost on
 the way to the Broker is found again. Only TCP has such a list.
 
+**The first connections of a pod:** a container is watched from before its first
+program runs, init containers included. Its connections wait in the Controller
+until it knows the pod and its address, for ten minutes at most, and have the time
+they were made at. So a Job that is over in a second has its connections too. This
+needs startup capture (see [Seccomp profiles](/concepts/seccomp-profiles)): where the
+Controller logs that it could not attach `cgroup_mkdir`, recording starts when the
+pod is Ready.
+
 **Who opened a UDP flow:** UDP has no handshake, so the Controller goes by the
 first packet, as a firewall does. A DNS server's answers belong to the
 questions and are not recorded as connections of its own. After two minutes

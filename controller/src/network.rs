@@ -1,6 +1,5 @@
+use crate::early_flows::{with_pods, Flow};
 use crate::models::ContainerMap;
-use crate::network_owner::pod_of;
-use crate::traffic_mode::TrafficMode;
 use crate::{api_post_call, Error, PodInspect, PodTraffic};
 use chrono::Utc;
 use moka::future::Cache;
@@ -181,20 +180,19 @@ pub async fn handle_network_events(
     event_receiver: tokio::sync::mpsc::Receiver<NetworkEventData>,
     container_map: ContainerMap,
 ) -> Result<(), Error> {
-    let build = |event: NetworkEventData| {
-        let pods = Arc::clone(&container_map);
-        async move {
-            let pod = pod_of(&pods, event.inum, event.cgroup).await;
-            build_traffic_event(&event, &*recorded(pod)?).await
-        }
+    let build = |f: Flow<NetworkEventData>| async move {
+        let flow = build_traffic_event(&f.event, &f.pod).await?;
+        Some(PodTraffic {
+            time_stamp: f.at,
+            ..flow
+        })
     };
-    deliver(event_receiver, build, post_flows, Duration::from_secs(1)).await;
+    let (to, flows) = tokio::sync::mpsc::channel(1024);
+    tokio::join!(
+        with_pods(event_receiver, to, container_map, |e| (e.inum, e.cgroup)),
+        deliver(flows, build, post_flows, Duration::from_secs(1)),
+    );
     Ok(())
-}
-
-/// The pod, if its traffic is recorded at all.
-fn recorded(pod: Option<Arc<PodInspect>>) -> Option<Arc<PodInspect>> {
-    pod.filter(|p| p.traffic != TrafficMode::Off)
 }
 
 /// Flows per POST.
@@ -469,14 +467,18 @@ pub async fn handle_policy_drop_events(
     event_receiver: tokio::sync::mpsc::Receiver<PolicyDropEvent>,
     container_map: ContainerMap,
 ) -> Result<(), Error> {
-    let build = |event: PolicyDropEvent| {
-        let pods = Arc::clone(&container_map);
-        async move {
-            let pod = pod_of(&pods, event.inum, event.cgroup).await;
-            build_policy_drop_event(&event, &*recorded(pod)?).await
-        }
+    let build = |f: Flow<PolicyDropEvent>| async move {
+        let flow = build_policy_drop_event(&f.event, &f.pod).await?;
+        Some(PodTraffic {
+            time_stamp: f.at,
+            ..flow
+        })
     };
-    deliver(event_receiver, build, post_flows, Duration::from_secs(2)).await;
+    let (to, flows) = tokio::sync::mpsc::channel(1024);
+    tokio::join!(
+        with_pods(event_receiver, to, container_map, |e| (e.inum, e.cgroup)),
+        deliver(flows, build, post_flows, Duration::from_secs(2)),
+    );
     Ok(())
 }
 

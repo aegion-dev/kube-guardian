@@ -208,6 +208,21 @@ pub fn syscall_load_variants(
 }
 
 /// Open and load the syscall object in `variant`'s configuration.
+/// Give an object that is not loaded yet the maps of `bpf/pending.h` that the
+/// syscall object fills. Without them it has its own, which stay empty: the
+/// first connections of a pod are then not seen.
+macro_rules! share_pending {
+    ($open:ident, $syscall:ident) => {
+        for (map, of) in [
+            (&mut $open.maps.pending_cgroups, &$syscall.maps.pending_cgroups),
+            (&mut $open.maps.pending_gate, &$syscall.maps.pending_gate),
+        ] {
+            if let Err(e) = map.reuse_fd(std::os::fd::AsFd::as_fd(of)) {
+                warn!(error = %e, "the first connections of new pods will not be recorded");
+            }
+        }
+    };
+}
 fn open_and_load_syscall(
     storage: &mut MaybeUninit<OpenObject>,
     variant: SyscallLoadVariant,
@@ -696,56 +711,6 @@ pub fn ebpf_handle(
             );
         }
 
-        // Load and attach network probe
-        let mut open_object = MaybeUninit::uninit();
-        let skel_builder = NetworkProbeSkelBuilder::default();
-        let mut network_probe_skel = skel_builder
-            .open(&mut open_object)
-            .map_err(|e| Error::Custom(format!("Failed to open network probe eBPF: {}", e)))?;
-        if !kernel_has_udpv6 {
-            network_probe_skel
-                .progs
-                .trace_udpv6_send
-                .set_autoload(false);
-        }
-        if !kernel_can_fentry(UDP_RECEIVE_SYMBOL) {
-            warn!(
-                "no {UDP_RECEIVE_SYMBOL} to attach to: UDP that arrives at pods will not be \
-                 recorded"
-            );
-            network_probe_skel
-                .progs
-                .trace_udp_receive
-                .set_autoload(false);
-        }
-        let mut network_sk = network_probe_skel
-            .load()
-            .map_err(|e| Error::Custom(format!("Failed to load network probe eBPF: {}", e)))?;
-        network_sk
-            .attach()
-            .map_err(|e| Error::Custom(format!("Failed to attach network probe eBPF: {}", e)))?;
-        info!("Network probe eBPF program loaded and attached");
-
-        // Load and attach netpolicy drop probe
-        let mut open_object = MaybeUninit::uninit();
-        let skel_builder = NetpolicyDropSkelBuilder::default();
-        let mut netpolicy_drop_skel = skel_builder
-            .open(&mut open_object)
-            .map_err(|e| Error::Custom(format!("Failed to open netpolicy drop eBPF: {}", e)))?;
-        if !kernel_has_udpv6 {
-            netpolicy_drop_skel
-                .progs
-                .trace_udpv6_send
-                .set_autoload(false);
-        }
-        let mut netpolicy_sk = netpolicy_drop_skel
-            .load()
-            .map_err(|e| Error::Custom(format!("Failed to load netpolicy drop eBPF: {}", e)))?;
-        netpolicy_sk
-            .attach()
-            .map_err(|e| Error::Custom(format!("Failed to attach netpolicy drop eBPF: {}", e)))?;
-        info!("Network policy drop eBPF program loaded and attached");
-
         // Load the syscall probe, degrading rather than dying.
         //
         // Two optional features ride in this object with the required
@@ -788,6 +753,60 @@ pub fn ebpf_handle(
                 "Failed to load syscall eBPF in any configuration: {last_error}"
             )));
         };
+        // These two read which containers are new from the syscall object's maps,
+        // so it is loaded before them.
+        // Load and attach network probe
+        let mut open_object = MaybeUninit::uninit();
+        let skel_builder = NetworkProbeSkelBuilder::default();
+        let mut network_probe_skel = skel_builder
+            .open(&mut open_object)
+            .map_err(|e| Error::Custom(format!("Failed to open network probe eBPF: {}", e)))?;
+        if !kernel_has_udpv6 {
+            network_probe_skel
+                .progs
+                .trace_udpv6_send
+                .set_autoload(false);
+        }
+        if !kernel_can_fentry(UDP_RECEIVE_SYMBOL) {
+            warn!(
+                "no {UDP_RECEIVE_SYMBOL} to attach to: UDP that arrives at pods will not be \
+                 recorded"
+            );
+            network_probe_skel
+                .progs
+                .trace_udp_receive
+                .set_autoload(false);
+        }
+        share_pending!(network_probe_skel, syscall_sk);
+        let mut network_sk = network_probe_skel
+            .load()
+            .map_err(|e| Error::Custom(format!("Failed to load network probe eBPF: {}", e)))?;
+        network_sk
+            .attach()
+            .map_err(|e| Error::Custom(format!("Failed to attach network probe eBPF: {}", e)))?;
+        info!("Network probe eBPF program loaded and attached");
+
+        // Load and attach netpolicy drop probe
+        let mut open_object = MaybeUninit::uninit();
+        let skel_builder = NetpolicyDropSkelBuilder::default();
+        let mut netpolicy_drop_skel = skel_builder
+            .open(&mut open_object)
+            .map_err(|e| Error::Custom(format!("Failed to open netpolicy drop eBPF: {}", e)))?;
+        if !kernel_has_udpv6 {
+            netpolicy_drop_skel
+                .progs
+                .trace_udpv6_send
+                .set_autoload(false);
+        }
+        share_pending!(netpolicy_drop_skel, syscall_sk);
+        let mut netpolicy_sk = netpolicy_drop_skel
+            .load()
+            .map_err(|e| Error::Custom(format!("Failed to load netpolicy drop eBPF: {}", e)))?;
+        netpolicy_sk
+            .attach()
+            .map_err(|e| Error::Custom(format!("Failed to attach netpolicy drop eBPF: {}", e)))?;
+        info!("Network policy drop eBPF program loaded and attached");
+
         OWNERSHIP_GATE.store(variant.ownership_gate, Ordering::Relaxed);
         if !variant.ownership_gate {
             warn!(
@@ -1550,6 +1569,27 @@ pub(crate) mod tests {
             open.progs.trace_udpv6_send.set_autoload(false);
         }
         open.load().expect("load netpolicy probe");
+
+        // As the Controller loads them: with the syscall object's marks.
+        let mut storage = MaybeUninit::uninit();
+        let variant = syscall_load_variants(None, None).remove(0);
+        let syscall = open_and_load_syscall(&mut storage, variant).expect("syscall probe");
+        let id = |m: &libbpf_rs::Map| m.info().unwrap().info.id;
+        let mut storage = MaybeUninit::uninit();
+        let mut open = NetworkProbeSkelBuilder::default()
+            .open(&mut storage)
+            .unwrap();
+        share_pending!(open, syscall);
+        if !udpv6 {
+            open.progs.trace_udpv6_send.set_autoload(false);
+        }
+        let network = open.load().expect("load network probe with shared maps");
+        let marks = &syscall.maps.pending_cgroups;
+        assert_eq!(id(&network.maps.pending_cgroups), id(marks));
+        assert_eq!(
+            id(&network.maps.pending_gate),
+            id(&syscall.maps.pending_gate)
+        );
 
         if kernel_can_kprobe(AUDIT_SECCOMP_SYMBOL) {
             let mut storage = MaybeUninit::uninit();

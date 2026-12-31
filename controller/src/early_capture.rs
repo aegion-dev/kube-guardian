@@ -1617,7 +1617,7 @@ int main(int argc, char **argv) {{
         let body = &src[src
             .find("static __always_inline bool capture_pending")
             .unwrap()..];
-        let gate = body.find("*created == *retired").expect("gate present");
+        let gate = body.find("anything_pending()").expect("gate present");
         let lookup = body.find("bpf_get_current_cgroup_id").unwrap();
         assert!(gate < lookup, "the gate must come before the cgroup lookup");
     }
