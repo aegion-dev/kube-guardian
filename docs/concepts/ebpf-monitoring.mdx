@@ -1,0 +1,106 @@
+---
+title: "eBPF Monitoring"
+description: "How kguardian uses eBPF for kernel-level observability"
+icon: "radar"
+---
+
+## What is eBPF?
+
+eBPF (extended Berkeley Packet Filter) is a revolutionary Linux kernel technology that allows running custom programs inside the kernel without changing kernel source code or loading kernel modules.
+
+## How kguardian Uses eBPF
+
+kguardian attaches eBPF programs to kernel hooks to observe pod behavior:
+
+### Network Traffic Monitoring
+
+**Hook points:**
+- `fentry/tcp_set_state` - TCP connection lifecycle (both inbound and outbound)
+- `kprobe`/`kretprobe` on `inet_csk_accept` - Inbound TCP connections
+- `fentry/udp_sendmsg` and `fentry/udpv6_sendmsg` - Outbound UDP traffic
+- `fentry/__udp_enqueue_schedule_skb` - UDP that arrives in a program's socket
+
+**Captured data:**
+- Source and destination IP addresses
+- Source and destination ports
+- Protocol (TCP/UDP)
+- Network namespace (to map to containers)
+
+**Connections that are open already:** a program in the kernel sees a connection
+when it is made. Those made before the Controller started, or before it knew the
+pod, are read from the kernel's own list instead: when a pod is new to the
+Controller, and every ten minutes after that. So a database client that connected
+last month is on the map a few seconds after the install, and what got lost on
+the way to the Broker is found again. Only TCP has such a list.
+
+**The first connections of a pod:** a container is watched from before its first
+program runs, init containers included. Its connections wait in the Controller
+until it knows the pod and its address, for ten minutes at most, and have the time
+they were made at. So a Job that is over in a second has its connections too. This
+needs startup capture (see [Seccomp profiles](/concepts/seccomp-profiles)): where the
+Controller logs that it could not attach `cgroup_mkdir`, recording starts when the
+pod is Ready.
+
+**Who opened a UDP flow:** UDP has no handshake, so the Controller goes by the
+first packet, as a firewall does. A DNS server's answers belong to the
+questions and are not recorded as connections of its own. After two minutes
+without a packet the flow counts as over, and whoever sends next opens a new
+one. In the first two minutes after a Controller starts, a flow may have begun
+before it was watched. Then the side with a random port counts as the caller.
+
+A socket whose port the kernel picked is a client's, and what arrives there is
+an answer. So a program that lets the kernel pick a port and then tells others
+to send to it, as some voice and video servers do, shows only its own sends.
+
+The Controller reports at most 100 new inbound UDP flows per pod and second,
+because the sender's address in a UDP packet can be made up. One over that limit
+is reported with its next packet, whoever sends it.
+
+<Note>
+Controllers before 1.18 did not see UDP arrive. They recorded a server's
+answers instead, as outbound flows to the random ports of its clients. The
+Broker deletes those rows for a client in the cluster as soon as it is seen to
+call. It deletes only rows from before the upgrade. Those about addresses on the
+internet stay until the pod is replaced.
+</Note>
+
+#### Pods on the node's network
+
+Pods with `hostNetwork: true` share one network with each other, the kubelet and
+everything else that runs on the node. There kguardian looks at the cgroup of the
+program that opened the socket, so that each of them has its own connections.
+What the node itself does is recorded only where it reaches a pod: that pod shows
+the node as its peer. This needs cgroup v2; with v1 these pods show no
+connections.
+
+### Syscall Monitoring
+
+**Hook points:**
+- `tracepoint/raw_syscalls/sys_enter` - Entry to any syscall
+
+**Captured data:**
+- Syscall number, resolved to a name (e.g., `open`, `read`, `socket`) in userspace
+- Process ID and container namespace
+- Node architecture (`x86_64` or `aarch64`)
+
+## Why eBPF?
+
+<CardGroup cols={2}>
+  <Card title="Performance" icon="gauge-high">
+    In-kernel tracing avoids the per-request cost of proxy-based solutions
+  </Card>
+  <Card title="Safety" icon="shield-check">
+    Verifier ensures programs can't crash the kernel
+  </Card>
+  <Card title="No Changes Required" icon="ban">
+    No code changes, sidecars, or pod restarts needed
+  </Card>
+  <Card title="Kernel-Level Visibility" icon="eye">
+    Connection metadata (endpoints, ports, protocol) is visible even for encrypted traffic — payloads are never captured
+  </Card>
+</CardGroup>
+
+---
+
+**Learn more:**
+- [Architecture Overview](/architecture)

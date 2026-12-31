@@ -1,0 +1,45 @@
+# Example AuditNetworkPolicy.
+# kguardian's evaluator will report flows that would be denied if this
+# policy were enforced — without dropping any traffic. Once you've
+# reviewed the audit results (see .status.evaluation.flowsWouldDeny
+# and Audit Verdicts in the UI), "Enforce a policy" there gives you the
+# networking.k8s.io/v1 NetworkPolicy with the same rules.
+apiVersion: kguardian.dev/v1alpha1
+kind: AuditNetworkPolicy
+metadata:
+  name: payments-isolation
+  namespace: prod
+spec:
+  podSelector:
+    matchLabels:
+      app: payments
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Frontend may call the payments API on TCP/8080.
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: frontend
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # DNS to kube-system CoreDNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+    # PostgreSQL backend.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432

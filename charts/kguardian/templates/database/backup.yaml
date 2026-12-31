@@ -1,0 +1,183 @@
+{{- define "kguardian.dbBackupPod" -}}
+{{- $job := .job }}
+{{- $check := .check }}
+{{- $b := .root.Values.database.backup }}
+{{- with .root }}
+metadata:
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: db-{{ $job }}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.database.podSecurityContext | nindent 4 }}
+  containers:
+    - name: {{ $job }}
+      {{- if .Values.database.image.sha }}
+      image: "{{ .Values.database.image.repository }}@{{ .Values.database.image.sha }}"
+      {{- else }}
+      image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
+      {{- end }}
+      imagePullPolicy: {{ .Values.database.image.pullPolicy }}
+      command: ["sh", "/scripts/{{ $job }}.sh"{{ if $check }}, "check"{{ end }}]
+      securityContext:
+        runAsNonRoot: true
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: PGHOST
+          value: {{ include "kguardian.dbHost" . | quote }}
+        - name: PGPORT
+          value: {{ include "kguardian.dbPort" . | quote }}
+        - name: PGUSER
+          value: {{ .Values.database.user | quote }}
+        - name: PGDATABASE
+          value: {{ .Values.database.databaseName | quote }}
+        - name: PGCONNECT_TIMEOUT
+          value: "30"
+        {{- if and (not .Values.database.enabled) .Values.database.external.sslMode }}
+        - name: PGSSLMODE
+          value: {{ .Values.database.external.sslMode | quote }}
+        {{- end }}
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "kguardian.dbSecretName" . }}
+              key: {{ .Values.database.passwordSecretKey }}
+        {{- if eq $job "backup" }}
+        - name: KEEP
+          value: {{ $b.keep | default 7 | int | quote }}
+        {{- else }}
+        - name: FILE
+          value: latest
+        - name: KEEP_KEYS
+          value: "false"
+        {{- end }}
+      {{- with $b.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumeMounts:
+        - name: backup
+          mountPath: /backup
+        - name: scripts
+          mountPath: /scripts
+          readOnly: true
+  volumes:
+    - name: backup
+      persistentVolumeClaim:
+        claimName: {{ $b.existingClaim | default (printf "%s-backup" .Values.database.name) }}
+    - name: scripts
+      configMap:
+        name: {{ .Values.database.name }}-backup
+  {{- with .Values.database.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.database.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.database.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end -}}
+{{- $b := .Values.database.backup | default dict }}
+{{- if $b.enabled }}
+{{- $labels := include "kguardian.labels" . }}
+{{- if and (hasKey $b "keep") (lt (int $b.keep) 1) }}{{ fail "database.backup.keep must be 1 or more" }}{{ end }}
+# Dumps of the database on a volume of its own, and a job to go back to one.
+# docs/guides/backup-and-upgrade.mdx says how; test/db-backup.sh tests the scripts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.database.name }}-backup
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  backup.sh: |
+    {{- .Files.Get "files/db-backup.sh" | nindent 4 }}
+  restore.sh: |
+    {{- .Files.Get "files/db-restore.sh" | nindent 4 }}
+{{- if not $b.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.database.name }}-backup
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- $labels | nindent 4 }}
+  annotations:
+    # Uninstalling kguardian does not delete the backups.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $b.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $b.size | default "10Gi" }}
+{{- end }}
+{{- range $job := list "backup" "restore" }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Values.database.name }}-{{ $job }}
+  namespace: {{ include "kguardian.namespace" $ }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: db-{{ $job }}
+spec:
+  {{- if eq $job "backup" }}
+  schedule: {{ $b.schedule | default "17 2 * * *" | quote }}
+  {{- else }}
+  # Never by itself: it is here for `kubectl create job --from`.
+  schedule: "0 0 31 2 *"
+  suspend: true
+  {{- end }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      {{- if eq $job "backup" }}
+      backoffLimit: 1
+      # A stuck one would hold up all that follow.
+      activeDeadlineSeconds: 21600
+      {{- else }}
+      backoffLimit: 0
+      {{- end }}
+      template:
+        {{- include "kguardian.dbBackupPod" (dict "root" $ "job" $job) | nindent 8 }}
+{{- end }}
+{{- $first := include "kguardian.dbBackupPod" (dict "root" $ "job" "backup" "check" true) }}
+---
+# Tries the volume, in a second. That also binds one that waits for its first
+# pod, which `helm --wait` would otherwise wait for in vain. A Job cannot be
+# changed, so its name changes with what is in it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.database.name }}-backup-check-{{ sha256sum $first | trunc 8 }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: db-backup
+spec:
+  backoffLimit: 3
+  template:
+    {{- $first | nindent 4 }}
+{{- end }}

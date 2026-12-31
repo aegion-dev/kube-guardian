@@ -1,0 +1,134 @@
+---
+title: "Back up and upgrade"
+description: "Keep dumps of kguardian's database, go back to one, and upgrade the chart without losing what was recorded"
+---
+
+Everything kguardian knows is in its PostgreSQL database. Most of it comes back by itself: pods, images and
+scan results are reported again within a day. These do not:
+
+- which connections were seen in the past, and so the network policies made of them
+- what programs did while they ran
+- owners, due dates, comments and tickets of findings
+- the access log, the history of the compliance report, API keys, and roles made in the UI
+
+## Turn backups on
+
+```yaml
+database:
+  backup:
+    enabled: true
+    schedule: "17 2 * * *"
+    keep: 7
+```
+
+Every night a `pg_dump` file is written, and read back before the oldest one is removed. Make the first one
+yourself, [as below](#make-one-now). **Health** under **Tools** shows when the last one was made,
+and reports a problem when it is older than `staleAfterHours`.
+
+The dumps are on a volume of their own, `kguardian-db-backup`, which stays when you uninstall kguardian. Set
+`storageClassName` to a class on other disks than the database's. If the whole cluster is lost, so is
+that volume. Copy the files somewhere else too, with what you already use for volumes, such as Velero or VolSync,
+or let `existingClaim` point at a network share.
+
+A dump holds all that kguardian recorded: addresses, names of workloads, who looked at what, and hashes of API keys. It
+holds no password. Let nobody read that volume who may not read the database.
+
+It works with an external database as well. Set `database.image.tag` to the same major version as your
+server. If your provider backs the database up already, leave this off.
+
+If the database is lost and the Broker sets up a new one, the backups from before stay until you delete them. Only
+those of the same database count for `keep`.
+
+### Make one now
+
+```bash
+job=backup-$(date +%s)
+kubectl -n kguardian create job --from=cronjob/kguardian-db-backup $job
+until kubectl -n kguardian logs -f job/$job; do sleep 2; done
+```
+
+It says `wrote kguardian-….dump`, and which files there are. Without that line there is no backup.
+
+## Go back to a backup
+
+Stop the Broker first. The job refuses to run while anything is connected to the database. What the agents send
+in the meantime is lost.
+
+```bash
+kubectl -n kguardian scale deployment/kguardian-broker --replicas=0
+job=restore-$(date +%s)
+kubectl -n kguardian create job --from=cronjob/kguardian-db-restore $job
+until kubectl -n kguardian logs -f job/$job; do sleep 2; done
+```
+
+It ends with `restored kguardian-….dump`. If it says `FATAL` instead, the database is as it was. Wait for one of the two, then start the Broker
+again:
+
+```bash
+kubectl -n kguardian scale deployment/kguardian-broker --replicas=1   # or as many as you had
+```
+
+That takes the newest file. If there are backups of more than one database, because it was lost once, the job asks for
+a name instead. The log of a backup lists the files there are. To choose one:
+
+```bash
+kubectl -n kguardian create job restore-$(date +%s) --from=cronjob/kguardian-db-restore --dry-run=client -o yaml |
+  kubectl set env --local -f - FILE=kguardian-20261230T021700Z-20260904101500.dump -o yaml |
+  kubectl create -f -
+```
+
+The dump is loaded into a new database, which takes the place of the present one only once it is complete. The
+present one is renamed, for example to `kube_before_20261230091500`, so you need room for both. When you no
+longer need it:
+
+```bash
+kubectl -n kguardian exec deploy/kguardian-db -- \
+  psql -U rust -d postgres -c 'DROP DATABASE kube_before_20261230091500'
+```
+
+API keys that were revoked since the backup stay revoked. So do all keys when the database was lost, because nobody can
+say which of them were still good. Make new ones then, or, if you know that none was revoked since the backup, add
+`KEEP_KEYS=true` after `FILE=…`.
+
+[Roles made in the UI](/guides/roles#make-roles-in-the-ui) are those of that day again. Look at them afterwards: one that was
+removed since is back. People and groups that came
+by [SCIM](/guides/scim) are not taken from the backup but stay as they are, unless the present database has none. If
+it was new, have your identity provider send everything again.
+
+With Flux or Argo CD, pause it before you scale the Broker, or it starts the Broker again. An external database needs a user
+who may create and rename databases. Permissions you gave other users on its tables, for Grafana for example,
+and extensions are not restored. On another cluster, install kguardian, copy the file to its backup volume and
+do the same there, with `KEEP_KEYS=true` if the API keys are to go on working.
+
+## Upgrade
+
+1. Read what changed in
+   [UPGRADING.md](https://github.com/kguardian-dev/kguardian/blob/main/charts/kguardian/UPGRADING.md) for every version
+   you skip.
+2. [Make a backup](#make-one-now) and note its name.
+3. Upgrade:
+
+   ```bash
+   helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian -n kguardian --version <version> -f values.yaml
+   ```
+
+   The Broker changes the database when it starts. On a large one that can take minutes, in which it is not ready.
+4. Open **Health**. Every part that was on should be working again, or be waiting for its first report.
+
+### If you have to go back
+
+`helm rollback` puts the old images back, but not the database. A newer Broker mostly adds to it, so an older
+one often runs on it. That is not tested for every pair of versions. If the old Broker does not start or reports errors, go back to
+the backup from before the upgrade by its name, after the rollback.
+
+### A new major version of PostgreSQL
+
+PostgreSQL does not start on the files of another major version, and the chart refuses to try. With backups on:
+
+1. Make a backup and note its name.
+2. Upgrade with the new `database.image.tag` and `database.persistence.safeBoot=false`. The new version starts empty, in a
+   directory of its own on the same volume. The old files stay next to it, so you need room for both.
+3. Once the Broker has started, restore the backup by its name, with `KEEP_KEYS=true`.
+   The new database knows no API keys yet, and they would all be revoked otherwise.
+4. When all is well, set `safeBoot` back to `true`. The old files are in a directory named after the old version, such as
+   `/var/lib/postgresql/18`. Delete it when you no longer need it.

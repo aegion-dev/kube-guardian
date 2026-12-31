@@ -1,0 +1,19 @@
+kguardian
+Copyright (c) 2023-2026 Michael Fornaro and Mahesh Rayas
+
+Michael Fornaro and Mahesh Rayas, the licensor, make kguardian available under
+the Elastic License 2.0 (see LICENSE). That covers the container images
+ghcr.io/kguardian-dev/kguardian/*, the Helm chart, kguardian-scan and its GitHub
+Action, the documentation and the examples.
+
+Not covered by it:
+
+- The programs kguardian loads into the Linux kernel are licensed under the GNU
+  General Public License, version 2 (see ebpf/LICENSE). Their source is in ebpf/,
+  and that of each release is attached to the release of the Controller.
+  ebpf/vmlinux.h is LGPL-2.1 or BSD-2-Clause.
+- Software of others that is part of the images keeps its own license.
+- The documentation theme is Copyright (c) 2023 Mintlify (see docs/LICENSE).
+
+Versions released before chart 1.30.0 keep the license they were released under:
+the Business Source License 1.1, or the Apache License 2.0 before that.

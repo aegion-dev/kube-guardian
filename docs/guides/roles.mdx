@@ -1,0 +1,163 @@
+---
+title: "Roles in the UI"
+description: "Decide by group who may open the UI, which clusters and namespaces they see and who may use the assistant"
+---
+
+With [SSO](/installation#gate-the-ui-behind-sso) alone, everyone who can sign in sees everything
+the UI shows. Roles narrow that. They use the groups your identity provider already has.
+
+```yaml
+frontend:
+  sso:
+    enabled: true
+    # …
+  roles:
+    enabled: true
+    rules:
+      - name: Operators
+        groups: [platform-team]
+        clusters: ["*"]
+        assistant: true
+        accessLog: true
+        apiKeys: true
+      - name: Staging testers
+        groups: [qa]
+        users: [contractor@example.com]
+        clusters: [staging]
+      - name: Shop team
+        groups: [shop]
+        namespaces: [shop, shop-jobs]
+        followUps: true
+      - name: Risk owners
+        groups: [security]
+        approveExceptions: true
+```
+
+| Setting | Meaning |
+|---|---|
+| `groups` | Groups as your identity provider sends them. Upper and lower case matter. |
+| `users` | Email addresses, for people who are in no suitable group. |
+| `everyone` | `true` for everyone who is signed in. |
+| `clusters` | Ids from [`frontend.clusters`](/guides/several-clusters), `primary` for the cluster the UI runs in, or `"*"` for all. Left out, it is `primary`. |
+| `namespaces` | The namespaces of those clusters they see, by exact name. Left out, all of them. |
+| `assistant` | Whether they may use the AI assistant. It answers from everything in the `primary` cluster, so it needs all of that cluster and cannot be combined with `namespaces`. |
+| `accessLog` | Whether they may read who looked at what in the `primary` cluster, see [below](#the-access-log-in-the-ui). It cannot be combined with `namespaces` either. |
+| `apiKeys` | Whether they may make and revoke [API keys](/guides/api-keys) for the `primary` cluster, and let them read others this role shows whole. A key can read all of a cluster, so it cannot be combined with `namespaces`. |
+| `editRoles` | Whether they may make and change roles [in the UI](#make-roles-in-the-ui). It cannot be combined with `namespaces`. |
+| `followUps` | Whether they may give findings an [owner, a due date, a ticket and comments](/guides/follow-ups) in the `primary` cluster, and ask for [exceptions](/guides/exceptions) of the compliance report. With `namespaces`, only in those. |
+| `approveExceptions` | Whether they may approve, decline and revoke those exceptions. With `namespaces`, only in those. They cannot approve what they asked for themselves. |
+
+Someone with several roles has all of them together: two roles with namespaces of the same cluster
+give both, and one without `namespaces` gives the whole cluster. Someone with none can sign in, but sees only
+a page that says so. The account menu at the bottom left shows a person's roles.
+
+## Namespaces
+
+Someone whose role names namespaces gets the map, risks, workloads, profiles, images, CVEs,
+compliance and policies of those, one namespace at a time. Left out is what is about the cluster as
+a whole: nodes and their packages, CI scans, catalog coverage and the assistant.
+
+They still see the names of the pods and Services elsewhere that their own workloads exchange
+traffic with. That is all they learn about them: a policy written for them has the address of such a
+peer, not its labels, with a comment above the rule. When a pod of another namespace on the same
+node slows theirs down, or an attacker could get to theirs through a workload of another
+namespace, they see that it is so and not which one it is, though they may
+guess it when only one connects to theirs. Images have the repository
+and tags their own workloads use, without saying who else runs them.
+
+The Broker of each cluster does the limiting, so it has to be new enough. The UI shows nothing from
+one that is not, instead of everything.
+
+## The access log in the UI
+
+The Broker can keep a [log](/guides/access-log) of who read, exported or changed something. A role with
+`accessLog: true` gets it as a page under **Tools**, with filters for the person, the time and what
+was done. Give it to few people: it says what their colleagues looked at. Reading it is logged too.
+
+It needs `broker.accessLog.enabled: true`. If you made the Broker's token Secret yourself, add a key to
+it, for example:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"audit\":\"$(openssl rand -hex 32)\"}}"
+```
+
+That token reads the log and nothing else. The UI server keeps it to itself and uses it only for
+people with such a role. The log of another cluster is not shown: use the command line there.
+
+## Make roles in the UI
+
+A role with `editRoles: true` gets the page **Roles** under **Tools**. There, people make further roles
+without a change to the chart's values, with the same settings and checks. A role counts as soon as it is saved. With more than one UI
+server, the others follow within 15 seconds.
+
+Whoever has `editRoles` decides who sees what, for themselves as well. Treat it like the right to change the
+values, and give it to as few people.
+
+- The roles in the values are shown there, but can only be changed in the values. So nobody can lock
+  everyone out. A role made in the UI cannot have `editRoles` itself.
+- `accessLog`, `apiKeys`, `followUps` and `approveExceptions` can only be given if some role in the values has them too, because
+  only then does the UI server hold the token for it. Take such a right out of the values later, or a cluster, and a role made
+  here that names it gives nobody anything until you change it. The page says which.
+- Each change is kept with who made it and when, under **Last changes**, and is in the
+  [access log](/guides/access-log).
+- Take `editRoles` out of the values, and none of the roles made in the UI counts any more. They are kept, and count again when
+  you put it back.
+- They are in kguardian's database, not in Git. [Restoring a backup](/guides/backup-and-upgrade) brings back the roles
+  of that day, also ones removed since. Look at the page afterwards.
+- While the Broker cannot be reached, a UI server goes on with the roles it read last. One that starts then
+  has only those of the values.
+
+If you made the Broker's token Secret yourself, add a key to it:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"roles\":\"$(openssl rand -hex 32)\"}}"
+```
+
+## Groups that follow your identity provider
+
+Groups come from the sign-in, and stay as they were then until the session ends. With [SCIM](/guides/scim) your
+identity provider sends them itself, and someone who leaves loses access at once.
+
+## Before you turn it on
+
+- oauth2-proxy has to pass groups on. With most providers that takes a `groups` scope or claim.
+  Open `https://<ui-host>/oauth2/userinfo` while signed in: your groups are listed there, or
+  kguardian will not see them either.
+- Roles limit the UI. Close the ways around it: turn on
+  [Broker authentication](/api-reference/introduction#authentication), or any pod in the cluster can
+  read the Broker directly. If you use the assistant, set `ai.chat.auth.existingSecret` too, or
+  any pod can ask it.
+- With the chart's own Ingress, set `frontend.ingress.apiPath: false`. Otherwise `/api` goes
+  straight to the Broker, past the roles, and the chart refuses to install. Make sure that no
+  route of your own leads to the Broker either.
+- If you run oauth2-proxy yourself instead of using `frontend.sso`, set `roles.userinfoUrl` to its
+  `/oauth2/userinfo`, as the UI pod reaches it. Other sign-in proxies do not have that address, and
+  roles do not work with them. The address must answer without a redirect: with `--force-https` on
+  oauth2-proxy, use its https address.
+- With `--cookie-refresh` on oauth2-proxy, keep its sessions in Redis (`--session-store-type=redis`).
+  In a cookie, the refreshed session can get lost between the gateway, the UI server and the
+  browser. Identity providers that allow a refresh token only once then sign the person out.
+
+## How it is enforced
+
+The UI server asks oauth2-proxy who a request's session belongs to, and refuses what the roles do
+not include before anything reaches a Broker. It does not trust the identity headers a gateway
+adds. A request that goes straight to the UI's Service, past the gateway, needs a valid session
+too, so `kubectl port-forward` to the UI shows nothing once roles are on.
+
+oauth2-proxy reads a person's groups when they sign in, and again only if `--cookie-refresh` is
+set. Without it, someone you remove from a group keeps the role until their session ends, which is
+after a week unless you set `--cookie-expire`. The UI server itself keeps an answer for 30 seconds.
+While oauth2-proxy cannot be reached, everything is refused.
+
+The name in the [access log](/guides/access-log) is then the one that was checked.
+
+## What roles do not do
+
+- They do not narrow anything within a namespace. Whoever sees it sees all of it.
+- They do not cover the [MCP endpoint](/guides/mcp-endpoint) or the command line, which use
+  tokens.
+- They do not follow an [API key](/guides/api-keys). It keeps working when the person who made it
+  loses their role. Revoke it then: the page says who made which.

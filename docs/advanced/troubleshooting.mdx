@@ -1,0 +1,163 @@
+---
+title: "Troubleshooting Guide"
+description: "Diagnose and fix common kguardian issues"
+icon: "wrench"
+---
+
+## Controller Issues
+
+### Controller Pods Not Starting
+
+**Symptoms:**
+```
+kubectl get pods -n kguardian
+# kguardian-controller-xxxxx   0/1     CrashLoopBackOff
+```
+
+**Common Causes:**
+
+<AccordionGroup>
+  <Accordion title="Kernel version too old" icon="linux">
+    kguardian requires Linux kernel 6.2+.
+
+    **Check:**
+    ```bash
+    kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.nodeInfo.kernelVersion}{"\n"}{end}'
+    ```
+
+    **Solution:** Upgrade nodes to kernel 6.2 or newer. The [compatibility table](https://github.com/kguardian-dev/kguardian#-compatibility) lists which distributions ship one by default.
+  </Accordion>
+
+  <Accordion title="eBPF not enabled" icon="toggle-off">
+    Some cloud providers disable eBPF by default.
+
+    **Check controller logs:**
+    ```bash
+    kubectl logs -n kguardian daemonset/kguardian-controller
+    ```
+
+    Look for errors like: "Failed to load network probe eBPF"
+
+    **Solution:** Enable eBPF in cloud provider settings or use privileged security context.
+  </Accordion>
+
+  <Accordion title="Insufficient privileges" icon="lock">
+    The Controller container runs privileged (`controller.securityContext.privileged: true`), on the host network. A namespace that enforces the `baseline` or `restricted` Pod Security Standard refuses it, and the DaemonSet then has no pods at all.
+
+    **Check pod security:**
+    ```bash
+    kubectl get pod -n kguardian kguardian-controller-xxxxx -o jsonpath='{.spec.containers[0].securityContext}'
+    ```
+
+    **Solution:** Leave `controller.securityContext` at the chart's default. If no pods are created, look at the DaemonSet's events and allow privileged pods in the namespace:
+    ```bash
+    kubectl describe daemonset -n kguardian kguardian-controller
+    kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Broker Issues
+
+### No Traffic Data
+
+**Symptoms:**
+- The Policy Builder says "No traffic observed"
+- Empty response from `/pod/traffic/` endpoint
+
+**Solutions:**
+
+<Steps>
+  <Step title="Check pods are generating traffic">
+    ```bash
+    # Generate some traffic
+    kubectl exec my-pod -- curl http://google.com
+    ```
+  </Step>
+
+  <Step title="Check broker is receiving data">
+    ```bash
+    kubectl logs -n kguardian deployment/kguardian-broker | grep POST
+    ```
+
+    The controller logs its batch flushes ("Flushing network event
+    batch of N events") only at DEBUG, and the chart pins
+    `RUST_LOG=INFO` — so verify ingest at the broker side, or raise
+    the controller log level (see [Debug Mode](#debug-mode)).
+  </Step>
+
+  <Step title="Query the broker directly">
+    ```bash
+    kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
+    export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/pod/traffic?limit=10'          # Recent rows, any pod
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/traffic/my-app-7d9f6b8c4-x5z2w  # Per-pod, by POD NAME
+    ```
+
+    The per-pod path takes a pod **name**, not an IP. If you only
+    have an IP, resolve it first with `GET /pod/ip/{ip}`:
+
+    ```bash
+    curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/ip/10.244.1.5
+    ```
+
+    Pod IPs are recycled, so an IP taken from an old traffic row may
+    now belong to a different pod. Pass the row's `time_stamp` as
+    `?at=` to exclude pods that started after the flow, or read the
+    row's `peer_name` directly — rows carry their resolved peer since
+    the ingest-time attribution change
+    ([how peers are attributed](/concepts/peer-attribution)).
+  </Step>
+</Steps>
+
+---
+
+## Policy Generation Issues
+
+### Generated Policy Too Permissive
+
+**Cause:** Pods lack specific labels, so broader selectors are used.
+
+**Solution:**
+
+1. Add specific labels to your pods
+2. Manually edit generated policies
+3. Re-generate after labeling
+
+### Policy Breaks Communication
+
+**Cause:** Incomplete observation - not all traffic was captured.
+
+**Solution:**
+
+1. Extend observation period (let app run longer)
+2. Check pod logs for connection errors
+3. Manually add missing rules to the policy
+
+---
+
+## Debug Mode
+
+Enable debug logging for more details:
+
+```bash
+# For controller — verbosity is the RUST_LOG env var, which the
+# chart's DaemonSet template fixes to INFO. Override it directly:
+kubectl set env daemonset/kguardian-controller RUST_LOG=debug -n kguardian
+```
+
+The `kubectl set env` override reverts on the next `helm upgrade`,
+which re-renders the DaemonSet with the chart's pinned value.
+
+---
+
+<Card
+  title="Still having issues?"
+  icon="comments"
+  href="https://github.com/kguardian-dev/kguardian/discussions"
+  horizontal
+>
+  Ask for help in GitHub Discussions →
+</Card>

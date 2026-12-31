@@ -1,0 +1,15 @@
+name: Feature
+description: Something kguardian should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to get done?
+      description: The situation you are in, more than the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could kguardian help?

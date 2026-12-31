@@ -1,0 +1,705 @@
+---
+title: "Installation Guide"
+description: "Requirements, what kguardian can reach, chart values, upgrade and uninstall"
+icon: "download"
+---
+
+This page covers the Helm chart and the values people change most. For a first look with a test workload, use the [Quickstart](/quickstart).
+
+## Prerequisites
+
+<AccordionGroup>
+  <Accordion icon="server" title="Kubernetes Cluster">
+    **Required:**
+    - Kubernetes version: **1.19+**
+    - Node OS: **Linux**
+    - Kernel version: **6.2+**
+    - Container runtime: **containerd**. Docker and CRI-O are not supported. On k3s, set `controller.containerdSockPath` to `/run/k3s/containerd/containerd.sock` and `controller.containerdBundlePath` to `/run/k3s/containerd/io.containerd.runtime.v2.task`
+
+    [Admission policies](/concepts/admission-policies) need Kubernetes 1.30 or later. They are optional.
+
+    **Verify kernel version:**
+    ```bash
+    kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.nodeInfo.kernelVersion}{"\n"}{end}'
+    ```
+  </Accordion>
+
+  <Accordion icon="helm" title="Helm">
+    - Helm **3.0+**
+
+    **Install Helm:**
+    ```bash
+    curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+    ```
+  </Accordion>
+
+  <Accordion icon="terminal" title="kubectl Access">
+    - `kubectl` **1.19+** configured with admin privileges
+
+    **Verify access:**
+    ```bash
+    kubectl auth can-i create daemonsets --all-namespaces
+    kubectl auth can-i create clusterroles
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+**Kernel Compatibility:** kguardian supports Linux kernel 6.2 and newer on every node that runs the Controller. Its eBPF programs are CO-RE (Compile Once, Run Everywhere), so the kernel must also be built with BTF. Older kernels are not supported.
+</Warning>
+
+## Before you install
+
+The Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev; `telemetry.enabled=false` stops that.
+
+[Architecture](/architecture#security-considerations) lists what the Controller mounts and what the database holds. [Turning on Broker authentication](/api-reference/introduction#authentication) takes one Secret, and many optional features need it. [Gate the UI behind SSO](#gate-the-ui-behind-sso) puts a login in front of the UI.
+
+If your cluster enforces [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/), the namespace needs the `privileged` level, or the Controller's pods are refused:
+
+```bash
+kubectl create namespace kguardian
+kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged --overwrite
+```
+
+### Requests that leave the cluster
+
+Only the first is made by default. The others start when you turn on the feature:
+
+| Goes to | For | Value |
+|---|---|---|
+| `version.kguardian.dev`, once a day | [Update notice and usage count](/telemetry) | `telemetry.enabled` |
+| `grype.anchore.io`, or your mirror | The vulnerability database | `supplychain.grype.enabled`, `supplychain.grype.db.url` |
+| `database.clamav.net`, or your mirror | Malware signatures | `nodeCatalog.malware.enabled` |
+| The registries of your running images | Attached SBOMs, the image's platforms, signatures. Without credentials | `supplychain.sources.registry.enabled`, `supplychain.registryLookup.enabled`, `supplychain.signatureDiscovery.enabled` |
+| `tuf-repo-cdn.sigstore.dev` | Sigstore's trusted keys, unless you set `supplychain.signatureDiscovery.trustedRoot` | `supplychain.signatureDiscovery.enabled` |
+| AWS, Google Cloud or Azure | The settings of this one cluster | `evaluator.managedCluster.provider` |
+| Slack, Teams, PagerDuty or your webhook | [Alerts](/guides/alerts) | `broker.alerts.enabled` |
+| Your mail server | [Reports](/guides/reports) and alerts by mail | `broker.email.host` |
+| Your Jira | [Tickets for findings](/guides/follow-ups) | `broker.jira.url` |
+| Your SIEM | [The access log](/guides/siem) | `broker.accessLog.forward.enabled` |
+| The Brokers of your other clusters | [Several clusters in one UI](/guides/several-clusters) | `frontend.clusters` |
+| Your LLM provider or gateway | [The assistant](#ai-assistant). It sends what the tools return | `ai.enabled`, `ai.baseUrl` |
+
+Images are pulled from `ghcr.io` and Docker Hub unless you point the `image` values at a mirror.
+
+---
+
+## Installation Methods
+
+<Tabs>
+  <Tab title="Helm">
+    ### Install from OCI Registry
+
+    ```bash
+    # 1. Install kguardian from OCI registry (latest chart version)
+    helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+      --namespace kguardian \
+      --create-namespace \
+      --wait
+
+    # 2. Verify installation
+    kubectl get pods -n kguardian
+    ```
+
+    <Check>
+    `--wait` returns when all pods are ready: one Controller per node, the Broker, its database, the UI and the Evaluator.
+    </Check>
+
+    To open the UI, forward its port and go to http://localhost:5173:
+
+    ```bash
+    kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
+    ```
+
+    ### Install Specific Version
+
+    The chart's versions are the releases named `chart/v…` on the [releases page](https://github.com/kguardian-dev/kguardian/releases):
+
+    ```bash
+    helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+      --version <version> \
+      --namespace kguardian \
+      --create-namespace \
+      --wait
+    ```
+
+    ### Review Default Values
+
+    To customize your installation, you can view and save the default values:
+
+    ```bash
+    # Pull and extract the chart to view values
+    helm pull oci://ghcr.io/kguardian-dev/charts/kguardian --untar
+    cat kguardian/values.yaml > my-values.yaml
+
+    # Install with custom values
+    helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+      --namespace kguardian \
+      --create-namespace \
+      --values my-values.yaml \
+      --wait
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Configuration Options
+
+### Common Helm Values
+
+Customize your installation by creating a `values.yaml` file:
+
+```yaml
+# Controller configuration
+controller:
+  # Resource limits
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+  # Exclude namespaces from monitoring
+  excludedNamespaces:
+    - kube-system
+    - kguardian
+    - monitoring
+    - istio-system
+
+  # Image configuration
+  image:
+    repository: ghcr.io/kguardian-dev/kguardian/controller
+    pullPolicy: IfNotPresent
+
+# Broker configuration
+broker:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      memory: "1Gi"
+
+# Frontend (UI)
+frontend:
+  replicaCount: 1
+
+# Bundled PostgreSQL — see "Use External PostgreSQL" below to disable.
+database:
+  enabled: true
+  user: rust
+  databaseName: kube
+  image:
+    tag: "18-alpine"
+  persistence:
+    enabled: true
+    # Auto-provisioned PVC sizing (only used when existingClaim is unset)
+    size: "10Gi"
+    # Empty string => use the cluster's default StorageClass.
+    storageClassName: ""
+    # Or BYO PVC:
+    # existingClaim: "my-pg-pvc"
+```
+
+Install with custom values:
+
+```bash
+helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+  --namespace kguardian \
+  --create-namespace \
+  --values values.yaml \
+  --wait
+```
+
+For the full list of values, see [`charts/kguardian/values.yaml`](https://github.com/kguardian-dev/kguardian/blob/main/charts/kguardian/values.yaml) or the auto-generated [chart README](https://github.com/kguardian-dev/kguardian/blob/main/charts/kguardian/README.md).
+
+### Run More Than One Broker Replica
+
+`broker.replicaCount` above 1 is safe: the Broker replicas elect a leader
+through a `coordination.k8s.io/v1` Lease, and only the leader runs the
+background jobs that prune or derive shared data (retention, the compute
+downsample, the workload profile snapshotter, the stale-pod sweep, the
+supply-chain rollups). Every replica serves the API.
+
+```yaml
+broker:
+  replicaCount: 3
+  podDisruptionBudget:
+    enabled: true
+  leaderElection:
+    enabled: true          # the default
+    leaseDurationSeconds: 15
+    renewDeadlineSeconds: 10
+    retryPeriodSeconds: 2
+```
+
+Leader election adds a Role in the release namespace that can create Leases
+and get/update only the Broker's own, and mounts a service account token into
+the Broker pod. When the leader dies, the jobs pause for up to
+`leaseDurationSeconds` before a follower takes over; on a graceful shutdown
+the handover takes a couple of seconds. With `leaderElection.enabled: false`
+every replica runs every job, which duplicates work, so the chart refuses to
+render it with `replicaCount` above 1. The timings must satisfy
+`leaseDurationSeconds` > `renewDeadlineSeconds` > 1.2 x `retryPeriodSeconds`,
+or the chart refuses to render. See `broker_leader` and `broker_leader_election_active` on
+`/metrics` for which replica is leading.
+
+Each replica keeps 4 database connections open and grows its pool up to
+`broker.dbPoolMaxSize` (default 32) under load. During a rolling update the
+old and new pods overlap, so the database must accept:
+
+```text
+(replicaCount + ceil(replicaCount x 0.25)) x dbPoolMaxSize + 13
+```
+
+(`dbPoolMaxSize` is raised to `broker.audit.inflightPermits + 8` if it is
+lower.) With the bundled database the chart does this for you: it leaves
+PostgreSQL's default `max_connections` of 100 while that is enough and raises
+it otherwise (150 for three replicas), and refuses to render an explicit
+`database.maxConnections` below the requirement. With an external database,
+check its `max_connections` against the formula before raising `replicaCount`;
+`helm install` prints the number in its notes.
+
+### Use External PostgreSQL
+
+To use a database you already run, such as AWS RDS, Cloud SQL or CloudNativePG, turn the bundled one off and point the Broker at yours:
+
+```yaml
+database:
+  # Disable the bundled in-cluster Postgres deployment, PVC, secret, and SA.
+  enabled: false
+
+  # Role + database the broker will connect as. Must already exist on the
+  # external instance.
+  user: kguardian
+  databaseName: kguardian_prod
+
+  # The chart will not create a credentials secret when external — supply
+  # your own and reference it here.
+  existingSecret: kguardian-db-secret
+  passwordSecretKey: password
+
+  external:
+    # FQDN or hostname of the external Postgres. Can be in any namespace
+    # (or outside the cluster) — the broker resolves it via DNS.
+    host: postgres.databases.svc.cluster.local
+    port: 5432
+    # libpq sslmode. Cloud-managed Postgres typically requires "require".
+    sslMode: prefer
+```
+
+Create the secret in the kguardian namespace before installing:
+
+```bash
+kubectl create namespace kguardian
+kubectl create secret generic kguardian-db-secret \
+  --namespace kguardian \
+  --from-literal=password='your-secure-password'
+```
+
+Then install:
+
+```bash
+helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+  --namespace kguardian \
+  --values values.yaml --wait
+```
+
+### AI Assistant
+
+The assistant is optional and off by default. It is one workload — the LLM Bridge — that runs its tools and the policy/seccomp generation in-process against the Broker.
+
+Create a Secret holding your provider API key under the key `api-key`, then turn the assistant on with the provider name and the Secret:
+
+```bash
+kubectl create secret generic kguardian-anthropic \
+  --namespace kguardian \
+  --from-literal=api-key='sk-ant-...'
+```
+
+```yaml
+ai:
+  enabled: true
+  # openai | anthropic | gemini | copilot
+  provider: anthropic
+  secret: kguardian-anthropic
+```
+
+The chart writes the right environment variable for the provider you name — `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, or `GITHUB_TOKEN`. For a multi-provider setup, configure each one under `llmBridge.secrets.*` instead and leave `ai.provider` empty.
+
+Check it came up with the LLM Bridge health endpoint — `hasProvider` must be `true`:
+
+```bash
+kubectl -n kguardian port-forward svc/kguardian-llm-bridge 8080:8080
+curl -s http://localhost:8080/health
+# {"status":"healthy","hasProvider":true,"mcp":false}
+```
+
+The UI is the LLM Bridge's only in-cluster caller: its server proxies the chat requests. Any other pod that can route to the `kguardian-llm-bridge` Service can reach the chat route too. On a cluster whose CNI enforces NetworkPolicy (Cilium, Calico), the chart can limit ingress from the pod network to the UI pods:
+
+```yaml
+llmBridge:
+  networkPolicy:
+    enabled: true
+    # Anything else that must reach port 8080, as NetworkPolicyPeer entries:
+    # an ingress controller in front of /mcp, a metrics scraper.
+    allowFrom: []
+```
+
+The policy is off by default and ingress-only, so the LLM Bridge's own calls to the Broker and your LLM provider are never restricted. A peer in `allowFrom` reaches the chat route, `/health` and `/mcp` alike, because all three share the port.
+
+It is defence-in-depth, not isolation. Kubernetes always admits traffic from a pod's own node, so a host-network pod on that node, the Controller included, still reaches the LLM Bridge.
+
+### Use an OpenAI-Compatible Gateway
+
+To route the assistant through LiteLLM, vLLM, or an enterprise proxy instead of the vendor API, set `ai.baseUrl` — and, because a gateway's model ids are its own, usually `ai.model` too:
+
+```yaml
+ai:
+  enabled: true
+  provider: openai
+  secret: kguardian-litellm
+  baseUrl: http://litellm.litellm.svc.cluster.local:4000/v1
+  model: my-team/llama-3.3-70b
+```
+
+Both apply to whichever provider `ai.provider` names. Setting them without `ai.provider` fails the install rather than being silently ignored.
+
+<Warning>
+**You still need an API key.** Provider availability is decided by the API key alone, never by the base URL. Point `ai.baseUrl` at a gateway without setting `ai.secret` and `/health` reports `hasProvider: false`, chat requests fail with `503 No LLM provider configured`, and nothing in the error mentions the gateway you configured.
+
+Set `ai.secret` to a Secret holding your gateway's virtual key — or any non-empty dummy value if the gateway is unauthenticated. This is the most common first-run mistake.
+</Warning>
+
+<Warning>
+**The request path is appended to your base URL verbatim.** kguardian never inserts, removes, or rewrites a `/v1` segment; only a trailing slash is normalised.
+
+If your gateway serves `/v1/chat/completions`, include `/v1` in `ai.baseUrl`. If it serves `/chat/completions`, do not. LiteLLM answers on both, which is why a value that works against LiteLLM can return `404` from vLLM or a proxy that exposes only the `/v1` form.
+</Warning>
+
+The variable each value maps to depends on the provider:
+
+| `ai.provider` | API key variable | `ai.baseUrl` | `ai.model` |
+|---|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `OPENAI_MODEL` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` | `ANTHROPIC_MODEL` |
+| `gemini` | `GOOGLE_API_KEY` | `GEMINI_BASE_URL` | `GEMINI_MODEL` |
+| `copilot` | `GITHUB_TOKEN` | `COPILOT_BASE_URL` | `COPILOT_MODEL` |
+
+Gemini's asymmetry is deliberate — the key is `GOOGLE_API_KEY` while the base URL and model are `GEMINI_*`, matching each vendor's own convention. `ANTHROPIC_BASE_URL` is not new: the Anthropic SDK already honoured it, and the chart now sets it explicitly so a typo is reported against the value rather than surfacing as a connection error.
+
+Errors are diagnostic rather than silent. A malformed or scheme-less base URL fails before any request is sent, naming the variable. A `404` or `405` from an OpenAI-compatible, Copilot, or Gemini gateway names the exact URL that was called and the variable to fix. A whitespace-only value counts as unset, consistently with the API keys.
+
+### Limit the Models a Request Can Name
+
+A request to the LLM Bridge's chat route can carry a `model`, which is passed to the provider with your API key. The UI never sends one, but another caller can, and by default the LLM Bridge passes on any id it is given, within its character rule for model ids. To restrict it, list the ids a request may name:
+
+```yaml
+ai:
+  enabled: true
+  provider: openai
+  secret: kguardian-litellm
+  model: my-team/llama-3.3-70b
+  allowedModels:
+    - my-team/llama-3.3-70b
+    - gpt-4o-mini
+```
+
+<Warning>
+This needs an LLM Bridge image newer than `llm-bridge` v1.13.2. That release and anything older ignores the list and keeps passing every model through. The chart checks `llmBridge.image.tag` and refuses to render a list with a version at or below v1.13.2. It cannot check an image pinned by digest (`llmBridge.image.sha`) or a tag that is not a version, such as `latest` or a branch build: those render, the install notes say the image was not checked, and the log line below is the only confirmation.
+</Warning>
+
+A request naming any other model gets a `400`. Ids match exactly and case-sensitively. A request that names no model gets the default (`ai.model`, or the provider's built-in) and is not checked, so the list cannot break the UI; to hold every caller to the default, list just that id.
+
+The LLM Bridge prints the list it enforces at startup. This is the check that the list is in force:
+
+```bash
+kubectl -n kguardian logs deployment/kguardian-llm-bridge | grep 'Models a request may name'
+# [info] Models a request may name: my-team/llama-3.3-70b, gpt-4o-mini
+```
+
+The line is logged once, at startup, at `info` level. If it is missing, the log may no longer reach back to startup, `LOG_LEVEL` may be set above `info`, or the image predates the list and passes every model through. A fresh pod settles which: `kubectl -n kguardian rollout restart deployment/kguardian-llm-bridge`, then read the log again.
+
+Each entry must be a string the LLM Bridge accepts as a model id: at most 200 characters of letters, digits and `. _ : / @ + -`, with no `..`. The chart refuses to render anything else (a number, a null, an id with a space or another character in it) rather than write out an entry no request can name. It also refuses a list alongside an `ALLOWED_MODELS` entry in `llmBridge.env`, which would replace it.
+
+### Serve the MCP Endpoint
+
+The LLM Bridge can serve the assistant's tools to external MCP clients at `POST /mcp` on its existing port, so Claude Code or another MCP client can query your cluster's observed telemetry and generate policies from it. It is off by default:
+
+```yaml
+ai:
+  enabled: true
+  mcp:
+    enabled: true
+    auth:
+      existingSecret: kguardian-mcp-token
+      secretKey: token
+```
+
+The chart refuses to render an unauthenticated endpoint unless you set `ai.mcp.auth.allowUnauthenticated=true` deliberately, because the endpoint serves cluster telemetry to anything that can reach the ClusterIP Service. `ai.mcp.rateLimitPerMin` moves the per-replica ceiling from its default of 300.
+
+The full client-side walkthrough — port-forward, `claude mcp add`, `.mcp.json`, and what the tools answer — is in [Connect an MCP Client](/guides/mcp-endpoint).
+
+### Require a Token on the Chat Route
+
+The assistant's chat route, `POST /api/chat/stream` on the LLM Bridge, takes no credentials by default. Anything that can reach the `kguardian-llm-bridge` Service can spend your provider API key and read cluster telemetry back through the tools. The UI does not depend on the route being open: the browser calls the UI's own origin, and the UI server proxies the request to the LLM Bridge.
+
+<Warning>
+This needs LLM Bridge and UI images newer than `llm-bridge` v1.13.2 and `frontend` v1.21.1. Those two releases and anything older ignore the token: an older LLM Bridge leaves the route open whatever you set here, and an older UI sends no token, so the assistant gets `401`s. The chart checks `llmBridge.image.tag` and `frontend.image.tag` and refuses to render the token with either at or below those versions. It cannot check an image pinned by digest (`image.sha`) or a tag that is not a version, such as `latest` or a branch build: those render, the install notes say the image was not checked, and the log line below is the only confirmation.
+</Warning>
+
+To require a token, create a Secret and name it:
+
+```bash
+kubectl create secret generic kguardian-chat-token \
+  --namespace kguardian \
+  --from-literal=token="$(openssl rand -hex 32)"
+```
+
+```yaml
+ai:
+  enabled: true
+  chat:
+    auth:
+      existingSecret: kguardian-chat-token
+      secretKey: token
+```
+
+The chart mounts the token as `CHAT_AUTH_TOKEN` on both workloads. The LLM Bridge then answers `401` to any chat request without `Authorization: Bearer <token>`. The UI server adds that header to the chat requests it proxies, after dropping whatever `Authorization` header the browser sent, so the token never reaches a browser. `/health` stays open for the probes.
+
+The LLM Bridge states which way it is running at startup. This is the check that the route really takes the token:
+
+```bash
+kubectl -n kguardian logs deployment/kguardian-llm-bridge | grep 'Chat endpoint'
+# [info] Chat endpoint: /api/chat/stream (auth: bearer token required)
+```
+
+The line is logged once, at startup, at `info` level. If it is missing, the log may no longer reach back to startup, `LOG_LEVEL` may be set above `info`, or the image predates the token and the route is open. A fresh pod settles which: `kubectl -n kguardian rollout restart deployment/kguardian-llm-bridge`, then read the log again.
+
+A bad Secret keeps new pods from starting; it does not open the route:
+
+| Secret | What happens to new pods |
+|---|---|
+| Missing, or without the key | Pods of both Deployments fail to start |
+| Key present, value empty | The LLM Bridge pod exits at startup: the chart sets `CHAT_AUTH_REQUIRED=true` on it |
+| Value with a space, an inner line break or a non-ASCII character, or over 1024 characters | Pods of both exit at startup, naming `CHAT_AUTH_TOKEN`. The token must be printable ASCII with no spaces, at most 1024 characters |
+
+That is about new pods only. A Deployment replaces the previous revision's pods as new ones become ready, and the ones still running keep serving with the settings they started with. So when you first enable the token with a bad Secret, the route stays as it was, open, until the Secret is fixed, and `kubectl -n kguardian rollout status deployment/kguardian-llm-bridge` shows the rollout waiting.
+
+Do not also set `CHAT_AUTH_TOKEN` or `CHAT_AUTH_REQUIRED` through `llmBridge.env`. That entry would override the chart's on the LLM Bridge alone, so the chart refuses to render.
+
+Two things the token does not do:
+
+- It is not the MCP token. `ai.mcp.auth` covers `/mcp` only, and each route checks only its own token. Set both if you serve both.
+- It does not gate the UI. The UI can still use the assistant, so anything that can reach the UI can too: put SSO in front of it (below), or restrict the frontend Service with a NetworkPolicy.
+
+### Gate the UI Behind SSO
+
+The UI has no login by default, and shows everything the Broker holds. In a Gateway API environment running an identity-aware proxy (oauth2-proxy in front of an OIDC provider such as Dex, Keycloak or Authentik), the chart can put the frontend route behind SSO:
+
+```yaml
+frontend:
+  sso:
+    enabled: true
+    httpRouteName: kguardian          # the HTTPRoute you expose the UI on
+    hostnames: ["kguardian.example.com"]
+    parentRefs:
+      - name: envoy-external
+        namespace: network-system
+        sectionName: https
+    oauth2Proxy:
+      name: oauth2-proxy
+      namespace: network-system
+      port: 80
+```
+
+This renders two Envoy Gateway objects, and nothing at all while `enabled` is `false`: a `SecurityPolicy` that ext-auths the frontend route against oauth2-proxy, and an `/oauth2/*` HTTPRoute so the OIDC callback and `/oauth2/userinfo` are served same-origin. The UI detects the session from `/oauth2/userinfo` at runtime, so there is no rebuild and no build flag; without the proxy it stays in local mode.
+
+If SSO is on but the UI still shows local mode, check where `/oauth2/userinfo` is answered: `curl -sI https://<ui-host>/oauth2/userinfo`. A `204` with `X-Kguardian-Sso: none` came from the UI's own server, so the `/oauth2/*` route is missing or not attached and the request never reached oauth2-proxy. oauth2-proxy itself answers `200` with a session or `401` without one.
+
+<Warning>
+  The oauth2-proxy Service usually lives in another namespace, so a `ReferenceGrant` **in that namespace** must allow `SecurityPolicy` and `HTTPRoute` from the release namespace to reference it. The chart cannot render this for you. Without it the policy attaches but the route cannot reach the proxy.
+</Warning>
+
+This gates the **UI route only**. The Broker API is a separate Service. It asks for [tokens](/api-reference/introduction#authentication) of its own (`broker.auth.enabled`, on by default). The frontend's `/api` proxy adds the `read` token on the server side and drops the SSO `Authorization` header before the request reaches the broker. SSO also doesn't cover the MCP endpoint above, which has its own bearer token.
+
+SSO guards the Gateway route, not the frontend Service itself. With broker auth on, anything in the cluster that can reach the frontend Service directly can read everything the broker holds, because the proxy adds the read token for it. Restrict ingress to the frontend pods with a NetworkPolicy that admits only your Gateway. The names in the [access log](/guides/access-log) depend on this too.
+
+To show people only some clusters, or keep the assistant from them, set up [roles](/guides/roles).
+
+### Restrict the UI's Host Names
+
+The UI server answers only the host names the chart knows: `frontend.ingress.hosts` (and the TLS hosts) when the chart's ingress is on, `frontend.sso.hostnames` when SSO is on, the frontend Service's in-cluster DNS names (the full one ends in `global.clusterDomain`, default `cluster.local`), and anything in `frontend.allowedHosts`. Any other `Host` header gets a 403, so a web page cannot rebind its own name to the UI and use the `/api` proxy, and the read token it adds, from a user's browser. `localhost` and IP addresses are always answered, so `kubectl port-forward` keeps working.
+
+<Warning>
+  A user who opens the UI on a name the chart does not know sees `Blocked request. This host ("…") is not allowed.` (the hint that follows, about `vite.config.js`, does not apply: set `frontend.allowedHosts`). The chart cannot see these names, so list them yourself:
+
+  - an nginx `nginx.ingress.kubernetes.io/server-alias` annotation;
+  - a LoadBalancer or NodePort Service reached by a DNS name;
+  - hostnames on your own HTTPRoute beyond `frontend.sso.hostnames`;
+  - the name a controller rewrites Host to (nginx `upstream-vhost`, an Istio authority rewrite);
+  - the load balancer's own DNS name, such as an ALB's `internal-k8s-….elb.amazonaws.com`.
+</Warning>
+
+```yaml
+frontend:
+  allowedHosts:
+    - kguardian.internal.example.com
+    - "*.corp.example.com"   # corp.example.com and its subdomains at any depth
+```
+
+`frontend.allowedHosts` also accepts one comma-separated string. A wildcard is broader than in Kubernetes: `*.corp.example.com` matches `corp.example.com` itself and subdomains at any depth, not just one label.
+
+With none of these set, or with an ingress rule whose host is empty (a catch-all) and no `frontend.allowedHosts`, the server answers every host, as earlier releases did, and logs a warning at startup.
+
+---
+
+## Verification
+
+**Health** under **Tools** in the UI shows which parts are on and whether they deliver; see [Check that kguardian works](/guides/health). From the command line:
+
+### 1. Check Pod Status
+
+```bash
+kubectl get pods -n kguardian
+
+# Expected output:
+# NAME                                   READY   STATUS    RESTARTS   AGE
+# kguardian-controller-xxxxx             1/1     Running   0          5m
+# kguardian-broker-xxxxxxxxxx-xxxxx      1/1     Running   0          5m
+# kguardian-db-xxxxxxxxxx-xxxxx          1/1     Running   0          5m
+# kguardian-evaluator-xxxxxxxxxx-xxxxx   1/1     Running   0          5m
+# kguardian-frontend-xxxxxxxxxx-xxxxx    1/1     Running   0          5m
+```
+
+### 2. Check Controller Logs
+
+```bash
+kubectl logs -n kguardian daemonset/kguardian-controller --tail=50
+
+# Look for:
+# - "Network probe eBPF program loaded and attached"
+# - "Syscall probe eBPF program loaded and attached"
+# - "Ignoring namespaces: [...]"
+# - No error messages
+```
+
+### 3. Check Broker Connectivity
+
+```bash
+# Port-forward to broker
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
+
+# Test health endpoint
+curl http://localhost:9090/health
+
+# Expected: Healthy!
+# A 503 with body "Database unavailable" or "Database schema not up to date"
+# means the broker is up but cannot serve requests yet.
+```
+
+### 4. Get a Policy
+
+A policy needs traffic, so start a pod and send it a few requests. The pauses give the Controller time to learn about it:
+
+```bash
+kubectl run test-nginx --image=nginx --port=80 --expose -n default
+kubectl wait --for=condition=Ready pod/test-nginx -n default --timeout=120s
+
+kubectl run test-client --image=curlimages/curl -n default --restart=Never \
+  --command -- sh -c 'for i in 1 2 3 4 5; do sleep 10; curl -s -o /dev/null http://test-nginx; done'
+sleep 90
+
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/pod/policy/test-nginx?namespace=default' | jq -r .yaml
+
+kubectl delete pod test-nginx test-client -n default
+kubectl delete service test-nginx -n default
+```
+
+It allows `test-client` to reach port 80. If it has no rules, no connection was recorded yet. The Controller's log says whether it runs on that node.
+
+---
+
+## Upgrade
+
+1. Read [UPGRADING.md](https://github.com/kguardian-dev/kguardian/blob/main/charts/kguardian/UPGRADING.md) for every version you skip. It says which values changed and what to do about it.
+2. Make a backup. [Back up and upgrade](/guides/backup-and-upgrade) has the steps, and how to go back.
+3. Upgrade to a version from the [releases page](https://github.com/kguardian-dev/kguardian/releases):
+
+   ```bash
+   helm upgrade kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+     --version <version> \
+     --namespace kguardian \
+     --values values.yaml \
+     --wait
+   ```
+
+   Leave out `--values` if you installed without a values file. Do not use `--reuse-values`: it keeps the defaults of the old chart.
+4. Check which images run now, and open **Health** in the UI:
+
+   ```bash
+   kubectl get pods -n kguardian -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
+   ```
+
+<Note>
+**Upgrading the Broker past 1.19.4 with a bloated `pod_compute_latest`.** The first Broker after 1.19.4 truncates `pod_compute_latest` in a migration that gives up on its table lock after 5 seconds. If the table is already tens of GB, the old Broker's queries on it can outlast that on every attempt, and the new Broker pod crash-loops while the old one keeps serving. Before upgrading, run the truncate yourself from `psql`, retrying until it succeeds (the table is a live cache and refills within one sample interval):
+
+```sql
+SET lock_timeout = '5s';
+TRUNCATE pod_compute_latest;
+```
+
+Or scale the old Broker to zero for the moment the new one migrates. Either way, the migration then finds an empty table.
+</Note>
+
+<Note>
+**Upgrading from an older Broker with large tables.** A few migrations add indexes to tables that grow large: `pod_traffic` and `pod_syscalls` (2026-06-01, 2026-07-06, 2026-09-26) and `image_sbom_components` (2026-09-28). When the table is under 256 MiB the migration builds the index itself. When it is larger the migration skips the build, because a plain `CREATE INDEX` blocks every insert into the table for as long as it runs and could outlast the new pod's liveness probe. The leader Broker then builds the same index with `CREATE INDEX CONCURRENTLY` in the background, which blocks no writes; the log shows `building index CONCURRENTLY` and `index built`. Until it finishes, reads that use the index are as slow as they were before the upgrade. The compute history indexes are built the same way, on every install.
+</Note>
+
+---
+
+## Uninstall
+
+```bash
+# 1. The release
+helm uninstall kguardian --namespace kguardian
+
+# 2. The namespace, with whatever is left in it: backups, and the Secrets you made
+kubectl delete namespace kguardian
+```
+
+Deleting the namespace deletes the volume with the [backups](/guides/backup-and-upgrade). Copy them first if you want to keep them.
+
+These stay:
+
+- **The custom resource definitions**, and with them every `AuditNetworkPolicy`, `SeccompProfile`, `ImageTrustPolicy` and `ApplicationSecurityProfile` you made. List them, and delete them if you do not need those resources any more:
+
+  ```bash
+  kubectl get crd -o name | grep 'kguardian\.dev$'
+  ```
+
+- **Policies you generated and applied.** They are yours, and still in force.
+- **Seccomp profiles on the nodes**, if you used `seccomp.distribute`. Workloads that name one still need it. To remove a file, delete its `SeccompProfile` while the Controller still runs.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install it and generate a first policy
+  </Card>
+  <Card title="Connect an MCP Client" icon="plug" href="/guides/mcp-endpoint">
+    Point Claude Code or another MCP client at your cluster
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
+    When a pod does not start or nothing is recorded
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    The components and how data flows between them
+  </Card>
+</CardGroup>

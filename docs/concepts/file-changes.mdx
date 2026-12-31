@@ -1,0 +1,129 @@
+---
+title: "File changes"
+description: "Report containers that change programs, logins, certificates and other files that should stay as the image has them"
+---
+
+A web server has no reason to change `/usr/bin`, `/etc/passwd` or its list of trusted
+certificates while it runs. Whoever breaks into it often does: to put a changed program in
+place of a real one, to add a login, or to come back after a restart. kguardian can report
+the changes a container makes to such files, and by which process.
+
+It is off by default:
+
+```yaml
+controller:
+  fileChanges:
+    enabled: true
+```
+
+Nothing is refused. Each change is a line in the log of the Controller on that node:
+
+```
+INFO file changes: a container changed a watched file namespace="shop" pod="web-7d9f"
+container="web" path="/etc/passwd" change="write" process="sh" count=1
+```
+
+`count` is how often the same change was made since the last report, and `process` is the
+one that made the change that is reported. The first is reported at once, and after that at
+most one report comes every ten seconds for each file and kind of change. What happens in
+those ten seconds is added to the next report, so without another change after them it stays
+unreported. Of a container that changes many files at once, 50 of each group below are
+reported every ten seconds.
+
+The workload's page shows the changes under **File changes**, and each container gets a
+finding for each group below that it changed something in. A finding is high for logins and
+for what runs by itself, and for a program that was written to, replaced or given a second name.
+High findings are sent as alerts where [alerts](/guides/alerts) are set up. The others are
+medium, such as a new program or a changed certificate, and are not sent.
+
+## What is watched
+
+- **Programs and libraries:** `/bin`, `/sbin` and `/lib`, also below `/usr` and `/usr/local`,
+  `/lib32`, `/lib64` and `/libx32` likewise, `/usr/libexec`, `/etc/alternatives`, and the
+  dynamic loader's settings, `/etc/ld.so.*`.
+- **Logins:** `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/sudoers`,
+  `/etc/sudoers.d`, `/etc/pam.d`, `/etc/pam.conf`, `/etc/security`, `/etc/ssh`, and `.ssh`
+  in `/root` and every directory in `/home`.
+- **Trust and names:** `/etc/ssl`, `/etc/pki`, the `ca-certificates` files, `/etc/hosts`,
+  `/etc/resolv.conf` and `/etc/nsswitch.conf`.
+- **What runs by itself:** cron's files, `/etc/init.d`, `/etc/inittab`, `/etc/rc.local`,
+  `/etc/systemd`, and the shell's start-up files in `/etc`, `/root` and `/home`.
+
+Each stands for everything below it. Add your own, as the container sees them; `*` stands
+for any one name:
+
+```yaml
+controller:
+  fileChanges:
+    enabled: true
+    paths:
+      - /app/config
+      - /home/*/.kube
+```
+
+The path is where the file really is. On most images `/bin/sh` is in `/usr/bin`, because
+`/bin` is only a link to it.
+
+| Change | What the container did |
+|---|---|
+| `write` | opened the file for writing, or emptied it. kguardian does not check whether its content is different afterwards |
+| `create` | made a file, or moved one to this name, where there was none |
+| `replace` | moved another file to this name |
+| `delete` | deleted it |
+| `rename` | moved it away |
+| `permissions` | changed its mode or owner |
+| `link` | gave it a second name, by which it can be changed unseen |
+
+An attempt that was not permitted is not a change and is not reported.
+
+## Where to watch
+
+`namespaces` limits it to some namespaces. A pod can also choose for itself, with an
+annotation in the pod template that wins over `namespaces`:
+
+```yaml
+metadata:
+  annotations:
+    kguardian.dev/file-changes: "off"
+```
+
+Whoever may create or change a pod can set this annotation, and so can turn the reports off
+for it.
+
+Some images change these files each time they start, for example to install a package, to add
+their user to `/etc/passwd`, or to trust a certificate they were given. Better than `off` is
+to move these steps into the image build, and to
+[make the root filesystem read-only](https://kubernetes.io/docs/concepts/security/security-checklist/).
+
+## What it does not see
+
+- Files that are made in a directory named `__pycache__`, where Python puts what it has
+  compiled. Changing or deleting one that is there is reported.
+- Directories, devices and sockets that are made, and directories that are removed.
+- Changes made from the node, and what the container runtime writes before the container
+  starts. Programs that the runtime runs inside the container to prepare it, as for GPUs,
+  can be reported as the container's own.
+- A volume is watched by the path it is mounted at. A container that may mount can mount it
+  again under another name, and write to it there. Where the node keeps containers without
+  overlayfs, that also goes for the container's own files.
+- A container that may mount can also fill a filesystem of its own under another name and
+  then mount it over a watched directory. What it writes there after that is reported.
+- A file that something else was mounted on top of, and extended attributes.
+- A file that was opened, or given a second name, before kguardian watched the pod.
+- A container that runs containers of its own, such as Docker in Docker: their files are
+  reported as if they were its own. So are those on a volume that is an overlay filesystem.
+- Some changes on a node where more happens than can be reported. The Controller then logs
+  how many reports were lost.
+- A privileged container, or one that may load eBPF programs. It can remove the probe.
+- What a pod did before the Controller started or while it did not run, and pods in
+  `controller.excludedNamespaces`.
+
+## Requirements
+
+Linux 6.2 or later with BTF, as for all of kguardian, and on arm64 Linux 6.4 or later. It is
+tested on 6.6, 6.12 and 6.18 on x86. Seeing more than `write` and `create` also needs a kernel built with
+`CONFIG_SECURITY_PATH`, which any kernel with AppArmor or Landlock has. Without it the
+Controller logs a warning and reports only those two.
+
+On a node where it cannot be loaded the Controller logs `file changes not available on this
+node` and carries on without it. The page of each workload it runs then says so.

@@ -1,0 +1,726 @@
+{{- /* Refuses to render supply-chain components against an open broker. */ -}}
+{{- include "kguardian.supplychainAuthGuard" . }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
+{{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
+{{- include "kguardian.ciScansAuthGuard" . }}
+{{- include "kguardian.accessLogGuard" . }}
+{{- include "kguardian.oldImagesGuard" . }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kguardian.name" . }}-broker
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  {{- /*
+    autoscaling.enabled is not implemented. The chart ships no HPA template
+    for any component (no HorizontalPodAutoscaler anywhere under templates/),
+    so setting it does not autoscale — it deletes `replicas` from this
+    Deployment and nothing takes ownership of the field, which means the
+    API server defaults it to 1 and a Helm upgrade of an existing release
+    scales it DOWN to a single pod.
+
+    It also silently disarms the singleton-PDB guardrail next door in
+    pdb.yaml: that check reads `.Values.broker.replicaCount`, not the
+    effective replica count, so with replicaCount=3 and autoscaling on it
+    sees 3, renders `minAvailable: 1` against the one pod that actually
+    exists, and every voluntary eviction is refused — the exact drain
+    deadlock the guardrail was written to prevent.
+
+    Failing loudly rather than honouring it, which is what the evaluator
+    already does for its own reason. Implementing real HPAs is a feature,
+    and not every component can take one (the controller is a DaemonSet).
+  */ -}}
+  {{- if .Values.broker.autoscaling.enabled }}
+  {{- fail "broker.autoscaling.enabled=true is not supported: this chart ships no HorizontalPodAutoscaler, so enabling it removes spec.replicas, lets the replica count default to 1, and disarms the PDB singleton guard (causing kubectl drain to stall). Set broker.autoscaling.enabled=false and use broker.replicaCount." }}
+  {{- end }}
+  {{- include "kguardian.brokerLeaderElectionGuard" . }}
+  replicas: {{ .Values.broker.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.broker.service.name }}
+  template:
+    metadata:
+      {{- with .Values.broker.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "kguardian.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.broker.service.name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.broker.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ default "broker" .Values.broker.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.broker.podSecurityContext | nindent 8 }}
+      initContainers:
+        - name: wait-for-db
+          {{- if .Values.broker.initContainer.image.sha }}
+          image: "{{ .Values.broker.initContainer.image.repository }}@{{ .Values.broker.initContainer.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.broker.initContainer.image.repository }}:{{ .Values.broker.initContainer.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.broker.initContainer.image.pullPolicy }}
+          command: ["sh", "-c", "until nc -z {{ include "kguardian.dbHost" . }} {{ include "kguardian.dbPort" . }}; do echo 'waiting for db'; sleep 2; done"]
+          securityContext:
+            {{- toYaml .Values.broker.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.broker.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      containers:
+        - name: broker
+          securityContext:
+            {{- toYaml .Values.broker.securityContext | nindent 12 }}
+          {{- if .Values.broker.image.sha }}
+          image: "{{ .Values.broker.image.repository }}@{{ .Values.broker.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.broker.image.repository }}:{{ include "kguardian.imageTag" .Values.broker.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.broker.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.broker.container.port }}
+              protocol: TCP
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kguardian.dbSecretName" . }}
+                  key: {{ .Values.database.passwordSecretKey }}
+            - name: DATABASE_URL
+              value: {{ include "kguardian.dbUrl" . | quote }}
+            {{- if ne (int .Values.broker.container.port) 9090 }}
+            # Non-default port: wire it through via LISTEN_ADDR. An
+            # explicit LISTEN_ADDR binds verbatim, so this pins an
+            # IPv4-only socket — on an IPv6-only cluster with a custom
+            # port, override to "[::]:<port>" instead. With the default
+            # port this env is intentionally OMITTED so the broker's
+            # dual-stack default bind ([::] with an IPv4 fallback)
+            # stays in effect.
+            - name: LISTEN_ADDR
+              value: "0.0.0.0:{{ .Values.broker.container.port }}"
+            {{- end }}
+            {{- include "kguardian.brokerAuthServerEnv" . | nindent 12 }}
+            {{- $nc := include "kguardian.nodeCatalog" . | fromJson }}
+            {{- if $nc.enabled }}
+            # Node catalog (values.yaml `nodeCatalog`). GRANTS is the kill
+            # switch; MAX_EPOCH bounds the Controllers' NODE_CATALOG_EPOCH.
+            - name: NODE_CATALOG_GRANTS
+              value: {{ $nc.grants | toString | quote }}
+            - name: NODE_CATALOG_RETENTION_DAYS
+              value: {{ $nc.retentionDays | quote }}
+            - name: NODE_CATALOG_MAX_EPOCH
+              value: {{ $nc.maxEpoch | quote }}
+            - name: NODE_CATALOG_MAX_HOLD_SECS
+              value: {{ $nc.maxHoldSeconds | quote }}
+            {{- end }}
+            {{- if .Values.evaluator.enabled }}
+            - name: EVALUATOR_URL
+              value: "http://{{ .Values.evaluator.service.name }}.{{ include "kguardian.namespace" . | trim }}.svc.cluster.local:{{ .Values.evaluator.service.port }}"
+            {{- end }}
+            {{/*
+              `with` treats 0 as falsy and skips the block — so
+              setting broker.audit.retention.days: 0 (the documented
+              "disable retention" value) would silently NOT propagate
+              the env var, and the broker would fall back to its
+              30-day default. Operators expecting to disable retention
+              would keep accumulating audit_verdicts forever and not
+              notice until the table grew huge. Use an explicit
+              hasKey check instead so 0 propagates correctly.
+            */}}
+            {{- if hasKey .Values.broker.audit.retention "days" }}
+            - name: AUDIT_VERDICTS_RETENTION_DAYS
+              value: {{ .Values.broker.audit.retention.days | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker.audit.retention "intervalSeconds" }}
+            - name: AUDIT_VERDICTS_RETENTION_INTERVAL_SECS
+              value: {{ .Values.broker.audit.retention.intervalSeconds | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker.audit.retention "batchSize" }}
+            - name: AUDIT_VERDICTS_RETENTION_BATCH_SIZE
+              value: {{ .Values.broker.audit.retention.batchSize | quote }}
+            {{- end }}
+            {{/*
+              Dead-pod pruning window (values.yaml `broker.podInventory.retention`).
+              0 means "follow the audit window", which is also what the broker does
+              when the env var is absent, so only a positive value is rendered.
+            */}}
+            {{- $podInventory := .Values.broker.podInventory | default dict }}
+            {{- $podRetention := $podInventory.retention | default dict }}
+            {{- if gt (int ($podRetention.deadPodDays | default 0)) 0 }}
+            - name: DEAD_POD_RETENTION_DAYS
+              value: {{ $podRetention.deadPodDays | quote }}
+            {{- end }}
+            {{/*
+              pod_traffic retention (values.yaml `broker.traffic.retention`).
+              Same hasKey reasoning as AUDIT_VERDICTS_RETENTION_DAYS above:
+              0 is the documented "disable retention" value. The dict
+              defaults keep an old values file without the block rendering.
+            */}}
+            {{- $traffic := .Values.broker.traffic | default dict }}
+            {{- $trafficRetention := $traffic.retention | default dict }}
+            {{- if hasKey $trafficRetention "days" }}
+            - name: POD_TRAFFIC_RETENTION_DAYS
+              value: {{ $trafficRetention.days | quote }}
+            {{- end }}
+            {{- if hasKey $trafficRetention "intervalSeconds" }}
+            - name: POD_TRAFFIC_RETENTION_INTERVAL_SECS
+              value: {{ $trafficRetention.intervalSeconds | quote }}
+            {{- end }}
+            {{- if hasKey $trafficRetention "batchSize" }}
+            - name: POD_TRAFFIC_RETENTION_BATCH_SIZE
+              value: {{ $trafficRetention.batchSize | quote }}
+            {{- end }}
+            {{- if hasKey $trafficRetention "maxRowsPerPod" }}
+            - name: POD_TRAFFIC_MAX_ROWS_PER_POD
+              value: {{ $trafficRetention.maxRowsPerPod | quote }}
+            {{- end }}
+            {{- if $trafficRetention.combineOlder }}
+            - name: POD_TRAFFIC_COMBINE_OLDER
+              value: "true"
+            {{- end }}
+            {{/*
+              seccomp_denials retention (values.yaml `broker.seccomp.denials.retention`).
+              Same hasKey reasoning as AUDIT_VERDICTS_RETENTION_DAYS above:
+              `with` treats 0 as falsy, and 0 is the documented
+              "disable retention" value here too.
+            */}}
+            {{- $seccomp := .Values.broker.seccomp | default dict }}
+            {{- $denials := $seccomp.denials | default dict }}
+            {{- $denialRetention := $denials.retention | default dict }}
+            {{- if hasKey $denialRetention "days" }}
+            - name: SECCOMP_DENIALS_RETENTION_DAYS
+              value: {{ $denialRetention.days | quote }}
+            {{- end }}
+            {{- if hasKey $denialRetention "intervalSeconds" }}
+            - name: SECCOMP_DENIALS_RETENTION_INTERVAL_SECS
+              value: {{ $denialRetention.intervalSeconds | quote }}
+            {{- end }}
+            {{- if hasKey $denialRetention "batchSize" }}
+            - name: SECCOMP_DENIALS_RETENTION_BATCH_SIZE
+              value: {{ $denialRetention.batchSize | quote }}
+            {{- end }}
+            {{/*
+              Deliberately a separate timer from the retention interval
+              above — NOT reused for the /metrics cache refresh. See
+              values.yaml `broker.seccomp.denials.metricsIntervalSeconds`:
+              merging the two would leave KguardianSeccompEnforcingProfileDenials
+              (a 5-minute increase() window over a metric that would then only
+              refresh hourly) up to an hour stale.
+            */}}
+            {{- if hasKey $denials "metricsIntervalSeconds" }}
+            - name: SECCOMP_DENIAL_METRICS_INTERVAL_SECS
+              value: {{ $denials.metricsIntervalSeconds | quote }}
+            {{- end }}
+            {{/*
+              GET /seccomp/profiles body cache (values.yaml
+              `broker.seccomp.profilesCacheTtlSeconds`). hasKey rather than
+              `with` for the same reason as the retention knobs: 0 is the
+              documented "rebuild every request" value and `with` drops it.
+            */}}
+            {{- if hasKey $seccomp "profilesCacheTtlSeconds" }}
+            - name: SECCOMP_PROFILES_CACHE_TTL_SECS
+              value: {{ $seccomp.profilesCacheTtlSeconds | quote }}
+            {{- end }}
+            {{/*
+              Live-node window for the Broker-computed distribution
+              (values.yaml `broker.seccomp.nodeStatusStaleSeconds`). hasKey
+              for the same reason: 0 is the documented "no window" value.
+              A node posts once per distribution pass, so a window under
+              three passes reads a healthy fleet as stale and every profile
+              as Pending; refuse that combination here, where both values
+              are known, rather than let the Broker discover it. The
+              interval falls back to the controller default the same way
+              the DaemonSet does, and 0 disables the window, so there is
+              nothing to check.
+            */}}
+            {{- $staleSecs := ternary (int $seccomp.nodeStatusStaleSeconds) 900 (hasKey $seccomp "nodeStatusStaleSeconds") }}
+            {{- $passSecs := int (.Values.seccomp.distributeIntervalSeconds | default 30) }}
+            {{- if and .Values.seccomp.distribute (gt $staleSecs 0) (gt (mul $passSecs 3) $staleSecs) }}
+            {{- fail (printf "broker.seccomp.nodeStatusStaleSeconds (%d) must be at least 3x seccomp.distributeIntervalSeconds (%d, so %d): a node posts its seccomp node-status once per pass, and a window shorter than three passes reads every healthy node as stale and every SeccompProfile as Pending. Raise nodeStatusStaleSeconds or lower distributeIntervalSeconds." $staleSecs $passSecs (mul $passSecs 3)) }}
+            {{- end }}
+            {{- if hasKey $seccomp "nodeStatusStaleSeconds" }}
+            - name: SECCOMP_NODE_STATUS_STALE_SECS
+              value: {{ $seccomp.nodeStatusStaleSeconds | quote }}
+            {{- end }}
+            {{/*
+              Image inventory retention (values.yaml
+              `broker.imageInventory.retention`). Same hasKey reasoning as
+              AUDIT_VERDICTS_RETENTION_DAYS: 0 is the documented "disable"
+              value and `with` would drop it. The dict defaults keep an old
+              values file without the block rendering.
+            */}}
+            {{/*
+              Whether image signature discovery is configured, so a
+              workload profile can tell "feature off" (not_configured) from
+              "no result yet" (unknown). Explicit "false" only when the
+              chart turned it off; the broker treats an unset value as on.
+            */}}
+            - name: SIGNATURE_DISCOVERY_ENABLED
+              value: {{ if and .Values.supplychain.enabled (.Values.supplychain.signatureDiscovery | default dict).enabled }}"true"{{ else }}"false"{{ end }}
+            {{- $compliance := .Values.broker.compliance | default dict }}
+            - name: COMPLIANCE_HISTORY_DAYS
+              value: {{ (hasKey $compliance "historyDays") | ternary $compliance.historyDays 400 | quote }}
+            - name: COMPLIANCE_EXCEPTION_MAX_DAYS
+              value: {{ $compliance.maxExceptionDays | default 365 | quote }}
+            - name: COMPLIANCE_SELF_APPROVAL
+              value: {{ if eq (toString $compliance.selfApproval) "true" }}"true"{{ else }}"false"{{ end }}
+            {{- if $compliance.exceptions }}
+            - name: COMPLIANCE_EXCEPTIONS_FILE
+              value: /etc/kguardian/compliance/exceptions.json
+            {{- end }}
+            {{- $accessLog := .Values.broker.accessLog | default dict }}
+            - name: ACCESS_LOG_ENABLED
+              value: {{ if $accessLog.enabled }}"true"{{ else }}"false"{{ end }}
+            - name: API_KEYS_ENABLED
+              value: {{ if include "kguardian.apiKeysEnabled" . }}"true"{{ else }}"false"{{ end }}
+            {{- /* Also when off: it deletes what was logged before. */}}
+            - name: ACCESS_LOG_DAYS
+              value: {{ $accessLog.retentionDays | default 365 | int | quote }}
+            {{- $forward := $accessLog.forward | default dict }}
+            {{- if eq ($forward.enabled | toString) "true" }}
+            - name: ACCESS_LOG_FORWARD_ENABLED
+              value: "true"
+            - name: ACCESS_LOG_FORWARD_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.urlKey | default "url" }}
+            - name: ACCESS_LOG_FORWARD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $forward.existingSecret }}
+                  key: {{ $forward.tokenKey | default "token" }}
+                  optional: true
+            - name: ACCESS_LOG_FORWARD_FORMAT
+              value: {{ $forward.format | default "json" | quote }}
+            - name: ACCESS_LOG_FORWARD_HEADER
+              value: {{ $forward.tokenHeader | default "" | quote }}
+            - name: ACCESS_LOG_FORWARD_CLUSTER
+              value: {{ $forward.clusterName | default "" | quote }}
+            {{- end }}
+            {{- $ciScans := .Values.broker.ciScans | default dict }}
+            {{- if $ciScans.enabled }}
+            - name: CI_SCANS_RETENTION_DAYS
+              value: {{ (hasKey $ciScans "retentionDays") | ternary $ciScans.retentionDays 90 | quote }}
+            {{- end }}
+            {{- $alerts := .Values.broker.alerts | default dict }}
+            {{- if $alerts.enabled }}
+            {{- $routes := $alerts.routes | default list }}
+            {{- if or $alerts.existingSecret (not $routes) }}
+            {{- $alertSecret := required "broker.alerts.existingSecret is required when broker.alerts.enabled=true and there are no broker.alerts.routes. Create one with: kubectl -n <ns> create secret generic kguardian-alerts --from-literal=url=<webhook URL>" $alerts.existingSecret }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" "ALERT_WEBHOOK" "secret" $alertSecret "to" $alerts) | nindent 12 }}
+            - name: ALERT_MAIN
+              value: "true"
+            {{- end }}
+            {{- if $routes }}
+            {{- $list := list }}
+            {{- $names := list }}
+            {{- /* secret/key of every address and token: used by two, one would get what is the other's. */}}
+            {{- $used := dict }}
+            {{- if $alerts.existingSecret }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.urlKey | default "url")) "the main destination" }}
+            {{- $_ := set $used (printf "%s/%s" $alerts.existingSecret ($alerts.tokenKey | default "token")) "the main destination" }}
+            {{- end }}
+            {{- range $i, $r := $routes }}
+            {{- if has $r.name $names }}{{ fail (printf "broker.alerts.routes: the name %q is used twice" $r.name) }}{{ end }}
+            {{- $names = append $names $r.name }}
+            {{- if ne $r.format "email" }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $at := printf "%s/%s" $r.existingSecret $key }}
+            {{- if hasKey $used $at }}
+            {{- fail (printf "broker.alerts.routes: %q shares the key %q of the Secret %q with %s: give each its own urlKey and tokenKey (a tokenKey may name a key that is not there), or its own Secret" $r.name $key $r.existingSecret (get $used $at)) }}
+            {{- end }}
+            {{- end }}
+            {{- range $key := list ($r.urlKey | default "url") ($r.tokenKey | default "token") }}
+            {{- $_ := set $used (printf "%s/%s" $r.existingSecret $key) (quote $r.name) }}
+            {{- end }}
+            {{- include "kguardian.alertSecretEnv" (dict "prefix" (printf "ALERT_ROUTE_%d" $i) "secret" $r.existingSecret "to" $r) | nindent 12 }}
+            {{- end }}
+            {{- $list = append $list (pick $r "name" "namespaces" "dimensions" "format" "minTier" "sendResolved" "to") }}
+            {{- end }}
+            - name: ALERT_ROUTES
+              value: {{ $list | toJson | quote }}
+            - name: ALERT_UNROUTED_ONLY
+              value: {{ $alerts.unroutedOnly | default false | quote }}
+            {{- end }}
+            - name: ALERT_FORMAT
+              value: {{ $alerts.format | default "slack" | quote }}
+            - name: ALERT_MIN_TIER
+              value: {{ $alerts.minTier | default "P1" | quote }}
+            {{- if kindIs "bool" $alerts.sendResolved }}
+            - name: ALERT_SEND_RESOLVED
+              value: {{ $alerts.sendResolved | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with $alerts.uiUrl }}
+            - name: ALERT_UI_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "kguardian.mailEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with include "kguardian.jiraEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- $inventory := .Values.broker.imageInventory | default dict }}
+            {{- $inventoryRetention := $inventory.retention | default dict }}
+            {{- if hasKey $inventory "runningWindowSeconds" }}
+            - name: IMAGE_INVENTORY_RUNNING_WINDOW_SECS
+              value: {{ $inventory.runningWindowSeconds | quote }}
+            {{- end }}
+            {{- if hasKey $inventoryRetention "days" }}
+            - name: IMAGE_INVENTORY_RETENTION_DAYS
+              value: {{ $inventoryRetention.days | quote }}
+            {{- end }}
+            {{- if hasKey $inventoryRetention "finishedRunDays" }}
+            - name: IMAGE_INVENTORY_FINISHED_RUN_RETENTION_DAYS
+              value: {{ $inventoryRetention.finishedRunDays | quote }}
+            {{- end }}
+            {{- if hasKey $inventoryRetention "intervalSeconds" }}
+            - name: IMAGE_INVENTORY_RETENTION_INTERVAL_SECS
+              value: {{ $inventoryRetention.intervalSeconds | quote }}
+            {{- end }}
+            {{- if hasKey $inventoryRetention "batchSize" }}
+            - name: IMAGE_INVENTORY_RETENTION_BATCH_SIZE
+              value: {{ $inventoryRetention.batchSize | quote }}
+            {{- end }}
+            {{/*
+              Supply-chain ingest limits and retention (values.yaml
+              `broker.supplychain`). hasKey for the same reason as above:
+              0 is the documented "keep" value for days.
+            */}}
+            {{- $supplychain := .Values.broker.supplychain | default dict }}
+            {{- $scRetention := $supplychain.retention | default dict }}
+            {{- if hasKey $supplychain "maxDecompressedBytes" }}
+            - name: SUPPLYCHAIN_MAX_DECOMPRESSED_BYTES
+              value: {{ $supplychain.maxDecompressedBytes | int64 | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "days" }}
+            - name: SUPPLYCHAIN_RETENTION_DAYS
+              value: {{ $scRetention.days | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "unlinkedGraceHours" }}
+            - name: SUPPLYCHAIN_UNLINKED_GRACE_HOURS
+              value: {{ $scRetention.unlinkedGraceHours | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "intervalSeconds" }}
+            - name: SUPPLYCHAIN_RETENTION_INTERVAL_SECS
+              value: {{ $scRetention.intervalSeconds | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "batchSize" }}
+            - name: SUPPLYCHAIN_RETENTION_BATCH_SIZE
+              value: {{ $scRetention.batchSize | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "sbomPageTtlSeconds" }}
+            - name: SUPPLYCHAIN_SBOM_PAGE_TTL_SECS
+              value: {{ $scRetention.sbomPageTtlSeconds | quote }}
+            {{- end }}
+            {{- $scTiers := $supplychain.tiers | default dict }}
+            {{- if hasKey $scTiers "epss" }}
+            - name: SUPPLYCHAIN_TIER_EPSS
+              value: {{ $scTiers.epss | quote }}
+            {{- end }}
+            {{- if hasKey $scTiers "unknownExposureAsExposed" }}
+            - name: SUPPLYCHAIN_TIER_UNKNOWN_EXPOSURE_AS_EXPOSED
+              value: {{ $scTiers.unknownExposureAsExposed | quote }}
+            {{- end }}
+            {{- if hasKey $scTiers "inUseMinWindowHours" }}
+            - name: SUPPLYCHAIN_IN_USE_MIN_WINDOW_HOURS
+              value: {{ $scTiers.inUseMinWindowHours | quote }}
+            {{- end }}
+            {{- if hasKey $scRetention "attestationDays" }}
+            - name: IMAGE_ATTESTATION_RETENTION_DAYS
+              value: {{ $scRetention.attestationDays | quote }}
+            {{- end }}
+            {{/* Runtime inventory retention; hasKey because 0 disables. */}}
+            {{- $runtimeInventory := .Values.broker.runtimeInventory | default dict }}
+            {{- if hasKey $runtimeInventory "retentionDays" }}
+            - name: RUNTIME_INVENTORY_RETENTION_DAYS
+              value: {{ $runtimeInventory.retentionDays | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker.audit "inflightPermits" }}
+            - name: AUDIT_INFLIGHT_PERMITS
+              value: {{ .Values.broker.audit.inflightPermits | quote }}
+            {{- end }}
+            {{- if hasKey (.Values.broker.peerResolution | default dict) "lateResolveWindowSeconds" }}
+            - name: PEER_LATE_RESOLVE_WINDOW_SECS
+              value: {{ .Values.broker.peerResolution.lateResolveWindowSeconds | quote }}
+            {{- end }}
+            {{- if hasKey (.Values.broker.peerResolution | default dict) "staleAliveSeconds" }}
+            - name: PEER_STALE_ALIVE_SECS
+              value: {{ .Values.broker.peerResolution.staleAliveSeconds | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker.audit "evalTimeoutMs" }}
+            - name: AUDIT_EVAL_TIMEOUT_MS
+              value: {{ .Values.broker.audit.evalTimeoutMs | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker "dbPoolMaxSize" }}
+            - name: DB_POOL_MAX_SIZE
+              value: {{ .Values.broker.dbPoolMaxSize | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker "statementTimeoutMs" }}
+            - name: DB_STATEMENT_TIMEOUT_MS
+              value: {{ .Values.broker.statementTimeoutMs | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker "readMemoryBudgetMb" }}
+            - name: BROKER_READ_MEMORY_BUDGET_MB
+              value: {{ .Values.broker.readMemoryBudgetMb | quote }}
+            {{- end }}
+            {{- if hasKey .Values.broker "readAcquireWaitMs" }}
+            - name: BROKER_READ_ACQUIRE_WAIT_MS
+              value: {{ .Values.broker.readAcquireWaitMs | quote }}
+            {{- end }}
+            {{- if .Values.broker.resources.limits.memory }}
+            # Downward API, not a templated value: reports the container's
+            # real memory limit in MiB whatever unit values.yaml spells it
+            # in. The broker clamps its read budget to 30% of this and warns
+            # if an operator raised the budget without raising the limit —
+            # the misconfiguration that OOMKilled it.
+            - name: BROKER_MEMORY_LIMIT_MB
+              valueFrom:
+                resourceFieldRef:
+                  containerName: broker
+                  resource: limits.memory
+                  divisor: 1Mi
+            {{- end }}
+            {{- if hasKey .Values.broker "dbMigrationMaxRetries" }}
+            - name: DB_MIGRATION_MAX_RETRIES
+              value: {{ .Values.broker.dbMigrationMaxRetries | quote }}
+            {{- end }}
+            {{/*
+              Compute history retention + finding thresholds (values.yaml
+              `compute`). Rendered whether or not compute.enabled: the
+              broker serves whatever the controllers send, and an operator
+              who turns the feature off on the controllers still wants the
+              retention pass to prune what was collected. Explicit
+              `hasKey` so retentionDays: 0 (disable history) propagates.
+            */}}
+            {{- $compute := .Values.compute | default dict }}
+            {{- $history := $compute.history | default dict }}
+            {{- $thresholds := $compute.thresholds | default dict }}
+            {{- if hasKey $history "retentionDays" }}
+            - name: COMPUTE_HISTORY_RETENTION_DAYS
+              value: {{ $history.retentionDays | quote }}
+            {{- end }}
+            {{- if hasKey $history "minuteResolutionHours" }}
+            - name: COMPUTE_HISTORY_MINUTE_HOURS
+              value: {{ $history.minuteResolutionHours | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "stallSome" }}
+            - name: COMPUTE_THRESHOLD_STALL_SOME
+              value: {{ $thresholds.stallSome | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "runqP99Ms" }}
+            - name: COMPUTE_THRESHOLD_RUNQ_P99_MS
+              value: {{ $thresholds.runqP99Ms | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "throttledRatio" }}
+            - name: COMPUTE_THRESHOLD_THROTTLED_RATIO
+              value: {{ $thresholds.throttledRatio | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "throttledRatioMax" }}
+            - name: COMPUTE_THRESHOLD_THROTTLED_RATIO_MAX
+              value: {{ $thresholds.throttledRatioMax | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "blameShare" }}
+            - name: COMPUTE_THRESHOLD_BLAME_SHARE
+              value: {{ $thresholds.blameShare | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "memStallSome" }}
+            - name: COMPUTE_THRESHOLD_MEM_STALL_SOME
+              value: {{ $thresholds.memStallSome | quote }}
+            {{- end }}
+            {{- if hasKey $thresholds "refaultPerMin" }}
+            - name: COMPUTE_THRESHOLD_REFAULT_PER_MIN
+              value: {{ $thresholds.refaultPerMin | quote }}
+            {{- end }}
+{{- if hasKey $thresholds "minRunqEvents" }}
+            - name: COMPUTE_THRESHOLD_MIN_RUNQ_EVENTS
+              value: {{ $thresholds.minRunqEvents | quote }}
+            {{- end }}
+            # Anonymous version check-in (see docs/telemetry). CHART_VERSION
+            # and KUBE_VERSION are captured at install/upgrade time and ride
+            # the daily check-in; disable with telemetry.enabled=false.
+            - name: TELEMETRY_ENABLED
+              value: {{ .Values.telemetry.enabled | quote }}
+            - name: TELEMETRY_ENDPOINT
+              value: {{ .Values.telemetry.endpoint | quote }}
+            - name: CHART_VERSION
+              value: {{ .Chart.Version | quote }}
+            - name: KUBE_VERSION
+              value: {{ .Capabilities.KubeVersion.Version | quote }}
+            # Which optional features are on, as fixed slugs — part of
+            # the telemetry check-in (contract v2, docs/telemetry.mdx).
+            # Flag names only, never configuration values.
+            - name: FEATURES
+              {{- $features := list }}
+              {{- if or .Values.ai.enabled .Values.llmBridge.enabled }}{{- $features = append $features "ai" }}{{- end }}
+              {{- if .Values.evaluator.enabled }}{{- $features = append $features "audit" }}{{- end }}
+              {{- if .Values.broker.networkPolicy.enabled }}{{- $features = append $features "netpol" }}{{- end }}
+              {{- if .Values.frontend.sso.enabled }}{{- $features = append $features "sso" }}{{- end }}
+              value: {{ join "," $features | quote }}
+            # Which parts are on, so GET /setup can tell a silent one from one
+            # that is off.
+            - name: SETUP_PARTS
+              value: {{ include "kguardian.setupParts" . | quote }}
+            {{- if (.Values.database.backup | default dict).enabled }}
+            - name: DB_BACKUP_STALE_HOURS
+              value: {{ .Values.database.backup.staleAfterHours | default 48 | int | quote }}
+            {{- end }}
+            # VACUUM of the small high-churn tables when autovacuum falls
+            # behind (leader only; see broker/README.md).
+            - name: BROKER_MAINTENANCE_VACUUM_ENABLED
+              value: {{ .Values.broker.maintenanceVacuum.enabled | quote }}
+            - name: BROKER_MAINTENANCE_VACUUM_INTERVAL_SECS
+              value: {{ .Values.broker.maintenanceVacuum.intervalSeconds | quote }}
+            # Leader election for the cluster-singleton background jobs
+            # (retention, compute downsample, profile snapshotter, sweeps):
+            # with replicaCount > 1 only the Lease holder runs them. Off,
+            # every replica runs them.
+            - name: LEADER_ELECTION_ENABLED
+              value: {{ .Values.broker.leaderElection.enabled | quote }}
+            {{- if .Values.broker.leaderElection.enabled }}
+            - name: LEADER_ELECTION_LEASE_NAME
+              value: {{ include "kguardian.brokerLeaseName" . | quote }}
+            - name: LEADER_ELECTION_LEASE_DURATION_SECS
+              value: {{ .Values.broker.leaderElection.leaseDurationSeconds | quote }}
+            - name: LEADER_ELECTION_RENEW_DEADLINE_SECS
+              value: {{ .Values.broker.leaderElection.renewDeadlineSeconds | quote }}
+            - name: LEADER_ELECTION_RETRY_PERIOD_SECS
+              value: {{ .Values.broker.leaderElection.retryPeriodSeconds | quote }}
+            # The Lease holder identity and namespace.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- end }}
+            {{- if include "kguardian.nodeIdentityEnabled" . }}
+            # Counts agent writes by whether they are about the agent's own
+            # node. The API server checks the agents' tokens (TokenReview).
+            - name: NODE_IDENTITY_ACCOUNT
+              value: "system:serviceaccount:{{ include "kguardian.namespace" . }}:{{ default "controller" .Values.controller.serviceAccount.name }}"
+            - name: NODE_IDENTITY_API_DIR
+              value: /var/run/secrets/kubernetes.io/serviceaccount
+            {{- if .Values.broker.auth.nodeIdentity.refuse }}
+            - name: NODE_IDENTITY_REFUSE
+              value: "true"
+            {{- end }}
+            {{- end }}
+          {{- with .Values.broker.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # /health does a DB schema+reachability check, so it can blip
+          # 503 under heavy read load (e.g. a large /pod/info serialize).
+          # Liveness is deliberately tolerant — it should only restart the
+          # broker on SUSTAINED failure (a real DB loss, the #876 self-heal
+          # case: ~10 x 20s = 200s), never on a transient load spike, or it
+          # death-spirals (kill -> restart -> clients ECONNREFUSED -> retry
+          # storm). Readiness is more responsive so a struggling broker is
+          # pulled from the Service without being killed.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 6
+         {{- with .Values.broker.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+          {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
+          volumeMounts:
+            {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
+            {{- if $exceptions }}
+            {{- /* A directory, not a subPath: a subPath never sees an edit. */}}
+            - name: compliance-exceptions
+              mountPath: /etc/kguardian/compliance
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- $exceptions := (.Values.broker.compliance | default dict).exceptions }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) $exceptions }}
+      volumes:
+        {{- if $exceptions }}
+        - name: compliance-exceptions
+          configMap:
+            name: {{ include "kguardian.name" . }}-compliance-exceptions
+        {{- end }}
+      {{- end }}
+      {{- if or .Values.broker.leaderElection.enabled (include "kguardian.nodeIdentityEnabled" .) }}
+      {{- /*
+        The API credentials leader election and node identity need, and only
+        when one of them is on.
+        The pod keeps automountServiceAccountToken: false and mounts the
+        same projected token automount would, explicitly: a token exists in
+        the broker only when there is a role for it to use, and a future
+        container added to this pod does not inherit one by default.
+      */}}
+        - name: kube-api-access
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+      {{- end }}
+      {{- with .Values.broker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.broker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.broker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.broker.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "kguardian.priorityClassName" (dict "component" .Values.broker "global" .Values.global) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}

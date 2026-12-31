@@ -1,0 +1,403 @@
+---
+title: "Architecture Overview"
+description: "The components, how data flows between them, what is stored, and what each part may access"
+icon: "sitemap"
+---
+
+## System Architecture
+
+The chart installs the Controller on every node, the Broker with its PostgreSQL database, the UI and the Evaluator. Three more parts are off by default: the supplychain component, the cataloger and the LLM Bridge.
+
+```mermaid
+graph TB
+    subgraph "Kubernetes Cluster"
+        subgraph "Node 1"
+            Pod1[Pod A]
+            Pod2[Pod B]
+            Controller1[Controller<br/>eBPF Programs]
+        end
+
+        subgraph "Node 2"
+            Pod3[Pod C]
+            Pod4[Pod D]
+            Controller2[Controller<br/>eBPF Programs]
+        end
+
+        Broker[Broker API<br/>Rust + Actix]
+        DB[(PostgreSQL<br/>Telemetry Data)]
+        UI[Web UI<br/>React + TypeScript]
+        Evaluator[Evaluator<br/>Audit Mode]
+        Supply[Supplychain<br/>optional]
+    end
+
+    Controller1 -->|Network Traffic<br/>Syscall Data| Broker
+    Controller2 -->|Network Traffic<br/>Syscall Data| Broker
+    Broker --> DB
+    Broker -->|flows| Evaluator
+    Evaluator -->|would-deny verdicts| Broker
+    Supply -.->|Vulnerabilities, SBOMs<br/>signatures| Broker
+    UI -->|Visualize Data| Broker
+
+    Pod1 -.->|Monitors| Controller1
+    Pod2 -.->|Monitors| Controller1
+    Pod3 -.->|Monitors| Controller2
+    Pod4 -.->|Monitors| Controller2
+
+    style Controller1 fill:#4E3AD9
+    style Controller2 fill:#4E3AD9
+    style Broker fill:#6D5CE6
+    style UI fill:#6D5CE6
+```
+
+## Components
+
+<CardGroup cols={2}>
+  <Card title="Controller" icon="microchip" iconType="duotone">
+    **Language:** Rust + eBPF (C)
+
+    **Deployment:** DaemonSet (one per node)
+
+    **Purpose:** Observes kernel-level events
+  </Card>
+
+  <Card title="Broker" icon="server" iconType="duotone">
+    **Language:** Rust + Actix-web
+
+    **Deployment:** Deployment with PostgreSQL
+
+    **Purpose:** Stores what was observed, works out findings, serves the API
+  </Card>
+
+  <Card title="UI" icon="browser" iconType="duotone">
+    **Language:** React + TypeScript
+
+    **Deployment:** Web application
+
+    **Purpose:** Network map, findings, workload pages and Policy Builder
+  </Card>
+
+  <Card title="Evaluator" icon="scale-balanced" iconType="duotone">
+    **Language:** Go
+
+    **Deployment:** Deployment (on by default; disable with `evaluator.enabled=false`)
+
+    **Purpose:** Checks observed flows against the audit policies you create and records would-deny verdicts. Its opt-in inventories read RBAC, network policies, ConfigMaps, ways in from outside and the cloud provider's settings
+  </Card>
+
+  <Card title="Supplychain (Optional)" icon="box" iconType="duotone">
+    **Language:** Go
+
+    **Deployment:** Deployment (opt-in via `supplychain.enabled`)
+
+    **Purpose:** Reads Trivy Operator reports, checks image signatures and, with `supplychain.grype.enabled`, matches SBOMs against the Grype database in a second container
+  </Card>
+
+  <Card title="Cataloger (Optional)" icon="list" iconType="duotone">
+    **Language:** Go
+
+    **Deployment:** Sidecar of the Controller (opt-in via `nodeCatalog.enabled`)
+
+    **Purpose:** Lists the packages of running containers on the node, and compares files with malware signatures if you turn that on
+  </Card>
+
+  <Card title="AI Assistant (Optional)" icon="robot" iconType="duotone">
+    **Language:** TypeScript
+
+    **Deployment:** LLM Bridge (opt-in via `ai.enabled`)
+
+    **Purpose:** Natural-language queries and conversational policy generation; optionally serves the same tools to external MCP clients at `/mcp`
+  </Card>
+</CardGroup>
+
+## Data Flow
+
+<Steps>
+  <Step title="1. eBPF Monitoring" icon="radar">
+    The **Controller** attaches eBPF programs to kernel hooks on each node — fentry probes on `tcp_v4_connect`, `tcp_set_state`, `udp_sendmsg`, and `tcp_retransmit_skb`, a kprobe/kretprobe pair on `inet_csk_accept`, the `raw_syscalls/sys_enter` tracepoint, and `tp_btf/cgroup_mkdir` (so a container is captured from cgroup creation, before its pod is registered). When pods make network connections or execute syscalls, eBPF programs capture:
+
+    - Source/destination IPs and ports
+    - Protocol (TCP/UDP)
+    - Syscall numbers, not their arguments. The Controller turns them into names
+    - Container network namespace inode
+    - Timestamp
+
+    Optional features load probes of their own: the [exec guard](/concepts/exec-guard), the [connection guard](/concepts/connection-guard), [file changes](/concepts/file-changes), [DNS names](/concepts/dns-names) and the [runtime inventory](/api-reference/endpoints/runtime-inventory). Your pods need no sidecar and no change.
+  </Step>
+
+  <Step title="2. Event Enrichment" icon="tags">
+    The Controller's userspace component:
+
+    1. Receives events from eBPF via BPF ring buffers
+    2. Queries **containerd** to map network namespace inodes to container IDs
+    3. Matches containers to **Kubernetes pods** via the API server
+    4. Enriches events with pod name, namespace, labels, and owner references
+  </Step>
+
+  <Step title="3. Data Transmission" icon="paper-plane">
+    Enriched events are sent to the **Broker** via HTTP POST:
+
+    - Network traffic → `/pod/traffic/batch`
+    - Pod metadata → `/pod/spec`
+    - Syscall data → `/pod/syscalls`
+    - Service mappings → `/svc/spec`
+    - Pod deletions → `/pod/mark_dead`
+    - Which Services there still are → `/svc/present`
+
+    Optional features post to routes of their own.
+  </Step>
+
+  <Step title="4. Storage & Indexing" icon="database">
+    The **Broker** stores all telemetry in PostgreSQL with indexes on:
+
+    - Pod IP address
+    - Pod name + namespace
+    - Timestamp (for time-range queries)
+    - Traffic type (INGRESS/EGRESS)
+
+    From what is stored, the Broker computes a security profile for each workload every few minutes. Findings, the compliance report and alerts come from those profiles.
+  </Step>
+
+  <Step title="5. Policy Generation" icon="file-shield">
+    The **Broker** makes a network policy when the UI, the assistant or a script asks for one:
+
+    1. Reads the traffic of the pod, or of all the pods the UI shows as one
+    2. Takes the peer that was stored with each flow, or finds it by its address at that time ([how peers are attributed](/concepts/peer-attribution))
+    3. Groups the flows by peer, and their ports by protocol
+    4. Writes a NetworkPolicy or CiliumNetworkPolicy, with comments that say what each selector is made from
+
+    A seccomp profile is the list of every syscall that was seen from the workload.
+  </Step>
+
+  <Step title="6. Visualization" icon="chart-network">
+    The **UI** fetches data from the Broker and renders:
+
+    - An interactive graph of pod-to-pod communication (React Flow)
+    - Tables of traffic details with filtering
+    - Live view (polled, ~5s) — the UI re-fetches from the Broker on a short interval
+  </Step>
+</Steps>
+
+## Technology Stack
+
+### Controller (Rust + eBPF)
+
+<AccordionGroup>
+  <Accordion icon="rust" title="Why Rust?">
+    - **Memory safety** without garbage collection (critical for low-level system programming)
+    - **Performance** on par with C/C++ for userspace eBPF handling
+    - **libbpf-rs** bindings provide excellent eBPF ergonomics
+    - **Tokio** async runtime for efficient event processing
+  </Accordion>
+
+  <Accordion icon="linux" title="eBPF Programs">
+    - Written in C, compiled with `clang -target bpf`
+    - Use `libbpf-cargo` to generate Rust skeleton bindings (`.skel.rs`)
+    - Attach fentry probes to `tcp_v4_connect`, `tcp_set_state`, `udp_sendmsg`, and `tcp_retransmit_skb`; a kprobe/kretprobe pair to `inet_csk_accept`; the `raw_syscalls/sys_enter` tracepoint; and `tp_btf/cgroup_mkdir` for startup syscall capture
+    - Use BPF maps for kernel ↔ userspace communication
+  </Accordion>
+
+  <Accordion icon="kubernetes" title="Kubernetes Integration">
+    - **kube-rs**: Rust Kubernetes client for pod watching
+    - Watches pods on the current node via field selector
+    - Filters by excluded namespaces (kube-system, kguardian, etc.)
+    - Handles pod lifecycle events (create, update, delete)
+  </Accordion>
+</AccordionGroup>
+
+### Broker (Rust + Actix-web + PostgreSQL)
+
+<AccordionGroup>
+  <Accordion icon="server" title="API Framework">
+    - **Actix-web**: HTTP server
+    - RESTful API with JSON payloads
+    - Async request handling with Tokio
+    - Diesel ORM for type-safe SQL queries
+  </Accordion>
+
+  <Accordion icon="database" title="Data Schema">
+    The main tables, which exist whatever you turn on. Each optional feature has its own besides them:
+    - `pod_details`: Pod metadata (name, namespace, IP, labels, spec)
+    - `svc_details`: Service metadata (name, namespace, cluster IP, selectors)
+    - `pod_traffic`: Network connections (src/dst IP, port, protocol, type) plus the peer identity resolved at ingest (`peer_kind`, `peer_namespace`, `peer_name`, `peer_uid`, `peer_workload_kind`, `peer_workload_name`, `peer_resolved_at`)
+    - `pod_syscalls`, `workload_syscalls`: Syscall names seen, per pod and per workload, with the architecture
+    - `images`, `workload_containers`: Which image digest each workload container runs
+    - `workload_profile_versions`: Earlier versions of each workload's security profile
+    - `audit_verdicts`: Evaluator would-deny verdicts for observed flows
+    - `install_info`: Installation metadata
+
+    Indexes optimize queries by pod IP and name/namespace.
+  </Accordion>
+
+  <Accordion icon="box-archive" title="Data Retention">
+    - `audit_verdicts` are pruned automatically: `broker.audit.retention.days` (default 30), with `intervalSeconds` and `batchSize` controlling the pruning loop.
+    - `pod_traffic` rows of departed pods (dead, no longer in the pod table, or an earlier pod with the same name) are pruned after `broker.traffic.retention.days` (default 14), with the same `intervalSeconds` and `batchSize` knobs. Age counts from when a flow was last seen. Rows of running pods are kept however old: a pod may do something once a quarter, and pruning that row would drop a rule from its next generated policy. The exception is a running pod's row that a newer row supersedes (same direction, protocol, port, decision and in-cluster peer workload), which also goes after `days`. Rows whose peer has no identity (external or unresolved) can be bounded with the opt-in `broker.traffic.retention.maxRowsPerPod`.
+    - `pod_syscalls` rows go once the record of their pod is gone (`broker.podInventory.retention.deadPodDays`). `workload_syscalls` keeps the workload's own list.
+    - The image inventory (`images`, `workload_containers`) is sized by what runs: running pods refresh their rows continuously, and a digest no running pod has reported for `broker.imageInventory.retention.days` (default 30) is pruned, followed by images nothing references, with the same `intervalSeconds` and `batchSize` knobs. Finished one-off runs (Jobs no CronJob owns, and bare pods) go after `broker.imageInventory.retention.finishedRunDays` (default 1). A digest counts as running while a pod refreshed it within `broker.imageInventory.runningWindowSeconds` (default 900) or while the pod that last reported it is live; every live pod is re-posted every 60 s whether or not it is Ready, so crash-looping workloads stay visible. The container must also be running (or crash-looping) in its latest report: a completed init container is listed as `ranAsInit` and a digest that never started as `waiting`, neither counted as running.
+    - Vulnerability and SBOM data from the supplychain component (`vuln_sources`, `image_vulnerabilities`, `image_sbom_components`, `supplychain_image_links`, and the per-CVE summary `vuln_cve_summary` rebuilt each retention pass) is keyed by image digest, never by pod. A payload is deleted once no inventory digest it applies to has had a workload container seen for `broker.supplychain.retention.days` (default 30) and none is running; a payload nothing in the inventory matches is kept for `unlinkedGraceHours` (default 24). Incomplete paged SBOMs expire after `sbomPageTtlSeconds`. See [Vulnerability endpoints](/api-reference/endpoints/vulnerabilities).
+    - The cluster-wide `GET /pod/traffic` endpoint is capped to protect the broker: 5000 rows by default, up to 20000 via `?limit=`.
+  </Accordion>
+</AccordionGroup>
+
+### UI (React + TypeScript)
+
+<AccordionGroup>
+  <Accordion icon="react" title="Frontend Stack">
+    - **React 19**: Modern UI framework
+    - **TypeScript**: Type safety for complex state
+    - **Vite**: Fast build tooling
+    - **TailwindCSS 4**: Utility-first styling
+    - **React Flow**: Interactive network graph rendering
+  </Accordion>
+
+  <Accordion icon="chart-network" title="Visualization">
+    - Pods rendered as **collapsible nodes** (expand to show containers)
+    - Edges show **traffic direction** with arrows
+    - **Namespace-based grouping** with color coding
+    - **Interactive filtering** by namespace, pod, traffic type
+  </Accordion>
+
+  <Accordion icon="table" title="Data Display">
+    - Traffic table with sorting and pagination
+    - Pod details panel with labels and metadata
+    - Live view (polled, ~5s) via the Broker API
+    - Dark and light mode
+  </Accordion>
+</AccordionGroup>
+
+## Deployment Architecture
+
+### Standard Deployment (Helm)
+
+```yaml
+# DaemonSet: Controller on every node
+kguardian-controller-xxxxx (node-1)
+kguardian-controller-yyyyy (node-2)
+kguardian-controller-zzzzz (node-3)
+
+# Deployment: Broker (one replica unless you raise broker.replicaCount)
+kguardian-broker-aaaaaa-zzzzz
+
+# Deployment: PostgreSQL (kguardian-db.<ns>.svc.cluster.local:5432)
+kguardian-db-bbbbbb-yyyyy
+
+# Deployment: Web frontend
+kguardian-frontend-cccccc-xxxxx
+
+# Deployment: Evaluator (on by default; disable with evaluator.enabled=false)
+kguardian-evaluator-dddddd-wwwww
+
+# Deployment: LLM Bridge (when ai.enabled is set)
+kguardian-llm-bridge-ffffff-uuuuu
+
+# Deployment: Supplychain (when supplychain.enabled is set)
+kguardian-supplychain-gggggg-ttttt
+```
+
+The other optional parts are a second container in the supplychain pod (`supplychain.grype.enabled`), a sidecar in each Controller pod (`nodeCatalog.enabled`) and a CronJob for backups (`database.backup.enabled`).
+
+The LLM Bridge has one port, 8080: the assistant's SSE chat route and the optional MCP endpoint (`/mcp`, see [Connect an MCP Client](/guides/mcp-endpoint)) are both routes on it.
+
+### High Availability
+
+For production, configure:
+
+- **Broker**: raise `broker.replicaCount`. Every replica serves the API and one leader runs the background jobs ([details](/installation#run-more-than-one-broker-replica))
+- **PostgreSQL**: use a managed service or an operator with replication. The bundled database is a single pod
+- **Controller**: one per node. While one is down, nothing is recorded on its node and its guards allow everything
+- **UI**: raise `frontend.replicaCount`
+
+<Warning>
+The Controller **must** run on every node you want to monitor. Use node selectors or tolerations if you have specialized node pools.
+</Warning>
+
+## Security Considerations
+
+<AccordionGroup>
+  <Accordion icon="lock" title="Controller Privileges">
+    The Controller runs with:
+    - A **privileged** container, with **CAP_BPF** added, to load eBPF programs
+    - **hostNetwork: true**, to see the node's network namespace
+    - A ServiceAccount that reads namespaces, pods, Services, the workloads that own the pods, and its own node
+
+    It mounts these paths of the node, read-only:
+
+    | Path | For |
+    |---|---|
+    | `/run/containerd/containerd.sock` (`controller.containerdSockPath`) | Finding the container and process behind a pod. Read-only applies to the file. Whoever can open the socket can control containerd |
+    | `/run/containerd/io.containerd.runtime.v2.task` (`controller.containerdBundlePath`) | containerd's directory for running containers |
+    | `/proc` | Processes and their namespaces |
+    | `/sys/fs/cgroup` | CPU and memory use, and which container a process is in |
+    | `/sys/fs/bpf`, `/sys/kernel/debug`, `/sys/kernel/tracing` | eBPF |
+
+    With `seccomp.distribute` it also mounts the kubelet's `seccomp` directory, and writes to it. The cataloger mounts nothing of the node and is not privileged; see [Node catalog](/reference/node-catalog#the-sidecar) for the capabilities it has.
+
+    Whoever controls the Controller controls the node. Limit who may change its DaemonSet and who may run pods in its namespace.
+  </Accordion>
+
+  <Accordion icon="key" title="Data Access">
+    - The Broker API asks for [scoped bearer tokens](/api-reference/introduction#authentication) (`broker.auth`, on by default). Every route declares the scope it needs. `/health` and `/metrics` stay open
+    - The scopes are `read` (UI server, LLM Bridge, Evaluator, your scripts), `ingest` (Controller), `supplychain`, `catalog` (node catalog), `rbac` (the Evaluator's inventories), `ci` (image scans from CI), `audit` (the access log), `apikeys`, `followups`, `exceptions`, `roles`, `scim` and `admin`. You only make those you use
+    - Programs outside the cluster use [API keys](/guides/api-keys), which only read
+    - `broker.networkPolicy` restricts who can reach the Broker. Set `allowedNodeCIDRs` with it, or it blocks the Controller
+    - The LLM Bridge's chat route is **unauthenticated by default** too. `ai.chat.auth.existingSecret` makes it [require a bearer token](/installation#require-a-token-on-the-chat-route), which the UI server adds to the chat requests it proxies. That needs LLM Bridge and UI images newer than v1.13.2 and v1.21.1, and the chart refuses to render the value on older version tags
+    - To require a login for the UI, put it [behind SSO](/installation#gate-the-ui-behind-sso)
+    - The parts talk to each other over plain HTTP inside the cluster. kguardian has no mTLS of its own
+  </Accordion>
+
+  <Accordion icon="database" title="Data Sensitivity">
+    The database always holds:
+    - Pod, Service and node names, namespaces and labels
+    - The addresses and ports pods talked to
+    - The names of syscalls each workload made
+    - The images that run, the security settings of their containers and their CPU and memory use
+
+    Some features add more when you turn them on:
+    - The DNS names containers looked up (`controller.dnsNames.enabled`)
+    - Paths of programs and files, and the processes that used them (`controller.runtimeInventory.mode`, `controller.execGuard.mode`, `controller.fileChanges.enabled`, `nodeCatalog.malware.enabled`)
+    - Names or email addresses of people, their client addresses and what they looked at (`broker.accessLog.enabled`, `frontend.roles.scim.enabled`)
+    - Owners and comments on findings, and exceptions with their reasons (`followUps` in a role)
+    - Hashes of API keys (`broker.apiKeys.enabled`)
+
+    It does not hold the content of connections or files. Where kguardian finds a secret in plain text, it stores the name of the setting or file and not the value. The addresses and names still describe your cluster well, so treat the database and its [backups](/guides/backup-and-upgrade) as confidential.
+  </Accordion>
+</AccordionGroup>
+
+## Performance Characteristics
+
+The chart ships with these default resource requests and limits:
+
+| Component   | CPU request | Memory request | Memory limit | Notes |
+|-------------|------------|----------------|--------------|-------|
+| Controller  | 100m       | 256Mi          | 512Mi        | Per node (DaemonSet) |
+| Broker      | 100m       | 256Mi          | 1Gi          | Scales with request rate |
+| PostgreSQL  | 100m       | 256Mi          | 512Mi        | Depends on data volume |
+| UI          | 50m        | 128Mi          | 256Mi        | Static content serving |
+| Evaluator   | 50m        | 64Mi           | 256Mi        | Audit-mode verdicts |
+
+<Info>
+For measured numbers from a real deployment, see the [reference deployment in the project README](https://github.com/kguardian-dev/kguardian#readme).
+</Info>
+
+## Scalability
+
+- **Controller**: one per node
+- **Broker**: keeps its state in PostgreSQL, so you can add replicas
+- **PostgreSQL**: give it more CPU and memory. The Broker does not use read replicas
+- **UI**: add replicas
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Deep Dive: eBPF Monitoring" icon="microscope" href="/concepts/ebpf-monitoring">
+    Learn how eBPF programs capture kernel events
+  </Card>
+  <Card title="Source of the eBPF programs" icon="code" href="https://github.com/kguardian-dev/kguardian/tree/main/ebpf">
+    Read what runs in the kernel
+  </Card>
+  <Card title="Broker API Reference" icon="book" href="/api-reference/introduction">
+    View all API endpoints and schemas
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/advanced/troubleshooting">
+    Diagnose common architecture-related issues
+  </Card>
+</CardGroup>

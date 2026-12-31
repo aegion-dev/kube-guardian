@@ -1,0 +1,84 @@
+---
+title: "What Is Planned"
+description: "What kguardian does not do yet, and ideas that are not decided"
+icon: "flag-checkered"
+---
+
+This page lists what is missing. For what works today, see the [overview](/). Nothing here has a date, and the order is not a priority. Each release says what it added on the [releases page](https://github.com/kguardian-dev/kguardian/releases).
+
+<Note>
+The parts of kguardian are released separately, each with its own version. A chart version names the ones that belong together, in its `values.yaml`.
+</Note>
+
+## Planned
+
+### Network policies
+
+| Not there yet | What there is today |
+|---|---|
+| Choosing a time range for the traffic a policy is made from | A policy uses all traffic the Broker still has for the pod, up to the newest 20,000 rows |
+| Comparing two network policies | The **Versions** tab of a workload compares two revisions of what was observed, and the UI compares a `SeccompProfile` with the deployed one |
+| Rules for HTTP and gRPC in Cilium policies | Rules for addresses, ports and [DNS names](/guides/generating-network-policies#names-instead-of-addresses) |
+| Generating a `CiliumClusterwideNetworkPolicy` | One `CiliumNetworkPolicy` for each pod |
+
+### Profiles
+
+| Not there yet | What there is today |
+|---|---|
+| AppArmor profiles | [File changes](/concepts/file-changes) reports writes to watched files. Reads are not recorded, and a profile would need them |
+| Keeping earlier versions of a policy and going back to one | The Broker keeps [revisions of the observed profile](/concepts/application-security-profile). Policies are files in your Git |
+
+[AppArmor, SELinux and other resources](/roadmap/future-resources) has more on AppArmor.
+
+### Workflow
+
+- Examples for Argo CD and Flux.
+- Unit tests for policies. Until then, an [`AuditNetworkPolicy`](/concepts/audit-network-policy) tests a policy against live traffic.
+- A canvas for drawing custom rules. The Policy Builder changes a generated policy rule by rule in a form; its YAML can be copied or downloaded and not edited there.
+
+### Security of kguardian itself
+
+- OAuth2 and mTLS between the parts. Today they use [a bearer token per scope](/api-reference/introduction#authentication), if you turn that on.
+- SAML. The UI can sit [behind oauth2-proxy](/installation#gate-the-ui-behind-sso) and any OIDC provider it supports, with [roles](/guides/roles) and [SCIM](/guides/scim).
+- Encryption of the bundled PostgreSQL's data. Use an encrypted storage class, or an external database that encrypts.
+
+### Size
+
+- Lower CPU use of the Controller, and support for larger clusters.
+- TimescaleDB for data that grows over time.
+
+## Under discussion
+
+Not decided, and some may never be built:
+
+- Labels for Pod Security Admission recommended per namespace. Today each workload has its level, and the [`securityContext` patch](/concepts/workload-profile) for it.
+- [SELinux policies](/roadmap/future-resources#selinux-policies).
+- Help with moving from PodSecurityPolicy.
+- Quotas for namespaces, a connection to the Vertical Pod Autoscaler, and costs. Today there are [suggested CPU and memory requests](/guides/resource-requests) per container.
+- Least-privilege RBAC roles written from use. Today the [profile](/concepts/workload-profile) says what a ServiceAccount may do and what is dangerous about it, with `evaluator.rbacInventory.enabled`.
+- `AuthorizationPolicy` for Istio and Linkerd.
+- Rules for Falco, and policies for OPA Gatekeeper. Today there are [admission policies](/concepts/admission-policies) that the API server checks itself, and [image policies](/concepts/image-trust-policy#generating-policies) for Kyverno and policy-controller.
+- More for the network layers of cloud providers: security groups with the AWS VPC CNI, GKE Dataplane V2 and Azure network policies. Today kguardian [reads the settings](/guides/managed-clusters) of EKS, GKE and AKS clusters.
+
+## Was planned, now there
+
+These were on this page before:
+
+| Feature | Where |
+|---|---|
+| Several clusters | [Several clusters in one UI](/guides/several-clusters) |
+| Alerts | [Alerts](/guides/alerts) |
+| Pod Security Standards | All 18 controls are checked. One is reported as unevaluated when the Controller did not send what it needs, as an older one does not. [profile](/concepts/workload-profile) |
+| Suggested CPU and memory requests | [CPU and memory requests](/guides/resource-requests) |
+| Admission policies | [Admission policies](/concepts/admission-policies) |
+| Findings about RBAC | [profile](/concepts/workload-profile) |
+| Separating teams by namespace | [Roles](/guides/roles). It limits who sees what; the data stays in one database per cluster |
+| Audit trail | [Access log](/guides/access-log), which can go to a [SIEM](/guides/siem) |
+| SBOMs of your images | [Vulnerabilities](/concepts/vulnerabilities#images) |
+| Export for the Security Profiles Operator | The Policy Builder can write its `SeccompProfile` |
+
+## Have a say
+
+- React to or open an [issue](https://github.com/kguardian-dev/kguardian/issues). Say what you would use it for.
+- Talk about it in [Discussions](https://github.com/kguardian-dev/kguardian/discussions).
+- Customers with a commercial license get priority for feature requests.

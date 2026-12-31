@@ -1,0 +1,346 @@
+---
+title: "Broker API Reference"
+description: "REST API for querying kguardian telemetry data"
+icon: "code"
+---
+
+## Overview
+
+The kguardian Broker exposes a REST API for querying collected telemetry data. The UI is built on it, and your scripts can use it too.
+
+Everything you can read is listed under **All endpoints**, with its parameters and fields. The same
+list as an [OpenAPI file](https://github.com/kguardian-dev/kguardian/blob/main/docs/api-reference/openapi.json)
+can be imported into Postman or used to generate a client. The pages under **In depth** say more about
+what some of the answers mean.
+
+## Base URL
+
+```
+http://kguardian-broker.kguardian.svc.cluster.local:9090
+```
+
+From outside the cluster, use an [API key](/guides/api-keys) and the address of the UI. Only reads work
+there, and not the access log, the list of keys or the roles. With several clusters in one UI,
+[`/v1/clusters`](/guides/api-keys#other-clusters) leads to the others; those paths are not in the OpenAPI file.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/workloads
+```
+
+Or, with access to the cluster, port-forward:
+
+```bash
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
+```
+
+## Authentication
+
+The broker supports scoped bearer tokens. Auth is on by default. When it
+is on, every endpoint except `/health` and `/metrics` needs an
+`Authorization: Bearer <token>` header, and the token must carry the
+scope the endpoint requires. A missing or unknown token gets `401`. A
+valid token without the required scope gets `403`.
+
+| Scope | Held by | Grants |
+|---|---|---|
+| `read` | frontend (server side, in its `/api` proxy), llm-bridge, the evaluator, your scripts | every `GET` but `/access-log`, `/api-keys`, `/ui-roles`, `/scim`, `/runtime/connection-rules` and `/malware/signatures`, plus `POST /seccomp/profiles/.../export` |
+| `ingest` | controller | everything the controller writes, plus `read` |
+| `supplychain` | the supply-chain component (vulnerability reports, attestations) | supply-chain writes, plus `read` |
+| `catalog` | controller, with `nodeCatalog.enabled` | claiming images and uploading SBOMs for the [node catalog](/reference/node-catalog), and for [known malware](/concepts/malware) reading signatures and sending results. No other reads |
+| `rbac` | evaluator, when one of [the settings below](#where-the-tokens-come-from) needs it | the evaluator's reports: RBAC, network policies, outside access, secrets in ConfigMaps, where pods run and the cloud's cluster settings. No reads |
+| `ci` | CI pipelines, with `broker.ciScans.enabled` | `POST /ci/scans` and nothing else, no reads |
+| `audit` | frontend, when a role in the UI has `accessLog` | `GET /access-log` and nothing else |
+| `apikeys` | frontend, when a role in the UI has `apiKeys` | `/api-keys` and nothing else |
+| `followups` | frontend, when a role in the UI has `followUps` | setting [owners and due dates and commenting](/guides/follow-ups) on findings, asking for [exceptions](/guides/exceptions), and nothing else |
+| `exceptions` | frontend, when a role in the UI has `approveExceptions` | `POST /compliance/exceptions/{id}/decision` and nothing else |
+| `roles` | frontend, when a role in the UI has `editRoles` | `/ui-roles`, the [roles made in the UI](/guides/roles#make-roles-in-the-ui), and nothing else |
+| `scim` | your identity provider, and the frontend with `frontend.roles.scim.enabled` | `/scim`, [people and groups](/guides/scim), and nothing else |
+| `admin` | operators (optional) | everything |
+
+An [API key](/guides/api-keys) is not one of these tokens. It has the `read` scope, for all namespaces or some.
+
+`GET /access-log` needs `audit` or `admin`: it says [what other people looked at](/guides/access-log).
+
+`supplychain` is kept separate from `ingest` so that a compromised pod
+holding the controller's token can't post a forged clean scan result.
+
+The frontend's read token stays on the server. The browser calls `/api`
+on the frontend, and the frontend's proxy removes any `Authorization`
+header the browser sent and adds the read token. With that token the
+proxy forwards only `GET`, `HEAD` and the seccomp export `POST`. It
+answers other methods with `405`, and any path with `%`, `..` or empty
+segments with `400`, without forwarding either. The exceptions are
+managing [API keys](/guides/api-keys) and writing
+[follow-ups](/guides/follow-ups) and [exceptions](/guides/exceptions): for people whose [role](/guides/roles)
+allows it, and only from the UI's own page, the proxy forwards those
+writes with the `apikeys`, `followups` or `exceptions` token.
+
+<Warning>
+With auth on, **anyone who can reach the frontend Service can read
+everything the broker holds**, because the frontend adds the read token
+for them. The UI has no login of its own. With
+[roles](/guides/roles) on, the UI server refuses requests without a
+signed-in session. Without them, put
+[SSO](/installation#gate-the-ui-behind-sso) in front of the frontend, or restrict
+who can reach its Service with a NetworkPolicy (or both). Auth on the
+broker stops pods from writing to it or reading from it directly. It
+doesn't protect the UI.
+</Warning>
+
+### Where the tokens come from
+
+Auth is on by default since chart 1.30.0. On the first install Helm makes a
+token for every other scope in the Secret `kguardian-broker-auth`. It keeps them on every
+upgrade, and adds one when a new scope comes along. It makes no `admin` token.
+Add that key yourself if you want one. To replace a token, delete
+its key from the Secret, run `helm upgrade` and restart the kguardian pods.
+
+Make the Secret yourself if you keep secrets elsewhere, or if the chart is
+rendered without a cluster to look at. That is the case with Argo CD and with
+`helm template | kubectl apply`: they would get new tokens on every render, so
+the chart leaves the Secret out there and the pods wait until it exists.
+
+```bash
+kubectl -n kguardian create secret generic kguardian-broker-auth \
+  --from-literal=read="$(openssl rand -hex 32)" \
+  --from-literal=ingest="$(openssl rand -hex 32)"
+# add --from-literal=supplychain=..., catalog=..., rbac=..., ci=..., audit=..., apikeys=...,
+# followups=..., exceptions=..., roles=..., scim=... and/or admin=... when you need them
+```
+
+A Secret of another name goes into `broker.auth.existingSecret`. To run the
+Broker without auth, set `broker.auth.enabled: false`.
+
+The chart mounts each key only where it's needed: the controller gets
+`ingest`, and `catalog` with `nodeCatalog.enabled`, the frontend and
+llm-bridge get `read`, supplychain gets `supplychain`, the frontend also `audit`
+when a role in the UI includes the
+[access log](/guides/roles#the-access-log-in-the-ui) and `apikeys` when one
+includes [API keys](/guides/api-keys), `followups` when one includes
+[follow-ups](/guides/follow-ups), `exceptions` when one may
+[approve exceptions](/guides/exceptions) and `roles` when one may
+[make roles](/guides/roles#make-roles-in-the-ui) and `scim` with
+[`frontend.roles.scim.enabled`](/guides/scim), the evaluator gets `rbac`
+when `evaluator.rbacInventory.enabled`,
+`evaluator.networkPolicyInventory.enabled`, `evaluator.outsideAccess.enabled`,
+`evaluator.configMapSecrets.enabled`,
+`evaluator.managedCluster.provider` or `broker.auth.nodeIdentity.enabled` is on, and the broker gets those
+that are in use. The broker won't start with the same token under two scopes. A
+Secret missing the `read` or `ingest` key keeps the pods in
+`CreateContainerConfigError` until you add it. `supplychain.enabled=true`
+refuses to render unless auth is on.
+
+To check it:
+
+```bash
+kubectl -n kguardian port-forward svc/kguardian-broker 9090:9090 &
+READ=$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)
+curl -s -o /dev/null -w '%{http_code}\n' localhost:9090/pod/info                       # 401
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $READ" localhost:9090/pod/info   # 200
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $READ" \
+  -H 'content-type: application/json' -d '{}' localhost:9090/pod/mark_dead              # 403
+```
+
+The examples on the other pages take the token from `KGUARDIAN_BROKER_TOKEN`.
+
+Installed before scoped tokens existed, with a single `token` key? Set
+`broker.auth.mode: shared` to keep that key working. The shared token
+grants `read` and `ingest`, so by default the chart doesn't give it to
+the frontend in shared mode, and the UI gets `401`. Set
+`frontend.brokerAuth.allowSharedToken: true` to accept that (the proxy
+allowlist above still applies), or better, move to the scoped layout.
+
+### /metrics
+
+`/metrics` stays open so Prometheus can scrape it without a token. It
+carries no pod names or IPs. The `kguardian_seccomp_denials_total`
+series, though, are labelled with `workload_namespace`, `workload_kind`
+and `workload`, which is enough to list the namespaces and workloads
+that hit seccomp denials. The bundled alerts need those labels, so they
+stay. Treat `/metrics` as sensitive and limit who can reach it with
+`broker.networkPolicy.allowMetricsFrom`.
+
+### Broker environment
+
+| Variable | Scopes |
+|---|---|
+| `BROKER_TOKEN_READ` | read |
+| `BROKER_TOKEN_INGEST` | ingest, read |
+| `BROKER_TOKEN_SUPPLYCHAIN` | supplychain, read |
+| `BROKER_TOKEN_CATALOG` | catalog |
+| `BROKER_TOKEN_CI` | ci |
+| `BROKER_TOKEN_RBAC` | rbac (`POST /rbac/spec`, `POST /network/policies`, `POST /network/outside-access`, `POST /config/secrets`, `POST /pod/locations` and `POST /cloud/cluster` only) |
+| `BROKER_TOKEN_AUDIT` | `audit` |
+| `BROKER_TOKEN_APIKEYS` | `apikeys` |
+| `BROKER_TOKEN_FOLLOWUPS` | `followups` |
+| `BROKER_TOKEN_EXCEPTIONS` | `exceptions` |
+| `BROKER_TOKEN_ROLES` | `roles` |
+| `BROKER_TOKEN_SCIM` | `scim` |
+| `BROKER_TOKEN_ADMIN` | all |
+| `BROKER_AUTH_TOKEN` | read, ingest (the shared token from before scopes existed) |
+
+Setting any of these turns auth on. Tokens are compared in constant time.
+
+### Checking which node a write comes from
+
+Every controller holds the same `ingest` token. Someone who takes over one
+node can use it to write about pods on any other node, and network policies
+are generated from what the controllers write.
+
+`broker.auth.nodeIdentity.enabled` makes such writes visible. Each controller
+also sends a token that the kubelet issues for its own pod. The broker asks
+the API server which node that token belongs to, and compares it with where the
+evaluator says the pods in the write are running. It only counts, until you also
+[let it refuse](#refuse-writes-about-other-nodes).
+
+```yaml
+broker:
+  auth:
+    enabled: true
+    nodeIdentity:
+      enabled: true
+evaluator:
+  enabled: true
+```
+
+It needs Kubernetes 1.30 or newer, because older versions don't put the node
+in the token. The broker gets permission to create `TokenReview` objects, which
+is how it checks a token.
+
+The counts are in `kguardian_agent_writes_total` on the broker's `/metrics`,
+by `result`:
+
+| Result | Meaning |
+|--------|---------|
+| `own_node` | The write is about the controller's own node |
+| `other_node` | The write names another node, a pod seen on another node, or more than 1,000 pods at once. Look into these |
+| `shared_name` | The write gives a pod's name without its namespace, and both a pod on the controller's own node and one elsewhere have that name. Only controllers before 1.18.0 leave the namespace out |
+| `unlocated` | The evaluator hasn't said where the pod runs |
+| `no_token` | The controller sent no node token. Expected while controllers are being upgraded |
+| `bad_token` | The API server rejected the token, or it belongs to another ServiceAccount |
+| `no_node` | The token is valid but doesn't name a node. Expected before Kubernetes 1.30 |
+| `unavailable` | The API server or the database couldn't be asked |
+| `skipped` | Too many writes were waiting to be checked |
+
+`other_node` and `unlocated` get a second look after 90 seconds, because a new
+pod can send data before the evaluator has reported it. If too many writes from
+one node are waiting for that, the first answer counts.
+
+Checked are network flows, system calls, pod details, the marking of finished
+pods, node facts, node settings and node packages. Services, runtime inventory,
+exec guard, connection guard and file change reports, compute samples and seccomp status and
+denials are not.
+
+#### Refuse writes about other nodes
+
+Once the counts have been clean for some days, turn on `refuse`:
+
+```yaml
+broker:
+  auth:
+    nodeIdentity:
+      enabled: true
+      refuse: true
+```
+
+- A write without a valid node token gets `403`, and so does one about another
+  node, or about a pod without its namespace when another node has one of that
+  name. Upgrade every controller before you turn it on.
+- From a write about several pods, only what concerns another node's pods is left
+  out. It isn't lost if a pod has just moved: the broker keeps it for 90 seconds,
+  looks again, and stores it when the evaluator has seen the pod on the new node.
+- What the evaluator hasn't reported yet (`unlocated`) is stored. If the evaluator
+  stops, everything is `unlocated` after 20 minutes and nothing about pods is
+  refused.
+- When the API server can't be asked, controllers it has vouched for within the
+  last hour go on. Others get `503`.
+
+The kinds of data listed above as not checked are not refused either.
+
+The check goes by names. It doesn't notice a controller that reports a wrong IP
+address for one of its own pods. A pod that moved to another node counts as
+running on both for up to an hour.
+
+<Warning>
+With auth off, the API is unauthenticated. Any pod that can reach the
+broker Service can read everything and write rows, including pod specs
+(peer identity), syscalls, `mark_dead` and seccomp node status. Turn auth
+on, or at least restrict access with the chart's NetworkPolicy, a
+service mesh, or an API gateway.
+</Warning>
+
+For the broker's current released version, see
+the [releases](https://github.com/kguardian-dev/kguardian/releases?q=broker). The parts of kguardian are released
+separately, each with its own version.
+
+## API Endpoints
+
+<CardGroup cols={2}>
+  <Card title="Pods" icon="cube" href="/api-reference/endpoints/pods">
+    Add and retrieve pod metadata
+  </Card>
+  <Card title="Traffic" icon="arrow-right-arrow-left" href="/api-reference/endpoints/traffic">
+    Query network traffic data
+  </Card>
+  <Card title="Syscalls" icon="terminal" href="/api-reference/endpoints/syscalls">
+    Retrieve syscall observations
+  </Card>
+  <Card title="Services" icon="cloud" href="/api-reference/endpoints/services">
+    Service IP to metadata mapping
+  </Card>
+  <Card title="Audit Verdicts" icon="shield-check" href="/api-reference/endpoints/audit-verdicts">
+    Query Would-Deny / Allow verdicts from the audit evaluator
+  </Card>
+  <Card title="Version" icon="tag" href="/api-reference/endpoints/version">
+    Running broker + chart versions, latest known releases, and update availability
+  </Card>
+</CardGroup>
+
+## Response Format
+
+All responses are JSON with standard HTTP status codes:
+
+- `200 OK` - Success
+- `400 Bad Request` - Invalid parameters
+- `401 Unauthorized` - Missing or invalid bearer token (only with auth on)
+- `403 Forbidden` - Valid token without the scope this endpoint requires (only with auth on)
+- `404 Not Found` - Resource not found
+- `409 Conflict` - The name alone fits pods in several namespaces; add `?namespace=`
+- `503 Service Unavailable` with `Retry-After` - The read budget shed the request, or Postgres cancelled the statement (statement or lock timeout, deadlock, serialization failure); retry after the number of seconds given
+- `500 Internal Server Error` - Server error
+
+## Common Patterns
+
+### Pagination
+
+The high-volume endpoints support a `limit` query parameter:
+`/pod/traffic` defaults to 5000 rows (clamped to `[1, 20000]`,
+most-recent-first) and `/audit/verdicts` defaults to 100 (clamped to
+`[1, 500]`), both ordered newest-first with the primary key as a
+tiebreak. `/pod/traffic/{name}` returns the newest 20000 rows of a pod.
+`/pod/info` takes `limit` and `after`, and names the next page in the
+`x-next-after` header: an API key gets 500 pods at a time unless it asks for
+another number, everyone else gets all of them. `/svc/info` returns all
+rows. `/pod/info?include_dead=false` and `/pod/namespaces` are the small
+forms for callers that only need what runs now.
+
+### Filtering
+
+`/audit/verdicts` supports server-side filtering by policy,
+namespace, verdict, and direction (index-backed; see the endpoint
+page for the full contract).
+
+The pod-name- and IP-scoped GETs already filter at the URL: prefer
+`GET /pod/traffic/{name}` over `GET /pod/traffic` + client-side
+filter on any non-trivial cluster.
+
+### Rate Limiting
+
+An [API key](/guides/api-keys) may make 600 requests a minute to each
+Broker. After that it gets `429` with a `Retry-After`. The Broker's own
+tokens have no such limit, but expensive reads share a memory budget and
+get `503` with `Retry-After` when it is used up. The audit
+forwarder bounds concurrent in-flight `/evaluate` calls via the
+`AUDIT_INFLIGHT_PERMITS` semaphore (default 16) and exposes the
+gauge as `broker_audit_inflight_available` on `/metrics` so
+operators can spot saturation.

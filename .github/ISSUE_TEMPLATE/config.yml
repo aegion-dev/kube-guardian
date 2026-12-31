@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/kguardian-dev/kguardian/security/advisories/new
+    about: Report it privately
+  - name: Question
+    url: https://github.com/kguardian-dev/kguardian/discussions
+    about: Ask in Discussions

@@ -1,0 +1,84 @@
+---
+title: "Service Endpoints"
+description: "Submit service metadata and look up by IP"
+icon: "diagram-project"
+---
+
+## POST /svc/spec
+
+Insert or update service metadata. Upserts on `svc_ip` (the
+primary key). Kubernetes gives the IP of a deleted Service to a new one at
+some point, which then takes over the row.
+
+The handler rejects non-routable IPs (`is_routable_svc_ip` guard:
+empty string for ExternalName services, the literal `"None"` for
+headless Services) with a warn log and a no-op response — the
+controller already filters these at source, so this branch is
+defense-in-depth for non-controller writers.
+
+### Request
+
+```json
+{
+  "svc_ip": "10.96.0.100",
+  "svc_name": "my-service",
+  "svc_namespace": "production",
+  "service_spec": { "spec": { "selector": { "app": "my-app" } } },
+  "time_stamp": "2026-05-12T10:32:14.123456"
+}
+```
+
+`service_spec` is an opaque JSON blob storing the full Service
+object — selector + ports are the parts the
+NetworkPolicy generator actually reads. The chart's
+broker stores the full spec so future tooling can query other
+fields without a controller round-trip.
+
+## POST /svc/present
+
+The cluster IPs of every Service that exists. The Broker removes the other
+Services, except those it was told of in the last five minutes. The Controller
+sends this a few minutes after it starts and after a Service was deleted.
+
+```json
+{ "svc_ips": ["10.96.0.1", "10.96.0.10"] }
+```
+
+Answers `{"deleted": 2}`, or 400 for an empty list or something that is no address.
+
+## GET /svc/info
+
+Return all service metadata rows. Ordered by
+`(svc_namespace ASC, svc_name ASC, svc_ip ASC)` for stable
+display. Used by the frontend's service-list view and the
+llm-bridge's `list_services` tool.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/svc/info
+```
+
+## GET /svc/ip/&#123;ip&#125;
+
+Get a single service by cluster IP. Used when
+resolving a peer IP to a Service selector during NetworkPolicy
+generation, which falls back to per-pod lookup if no
+Service matches.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/svc/ip/10.96.0.100
+```
+
+### Response
+
+```json
+{
+  "svc_ip": "10.96.0.100",
+  "svc_name": "my-service",
+  "svc_namespace": "production",
+  "service_spec": { "spec": { "selector": { "app": "my-app" } } },
+  "time_stamp": "2026-05-12T10:32:14.123456"
+}
+```
+
+A 404 with body `"No data found"` is returned when no row matches
+(policy generation then looks for a pod).

@@ -1,0 +1,113 @@
+---
+title: "Access Log"
+description: "See who viewed or exported a kguardian report, changed something, or was refused"
+icon: "list-check"
+---
+
+The Broker can keep a log of who used it. It is off by default, because it
+holds personal data: client addresses, and names or email addresses when the UI
+is behind SSO.
+
+```yaml
+broker:
+  accessLog:
+    enabled: true
+    retentionDays: 365
+```
+
+## Read it
+
+In the UI it is a page under **Tools**, for people whose role has
+[`accessLog`](/guides/roles#the-access-log-in-the-ui). It filters by person, time and what was done.
+
+A program reads it from `GET /access-log` with the Broker's `audit` token, which can do nothing else, or
+the `admin` token. The Broker takes the `audit` token once a role has `accessLog`. Both are in the
+[token Secret](/api-reference/introduction#authentication).
+
+```bash
+curl -H "Authorization: Bearer $AUDIT" \
+  'http://localhost:9090/access-log?action=export&limit=100'
+```
+
+To have it elsewhere as it is written, [send it to your SIEM](/guides/siem).
+
+## What is logged
+
+| Action | Means |
+|---|---|
+| `view` | A compliance report, the node checks, a workload security profile, vulnerability list, SBOM, CI scan or this log was read |
+| `export` | An SBOM in CycloneDX, a seccomp profile or a workload's export bundle was generated |
+| `change` | A CI scan was posted, an API key made or revoked, a role in the UI set or removed, a person or group set or removed by [SCIM](/guides/scim), or the admin token was used to write |
+| `refused` | The token was missing or wrong (401), or not allowed to do this (403) |
+| `lost` | Requests that are not listed, see below |
+
+Everything done with the admin token or an [API key](/guides/api-keys) is logged. Other reads of pods, traffic, images
+and other lists are not, unless they are refused: the UI and kguardian's own
+components fetch those all the time.
+
+The same request repeated within five minutes, or with an API key within an hour, is one entry with a
+count. A
+status of 499 means the caller hung up before the answer; a change may have
+happened anyway.
+
+kguardian's components read profiles on a timer. Those views are one entry per
+workload and day, with the user `component:evaluator` or a component's own
+token. Someone who holds a Broker token can pose as the evaluator: the entry
+then has their address and the day, but not each time.
+
+A CSV file saved from the UI is made in the browser from a report it already
+has, so it shows as a `view`.
+
+## Who it was
+
+| Field | How far to trust it |
+|---|---|
+| Token (`credential`) | The Broker checked it. Everyone in the UI shares the frontend's `read` token |
+| User (`reportedUser`) | What the frontend said. Anyone who holds a Broker token can send any name. With the token `api-key` it is the key's name, which the Broker checked |
+| Client (`client`) | The address that connected. For the UI and for API keys that is the frontend pod, not the person or program |
+
+The user comes from a header your SSO proxy sets. With `frontend.sso.enabled`
+that is `x-auth-request-email`. With a proxy of your own, name the header in
+`frontend.sso.userHeader`. Without either there are no names. For them to mean
+something:
+
+- Make sure the proxy always sets that header. For oauth2-proxy that is
+  `--set-xauthrequest`. If it does not, a visitor can send their own.
+- Let only your Gateway reach the frontend pods, with a NetworkPolicy. Anything
+  that reaches them directly skips the sign-in and can name anyone.
+- Give out the `read` token sparingly. A script that uses it has no user name.
+
+Questions people ask the AI assistant are not logged as theirs: the assistant
+reads with its own connection and no user.
+
+## When it is incomplete
+
+- Entries are written every five seconds. If the Broker is killed, the last few
+  seconds are lost.
+- Each Broker lists at most 2000 different entries per five minutes. One user
+  gets 500 of them, 400 for views, and one address 1000, or 1200 with exports
+  and changes. Views cannot take the room kept for exports, changes and the
+  admin token. What does not fit is counted in a `lost` entry that names the
+  caller where it can, and the page warns.
+- Everyone in the UI reaches the Broker from the frontend's address, so they
+  share that limit. Without SSO they are also one user to the Broker, and share
+  that one.
+- A component gets one entry a day for its first 1000 different views, about 500
+  application security profiles. Further ones count as anyone's.
+- An API key gets 400 different views an hour, apart from everyone else's. Beyond 300,000 entries of
+  API keys in all, what they do is only counted until old ones expire.
+- The table is limited too. From 300,000 entries on, requests without a valid
+  token are only counted, from 800,000 views as well, from a million everything
+  but changes, and from 1.2 million everything not done with the admin token.
+  That lasts until old entries expire: they are never dropped to make room. A
+  profile page left open writes 288 entries a day, so lower `retentionDays` if
+  you have many readers.
+
+Watch `kguardian_access_log_rows` and `kguardian_access_log_lost_total` on the
+Broker's `/metrics`. If the second rises or the first nears a limit, the log is
+leaving things out.
+
+- Turning the log off stops new entries. Existing ones stay until they are
+  older than `retentionDays`. With Broker auth off the log cannot be read.
+- Whoever can write to the database can change the log. To keep a copy they
+  cannot reach, [send it to your SIEM](/guides/siem).

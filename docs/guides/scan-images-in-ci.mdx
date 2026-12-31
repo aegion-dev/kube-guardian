@@ -1,0 +1,132 @@
+---
+title: "Scan Images in CI"
+description: "Scan an image before it is deployed and fail the pipeline on what it finds, without a cluster"
+icon: "magnifying-glass"
+---
+
+`kguardian-scan` scans an image with [Grype](https://github.com/anchore/grype) and can fail the
+pipeline on the result. It needs no cluster and no kguardian installation. It differs from Grype on its own in
+what it does not let pass: a severity nobody knows, and a distribution that gets no vulnerability data any more.
+
+## GitHub Actions
+
+```yaml
+permissions:
+  contents: read
+  security-events: write # for the upload to code scanning
+steps:
+  - uses: kguardian-dev/kguardian/scan@scan/v0.1.0
+    with:
+      image: ghcr.io/example/app:${{ github.sha }}
+      fail-on: high
+      sarif: kguardian.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always() && hashFiles('kguardian.sarif') != ''
+    with:
+      sarif_file: kguardian.sarif
+      category: kguardian
+```
+
+A finding fails the job, so the upload runs `if: always()`. The action installs Grype, downloads the
+scanner's release and checks its signature. Its inputs are the options below:
+`fail-on`, `only-fixed`, `allow-eol`, `allow-unknown-distro`, `platform`, `sarif`, `junit` and `grype-config`. With
+`binary` it uses a scanner that is already on the runner instead of downloading one.
+
+## Any other pipeline
+
+Install Grype, then the scanner for Linux or macOS, on `amd64` or `arm64`:
+
+```bash
+VERSION=0.1.0
+curl -fsSLo kguardian-scan \
+  "https://github.com/kguardian-dev/kguardian/releases/download/scan/v$VERSION/kguardian-scan-linux-amd64"
+chmod +x kguardian-scan
+
+./kguardian-scan ghcr.io/example/app:1.2.3 --fail-on high
+```
+
+To check the download with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3:
+
+```bash
+curl -fsSLO "https://github.com/kguardian-dev/kguardian/releases/download/scan/v$VERSION/kguardian-scan-linux-amd64.sigstore.json"
+cosign verify-blob kguardian-scan --bundle kguardian-scan-linux-amd64.sigstore.json \
+  --certificate-identity "https://github.com/kguardian-dev/kguardian-core/.github/workflows/scan-release.yml@refs/tags/scan/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
+| `--fail-on` | string | `critical`, `high`, `medium`, `low`, or `kev` for known exploited vulnerabilities | off |
+| `--only-fixed` | bool | Leave out findings with no fixed version, from the reports and the gate | `false` |
+| `--allow-eol` | bool | Let an end-of-life distribution pass | `false` |
+| `--allow-unknown-distro` | bool | Let an image pass whose distribution is not named, as in one built from scratch, or has no vulnerability data | `false` |
+| `--sarif` | string | Also write SARIF to this file, for GitHub code scanning | |
+| `--junit` | string | Also write JUnit to this file, for a CI test report | |
+| `--record` | bool | Also list the scan in kguardian, see [below](#list-the-scans-in-kguardian) | `false` |
+| `--input` | string | Read a report made with `grype -o json` (`-` for stdin) instead of scanning | |
+| `--platform` | string | Platform of a multi-platform image, e.g. `linux/arm64` | Grype's choice |
+| `--grype`, `--grype-config` | string | The Grype program and its configuration file | `grype` |
+| `-o, --output` | string | `table` or `json` | `table` |
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Nothing at or above `--fail-on` |
+| `1` | At least one finding at or above it. `UNKNOWN` severity counts. |
+| `2` | The scan could not run, or an argument was wrong |
+| `3` | Nothing at or above it, but operating system packages could not be judged. Either the distribution is end of life and no longer gets vulnerability data (`--allow-eol` accepts that), or there is no data for it, or the image names none (`--allow-unknown-distro` accepts those). |
+
+- **No P0 to P2.** Those tiers need to know whether a package is in use and
+  exposed, and this image is not running.
+- **A `.grype.yaml` in the repository is not used.** A pull request could
+  otherwise add an ignore rule and pass its own scan. Name the file with
+  `--grype-config` to use it. The scanner says how many findings ignore rules hid.
+- **`--input` checks less.** Whether Grype had data for the distribution's
+  release is only in its log, not in its report. The output notes this; let
+  the scanner run Grype to have it checked.
+- **End of life is what Grype reports.** It does not mark every old
+  distribution, for example Debian 8.
+
+## List the scans in kguardian
+
+The scanner can also send its result to the broker. The UI lists it under
+**Images**, **CI scans**, with the gate's result, a link to the pipeline and
+whether that digest runs in the cluster now.
+
+These are a record only. A CI scan never gets a tier, raises an alert or
+changes what kguardian reports for a running image.
+
+1. Turn on [scoped broker auth](/api-reference/introduction#authentication),
+   add a `ci` key to its Secret, and set:
+
+   ```yaml
+   broker:
+     ciScans:
+       enabled: true
+       retentionDays: 90 # the newest 20 scans per repository, 1000 in all
+   ```
+
+2. Let CI reach the broker. For runners outside the cluster, route only
+   `POST /ci/scans`, over TLS. Do not expose the rest of the broker API.
+3. Give the pipeline the address and the token. On the command line that is `--record`, with
+   `KGUARDIAN_BROKER_URL` and `KGUARDIAN_BROKER_TOKEN` set:
+
+   ```yaml
+   - uses: kguardian-dev/kguardian/scan@scan/v0.1.0
+     with:
+       image: ghcr.io/example/app:${{ github.sha }}
+       fail-on: high
+       broker-url: https://kguardian-ci.example.com
+       broker-token: ${{ secrets.KGUARDIAN_CI_TOKEN }}
+   ```
+
+The `ci` token can add scans and nothing else: it cannot read, or change
+anything about running workloads. Whoever holds it can post any result, so
+the list shows what pipelines reported, not what kguardian checked. Pipelines
+sharing the token can also push each other's older scans of one repository
+out of the list. When it is full of scans from the last 7 days, new
+repositories are refused instead of removing those.
+
+If the broker cannot be reached or refuses the scan, the command prints a
+warning and keeps the gate's exit code. A missing address or token is a
+mistake in the pipeline and exits `2` before scanning. In GitHub Actions and
+GitLab CI the pipeline link, branch and commit are filled in automatically.

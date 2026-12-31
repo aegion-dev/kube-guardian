@@ -1,0 +1,155 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kguardian.name" . }}-frontend
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  {{- /* Not implemented — see the comment in broker/deployment.yaml. */ -}}
+  {{- if .Values.frontend.autoscaling.enabled }}
+  {{- fail "frontend.autoscaling.enabled=true is not supported: this chart ships no HorizontalPodAutoscaler, so enabling it removes spec.replicas and lets the replica count default to 1. Set frontend.autoscaling.enabled=false and use frontend.replicaCount." }}
+  {{- end }}
+  replicas: {{ .Values.frontend.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.frontend.service.name }}
+  template:
+    metadata:
+      {{- with .Values.frontend.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "kguardian.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.frontend.service.name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.frontend.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ default "frontend" .Values.frontend.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.frontend.podSecurityContext | nindent 8 }}
+      containers:
+        - name: frontend
+          securityContext:
+            {{- toYaml .Values.frontend.securityContext | nindent 12 }}
+          {{- if .Values.frontend.image.sha }}
+          image: "{{ .Values.frontend.image.repository }}@{{ .Values.frontend.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.frontend.image.repository }}:{{ include "kguardian.imageTag" .Values.frontend.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.frontend.container.port }}
+              protocol: TCP
+          env:
+            - name: VITE_API_URL
+              value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}"
+            # Read token for the /api proxy. The frontend server adds the
+            # header to each proxied request; the browser never sees it.
+            # In shared mode the only token also grants ingest, so the
+            # frontend gets it only when explicitly allowed.
+            {{- if or (eq (include "kguardian.brokerAuthMode" $) "scoped") .Values.frontend.brokerAuth.allowSharedToken }}
+            {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
+            {{- end }}
+            {{- /* The header the SSO proxy names the user in, for the broker's
+                   access log. Only behind SSO, the chart's or your own: else
+                   anyone could send it. */}}
+            {{- $sso := .Values.frontend.sso | default dict }}
+            {{- /* With roles the UI server writes that header itself, with the name it checked. */}}
+            {{- $roles := .Values.frontend.roles | default dict }}
+            {{- $userHeader := $sso.userHeader | default (ternary "x-auth-request-email" "" (or (eq (toString $sso.enabled) "true") (eq (toString $roles.enabled) "true"))) }}
+            {{- if $userHeader }}
+            {{- if and $sso.enabled (.Values.broker.accessLog | default dict).enabled (not (has (lower $userHeader) (splitList "," (lower (join "," ($sso.headersToBackend | default list)))))) }}
+            {{- fail (printf "frontend.sso.userHeader %q must be one of frontend.sso.headersToBackend: the gateway replaces only those, so a visitor could send any other and choose the name in the access log." $userHeader) }}
+            {{- end }}
+            - name: SSO_USER_HEADER
+              value: {{ $userHeader | quote }}
+            {{- end }}
+            {{- include "kguardian.frontendRolesEnv" . | nindent 12 }}
+            {{- if include "kguardian.apiKeysEnabled" . }}
+            # Serves /v1 to API keys, without a sign-in.
+            - name: API_KEYS
+              value: "true"
+            {{- end }}
+            {{- /* Host names the UI server answers; see kguardian.frontendAllowedHosts.
+                   Empty when the chart does not know every external name: the
+                   server then answers any host and logs a warning. */}}
+            {{- with include "kguardian.frontendAllowedHosts" . }}
+            - name: ALLOWED_HOSTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.frontend.clusterName }}
+            - name: CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "kguardian.frontendClustersEnv" . | nindent 12 }}
+            {{- if include "kguardian.llmBridgeEnabled" . }}
+            - name: VITE_LLM_BRIDGE_URL
+              value: "http://{{ .Values.llmBridge.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.llmBridge.service.port }}"
+            {{- /* Chat route token for the /llm-api proxy (ai.chat.auth). The
+                   frontend server adds the header; the browser never sees it. */}}
+            {{- with include "kguardian.chatAuthEnv" (dict "root" $ "required" false) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- end }}
+          {{- with .Values.frontend.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+         {{- with .Values.frontend.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # The root filesystem is read-only (frontend.securityContext). The
+          # server writes nothing; /tmp is there for Node, and .vite-temp for
+          # frontend images up to 1.20.6, which bundle their config there at
+          # every start.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: vite-temp
+              mountPath: /app/node_modules/.vite-temp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: vite-temp
+          emptyDir:
+            sizeLimit: 16Mi
+      {{- with .Values.frontend.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.frontend.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.frontend.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.frontend.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "kguardian.priorityClassName" (dict "component" .Values.frontend "global" .Values.global) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}

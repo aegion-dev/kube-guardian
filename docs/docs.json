@@ -1,0 +1,247 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "kguardian",
+  "colors": {
+    "primary": "#4E3AD9",
+    "light": "#7C6FF0",
+    "dark": "#3B2BA8"
+  },
+  "favicon": "/favicon.svg",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "index",
+              "quickstart",
+              "installation",
+              "verifying-releases",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/overview",
+              "concepts/ebpf-monitoring",
+              "concepts/network-policies",
+              "concepts/peer-attribution",
+              "concepts/audit-network-policy",
+              "concepts/application-security-profile",
+              "concepts/image-trust-policy",
+              "concepts/seccomp-profiles",
+              "concepts/compute-contention",
+              "concepts/policy-as-code"
+            ]
+          },
+          {
+            "group": "Policies and Workloads",
+            "pages": [
+              "guides/generating-network-policies",
+              "guides/distributing-seccomp-profiles",
+              "guides/resource-requests",
+              "guides/compute-gauges",
+              "guides/outside-access",
+              "guides/traffic-recording",
+              "guides/managed-clusters"
+            ]
+          },
+          {
+            "group": "Runtime Protection",
+            "pages": [
+              "concepts/exec-guard",
+              "concepts/connection-guard",
+              "concepts/file-changes",
+              "concepts/malware",
+              "concepts/dns-names",
+              "concepts/admission-policies",
+              "concepts/attack-paths",
+              "concepts/workload-profile",
+              "concepts/vulnerabilities",
+              "concepts/compliance"
+            ]
+          },
+          {
+            "group": "Alerts and Integrations",
+            "pages": [
+              "guides/alerts",
+              "guides/reports",
+              "guides/follow-ups",
+              "guides/exceptions",
+              "guides/api-keys",
+              "guides/siem",
+              "guides/mcp-endpoint",
+              "guides/scan-images-in-ci"
+            ]
+          },
+          {
+            "group": "Access and Operation",
+            "pages": [
+              "guides/roles",
+              "guides/access-log",
+              "guides/scim",
+              "guides/several-clusters",
+              "guides/health",
+              "guides/nodes",
+              "guides/backup-and-upgrade"
+            ]
+          },
+          {
+            "group": "Policy Gallery",
+            "pages": [
+              "policy-gallery/index",
+              "policy-gallery/nginx",
+              "policy-gallery/postgres",
+              "policy-gallery/kube-dns",
+              "policy-gallery/prometheus",
+              "policy-gallery/istio-sidecar",
+              "policy-gallery/go-microservice"
+            ]
+          },
+          {
+            "group": "CRD Reference",
+            "pages": [
+              "reference/crds/seccompprofile"
+            ]
+          },
+          {
+            "group": "Configuration Reference",
+            "pages": [
+              "reference/compute",
+              "reference/node-catalog"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/troubleshooting",
+              "reference/removed-cli",
+              "telemetry"
+            ]
+          },
+          {
+            "group": "Roadmap",
+            "pages": [
+              "roadmap/planned-features",
+              "roadmap/future-resources"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Broker API",
+            "pages": [
+              "api-reference/introduction"
+            ]
+          },
+          {
+            "group": "All endpoints",
+            "openapi": "api-reference/openapi.json"
+          },
+          {
+            "group": "In depth",
+            "pages": [
+              "api-reference/endpoints/pods",
+              "api-reference/endpoints/nodes",
+              "api-reference/endpoints/traffic",
+              "api-reference/endpoints/syscalls",
+              "api-reference/endpoints/seccomp",
+              "api-reference/endpoints/services",
+              "api-reference/endpoints/audit-verdicts",
+              "api-reference/endpoints/vulnerabilities",
+              "api-reference/endpoints/attestations",
+              "api-reference/endpoints/runtime-inventory",
+              "api-reference/endpoints/version",
+              "api-reference/endpoints/environment"
+            ]
+          }
+        ]
+      }
+    ],
+    "global": {
+      "anchors": [
+        {
+          "anchor": "GitHub",
+          "href": "https://github.com/kguardian-dev/kguardian",
+          "icon": "github"
+        },
+        {
+          "anchor": "Community",
+          "href": "https://github.com/kguardian-dev/kguardian/discussions",
+          "icon": "comments"
+        },
+        {
+          "anchor": "Releases",
+          "href": "https://github.com/kguardian-dev/kguardian/releases",
+          "icon": "tag"
+        }
+      ]
+    }
+  },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "modeToggle": {
+    "default": "dark",
+    "isHidden": false
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Try kguardian",
+        "href": "https://docs.kguardian.dev/quickstart"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Star on GitHub \u2b50",
+      "href": "https://github.com/kguardian-dev/kguardian"
+    }
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "perplexity",
+      "mcp",
+      "cursor",
+      "vscode"
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/kguardian-dev/kguardian"
+    }
+  },
+  "seo": {
+    "indexHiddenPages": false
+  },
+  "analytics": {
+    "posthog": {
+      "apiKey": "your-posthog-key-here"
+    }
+  },
+  "redirects": [
+    {"source": "/cli/compliance", "destination": "/concepts/compliance"},
+    {"source": "/cli/profile", "destination": "/concepts/workload-profile"},
+    {"source": "/cli/vulns", "destination": "/concepts/vulnerabilities"},
+    {"source": "/cli/nodes", "destination": "/guides/nodes"},
+    {"source": "/cli/access-log", "destination": "/guides/access-log"},
+    {"source": "/cli/images", "destination": "/concepts/vulnerabilities"},
+    {"source": "/cli/api-keys", "destination": "/guides/api-keys"},
+    {"source": "/cli/compute-findings", "destination": "/guides/compute-gauges"},
+    {"source": "/cli/gen-networkpolicy", "destination": "/guides/generating-network-policies"},
+    {"source": "/cli/gen-seccomp", "destination": "/guides/distributing-seccomp-profiles"},
+    {"source": "/cli/overview", "destination": "/reference/removed-cli"}
+  ]
+}

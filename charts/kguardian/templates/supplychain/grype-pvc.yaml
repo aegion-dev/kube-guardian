@@ -1,0 +1,22 @@
+{{- $g := .Values.supplychain.grype }}
+{{- if and .Values.supplychain.enabled $g.enabled $g.persistence.enabled (not $g.persistence.existingClaim) }}
+{{- $name := printf "%s-grype-db" .Values.supplychain.service.name }}
+{{- $old := lookup "v1" "PersistentVolumeClaim" (include "kguardian.namespace" .) $name }}
+# Grype vulnerability database volume. Sized for two databases at once:
+# a refresh unpacks the new one next to the current one before swapping.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $g.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $g.persistence.size | default (dig "spec" "resources" "requests" "storage" "12Gi" ($old | default dict)) }}
+{{- end }}

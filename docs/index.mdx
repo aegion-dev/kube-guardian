@@ -1,0 +1,132 @@
+---
+title: "kguardian"
+description: "kguardian watches pod traffic and syscalls with eBPF and writes network policies and seccomp profiles from what it sees. It also reports findings, vulnerabilities and compliance per workload."
+icon: "house"
+---
+
+# kguardian
+
+kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes NetworkPolicies, CiliumNetworkPolicies, and seccomp profiles from what it sees — no hand-authored rules.
+
+It runs in your cluster and keeps its data there, in PostgreSQL. You read the results in its UI or through its API, and apply the policies yourself.
+
+From the same observations it also tells you what to look at first: findings per workload, which vulnerable packages a container really uses, and what a container did that its image or your policies did not foresee. Two guards and the admission policies can refuse such things, if you turn that on.
+
+## What works after `helm install`
+
+| | |
+|---|---|
+| **Network policies** | A `NetworkPolicy` or `CiliumNetworkPolicy` for a pod, a namespace or the whole cluster, from the connections that were seen. [Generate them](/guides/generating-network-policies) |
+| **Audit policies** | Apply an `AuditNetworkPolicy` and see which flows it would deny, before anything is denied. [Audit network policies](/concepts/audit-network-policy) |
+| **Seccomp profiles** | The syscalls of each workload, as seccomp JSON or as a `SeccompProfile` resource to commit. [Seccomp profiles](/concepts/seccomp-profiles) |
+| **Findings per workload** | Pod Security Standards checks, network peers, syscalls, images and compute on one page. What kguardian could not see is `unknown`, not a pass. [profile](/concepts/workload-profile) |
+| **Compliance report** | The same checks by the controls of CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST. It is evidence for an assessment, not a certification. [compliance](/concepts/compliance) |
+| **CPU and memory** | Gauges on the map, findings for throttled and starved pods, and suggested requests. [Compute gauges](/guides/compute-gauges), [requests](/guides/resource-requests) |
+
+By default the Controller leaves out the namespaces `kube-system` and `kguardian` when it records traffic and syscalls. Set `controller.excludedNamespaces` to change that.
+
+## What you turn on
+
+Each of these is off after an install. Many need [Broker authentication](/api-reference/introduction#authentication) first; the page of each says what it needs and what it misses.
+
+| | |
+|---|---|
+| **Vulnerabilities and SBOMs** | For the images that run, from Trivy Operator or kguardian's own Grype matcher. Ranked by whether the package is in use and the workload exposed. [vulns](/concepts/vulnerabilities), [node catalog](/reference/node-catalog) |
+| **Signatures** | Who signed the running images, and which of them your policy would deny. [ImageTrustPolicy](/concepts/image-trust-policy) |
+| **Outside access and attack paths** | What opens a workload to addresses outside the cluster, and what someone who got in would gain. [Outside access](/guides/outside-access), [attack paths](/concepts/attack-paths) |
+| **Runtime detections** | [Changed programs, logins and certificates](/concepts/file-changes), [known malware](/concepts/malware), and [programs that ran](/api-reference/endpoints/runtime-inventory), such as miners, attack tools and files the image did not ship. [DNS names](/concepts/dns-names) shows the name behind an address |
+| **Guards** | Report programs the image did not ship ([exec guard](/concepts/exec-guard)) and connections your audit policies do not allow ([connection guard](/concepts/connection-guard)). Set to `block`, they refuse them |
+| **Admission policies** | Warn whoever applies a workload with unsafe settings or a known bad image. Set to `Deny`, they refuse it. Needs Kubernetes 1.30. [Admission policies](/concepts/admission-policies) |
+| **Nodes and the control plane** | How they are configured, and which vulnerable packages the nodes have. [nodes](/guides/nodes), [EKS, GKE and AKS](/guides/managed-clusters) |
+| **Alerts and follow-ups** | Messages to Slack, Teams, PagerDuty, a webhook or mail. Owners, due dates and Jira tickets for findings. [Alerts](/guides/alerts), [reports by mail](/guides/reports), [follow-ups](/guides/follow-ups) |
+| **Access control** | Roles by group and namespace, SCIM, API keys that only read, and a log of who looked at what. [Roles](/guides/roles), [SCIM](/guides/scim), [API keys](/guides/api-keys), [access log](/guides/access-log), [SIEM](/guides/siem) |
+| **Several clusters** | Other clusters in the same UI, each from its own Broker. [Several clusters](/guides/several-clusters) |
+| **Assistant** | Answers questions from this data, in the UI or in your own MCP client. [Set it up](/installation#ai-assistant), [connect a client](/guides/mcp-endpoint) |
+
+## What it does not do
+
+- It does not apply network policies or change your workloads. A seccomp profile reaches the nodes only when you have turned on `seccomp.distribute` and applied a `SeccompProfile` for it.
+- It writes no rules for a direction in which it saw no traffic. A direction with no observed traffic is left out and stays unrestricted. Apply a default-deny policy for the namespace as well.
+- It knows only what happened while it watched. A job that runs once a month is missing from a policy made after a week.
+- It does not enforce a `NetworkPolicy`. Your network plugin does, and some, such as Flannel on its own, do not. The [connection guard](/concepts/connection-guard) covers egress there.
+- Its policies stop at addresses, ports and, with Cilium, DNS names. It writes no HTTP or gRPC rules.
+
+## How it works
+
+<Steps>
+  <Step title="The Controller observes">
+    A DaemonSet (Rust and eBPF) that records connections and syscalls on each node, and which pod they belong to.
+  </Step>
+
+  <Step title="The Broker stores">
+    A Rust service with a PostgreSQL database. It works out the findings and serves the API.
+  </Step>
+
+  <Step title="The UI shows it">
+    The UI has the network map, workload pages and the Policy Builder. It asks the Broker again every few seconds.
+  </Step>
+
+  <Step title="The Evaluator compares">
+    It checks observed flows against the `AuditNetworkPolicy` resources you create and reports what they would deny. It is on by default.
+  </Step>
+</Steps>
+
+[Architecture](/architecture) has the details, including the optional parts.
+
+## Example
+
+```bash
+# Once
+helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
+  --namespace kguardian \
+  --create-namespace
+
+# Open http://localhost:5173
+kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
+```
+
+After your application has run for a while, open **Policy Builder** under **Tools**, pick a pod and copy its policy, or
+download those of a whole namespace in one file. Read them, then apply them with `kubectl apply -f`.
+
+The [Quickstart](/quickstart) does this with a test workload. The [Policy Gallery](/policy-gallery) has worked examples for nginx, Postgres, Prometheus and others.
+
+## Where to go next
+
+- [Quickstart](/quickstart): install it, open the UI, write a first policy.
+- [Installation](/installation): requirements, what it can reach, values, upgrade.
+- [Check that kguardian works](/guides/health): which parts are on and which are silent.
+- [Back up and upgrade](/guides/backup-and-upgrade)
+- [API](/api-reference/introduction), and [scanning images in CI](/guides/scan-images-in-ci)
+- [Troubleshooting](/advanced/troubleshooting)
+- [What is planned](/roadmap/planned-features)
+
+## Comparison with Other Tools
+
+Which policies each tool can write from what it observed:
+
+| | kguardian | Inspektor Gadget | Security Profiles Operator |
+| :--- | :---: | :---: | :---: |
+| Kubernetes `NetworkPolicy` | Yes | Yes | No |
+| `CiliumNetworkPolicy` | Yes | Yes | No |
+| Seccomp profile | Yes | Yes | Yes |
+| AppArmor profile | No | No | Yes |
+| SELinux profile | No | No | Yes |
+
+Inspektor Gadget records while you run a gadget and prints the policy when you stop it. kguardian records all the time and keeps the result, so a policy can rest on weeks of traffic. The Security Profiles Operator can also install profiles on the nodes, as kguardian does for seccomp.
+
+## Community and support
+
+- [Discussions](https://github.com/kguardian-dev/kguardian/discussions) for questions and ideas
+- [Issues](https://github.com/kguardian-dev/kguardian/issues) for bugs and feature requests
+- [Contributing guide](https://github.com/kguardian-dev/kguardian/blob/main/CONTRIBUTING.md)
+- [Releases](https://github.com/kguardian-dev/kguardian/releases), and [how to verify them](/verifying-releases)
+
+## License
+
+kguardian is free to use, for companies too, under the
+[Elastic License 2.0](https://github.com/kguardian-dev/kguardian/blob/main/LICENSE). It is not open source. You may not offer
+it to others as a hosted or managed service, get around its license key, or remove what the key protects.
+
+The programs it loads into the Linux kernel are GPL-2.0, and
+[their source](https://github.com/kguardian-dev/kguardian/tree/main/ebpf) is public. Versions before chart 1.30 keep the
+license they were released under.

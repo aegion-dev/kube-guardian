@@ -1,0 +1,185 @@
+---
+title: "AuditNetworkPolicy"
+description: "Push policies, see what would be blocked — without blocking anything"
+icon: "clipboard-check"
+---
+
+`AuditNetworkPolicy` is a kguardian CRD that lets you preview the impact of a Kubernetes NetworkPolicy *before* you enforce it. The spec is byte-identical to upstream `networking.k8s.io/v1.NetworkPolicy`. The only thing that changes is what kguardian does with it: the `kguardian-evaluator` watches observed pod traffic and reports flows that the policy *would* deny — but never drops a single packet. (To have its egress rules enforced without a CNI that can, see the [connection guard](/concepts/connection-guard).)
+
+## Why
+
+The hardest part of shipping NetworkPolicies in production isn't writing them — it's confidence. A typo in a `podSelector` or a missing `to:` block can blackhole half a service in a heartbeat. The conventional answer is "test in staging", but staging traffic shapes never match production.
+
+`AuditNetworkPolicy` lets you apply your candidate policy to live production traffic, watch for false positives in the audit stream, then promote with a one-line `kind:` change once you're confident.
+
+## Prior art
+
+This pattern is directly modelled on Calico's [`StagedKubernetesNetworkPolicy`](https://docs.tigera.io/calico/latest/reference/resources/stagednetworkpolicy). The differences:
+
+- Calico evaluates staged policies *alongside* its own dataplane. kguardian is observability-only and runs over the live eBPF flow stream from the controller — you can use it with any CNI (Cilium, Calico, OVN, kindnet, etc.).
+- Calico's promotion path renames the resource kind. kguardian uses the same approach: copy the spec, change `kind: AuditNetworkPolicy` to `kind: NetworkPolicy`, apply with kubectl. Your CNI then enforces it.
+- Cilium has [`policyAuditMode`](https://docs.cilium.io/en/stable/security/policy-creation/) but it's a cluster-wide agent flag and disables enforcement entirely; per-policy audit was [closed `not planned`](https://github.com/cilium/cilium/issues/40621). The CRD-per-policy model that Calico (and now kguardian) use is what people actually want.
+
+## How it works
+
+```
+┌──────────────────┐  flow events    ┌──────────┐  POST /evaluate   ┌────────────┐
+│ kguardian-       │ ──────────────▶ │ broker   │ ────────────────▶ │ evaluator  │
+│ controller (eBPF)│                 │          │                   │            │
+└──────────────────┘                 └────┬─────┘                   └─────┬──────┘
+                                          │                               │ watches
+                                  audit_verdicts                          │ AuditNetworkPolicy CRDs
+                                  (Postgres)                              │ + Pods + Namespaces
+                                          │                               │
+                                          ▼                               ▼
+                                 frontend "Would-Deny" view        status.evaluation
+                                                                  + would-deny logs
+```
+
+1. The controller observes every TCP/UDP connection on each node (no change from before).
+2. The broker forwards each flow to the evaluator's `/evaluate` endpoint.
+3. The evaluator looks up which `AuditNetworkPolicy` resources select either side of the flow, runs the standard NetworkPolicy semantics over the rule set, and returns a verdict per (policy, direction).
+4. `WouldDeny` verdicts are persisted in `audit_verdicts` and surface as logs and cumulative counts in `.status.evaluation` — counts accumulate from evaluator start and reset when the evaluator restarts. (Kubernetes Events on the policy are planned.) The broker's `/metrics` endpoint exposes audit pipeline health (`broker_audit_dropped_total`, `broker_audit_inflight_available`), not would-deny counts.
+
+## Example
+
+Apply this to a namespace and watch the evaluator's logs:
+
+```yaml
+apiVersion: kguardian.dev/v1alpha1
+kind: AuditNetworkPolicy
+metadata:
+  name: payments-isolation
+  namespace: prod
+spec:
+  podSelector:
+    matchLabels:
+      app: payments
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: frontend
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+```
+
+`kubectl get auditnetworkpolicy payments-isolation -n prod` shows a `WOULD-DENY` column populated by the cumulative count (since evaluator start; resets on restart). `kubectl describe` shows the most frequent offenders.
+
+## Promoting to enforced
+
+When you're satisfied the would-deny set is empty (or the false positives have all been triaged), promote:
+
+Open **Audit Verdicts** in the UI and choose **Enforce a policy**. It shows the audit policy as a `NetworkPolicy`, with a warning when connections it would deny were seen, or when the namespace already has a `NetworkPolicy` of that name. Copy or download it, review it, and apply it:
+
+```sh
+kubectl apply -f prod-payments-isolation-networkpolicy.yaml
+kubectl delete auditnetworkpolicy payments-isolation -n prod
+```
+
+A script gets the same from the Broker, with a [read token or an API key](/guides/api-keys):
+
+```sh
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/audit/policies \
+  | jq -r '.policies[] | select(.namespace == "prod" and .name == "payments-isolation") | .documents[].yaml'
+```
+
+The rules are the same. Labels are kept, except those by which Argo CD, Flux and Helm recognise what they manage: with such a label on it, they could delete the new policy. Annotations are not copied.
+
+Your CNI now enforces the policy. The evaluator stops watching it.
+
+## Tracking evaluator progress — `status.observedGeneration`
+
+After you edit an `AuditNetworkPolicy` (e.g. broaden a `to:` selector) the evaluator picks the new spec up and starts evaluating *new* flows against it. The CRD exposes `.status.observedGeneration` so you know when that has happened:
+
+```sh
+kubectl get auditnetworkpolicy payments-isolation -n prod \
+  -o jsonpath='{.metadata.generation} → {.status.observedGeneration}{"\n"}'
+# e.g.  4 → 4   ← evaluator is on the latest spec
+# e.g.  4 → 3   ← still working through your last edit
+```
+
+The evaluator advances `observedGeneration` once a new flow has been evaluated against the new spec (status is flushed roughly every 30 seconds). It does not re-evaluate historical traffic — with no new traffic, `observedGeneration` never advances. Verdicts recorded before your edit stay in the cumulative totals, so don't trust the `WOULD-DENY` count for tuning decisions until the two numbers match and fresh traffic has flowed under the new spec.
+
+## Querying verdicts directly
+
+The frontend's Would-Deny view consumes the broker's
+[`GET /audit/verdicts`](/api-reference/endpoints/audit-verdicts)
+endpoint. The same endpoint is what to hit from your own tooling
+(scripted reports, periodic export, etc.):
+
+```bash
+# Latest 25 WouldDeny verdicts for one policy in the prod namespace
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/audit/verdicts?policy=web-deny&namespace=prod&verdict=WouldDeny&limit=25'
+```
+
+Filters are server-side and index-backed; `?namespace=` (empty
+value) is the legitimate selector for cluster-scoped policy
+verdicts. The result is ordered `(observed_at DESC, id DESC)` so
+external paginators can cursor on the BIGSERIAL `id`. See the
+endpoint reference for the full contract.
+
+## Cluster-scoped policies — `AuditClusterNetworkPolicy`
+
+For cross-namespace audits (e.g. "what would happen if I default-denied ingress on every workload across the cluster?") use the cluster-scoped sibling. The spec is identical to `AuditNetworkPolicy` but adds a top-level `namespaceSelector` (nil/empty matches all namespaces) and is itself cluster-scoped. Within each matching namespace the rule evaluation is identical.
+
+```yaml
+apiVersion: kguardian.dev/v1alpha1
+kind: AuditClusterNetworkPolicy
+metadata:
+  name: platform-default-deny
+spec:
+  namespaceSelector:
+    matchLabels:
+      team: platform
+  podSelector: {}
+  policyTypes: [Ingress]
+  # no ingress rules → default-deny ingress for every pod in
+  # any namespace labelled team=platform
+```
+
+Enforcing it works the same way. A `NetworkPolicy` is about one namespace, so you get one for each namespace the `namespaceSelector` matches at that moment. A namespace created later is not covered: export again, or use your CNI's own cluster-wide policy, such as Calico's `GlobalNetworkPolicy` or the upstream `AdminNetworkPolicy`.
+
+## What kguardian does *not* do
+
+- It does not enforce anything by itself. With an `AuditNetworkPolicy` in place *all traffic flows*, unless you switch on the [connection guard](/concepts/connection-guard) and annotate the policy for it. Otherwise promote the policy as above and rely on your CNI.
+- It does not aggregate verdicts across multiple evaluator replicas — the evaluator's status updater is single-replica by design (a Helm guardrail blocks `replicaCount > 1`). Multi-replica HA is a future story.
+
+## Limits + caveats
+
+The matcher implements podSelector + namespaceSelector + numeric port + endPort range + named-port + ipBlock (CIDR + except). Edge cases that warrant care:
+
+- **Empty `from:` / `to:`** matches *all* peers — the same trap as upstream NetworkPolicy.
+- **Empty `ingress: []` / `egress: []`** is a default-deny in the relevant direction. If a policy's `policyTypes` includes a direction with no rules, every flow in that direction is "would-deny".
+- **Selector rules need a peer the Broker named and the Evaluator can confirm.** A `podSelector` / `namespaceSelector` rule matches a peer only when the Broker resolved the peer address to a pod-network pod as the flow was ingested, and the Evaluator finds that pod still holding that address. Every other peer is matched by address alone, so only `ipBlock` rules and rules with an empty `from:` / `to:` can match it: a host-network pod (its address is the node's), an address the Broker could not resolve, and a named pod that is gone, has run to completion or no longer holds the address. The stored `reason` does not tell an unknown peer from one that was known and did not match: both read `no ingress rule matched both peer and port` (or `egress`).
+- **A Service is judged by the pods behind it.** Where the recorded destination is a ClusterIP (Cilium's kube-proxy replacement rewrites it at `connect()`, kube-proxy does not), the Evaluator takes the running pods the Service selects now and the port the Service sends to, as a policy does. `Allow` means every one of them is allowed; the `reason` says when only some are not. An `ipBlock` with the ClusterIP in it matches nothing, as it would not under enforcement. For a Service without a selector, such as `default/kubernetes`, what is behind it is not known: the verdict is `WouldDeny` unless a rule allows any address, and the `reason` asks you to check.
+- **Some connections no policy can stop.** A pod reaching itself, and its own node reaching it, which includes the kubelet's probes, are `Allow` whatever the rules say. A pod on the node's network is outside every NetworkPolicy and gets no verdict.
+- **A flow is judged when it is first seen, and about every 6 hours while it goes on.** A policy you add is compared with a running connection within that time, and with a new one at once. The verdict table keeps one row per verdict and day, with the time it was last given; `.status.evaluation` counts each time. A flow that reached the Broker before its peer's pod spec was judged without the peer, so a selector rule can show a `WouldDeny` for it until it is judged again.
+- **A pod-to-pod connection is captured at both ends**, as an egress flow at the client and an ingress flow at the server. Each is evaluated in the direction it was captured in only, so the verdict table and `.status.evaluation` count the connection once per policy. Upgrade the Evaluator before the Broker. An Evaluator older than the Broker ignores the direction the Broker sends and counts both directions of every flow in `.status.evaluation`, which can then contradict the verdict table, and it trusts a peer's name without checking its address, so a stale name can produce an `Allow`. The verdict table itself still holds one verdict per captured flow.
+- **Named ports** are resolved against the destination pod's `spec.containers[].ports[]` declarations. A named port matches only when both the name and the observed `containerPort` line up.
+- **`ipBlock`** matches against the peer's L3 address as observed by the eBPF controller. Flows with unknown IPs (e.g. malformed eBPF events) are non-matches, not silent allows.
+- **UDP is evaluated in both directions** from Controller 1.18 on. Who sent the first packet decides which side's ingress and which side's egress policy a flow belongs to ([how that is worked out](/concepts/ebpf-monitoring#network-traffic-monitoring)). Earlier Controllers did not see UDP arrive, so ingress policies got no UDP verdicts.
+
+If you're carrying production-critical policy decisions on this, treat the verdicts as a strong signal but verify against your CNI's enforcement output once promoted.

@@ -1,0 +1,284 @@
+kguardian chart {{ .Chart.Version }} installed in namespace "{{ .Release.Namespace }}".
+
+{{- if .Values.database.enabled }}
+Database: in-cluster PostgreSQL {{ .Values.database.image.tag }}
+{{- if .Values.database.persistence.enabled }}
+Persistence: enabled (claim {{ .Values.database.persistence.existingClaim | default (printf "%s-data (auto-provisioned)" .Values.database.name) | quote }})
+{{- else }}
+Persistence: disabled (emptyDir; data is lost when the pod restarts)
+{{- end }}
+{{- with include "kguardian.dbMaxConnections" . }}
+max_connections: {{ . }}, sized for every broker pod of a rolling update (see database.maxConnections).
+If this release already ran broker.replicaCount >= 2 before this setting existed, the database pod
+restarts once on this upgrade to apply it.
+{{- end }}
+{{- else }}
+Database: external PostgreSQL at {{ .Values.database.external.host }}:{{ .Values.database.external.port }}
+                  user="{{ .Values.database.user }}" db="{{ .Values.database.databaseName }}" sslmode="{{ .Values.database.external.sslMode }}"
+                  password from Secret "{{ include "kguardian.dbSecretName" . }}" (key="{{ .Values.database.passwordSecretKey }}")
+Its max_connections must be at least {{ include "kguardian.dbConnectionsRequired" . }}: (broker.replicaCount {{ .Values.broker.replicaCount }}
++ rolling-update surge) x broker pool {{ include "kguardian.brokerPoolSize" . }} + 13 for other clients. The chart cannot check this.
+{{- end }}
+
+{{- if and .Values.database.enabled .Values.database.persistence.enabled (hasPrefix "18" .Values.database.image.tag) }}
+
+UPGRADING FROM POSTGRESQL 15 -> 18
+==================================
+PostgreSQL major-version data directories are not forward-compatible.
+If your existing PVC was initialised by a previous chart release running
+PostgreSQL 15, the database pod will crashloop with:
+
+  "database files are incompatible with server"
+
+To resolve, choose one:
+
+  1. Run pg_upgrade against the data directory before reinstalling
+     (preserves data). Steps in: charts/kguardian/UPGRADING.md
+
+  2. Drop the existing PVC and let kguardian repopulate from cluster
+     state (acceptable when the database holds only observability data).
+
+For fresh installs this notice does not apply.
+{{- end }}
+
+{{- with include "kguardian.frontendAllowedHosts" . }}
+
+UI host check: the UI answers only these host names (plus localhost and IP addresses):
+  {{ . | replace "," ", " }}
+Any other name gets a 403 ("Blocked request. This host ... is not allowed").
+Add names users open the UI on that the chart cannot see (a server-alias, a
+load balancer's DNS name) to frontend.allowedHosts.
+{{- else }}
+
+UI host check: OFF. The UI answers any host name, so a web page can reach its
+/api proxy (and the broker read token it holds) through DNS rebinding. The
+chart turns the check on only when it knows the names: named frontend.ingress
+or frontend.sso hosts (a rule or hostname with no host is a catch-all), or
+frontend.allowedHosts. Restrict it to the names users open the UI on:
+  --set 'frontend.allowedHosts={kguardian.example.com}'
+{{- end }}
+
+{{- if not .Values.broker.auth.enabled }}
+
+Broker API auth: OFF. Any pod that can reach the "{{ .Values.broker.service.name }}" Service can
+read everything the Broker has collected and write forged rows (pod specs,
+syscalls, seccomp status). broker.networkPolicy narrows who can reach it; it
+does not authenticate them. Turn auth on, and Helm makes the tokens:
+  --set broker.auth.enabled=true
+{{- else if not .Values.broker.auth.existingSecret }}
+
+Broker API auth: ON, with the tokens in Secret "{{ include "kguardian.brokerAuthSecret" . }}". The UI and
+the other components have theirs. A script needs the key `read` of that Secret.
+{{- if not (lookup "v1" "Namespace" "" "kube-system") }}
+This render could not look at a cluster, so it has NO such Secret, and the pods wait
+until you make it:
+  kubectl -n {{ include "kguardian.namespace" . | trim }} create secret generic {{ include "kguardian.brokerAuthSecret" . }} \
+    --from-literal=read="$(openssl rand -hex 32)" \
+    --from-literal=ingest="$(openssl rand -hex 32)"
+{{- end }}
+{{- end }}
+
+To check status:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+{{- if .Values.broker.helmTest.enabled }}
+
+To verify the broker can reach the database AND its schema migrations
+applied (this checks both at once via the broker's /health endpoint):
+  helm test -n {{ .Release.Namespace }} {{ .Release.Name }}
+{{- end }}
+
+{{- if .Values.broker.metrics.serviceMonitor.enabled }}
+
+Prometheus scraping is wired up. The broker exposes:
+  broker_db_schema_ready, broker_db_reachable, broker_audit_enabled,
+  broker_audit_inflight_available, broker_db_pool_idle, broker_db_pool_max,
+  broker_uptime_seconds
+Suggested alerts:
+  - schema_ready=0 for 5m
+  - db_reachable=0 for 1m
+  - inflight_available=0 for 10m → raise broker.audit.inflightPermits (default 16)
+  - db_pool_idle=0 for 10m       → raise broker.dbPoolMaxSize (default 32)
+{{- end }}
+
+{{- if and .Values.database.enabled .Values.database.persistence.enabled .Values.database.persistence.preUpgradeBackup }}
+
+A pg_dumpall runs as a pre-upgrade hook before each helm upgrade.
+Retrieve the most recent dump with:
+  kubectl -n {{ .Release.Namespace }} logs job/{{ .Values.database.name }}-pre-upgrade-backup \
+    > kguardian-db-$(date +%Y%m%d-%H%M).sql
+{{- end }}
+
+{{- if .Values.evaluator.enabled }}
+
+The audit-mode evaluator is enabled. Define AuditNetworkPolicies as
+you would NetworkPolicies; kguardian will report would-deny verdicts
+on .status.evaluation and via the broker's /audit/verdicts endpoint
+without actually dropping traffic. When you're satisfied with an
+audit's results, "Enforce a policy" under Audit Verdicts in the UI writes
+the NetworkPolicy for you to apply.
+{{- end }}
+{{- if .Values.supplychain.enabled }}
+
+The supplychain component is enabled (preview). It reads Trivy Operator
+VulnerabilityReports/SbomReports (read-only) and
+{{- if .Values.supplychain.brokerIngest.enabled }} sends them to the Broker. Its log:
+{{- else }} only logs what it would
+send. Set supplychain.brokerIngest.enabled=true to send it to the Broker:
+{{- end }}
+  kubectl -n {{ include "kguardian.namespace" . | trim }} logs deploy/{{ .Values.supplychain.service.name }}
+{{- if and (include "kguardian.supplychainNodeSource" .) (not .Values.supplychain.grype.enabled) }}
+Node SBOM source: ON but idle. It matches node catalog SBOMs with the Grype
+matcher, which is off: set supplychain.grype.enabled=true to use it.
+{{- end }}
+{{- end }}
+{{- $nc := include "kguardian.nodeCatalog" . | fromJson }}
+{{- if $nc.enabled }}
+
+Node catalog: ENABLED (epoch {{ $nc.epoch }}{{ if not $nc.grants }}, grants PAUSED by nodeCatalog.grants=false{{ end }}).
+Each Controller pod runs a cataloger sidecar; SBOMs need the "{{ $nc.catalogKey }}"
+key in Secret "{{ include "kguardian.brokerAuthSecret" . }}" (optional: without it nothing is cataloged).
+{{- if .Values.broker.auth.existingSecret }}
+If External Secrets, Sealed Secrets or GitOps manage that Secret, add the key at its source.
+Otherwise add it with:
+  kubectl -n {{ include "kguardian.namespace" . | trim }} patch secret {{ .Values.broker.auth.existingSecret }} \
+    -p "{\"stringData\":{\"{{ $nc.catalogKey }}\":\"$(openssl rand -hex 32)\"}}"
+  kubectl -n {{ include "kguardian.namespace" . | trim }} rollout restart deploy/{{ include "kguardian.name" . }}-broker ds/{{ include "kguardian.name" . }}-controller
+{{- end }}
+Coverage and per-node state:
+  GET /catalog/coverage and GET /catalog/status?node=<name> on the Broker (read scope)
+{{- if not (and .Values.supplychain.enabled .Values.supplychain.grype.enabled (include "kguardian.supplychainNodeSource" .)) }}
+Node SBOMs are stored but not matched for vulnerabilities until supplychain.enabled,
+supplychain.grype.enabled and supplychain.sources.node.enabled (which follows nodeCatalog.enabled) are on.
+{{- end }}
+Upgrade with -f <values> or --reset-then-reuse-values (Helm 3.14+) rather than --reuse-values,
+which keeps the previous chart's defaults (new keys then take the chart's built-in defaults).
+{{- end }}
+{{- if include "kguardian.llmBridgeEnabled" . }}
+
+AI assistant: ENABLED (llm-bridge — tools and policy/seccomp generation run in-process).
+{{- if .Values.ai.provider }}
+Provider: {{ .Values.ai.provider }}, key from Secret "{{ .Values.ai.secret }}".
+{{- else }}
+Provide an LLM provider key. The one-line way is a single Secret:
+  kubectl create secret generic my-llm-key --from-literal=api-key=sk-...
+  helm upgrade ... --set ai.provider=anthropic --set ai.secret=my-llm-key
+(or configure providers individually via llmBridge.secrets.*).
+{{- end }}
+{{- if .Values.ai.baseUrl }}
+Gateway: {{ .Values.ai.baseUrl }}{{ if .Values.ai.model }} (model {{ .Values.ai.model }}){{ end }}
+kguardian appends the provider's request path to that base verbatim — if the
+gateway serves it under /v1, that /v1 must be in ai.baseUrl.
+{{- end }}
+{{- /* Through a variable: llmBridge.networkPolicy is absent after --reuse-values from an older release (see llm-bridge/networkpolicy.yaml). */}}
+{{- $llmNetpol := .Values.llmBridge.networkPolicy }}
+{{- if $llmNetpol.enabled }}
+Ingress: NetworkPolicy "{{ .Values.llmBridge.service.name }}" admits the UI pods{{ with $llmNetpol.allowFrom }} and the {{ len . }} peer(s) listed in llmBridge.networkPolicy.allowFrom{{ end }}.
+It is not airtight: a pod's own node is always admitted, so a host-network pod there
+still reaches llm-bridge. It has no effect unless the cluster's CNI enforces NetworkPolicy.
+{{- else }}
+Ingress: no chart NetworkPolicy. Unless you restrict it yourself, any pod that
+can route to the "{{ .Values.llmBridge.service.name }}" Service can reach the assistant's chat route.
+To close the pod network to all but the UI pods (needs a NetworkPolicy-enforcing CNI):
+  --set llmBridge.networkPolicy.enabled=true
+{{- end }}
+{{- if .Values.ai.mcp.enabled }}
+
+MCP endpoint: ENABLED at /mcp on port {{ .Values.llmBridge.container.port }} ({{ if .Values.ai.mcp.auth.existingSecret }}bearer token from Secret "{{ .Values.ai.mcp.auth.existingSecret }}"{{ else }}NO AUTH — ai.mcp.auth.allowUnauthenticated=true{{ end }}).
+Reach it from your workstation:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Values.llmBridge.service.name }} {{ .Values.llmBridge.service.port }}:{{ .Values.llmBridge.service.port }}
+Then point an MCP client at http://localhost:{{ .Values.llmBridge.service.port }}/mcp
+{{- if not .Values.ai.mcp.auth.existingSecret }}
+{{- if $llmNetpol.enabled }}
+Every peer the llm-bridge NetworkPolicy admits, and anything on the llm-bridge pods'
+own nodes, can read your cluster telemetry from /mcp without a token. Set
+ai.mcp.auth.existingSecret to require one.
+{{- else }}
+Anything that can reach this Service can read your cluster telemetry. Put a
+NetworkPolicy in front of llm-bridge (llmBridge.networkPolicy.enabled=true),
+or set ai.mcp.auth.existingSecret.
+{{- end }}
+{{- end }}
+{{- else }}
+
+MCP endpoint: disabled. Serve kguardian's tools to external MCP clients with:
+  --set ai.mcp.enabled=true --set ai.mcp.auth.existingSecret=<token-secret>
+{{- end }}
+{{- $chatSecret := ((.Values.ai.chat | default dict).auth | default dict).existingSecret | default "" | toString | trim }}
+{{- $bridgeAge := include "kguardian.imageAge" (dict "image" .Values.llmBridge.image "max" "1.13.2") }}
+{{- $frontendAge := include "kguardian.imageAge" (dict "image" .Values.frontend.image "max" "1.21.1") }}
+{{- if $chatSecret }}
+
+Chat route: the bearer token in Secret "{{ $chatSecret }}" is mounted on llm-bridge and the frontend.
+llm-bridge requires it on /api/chat/stream, and the UI's /llm-api proxy sends it. Reaching the
+route is not enough to use it: a request without the token gets a 401.
+{{- if and (eq $bridgeAge "new") (eq $frontendAge "new") }}
+The chart checked both image tags: they are newer than llm-bridge v1.13.2 and frontend v1.21.1,
+the last releases that ignore the token.
+{{- else }}
+The chart could not check the {{ if ne $bridgeAge "new" }}llm-bridge{{ if ne $frontendAge "new" }} and frontend{{ end }}{{ else }}frontend{{ end }} image: a digest, or a tag that is not a version,
+does not say what the image contains. Releases up to llm-bridge v1.13.2 and frontend v1.21.1
+ignore the token: an llm-bridge that old leaves the route OPEN, and a frontend that old sends
+none, so the assistant gets 401s.
+{{- end }}
+Confirm the route takes the token (the line is logged once, at startup, at info level):
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Values.llmBridge.service.name }} | grep 'Chat endpoint'
+must print: Chat endpoint: /api/chat/stream (auth: bearer token required)
+{{- end }}
+{{- with include "kguardian.allowedModels" . }}
+
+Model allowlist: a chat request may name only {{ . | replace "," ", " }} (ai.allowedModels).
+{{- if eq $bridgeAge "new" }}
+The chart checked the llm-bridge image tag: it is newer than llm-bridge v1.13.2, the last
+release that ignores the list.
+{{- else }}
+The chart could not check the llm-bridge image: a digest, or a tag that is not a version, does
+not say what the image contains. Releases up to llm-bridge v1.13.2 ignore the list and pass
+any model through.
+{{- end }}
+Confirm the list is in force (the line is logged once, at startup, at info level):
+  kubectl -n {{ $.Release.Namespace }} logs deploy/{{ $.Values.llmBridge.service.name }} | grep 'Models a request may name'
+must print the ids above.
+{{- end }}
+{{- else }}
+
+AI assistant: disabled. Enable it with one value, one provider, one secret:
+  kubectl create secret generic my-llm-key --from-literal=api-key=sk-...
+  --set ai.enabled=true --set ai.provider=anthropic --set ai.secret=my-llm-key
+{{- if .Values.ai.mcp.enabled }}
+NOTE: ai.mcp.enabled=true has no effect while the assistant is off — the
+llm-bridge that would serve /mcp is not deployed. Set ai.enabled=true too.
+{{- end }}
+{{- end }}
+{{- $roles := .Values.frontend.roles | default dict }}
+{{- if eq (toString $roles.enabled) "true" }}
+
+UI roles: on. People see only what frontend.roles.rules gives them.
+{{- if ne (include "kguardian.imageAge" (dict "image" .Values.frontend.image "max" "1.21.1")) "new" }}
+The chart could not check the frontend image: a digest, or a tag that is not a version, does not
+say what the image contains. Releases up to frontend v1.21.1 know no roles and show everyone
+everything. This must print "enabled":true:
+  kubectl -n {{ include "kguardian.namespace" . }} port-forward svc/{{ .Values.frontend.service.name }} 8080:{{ .Values.frontend.service.port }}
+  curl -s http://localhost:8080/access.json
+{{- end }}
+{{- else if $roles.rules }}
+
+UI roles: OFF. frontend.roles.rules has no effect until frontend.roles.enabled is true.
+{{- end }}
+{{- if .Values.telemetry.enabled }}
+
+Telemetry: the broker performs a daily anonymous version check-in. It sends
+13 fields: a random install UUID; the Broker, chart and Kubernetes versions;
+node count and CPU architecture; cloud provider, distribution, CNI, IP family
+and node OS, each from a fixed list; a size bucket for the number of pods; and
+which of AI, audit, Broker NetworkPolicy and SSO are on. No names, addresses
+or workload data. It powers the update notice in the UI and is the project's
+only usage signal. Each field is described at:
+  https://docs.kguardian.dev/telemetry
+Disable it at any time with:
+  --set telemetry.enabled=false
+{{- else }}
+
+Telemetry: DISABLED (telemetry.enabled=false) — no version check-in
+requests will be made. Update notices in the UI are unavailable.
+{{- end }}

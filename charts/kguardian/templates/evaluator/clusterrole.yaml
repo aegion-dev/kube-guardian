@@ -1,0 +1,166 @@
+{{- if .Values.evaluator.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kguardian.name" . }}-evaluator
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+rules:
+  # Read pod + namespace state for selector evaluation.
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+  # Read the NetworkPolicies actually installed in the cluster, to
+  # classify a reported drop by whether one could have caused it. The
+  # drop probe observes a TCP handshake that never completed and cannot
+  # see why; without this the evaluator reports every drop cause as
+  # "unknown", which is honest but unhelpful. Read-only, and its own
+  # informer is deliberately excluded from the startup sync gate so an
+  # evaluator that rolls out ahead of this rule still starts.
+  - apiGroups: ["networking.k8s.io"]
+    resources: [networkpolicies]
+    verbs: [list, watch]
+  # Watch the AuditNetworkPolicy CRDs via the dynamic client.
+  - apiGroups: [kguardian.dev]
+    resources: [auditnetworkpolicies, auditclusternetworkpolicies]
+    verbs: [get, list, watch]
+  # Allow the evaluator to write back rolling-window evaluation summary
+  # via the status subresource. Spec edits are not granted.
+  - apiGroups: [kguardian.dev]
+    resources: [auditnetworkpolicies/status, auditclusternetworkpolicies/status]
+    verbs: [get, update, patch]
+  {{- if .Values.evaluator.applicationSecurityProfiles.enabled }}
+  # ApplicationSecurityProfile (#1533): read the resources users create
+  # and write their status with server-side apply (a PATCH on the status
+  # subresource). No create/delete/update, and no spec writes: creating a
+  # profile and accepting a revision stay with the user.
+  - apiGroups: [kguardian.dev]
+    resources: [applicationsecurityprofiles]
+    verbs: [list, watch]
+  - apiGroups: [kguardian.dev]
+    resources: [applicationsecurityprofiles/status]
+    verbs: [patch]
+  {{- end }}
+  {{- if include "kguardian.imageTrustEnabled" . }}
+  # ImageTrustPolicy evaluation (#1533 P2-2): list the policies, write only
+  # their status (server-side apply, a PATCH on the status subresource).
+  - apiGroups: [kguardian.dev]
+    resources: [imagetrustpolicies, clusterimagetrustpolicies]
+    verbs: [list]
+  - apiGroups: [kguardian.dev]
+    resources: [imagetrustpolicies/status, clusterimagetrustpolicies/status]
+    verbs: [patch]
+  {{- end }}
+  {{- if include "kguardian.rbacInventoryEnabled" . }}
+  # RBAC inventory (#1533): list who is allowed to do what. No get or watch,
+  # and never a write: this role must not be able to change RBAC.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, clusterroles, rolebindings, clusterrolebindings]
+    verbs: [list]
+  {{- end }}
+  {{- if include "kguardian.outsideAccessEnabled" . }}
+  # Outside access: what opens a pod to addresses outside the cluster.
+  - apiGroups: [""]
+    resources: [services, nodes]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [list]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses, gateways, httproutes, grpcroutes, tlsroutes, tcproutes, udproutes]
+    verbs: [list]
+  # Other routers are not read, only looked for: while one is in use, a pod
+  # without a known way in is unknown.
+  - apiGroups: [networking.istio.io]
+    resources: [gateways]
+    verbs: [list]
+  - apiGroups: [traefik.io, traefik.containo.us]
+    resources: [ingressroutes, ingressroutetcps, ingressrouteudps]
+    verbs: [list]
+  - apiGroups: [projectcontour.io]
+    resources: [httpproxies]
+    verbs: [list]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    verbs: [list]
+  - apiGroups: [getambassador.io]
+    resources: [mappings, tcpmappings]
+    verbs: [list]
+  - apiGroups: [configuration.konghq.com]
+    resources: [tcpingresses, udpingresses]
+    verbs: [list]
+  - apiGroups: [apisix.apache.org]
+    resources: [apisixroutes]
+    verbs: [list]
+  - apiGroups: [gateway.solo.io]
+    resources: [virtualservices]
+    verbs: [list]
+  - apiGroups: [k8s.nginx.org]
+    resources: [virtualservers, transportservers]
+    verbs: [list]
+  - apiGroups: [networking.internal.knative.dev]
+    resources: [ingresses]
+    verbs: [list]
+  - apiGroups: [elbv2.k8s.aws, eks.amazonaws.com]
+    resources: [targetgroupbindings]
+    verbs: [list]
+  - apiGroups: [networking.gke.io]
+    resources: [servicenetworkendpointgroups]
+    verbs: [list]
+  {{- end }}
+  {{- if ne (include "kguardian.connectionGuardMode" .) "off" }}
+  # Connection guard: a pod that may reach what is behind a Service may use the
+  # Service's address.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  {{- end }}
+  {{- if include "kguardian.configMapSecretsEnabled" . }}
+  # The ConfigMaps running pods name. No list: it cannot look for others.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  {{- end }}
+  {{- if include "kguardian.netpolInventoryEnabled" . }}
+  # Network policy inventory: Cilium's policies (NetworkPolicies are above).
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies]
+    verbs: [list]
+  # Which pods Cilium manages: its policies do not reach the others.
+  - apiGroups: [cilium.io]
+    resources: [ciliumendpoints]
+    verbs: [list]
+  # Other engines' policies are not evaluated, only looked for: while one
+  # exists, no workload's coverage is certain.
+  - apiGroups: [crd.projectcalico.org, projectcalico.org]
+    resources: [networkpolicies, globalnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [crd.antrea.io]
+    resources: [networkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [adminnetworkpolicies, baselineadminnetworkpolicies, clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.k8s.aws]
+    resources: [clusternetworkpolicies, applicationnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [networking.gke.io]
+    resources: [fqdnnetworkpolicies]
+    verbs: [list]
+  - apiGroups: [k8s.ovn.org]
+    resources: [egressfirewalls]
+    verbs: [list]
+  {{- end }}
+  # Emit Kubernetes Events on the AuditNetworkPolicy when a flow would
+  # be denied (post-MVP — RBAC pre-granted so it's ready when the
+  # event-emission code lands).
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+{{- end }}

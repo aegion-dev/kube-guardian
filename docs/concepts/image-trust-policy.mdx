@@ -1,0 +1,212 @@
+---
+title: "ImageTrustPolicy"
+description: "Say who must have signed your images, and see which running containers would fail"
+icon: "signature"
+---
+
+`ImageTrustPolicy` (namespaced) and `ClusterImageTrustPolicy` (cluster-wide,
+with a `namespaceSelector`) say who must have signed the images your
+workloads run. Like [`AuditNetworkPolicy`](/concepts/audit-network-policy)
+they only report: the kguardian evaluator compares every running container
+with the signatures kguardian verified and writes what would be denied to
+the policy's status. There is no webhook. Nothing is admitted, blocked or
+changed.
+
+## What it needs
+
+- `supplychain.signatureDiscovery.enabled: true`: the supplychain component
+  checks who signed every running digest (keyless identity, a configured
+  key, unsigned, invalid, or unknown). See
+  [Signature endpoints](/api-reference/endpoints/attestations).
+- The evaluator (on by default). `evaluator.imageTrust.enabled` follows
+  signature discovery unless set.
+- The two CRDs. The chart installs and upgrades them as release resources
+  (`evaluator.imageTrust.installCRDs`, default `true`, kept on
+  `helm uninstall`). If they were installed another way, see the chart's
+  UPGRADING.md before upgrading. Without them the evaluator logs once and
+  evaluates nothing.
+
+## Example
+
+```yaml
+apiVersion: kguardian.dev/v1alpha1
+kind: ImageTrustPolicy
+metadata:
+  name: release-signed
+  namespace: shop
+spec:
+  images:
+    - ghcr.io/example/**        # "*" = one path segment, "**" = any
+  authorities:
+    - name: ci
+      keyless:
+        issuer: https://token.actions.githubusercontent.com
+        subjectRegExp: https://github\.com/example/.+/\.github/workflows/release\.yaml@refs/tags/v.+
+    - name: legacy-key
+      key:
+        publicKey: |
+          -----BEGIN PUBLIC KEY-----
+          ...
+          -----END PUBLIC KEY-----
+  attestations:
+    - predicateType: https://slsa.dev/provenance/v1
+      sourceRepoRegExp: https://github\.com/example/.+
+```
+
+- An image is trusted when a signature from **any** authority verified,
+  and every listed attestation is attached, verified and signed by one of
+  them.
+- `keyless` needs an issuer and a subject, each exact or a regular
+  expression. Regular expressions must match the **whole** value.
+- `key` takes the PEM or its `fingerprint` (sha256 of the DER public key,
+  as kguardian reports it). kguardian's supplychain component must hold
+  the same key (`supplychain.signatureDiscovery.publicKeys`) to verify
+  those signatures; otherwise they read as `key-not-verified`.
+- `images` is matched against the image repository
+  (`docker.io/library/nginx`). Empty matches every image.
+
+## Status
+
+```
+$ kubectl get itp -n shop
+NAME             STATE        CONTAINERS   WOULD-DENY   UNKNOWN   LAST-EVALUATED   AGE
+release-signed   evaluated    12           2            1         4m               3d
+```
+
+`STATE` says whether there is a current evaluation: `evaluated`;
+`never-read` (the broker has never been read); `broker-unavailable` or
+`broker-unauthorized` (every container is `Unknown`). Without a current
+evaluation the counts are left out of status, so their columns are blank,
+never a reassuring `0`; the containers last known are still listed in
+`findings` with the reason. The `BrokerRead` condition carries the same with a reason
+(`Read`, `NeverRead`, `BrokerUnavailable`, `BrokerUnauthorized`) and a
+coarse cause such as `connection failed`, `timed out`, `TLS verification failed` or `status 503`. The
+broker's address and the raw error are never written to status; the
+evaluator logs them.
+
+`status.evaluation` has the counts and up to 20 `findings` (would-deny
+first):
+
+| `verdict` | `reason` | Meaning |
+|---|---|---|
+| `WouldDeny` | `unsigned` | No signature at all. |
+| | `invalid` | Signatures exist and none verify. |
+| | `untrusted-signer` | Signed, but not by any authority in this policy. |
+| | `key-not-verified` | Signed with a key kguardian does not hold; the policy trusts a key, so give it to supplychain. |
+| | `attestation-missing` | Signed, but a required attestation is absent, unverified, or signed by someone else. |
+| `Unknown` | `not-checked` | kguardian has no signature result for the image yet. |
+| | `registry_auth`, `rate_limited`, ... | Discovery could not check it (a private image, for example). |
+| | `no_signer_identity` | The result says verified but names no signer (no issuer and SAN, or a key signer without its fingerprint; blank or padded values count as missing), so no authority can match it. |
+| | `namespace-unknown` | A cluster policy with a `namespaceSelector`, and a namespace the evaluator's cache does not know yet. |
+| | `broker-unavailable` | The broker could not be read for longer than 3x the interval; `status.message` has the error and the last successful read. |
+| | `broker-unauthorized` | The broker rejected the evaluator's token (401/403); reported at once. |
+
+Unknown is never counted as trusted. An enforcing policy would most likely
+deny these images, so treat them as findings to resolve.
+
+`status.error` is set when the spec cannot be evaluated (a bad regular
+expression or key). `evaluation.lastEvaluated` is when the running
+containers were last read from the broker; `lastChanged` is when the
+verdicts last changed, so status is written once per interval while the
+broker is readable. It is written with server-side apply, so a finding or
+error that no longer holds is removed, not left behind.
+
+If the broker cannot be read, the last verdicts stay for up to 3x the
+interval; after that every container is reported `Unknown`
+(`broker-unavailable`), never as its last verdict. A rejected token makes
+them `Unknown` at once.
+
+The evaluator also serves the per-container results at `GET /image-trust`
+on its own port (`?namespace=`, `?verdict=`). It requires the same broker
+READ-scope token as the broker's read API (`Authorization: Bearer ...`);
+with broker auth off it is open, like the broker. The broker serves them too,
+bounded and with workload filters, at
+[`GET /image-trust`](/api-reference/endpoints/attestations#get-/image-trust);
+that is what the UI and
+the assistant's `explain_image_trust` tool read. To stop a pipeline unless everything is trusted, check all
+three: that there are results, and that none is denied or unknown.
+
+```bash
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/image-trust?namespace=shop' |
+  jq -e '.available and .trusted > 0 and .wouldDeny == 0 and .unknown == 0'
+```
+
+## What a signature result means
+
+With `supplychain.signatureDiscovery.enabled` kguardian looks for signatures on every running image. The
+result is on the image's page in the UI, and at `GET /images/{digest}/attestation`:
+
+| Verdict | Meaning |
+|---------|---------|
+| `verified` | A signature verified for the signer shown: a keyless identity (certificate SAN via OIDC issuer) or a configured key (name and sha256 of the key). |
+| `key_signed` | Signed with a public key kguardian was not given. The signature was **not** checked, so its signer is not known. |
+| `unsigned` | No signature, and every lookup answered. |
+| `invalid` | Signatures exist and none verified. |
+| `unknown` | Could not be checked (`REASON` says why: `registry_auth` for a private image, `rate_limited`, `timeout`, ...). Not unsigned. |
+
+<Warning>
+**Verified is not trusted.** Anyone with a Fulcio identity or a key can
+sign, and anyone who can push to the repository can attach a signature.
+Whether the signer is one you accept is what an
+ImageTrustPolicy decides.
+</Warning>
+
+An unverified signature shows its error and never a signer: an identity it
+claims is not a fact. An image with no result has not been checked, which is not unsigned.
+
+## Generating policies
+
+kguardian can write the policy for you from the signers it verified on
+running images, for three engines:
+
+| Format | Document | Audit mode |
+|---|---|---|
+| `kyverno` | `ImageValidatingPolicy` (`policies.kyverno.io/v1beta1`) | `validationActions: [Audit]`, `mutateDigest` and `verifyDigest` off so no pod is changed |
+| `policy-controller` | `ClusterImagePolicy` (`policy.sigstore.dev/v1beta1`) | `mode: warn` (policy-controller admits and warns; it has no audit-only mode) |
+| `kguardian` | `ImageTrustPolicy` / `ClusterImageTrustPolicy` | always report only |
+
+Get them in the UI under **Images**, from
+`GET /attestations/policy`, or as the `admission` artifact of a workload's
+export bundle (`ImageTrustPolicy` in audit, Kyverno `Deny` in enforce).
+
+- A repository is covered only when **every** running digest of it
+  verified. Unsigned, invalid, unchecked, unknown, and key-signed images
+  whose key kguardian does not hold are listed in the header as not
+  covered, never given a guessed signer.
+- The authorities are the signers seen. A GitHub Actions subject pinned to
+  a tag (`.../release.yaml@refs/tags/v1.2.3`) is widened to any tag of the
+  same workflow, or the next release would fail; other subjects stay
+  exact. Regular expressions are anchored.
+- SLSA provenance is required when every digest of the repository has it,
+  verified and signed by one of the authorities. policy-controller checks
+  only attestations for an authority that lists them, so the requirement
+  is a second `ClusterImagePolicy` next to the signature one.
+- Image globs follow each engine. Kyverno matches the image as the pod
+  spec writes it, so every spelling is listed, bare, with a tag and with a
+  digest: for Docker Hub `nginx`, `library/nginx`, `docker.io/nginx`,
+  `docker.io/library/nginx` and `index.docker.io/...`. policy-controller
+  matches the normalised name (`index.docker.io/library/nginx:**`).
+- The header lists every identity the policy trusts, with the images and
+  digests it was seen verifying, under "review every identity before
+  applying": they were observed on running images, not vetted. If a rogue
+  signer signed an image you run, it is in that list.
+- A pod whose image reference was malformed when reported (a control
+  character, line separator or over-long value) is kept in the inventory as
+  `malformed_reference` and listed as not covered, never dropped. The broker
+  counts these in `kguardian_image_inventory_malformed_total{field}`.
+- policy-controller only checks namespaces labelled
+  `policy.sigstore.dev/include=true`.
+
+The generated policies were checked with the Kyverno command line tool 1.19.1 against
+`registry.k8s.io/pause:3.10` (keyless: passes; with another identity, fails)
+and with policy-controller's `policy-tester` 0.15.1 against the same image
+and a cosign key-signed image (both verify; another identity or key fails).
+
+## How it works
+
+Every `evaluator.imageTrust.interval` (5 minutes) the evaluator lists the
+policies and reads `GET /attestations/running` from the broker with the
+read token: every running workload container, the digest it runs, and the
+signers kguardian verified for it. It never verifies a signature itself;
+that is the supplychain component's job.

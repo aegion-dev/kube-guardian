@@ -1,0 +1,398 @@
+{{- if .Values.supplychain.enabled }}
+{{- include "kguardian.supplychainAuthGuard" . }}
+{{- /*
+  One replica by design: the component turns report churn into
+  per-digest payloads and de-duplicates them in memory. A second replica
+  would not add capacity, only a second copy of every send.
+*/ -}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.supplychain.service.name }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  {{- if and .Values.supplychain.grype.enabled .Values.supplychain.grype.persistence.enabled }}
+  # A ReadWriteOnce DB volume cannot be attached to two pods at once.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.supplychain.service.name }}
+  template:
+    metadata:
+      {{- $sdA := .Values.supplychain.signatureDiscovery | default dict }}
+      {{- /* Keys are read at startup: a changed key or trusted root rolls the pod. */}}
+      {{- $roll := dict }}
+      {{- if and $sdA.enabled $sdA.publicKeys }}
+      {{- $_ := set $roll "checksum/signing-keys" (toYaml $sdA.publicKeys | sha256sum) }}
+      {{- end }}
+      {{- if and $sdA.enabled $sdA.trustedRoot }}
+      {{- $_ := set $roll "checksum/sigstore-root" ($sdA.trustedRoot | sha256sum) }}
+      {{- end }}
+      {{- if include "kguardian.malwareEnabled" . }}
+      {{- $_ := set $roll "checksum/freshclam" (toYaml .Values.nodeCatalog.malware.freshclam.privateMirror | sha256sum) }}
+      {{- end }}
+      {{- $ann := merge $roll (.Values.supplychain.podAnnotations | default dict) }}
+      {{- with $ann }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "kguardian.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.supplychain.service.name }}
+    spec:
+      # Never auto-mounted: a pod-level mount would reach every container,
+      # including the Grype matcher. The supplychain container alone gets a
+      # projected token, and only when it needs the API (Trivy Operator).
+      automountServiceAccountToken: false
+      {{- with .Values.supplychain.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ default "supplychain" .Values.supplychain.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.supplychain.podSecurityContext | nindent 8 }}
+      {{- $malware := include "kguardian.malwareEnabled" . }}
+      containers:
+        - name: supplychain
+          securityContext:
+            {{- toYaml .Values.supplychain.securityContext | nindent 12 }}
+          {{- if .Values.supplychain.image.sha }}
+          image: "{{ .Values.supplychain.image.repository }}@{{ .Values.supplychain.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.supplychain.image.repository }}:{{ include "kguardian.imageTag" .Values.supplychain.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.supplychain.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.supplychain.container.port }}
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: ":{{ .Values.supplychain.container.port }}"
+            - name: LOG_LEVEL
+              value: {{ .Values.supplychain.logLevel | quote }}
+            - name: TRIVY_OPERATOR_ENABLED
+              value: {{ .Values.supplychain.sources.trivyOperator.enabled | quote }}
+            - name: TRIVY_RESYNC_PERIOD
+              value: {{ .Values.supplychain.sources.trivyOperator.resyncPeriod | quote }}
+            - name: TRIVY_RECHECK_PERIOD
+              value: {{ .Values.supplychain.sources.trivyOperator.recheckPeriod | quote }}
+            - name: BROKER_URL
+              value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
+            - name: BROKER_INGEST_ENABLED
+              value: {{ .Values.supplychain.brokerIngest.enabled | quote }}
+            {{- /* Opt-in only: never follows brokerIngest.enabled. */}}
+            - name: REGISTRY_LOOKUP_ENABLED
+              value: {{ .Values.supplychain.registryLookup.enabled | default false | quote }}
+            - name: REGISTRY_ALLOW_PRIVATE
+              value: {{ .Values.supplychain.registryLookup.allowPrivateRegistries | quote }}
+            {{- /* Opt-in only: never follows brokerIngest.enabled. */}}
+            - name: REGISTRY_SBOM_ENABLED
+              value: {{ .Values.supplychain.sources.registry.enabled | default false | quote }}
+            - name: REGISTRY_SBOM_INTERVAL
+              value: {{ .Values.supplychain.sources.registry.interval | quote }}
+            {{- /* Follows nodeCatalog.enabled unless set. Takes effect only
+                 with the Grype matcher (GRYPE_MATCHER_URL below). A name
+                 the user already sets in supplychain.env wins, as for
+                 GOMEMLIMIT: a duplicate is rejected by server-side apply.
+                 The durations are checked here because the component
+                 refuses to start on one it rejects, which would also stop
+                 Trivy ingest. */}}
+            {{- if include "kguardian.supplychainNodeSource" . }}
+            {{- $userEnv := list }}
+            {{- range .Values.supplychain.env }}
+            {{- $userEnv = append $userEnv (toString .name) }}
+            {{- end }}
+            {{- if not (has "NODE_SBOM_ENABLED" $userEnv) }}
+            - name: NODE_SBOM_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if not (has "NODE_SBOM_INTERVAL" $userEnv) }}
+            {{- $interval := dig "sources" "node" "interval" "" .Values.supplychain | default "5m" }}
+            {{- if le (include "kguardian.durationSeconds" (dict "d" $interval "name" "supplychain.sources.node.interval") | float64) 0.0 }}
+            {{- fail (printf "supplychain.sources.node.interval must be a positive duration (for example 5m), got %q: the supplychain component refuses to start otherwise" (toString $interval)) }}
+            {{- end }}
+            - name: NODE_SBOM_INTERVAL
+              value: {{ $interval | quote }}
+            {{- end }}
+            {{- if and .Values.supplychain.grype.enabled (not (has "GRYPE_NODE_GROUP_MAX_WAIT" $userEnv)) }}
+            {{- $maxWait := .Values.supplychain.grype.nodeGroupMaxWait | default "30m" }}
+            {{- if lt (include "kguardian.durationSeconds" (dict "d" $maxWait "name" "supplychain.grype.nodeGroupMaxWait") | float64) 60.0 }}
+            {{- fail (printf "supplychain.grype.nodeGroupMaxWait must be at least 1m, got %q: the supplychain component refuses to start otherwise" (toString $maxWait)) }}
+            {{- end }}
+            - name: GRYPE_NODE_GROUP_MAX_WAIT
+              value: {{ $maxWait | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $sd := .Values.supplychain.signatureDiscovery | default dict }}
+            {{- if $sd.enabled }}
+            {{- if not .Values.supplychain.brokerIngest.enabled }}
+            {{- fail "supplychain.signatureDiscovery.enabled=true needs supplychain.brokerIngest.enabled=true: the running digests come from the broker and results go back to it" }}
+            {{- end }}
+            - name: ATTESTATION_ENABLED
+              value: "true"
+            - name: ATTESTATION_INTERVAL
+              value: {{ $sd.interval | default "10m" | quote }}
+            - name: ATTESTATION_WORKERS
+              value: {{ $sd.workers | default 2 | quote }}
+            - name: ATTESTATION_REGISTRY_RPS
+              value: {{ $sd.registryRps | default 5 | quote }}
+            - name: ATTESTATION_SKIP_SCT
+              value: {{ $sd.skipSCT | default false | quote }}
+            {{- if $sd.publicKeys }}
+            - name: ATTESTATION_KEYS_DIR
+              value: /etc/kguardian/signing-keys
+            {{- end }}
+            {{- if $sd.trustedRoot }}
+            - name: ATTESTATION_TRUSTED_ROOT_FILE
+              value: /etc/kguardian/sigstore/trusted_root.json
+            {{- end }}
+            {{- end }}
+            {{- /* Scoped token: this component can only reach the supplychain routes. */}}
+            {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "supplychain") | nindent 12 }}
+            {{- /* 80% of the memory limit unless set: with Grype on, this
+                 container holds up to GRYPE_SBOM_BUDGET_MIB of SBOMs, and
+                 without a limit the Go heap can reach ~2x that. */}}
+            {{- $gml := .Values.supplychain.goMemLimit | default (include "kguardian.goMemLimit" (dig "limits" "memory" "" (.Values.supplychain.resources | default dict))) }}
+            {{- /* A GOMEMLIMIT the user already sets in supplychain.env wins:
+                 a second entry with the same name is rejected by
+                 server-side apply. */}}
+            {{- range .Values.supplychain.env }}
+            {{- if eq (toString .name) "GOMEMLIMIT" }}
+            {{- $gml = "" }}
+            {{- end }}
+            {{- end }}
+            {{- if $gml }}
+            - name: GOMEMLIMIT
+              value: {{ $gml | quote }}
+            {{- end }}
+            {{- if .Values.supplychain.grype.enabled }}
+            - name: GRYPE_MATCHER_URL
+              value: "http://127.0.0.1:{{ .Values.supplychain.grype.port }}"
+            {{- end }}
+            {{- if $malware }}
+            - name: CLAMAV_DB_DIR
+              value: /var/lib/clamav
+            {{- end }}
+            {{- with .Values.supplychain.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          {{- with .Values.supplychain.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $malware }}
+            - name: clamav
+              mountPath: /var/lib/clamav
+              readOnly: true
+            {{- end }}
+            {{- if .Values.supplychain.sources.trivyOperator.enabled }}
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
+            {{- if and $sd.enabled $sd.publicKeys }}
+            - name: signing-keys
+              mountPath: /etc/kguardian/signing-keys
+              readOnly: true
+            {{- end }}
+            {{- if and $sd.enabled $sd.trustedRoot }}
+            - name: sigstore-root
+              mountPath: /etc/kguardian/sigstore
+              readOnly: true
+            {{- end }}
+        {{- if $malware }}
+        {{- $fc := .Values.nodeCatalog.malware.freshclam }}
+        # Keeps ClamAV's databases up to date and checks their signatures. It
+        # has no Kubernetes or broker token. It starts with the databases its
+        # image has, if any, so that only what is newer has to be downloaded.
+        # Not in an init container: without the image, or when that fails, the
+        # rest of supplychain goes on.
+        - name: freshclam
+          securityContext:
+            {{- toYaml .Values.supplychain.securityContext | nindent 12 }}
+          image: {{ include "kguardian.freshclamImage" . | quote }}
+          imagePullPolicy: {{ $fc.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              for f in main daily; do
+                if [ ! -e /clamav/$f.cvd ] && [ ! -e /clamav/$f.cld ] && [ -e /var/lib/clamav/$f.cvd ]; then
+                  cp /var/lib/clamav/$f.cvd /clamav/$f.part && mv /clamav/$f.part /clamav/$f.cvd || rm -f /clamav/$f.part
+                fi
+              done
+              exec /usr/bin/freshclam --daemon --foreground --stdout --config-file=/etc/kguardian/freshclam/freshclam.conf
+          {{- with $fc.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: clamav
+              mountPath: /clamav
+            - name: freshclam-config
+              mountPath: /etc/kguardian/freshclam
+              readOnly: true
+        {{- end }}
+        {{- if .Values.supplychain.grype.enabled }}
+        {{- $g := .Values.supplychain.grype }}
+        # Grype matcher (#1533, option B): separate image, loopback only, no
+        # Kubernetes or broker token, owns the vulnerability DB volume.
+        - name: grype-matcher
+          securityContext:
+            {{- toYaml .Values.supplychain.securityContext | nindent 12 }}
+          {{- if $g.image.sha }}
+          image: "{{ $g.image.repository }}@{{ $g.image.sha }}"
+          {{- else }}
+          image: "{{ $g.image.repository }}:{{ include "kguardian.imageTag" $g.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ $g.image.pullPolicy }}
+          args: ["serve"]
+          env:
+            - name: LISTEN_ADDR
+              value: "127.0.0.1:{{ $g.port }}"
+            - name: LOG_LEVEL
+              value: {{ .Values.supplychain.logLevel | quote }}
+            - name: GRYPE_DB_DIR
+              value: /var/lib/grype
+            - name: GRYPE_DB_URL
+              value: {{ $g.db.url | quote }}
+            - name: GRYPE_DB_AUTO_UPDATE
+              value: {{ $g.db.autoUpdate | quote }}
+            - name: GRYPE_DB_UPDATE_INTERVAL
+              value: {{ $g.db.updateInterval | quote }}
+            - name: GRYPE_DB_MAX_AGE
+              value: {{ $g.db.maxAge | quote }}
+            - name: MATCH_TIMEOUT
+              value: {{ $g.matchTimeout | quote }}
+            - name: GOMEMLIMIT
+              value: {{ $g.goMemLimit | quote }}
+          # The server listens on loopback only, which kubelet HTTP probes
+          # cannot reach, so the binary probes itself. No readiness probe:
+          # the first DB download takes minutes and must not hold the pod
+          # (and the supplychain container's own sources) NotReady.
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/kguardian-supplychain-matcher", "probe", "healthz"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          {{- /* emptyDir mode: reserve node ephemeral storage for the DB
+               (4 GB unpacked, over 8 GB during a refresh). */}}
+          {{- $res := deepCopy ($g.resources | default dict) }}
+          {{- if not $g.persistence.enabled }}
+          {{- $_ := set $res "requests" (merge (get $res "requests" | default dict) (dict "ephemeral-storage" "9Gi")) }}
+          {{- $_ := set $res "limits" (merge (get $res "limits" | default dict) (dict "ephemeral-storage" "13Gi")) }}
+          {{- end }}
+          {{- with $res }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: grype-db
+              mountPath: /var/lib/grype
+            - name: grype-tmp
+              mountPath: /tmp
+        {{- end }}
+      volumes:
+        # Read-only root filesystem; client-go and the Go runtime get a
+        # small scratch dir.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- if .Values.supplychain.sources.trivyOperator.enabled }}
+        # The standard service-account projection, mounted into the
+        # supplychain container only.
+        - name: kube-api-access
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
+        {{- if .Values.supplychain.grype.enabled }}
+        {{- $p := .Values.supplychain.grype.persistence }}
+        - name: grype-db
+          {{- if $p.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $p.existingClaim | default (printf "%s-grype-db" .Values.supplychain.service.name) }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $p.size | default "12Gi" }}
+          {{- end }}
+        # Listing download scratch (a few KiB).
+        - name: grype-tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- end }}
+        {{- if $malware }}
+        - name: clamav
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: freshclam-config
+          configMap:
+            name: {{ .Values.supplychain.service.name }}-freshclam
+        {{- end }}
+        {{- if and $sd.enabled $sd.publicKeys }}
+        - name: signing-keys
+          configMap:
+            name: {{ .Values.supplychain.service.name }}-signing-keys
+        {{- end }}
+        {{- if and $sd.enabled $sd.trustedRoot }}
+        - name: sigstore-root
+          configMap:
+            name: {{ .Values.supplychain.service.name }}-sigstore-root
+        {{- end }}
+      {{- with .Values.supplychain.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.supplychain.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.supplychain.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.supplychain.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "kguardian.priorityClassName" (dict "component" .Values.supplychain "global" .Values.global) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,135 @@
+---
+title: "API keys"
+description: "Let a dashboard, a script or another product read kguardian from outside the cluster"
+---
+
+An API key lets a program read what kguardian knows about a cluster over HTTPS, at the address of
+the UI. It needs no access to Kubernetes and no sign-in.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/workloads
+```
+
+Everything the [API reference](/api-reference/introduction) lists as a read is there, under `/v1`,
+except the access log, the list of API keys and the roles. `/v1/clusters` is [in addition to it](#other-clusters).
+
+## What a key can do
+
+- It reads, and nothing else. It cannot change anything, open the UI, ask the assistant, read the
+  access log or make other keys.
+- It can be limited to some namespaces.
+- It expires, after a year at most, and can be revoked. It then stops working at once. With
+  more than one Broker the others follow within seconds, or within a minute if one cannot reach the
+  database.
+- What it reads, or is refused by the Broker, is in the [access log](/guides/access-log) under the key's
+  name, also what is not logged for people, such as lists of pods. The same request within an hour is
+  one entry with a count. The log has [limits](/guides/access-log#when-it-is-incomplete).
+- It may make 600 requests a minute to each Broker. After that it gets `429` with a `Retry-After`.
+
+kguardian stores only a hash of a key. It is shown once, when you make it. If it is lost, revoke it
+and make another.
+
+## Turn it on
+
+```yaml
+broker:
+  accessLog:
+    enabled: true
+  apiKeys:
+    enabled: true
+```
+
+Then choose who makes them.
+
+**In the UI**, people whose [role](/guides/roles) has `apiKeys: true` get a page under **Tools**. If
+you made the Broker's token Secret yourself, add a key to it, for example:
+
+```bash
+kubectl -n kguardian patch secret kguardian-broker-auth -p \
+  "{\"stringData\":{\"apikeys\":\"$(openssl rand -hex 32)\"}}"
+```
+
+**From a script**, with the `apikeys` or `admin` token from the
+[token Secret](/api-reference/introduction#where-the-tokens-come-from). The answer is the only time the key is shown:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $APIKEYS" -H 'Content-Type: application/json' \
+  -d '{"name": "grafana", "expiresInDays": 90, "namespaces": ["shop"]}' \
+  http://localhost:9090/api-keys | jq -r .key > grafana.key
+```
+
+Leave out `namespaces` for all of them. `GET /api-keys` lists the keys, also revoked and expired ones, and says when each was
+last used, to within a minute. `DELETE /api-keys/<id>` revokes one.
+
+## The way in
+
+The UI server answers `/v1/`. It takes API keys only there: the Broker's own tokens, which can do
+more, do not work from outside.
+
+- With `frontend.ingress` there is nothing to do.
+- With `frontend.sso.enabled` the chart adds an HTTPRoute for `/v1/` that goes past the sign-in, since
+  a program cannot sign in.
+- With a sign-in proxy or a route of your own, let `/v1/` through to the UI's Service without a
+  sign-in. Until you do, a program gets the redirect to the sign-in page. If a NetworkPolicy
+  protects the UI's pods, it has to admit that route's gateway.
+
+Serve it over HTTPS only. A key in a plain HTTP request can be read on the way.
+
+## Using it
+
+Lists have a limit and say how to get the next page. A key for some namespaces has to ask for one of
+them at a time where the API takes `?namespace=`:
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" \
+  "https://kguardian.example.com/v1/vulnerabilities?namespace=shop"
+```
+
+Without it, and for what is about the cluster as a whole, such as nodes, the answer is `403`.
+
+| Status | Meaning |
+|---|---|
+| `401` | No API key, or one that is wrong, expired or revoked |
+| `403` | The key may not read this |
+| `405` | Not a read |
+| `429` | Too many requests; wait as long as `Retry-After` says |
+| `503` | The Broker is busy or cannot check keys right now; try again |
+
+## Other clusters
+
+With [several clusters](/guides/several-clusters) in one UI, a key can be for some of the others too. Choose them when
+you make it, in the UI or with `"clusters": ["staging"]` in the request. In the UI you can only choose clusters
+your role shows whole. A key you made before stays with its own cluster.
+
+```bash
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/clusters
+curl -H "Authorization: Bearer $KGUARDIAN_API_KEY" https://kguardian.example.com/v1/clusters/staging/workloads
+```
+
+The first lists the clusters the key is for. Everything else under `/v1` is under `/v1/clusters/<id>` as well,
+except what is about kguardian's own access. If the key is limited to some namespaces, the same names count in every
+cluster.
+
+The UI's server asks the Broker of its own cluster about the key each time, so revoking it there ends it everywhere.
+Each request is in both access logs: in the first cluster under the key's name as `/clusters/staging/workloads`, refused or not, in
+the other as the user `API key <name>`, as far as that one logs what people read. The limit of 600 requests a minute is
+for all clusters together.
+
+A key keeps the ids of its clusters. Before you give the id of a removed cluster to another one, revoke the keys that
+have it. kguardian does not check an id in a request; the list of keys shows those that are not set up.
+
+`403` also means that the key is not for that cluster, or that there is none with that id. `502` means that the other
+cluster could not be reached, or refused kguardian's own token.
+
+## Good to know
+
+- A key is not tied to the person who made it. It keeps working after they leave: the list says who
+  made which.
+- Names cannot be used twice, not even after a key is revoked, so that the access log stays
+  clear. Revoked and expired keys are listed for as long as the log keeps entries.
+- Requests that never get to the Broker, such as one that is not a read, are not in the log. Nor is a
+  wrong or revoked key by name: that is a refusal without a valid token.
+- The log has the frontend pod's address for these requests, not the program's. Your gateway's log has
+  that.
+- Do not put a key into a web page. Whoever opens the page has it.
+- Every key begins with `kgk_`, so secret scanners can be told to look for that.

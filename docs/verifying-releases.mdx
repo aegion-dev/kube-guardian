@@ -1,0 +1,130 @@
+---
+title: "Verifying Releases"
+description: "Check that kguardian images and the Helm chart were built by the kguardian release workflows"
+icon: "signature"
+---
+
+Every container image and Helm chart that kguardian releases is signed and
+attested in the GitHub Actions workflow that built it, using Sigstore keyless
+signing. There are no long-lived keys: the signing certificate is issued to
+the release workflow's GitHub OIDC identity and recorded in the public Rekor
+transparency log.
+
+For each release you get:
+
+| What | Covers | Stored |
+| --- | --- | --- |
+| cosign signature | image index and each platform manifest (`--recursive`); the chart manifest | GHCR, next to the artifact |
+| SLSA build provenance (`https://slsa.dev/provenance/v1`) | image index; chart manifest | GHCR, next to the artifact |
+| CycloneDX SBOM (`https://cyclonedx.org/bom`) | each platform manifest (`linux/amd64`, `linux/arm64`) | GHCR, next to the artifact |
+
+Signing started with the first release of each component published after
+September 2026. Older tags are not signed, and verifying them fails with
+`no signatures found`.
+
+<Note>
+  Everything is bound to a digest. A tag like `:1.18.0` can be moved; the
+  signature and attestations are attached to the digest the tag pointed at when
+  the release workflow pushed it. Pin the digest in your manifests when you rely
+  on these checks.
+</Note>
+
+## Signer identities
+
+kguardian is built in `kguardian-dev/kguardian-core`, a private repository, and published from there. The certificate
+subject is the release workflow file at the release tag:
+
+| Artifact | Repository | Certificate identity |
+| --- | --- | --- |
+| Controller | `ghcr.io/kguardian-dev/kguardian/controller` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/controller-release.yaml@refs/tags/controller/vX.Y.Z` |
+| Broker | `ghcr.io/kguardian-dev/kguardian/broker` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/broker-release.yaml@refs/tags/broker/vX.Y.Z` |
+| Frontend | `ghcr.io/kguardian-dev/kguardian/frontend` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/frontend-release.yaml@refs/tags/frontend/vX.Y.Z` |
+| LLM bridge | `ghcr.io/kguardian-dev/kguardian/llm-bridge` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/llm-bridge-release.yaml@refs/tags/llm-bridge/vX.Y.Z` |
+| Evaluator | `ghcr.io/kguardian-dev/kguardian/evaluator` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/evaluator-release.yaml@refs/tags/evaluator/vX.Y.Z` |
+| Supplychain | `ghcr.io/kguardian-dev/kguardian/supplychain` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/supplychain-release.yaml@refs/tags/supplychain/vX.Y.Z` |
+| Supplychain matcher | `ghcr.io/kguardian-dev/kguardian/supplychain-matcher` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/supplychain-matcher-release.yaml@refs/tags/supplychain-matcher/vX.Y.Z` |
+| Cataloger | `ghcr.io/kguardian-dev/kguardian/cataloger` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/cataloger-release.yaml@refs/tags/cataloger/vX.Y.Z` |
+| Helm chart | `ghcr.io/kguardian-dev/charts/kguardian` | `https://github.com/kguardian-dev/kguardian-core/.github/workflows/charts-release.yaml@refs/tags/chart/vX.Y.Z` |
+
+The OIDC issuer is always `https://token.actions.githubusercontent.com`.
+
+<Warning>
+  Up to chart 1.29 the repository in these identities was `kguardian-dev/kguardian`. An admission policy that names it
+  refuses newer releases until you add the new one. The expressions below accept both.
+</Warning>
+
+One regular expression that accepts any kguardian image release, and nothing
+built from a branch, a pull request, or another repository:
+
+```text
+^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/(controller|broker|frontend|llm-bridge|evaluator|supplychain|supplychain-matcher|cataloger)-release\.yaml@refs/tags/(controller|broker|frontend|llm-bridge|evaluator|supplychain|supplychain-matcher|cataloger)/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+```
+
+For a single component, prefer the narrower form, for example the controller:
+
+```text
+^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/controller-release\.yaml@refs/tags/controller/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+```
+
+The same identity and issuer go into admission policies (Kyverno
+`ImageValidatingPolicy`, Sigstore policy-controller `ClusterImagePolicy`) if
+you want the cluster to enforce them. With signature discovery on,
+the UI [generates them](/concepts/image-trust-policy#generating-policies) from what it
+verified on your running images.
+
+## Verify a signature with cosign
+
+Requires [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or later.
+
+```bash
+cosign verify ghcr.io/kguardian-dev/kguardian/controller:<version> \
+  --certificate-identity-regexp '^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/controller-release\.yaml@refs/tags/controller/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+cosign resolves the tag to a digest first; pass `image@sha256:...` to check the
+exact digest you deploy. The per-platform manifests are signed too, so the same
+command works against the `linux/amd64` or `linux/arm64` digest your node
+actually pulled.
+
+The Helm chart:
+
+```bash
+cosign verify ghcr.io/kguardian-dev/charts/kguardian:<chart-version> \
+  --certificate-identity-regexp '^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/charts-release\.yaml@refs/tags/chart/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Verify the build provenance
+
+```bash
+cosign verify-attestation ghcr.io/kguardian-dev/kguardian/controller:<version> \
+  --type slsaprovenance1 \
+  --certificate-identity-regexp '^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/controller-release\.yaml@refs/tags/controller/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  | jq '(.payload // .dsseEnvelope.payload) | @base64d | fromjson | .predicate'
+```
+
+It shows the workflow, its run and the commit. The commit is in the private repository, so you cannot look at it; it does
+tell you whether two images were built from the same one. The chart has the same, with the identity from the table.
+
+## Verify and read the SBOM
+
+An SBOM describes one filesystem, so it is attached to each platform manifest rather than the multi-arch index.
+Resolve the platform digest first:
+
+```bash
+DIGEST=$(crane digest --platform linux/amd64 ghcr.io/kguardian-dev/kguardian/controller:<version>)
+
+cosign verify-attestation ghcr.io/kguardian-dev/kguardian/controller@${DIGEST} \
+  --type cyclonedx \
+  --certificate-identity-regexp '^https://github\.com/kguardian-dev/kguardian(-core)?/\.github/workflows/controller-release\.yaml@refs/tags/controller/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  | jq '(.payload // .dsseEnvelope.payload) | @base64d | fromjson | .predicate' > controller-amd64.cdx.json
+```
+
+`docker buildx imagetools inspect <image>:<version>` also lists the platform digests if you don't have `crane`. The
+file is a standard CycloneDX document that Grype, Trivy and other scanners read, for example
+`grype sbom:controller-amd64.cdx.json`.
+
+The chart has provenance but no SBOM; it contains templates, not software packages.

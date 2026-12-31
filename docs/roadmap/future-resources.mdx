@@ -1,0 +1,62 @@
+---
+title: "AppArmor, SELinux and Other Resources"
+description: "Which security resources kguardian can write today, and what is planned for the rest"
+icon: "map"
+---
+
+| Resource | State |
+|---|---|
+| `NetworkPolicy`, `CiliumNetworkPolicy` | [Generated](/guides/generating-network-policies) from observed traffic |
+| `AuditNetworkPolicy`, `AuditClusterNetworkPolicy` | [Evaluated](/concepts/audit-network-policy) against live traffic. The UI turns one into a `NetworkPolicy` |
+| `SeccompProfile` | [Exported](/guides/distributing-seccomp-profiles) from observed syscalls, and put on the nodes if you turn that on |
+| `securityContext` | A [patch](/concepts/workload-profile) for the Pod Security Standards checks a workload fails |
+| `ImageTrustPolicy`, Kyverno and policy-controller policies | [Generated](/concepts/image-trust-policy#generating-policies) from the signers of running images |
+| `resources` | [Suggested requests](/guides/resource-requests) to copy into your manifests |
+| AppArmor profiles | Planned |
+| SELinux policies | An idea. AppArmor comes first |
+
+Nothing planned here has a date. Other ideas are under [What is planned](/roadmap/planned-features).
+
+## AppArmor profiles
+
+AppArmor limits which files a program may open, which capabilities it may use and what kind of network sockets it may create.
+
+What a generated profile would hold:
+
+- **Files**: paths the workload read, wrote and ran.
+- **Capabilities**: those it used.
+- **Network**: the families and types of its sockets.
+
+What is missing is a record of the files a container reads. Today kguardian can record [which programs and libraries it ran](/api-reference/endpoints/runtime-inventory), which capabilities it used (`controller.runtimeInventory.capabilities`), and [which watched files it changed](/concepts/file-changes). All three are off by default.
+
+The plan is to export a plain profile or a resource for the [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator), which can already install AppArmor profiles on nodes. There is no command for this yet.
+
+If you need AppArmor profiles now, the Security Profiles Operator can record them itself.
+
+## SELinux policies
+
+A generated policy would hold rules for the types a workload's processes and files have, and the labels for its files. It needs the same record of file access as AppArmor.
+
+Open questions:
+
+- Whether to generate policies directly or through [udica](https://github.com/containers/udica), which writes them for containers.
+- How to compile and load a policy on each node.
+
+## Pod Security Standards
+
+The Broker checks every workload against all 18 controls of the [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) and says which level it meets and which checks fail. A control for which the Controller sent no data, for example because it is an older version, is reported as unevaluated and never as passing.
+
+```bash
+# The level and the failing checks, with the changes to the securityContext that
+# clear them as a patch. kguardian does not apply it.
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  http://localhost:9090/workloads/production/Deployment/nginx/profile | jq .dimensions.podSecurity
+```
+
+[Admission policies](/concepts/admission-policies) apply the same checks when someone applies a workload.
+
+Not there: a recommendation for the `pod-security.kubernetes.io` labels of a whole namespace.
+
+## Tell us what you need
+
+Say which of these you would use, and for what, in [Discussions](https://github.com/kguardian-dev/kguardian/discussions) or an [issue](https://github.com/kguardian-dev/kguardian/issues).

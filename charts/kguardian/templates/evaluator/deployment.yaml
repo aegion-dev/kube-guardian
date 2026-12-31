@@ -1,0 +1,245 @@
+{{- if .Values.evaluator.enabled }}
+{{- include "kguardian.rbacInventoryAuthGuard" . }}
+{{- include "kguardian.netpolInventoryAuthGuard" . }}
+{{- include "kguardian.outsideAccessGuard" . }}
+{{- include "kguardian.configMapSecretsAuthGuard" . }}
+{{- include "kguardian.nodeIdentityGuard" . }}
+{{- include "kguardian.managedClusterGuard" . }}
+{{- $cloud := include "kguardian.managedClusterProvider" . }}
+{{- /*
+  Multi-replica guardrail. The evaluator's status aggregator keeps
+  per-policy counters in process memory and writes back to the CRD's
+  status subresource on its own schedule. With multiple replicas:
+    - the broker round-robins /evaluate calls so each replica sees
+      a partial view of flows; flowsEvaluated/flowsWouldDeny are
+      reported per-replica with last-writer-wins on the patch;
+    - status updates race; topOffenders flips between disjoint sets
+      every reconcile.
+  Until proper leader election lands, refuse to render >1 replica.
+  Operators that genuinely need HA can run a second kguardian
+  instance with its own broker/db pair.
+*/ -}}
+{{- if and (not .Values.evaluator.autoscaling.enabled) (gt (int .Values.evaluator.replicaCount) 1) }}
+{{- fail "evaluator.replicaCount > 1 is not supported: replicas race on AuditNetworkPolicy.status writes and produce contradictory counters. Set evaluator.replicaCount=1." }}
+{{- end }}
+{{- if .Values.evaluator.autoscaling.enabled }}
+{{- fail "evaluator.autoscaling.enabled=true is not supported: replicas race on AuditNetworkPolicy.status writes. Disable autoscaling for the evaluator." }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.evaluator.service.name }}
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+  annotations:
+    checkov.io/skip1: CKV_K8S_38=Watches AuditNetworkPolicy, NetworkPolicy and pod objects through the API server
+spec:
+  {{- if not .Values.evaluator.autoscaling.enabled }}
+  replicas: {{ .Values.evaluator.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.evaluator.service.name }}
+  template:
+    metadata:
+      {{- with .Values.evaluator.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "kguardian.labels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ .Values.evaluator.service.name }}
+        {{- if eq $cloud "aks" }}
+        # Asks AKS for a token of its own.
+        azure.workload.identity/use: "true"
+        {{- end }}
+    spec:
+      automountServiceAccountToken: true
+      {{- with .Values.evaluator.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ default "evaluator" .Values.evaluator.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.evaluator.podSecurityContext | nindent 8 }}
+      containers:
+        - name: evaluator
+          securityContext:
+            {{- toYaml .Values.evaluator.securityContext | nindent 12 }}
+          {{- if .Values.evaluator.image.sha }}
+          image: "{{ .Values.evaluator.image.repository }}@{{ .Values.evaluator.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.evaluator.image.repository }}:{{ include "kguardian.imageTag" .Values.evaluator.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.evaluator.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.evaluator.container.port }}
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: ":{{ .Values.evaluator.container.port }}"
+            - name: LOG_LEVEL
+              value: {{ .Values.evaluator.logLevel | quote }}
+            {{- /* ImageTrustPolicy evaluation: unset follows signature discovery. */}}
+            {{- $it := .Values.evaluator.imageTrust | default dict }}
+            {{- $itOn := include "kguardian.imageTrustEnabled" . }}
+            {{- if .Values.evaluator.applicationSecurityProfiles.enabled }}
+            # ApplicationSecurityProfile status: reads workload profiles from
+            # the broker with the READ-scope token only.
+            - name: ASP_ENABLED
+              value: "true"
+            - name: ASP_RESYNC_INTERVAL
+              value: {{ .Values.evaluator.applicationSecurityProfiles.resyncInterval | default "5m" | quote }}
+            {{- with .Values.evaluator.applicationSecurityProfiles.staleAfter }}
+            {{- if not (regexMatch "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" (toString .)) }}
+            {{- fail (printf "evaluator.applicationSecurityProfiles.staleAfter=%q is not a Go duration (e.g. 15m, 1h)" (toString .)) }}
+            {{- end }}
+            - name: ASP_STALE_AFTER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $itOn }}
+            # ImageTrustPolicy evaluation: reads running images and their
+            # verified signers from the broker with the READ-scope token.
+            - name: IMAGE_TRUST_ENABLED
+              value: "true"
+            - name: IMAGE_TRUST_INTERVAL
+              value: {{ $it.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $rbacOn := include "kguardian.rbacInventoryEnabled" . }}
+            {{- if $rbacOn }}
+            # RBAC inventory: posts the roles bound to the ServiceAccounts in
+            # use, with a token that can do nothing else.
+            - name: RBAC_INVENTORY_ENABLED
+              value: "true"
+            - name: RBAC_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.rbacInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $connOn := ne (include "kguardian.connectionGuardMode" .) "off" }}
+            {{- if $connOn }}
+            # Connection guard: works out what the pods of a node may reach.
+            - name: CONNECTION_GUARD_ENABLED
+              value: "true"
+            {{- end }}
+            {{- $netpolOn := include "kguardian.netpolInventoryEnabled" . }}
+            {{- if $netpolOn }}
+            # Network policy inventory: posts which running pods an applied
+            # policy restricts.
+            - name: NETWORK_POLICY_INVENTORY_ENABLED
+              value: "true"
+            - name: NETWORK_POLICY_INVENTORY_INTERVAL
+              value: {{ .Values.evaluator.networkPolicyInventory.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $outsideOn := include "kguardian.outsideAccessEnabled" . }}
+            {{- if $outsideOn }}
+            # Outside access: posts how running pods can be reached from outside.
+            - name: OUTSIDE_ACCESS_ENABLED
+              value: "true"
+            - name: OUTSIDE_ACCESS_INTERVAL
+              value: {{ .Values.evaluator.outsideAccess.interval | default "5m" | quote }}
+            {{- end }}
+            {{- $cmOn := include "kguardian.configMapSecretsEnabled" . }}
+            {{- if $cmOn }}
+            # Secrets in ConfigMaps: posts where they are, never the values.
+            - name: CONFIGMAP_SECRETS_ENABLED
+              value: "true"
+            - name: CONFIGMAP_SECRETS_INTERVAL
+              value: {{ .Values.evaluator.configMapSecrets.interval | default "10m" | quote }}
+            {{- end }}
+            {{- $niOn := include "kguardian.nodeIdentityEnabled" . }}
+            {{- if $niOn }}
+            # Node identity: tells the broker which node every pod runs on.
+            - name: POD_LOCATIONS_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if $cloud }}
+            {{- $mc := .Values.evaluator.managedCluster }}
+            # Managed cluster: asks the provider how it runs the control plane.
+            - name: MANAGED_CLUSTER_PROVIDER
+              value: {{ $cloud | quote }}
+            - name: MANAGED_CLUSTER_INTERVAL
+              value: {{ $mc.interval | default "30m" | quote }}
+            {{- if eq $cloud "aks" }}
+            - name: MANAGED_CLUSTER_RESOURCE_ID
+              value: {{ $mc.resourceID | quote }}
+            {{- else }}
+            - name: MANAGED_CLUSTER_NAME
+              value: {{ $mc.name | quote }}
+            - name: MANAGED_CLUSTER_REGION
+              value: {{ $mc.region | quote }}
+            {{- end }}
+            {{- if eq $cloud "gke" }}
+            - name: MANAGED_CLUSTER_PROJECT
+              value: {{ $mc.project | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $aiOn := include "kguardian.admissionImagesEnabled" . }}
+            {{- if $aiOn }}
+            {{- $ai := .Values.admissionPolicies.images }}
+            # Image admission policies: keeps the list of images they look up.
+            - name: ADMISSION_IMAGES_CONFIGMAP
+              value: {{ include "kguardian.admissionImagesConfigMap" . | quote }}
+            - name: ADMISSION_IMAGES_NAMESPACE
+              value: {{ include "kguardian.namespace" . | quote }}
+            - name: ADMISSION_IMAGES_INTERVAL
+              value: {{ $ai.interval | default "5m" | quote }}
+            {{- if $ai.ciScans }}
+            - name: ADMISSION_IMAGES_CI_SCANS
+              value: "true"
+            {{- end }}
+            {{- end }}
+            {{- if or $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud }}
+            {{- include "kguardian.rbacTokenEnv" (dict "root" $ "name" "BROKER_RBAC_TOKEN") | nindent 12 }}
+            {{- end }}
+            {{- if or .Values.evaluator.applicationSecurityProfiles.enabled $itOn $rbacOn $netpolOn $outsideOn $cmOn $niOn $cloud $aiOn }}
+            - name: BROKER_URL
+              value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.service.port }}"
+            {{- end }}
+            {{- /* Also what the Broker shows when it reads from the evaluator. */}}
+            {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "read") | nindent 12 }}
+            {{- with .Values.evaluator.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.evaluator.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          {{- with .Values.evaluator.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.evaluator.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.evaluator.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.evaluator.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.evaluator.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "kguardian.priorityClassName" (dict "component" .Values.evaluator "global" .Values.global) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+{{- end }}

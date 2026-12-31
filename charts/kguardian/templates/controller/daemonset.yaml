@@ -1,0 +1,501 @@
+{{- /* Resolved and validated nodeCatalog values (_helpers.tpl). */}}
+{{- $nc := include "kguardian.nodeCatalog" . | fromJson }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "kguardian.name" . }}-controller
+  namespace: {{ include "kguardian.namespace" . }}
+  labels:
+    {{- include "kguardian.labels" . | nindent 4 }}
+  # Accepted checkov findings for the eBPF agent; Trivy's are in
+  # .trivyignore.yaml at the repo root.
+  annotations:
+    checkov.io/skip1: CKV_K8S_16=eBPF agent; privileged is required to load and attach BPF programs
+    checkov.io/skip2: CKV_K8S_20=eBPF agent; a privileged container implies privilege escalation
+    checkov.io/skip3: CKV_K8S_23=eBPF agent; runs as root to load BPF programs and read host cgroup and proc state
+    checkov.io/skip4: CKV_K8S_40=eBPF agent; runs as root (UID 0)
+    checkov.io/skip5: CKV_K8S_25=eBPF agent; adds CAP_BPF
+    checkov.io/skip6: CKV_K8S_37=eBPF agent; adds CAP_BPF
+    checkov.io/skip7: CKV_K8S_28=eBPF agent; privileged, so NET_RAW is not dropped
+    checkov.io/skip8: CKV_K8S_19=eBPF agent; host network to observe node-level traffic and map flows to pods
+    checkov.io/skip9: CKV_K8S_38=Reads pods and nodes from the API server to label what it observes
+    checkov.io/skip10: CKV_K8S_8=The controller serves no HTTP endpoint to probe
+    checkov.io/skip11: CKV_K8S_9=The controller serves no HTTP endpoint to probe and receives no traffic
+spec:
+  {{- with .Values.controller.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kguardian
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kguardian
+        {{- include "kguardian.labels" . | nindent 8 }}
+      {{- if $nc.enabled }}
+      annotations:
+        # Cloud workload-identity webhooks inject credentials into every
+        # container of a pod whose service account has an identity. Keep
+        # them out of the cataloger (IRSA / EKS pod identity webhook: comma
+        # list; Azure Workload Identity: semicolon list). GKE Workload
+        # Identity injects nothing; see docs/reference/node-catalog.
+        eks.amazonaws.com/skip-containers: cataloger
+        azure.workload.identity/skip-containers: cataloger
+      {{- end }}
+    spec:
+      automountServiceAccountToken: {{ .Values.controller.serviceAccount.automountServiceAccountToken }}
+      hostNetwork: true
+      {{- if .Values.controller.imagePullSecrets }}
+      imagePullSecrets:
+        {{ toYaml .Values.controller.imagePullSecrets | indent 8 }}
+      {{- end }}
+      initContainers:
+        - name: wait-for-api
+          {{- if .Values.controller.initContainer.image.sha }}
+          image: "{{ .Values.controller.initContainer.image.repository }}@{{ .Values.controller.initContainer.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.controller.initContainer.image.repository }}:{{ .Values.controller.initContainer.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.controller.initContainer.image.pullPolicy }}
+          command: ["sh", "-c", "until wget -qO- http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}/health; do sleep 5; done"]
+          securityContext:
+            {{- toYaml .Values.controller.initContainer.securityContext | nindent 12 }}
+          {{- with .Values.controller.initContainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      containers:
+        - name: controller
+          {{- if .Values.controller.image.sha }}
+          image: "{{ .Values.controller.image.repository }}@{{ .Values.controller.image.sha }}"
+          {{- else }}
+          image: "{{ .Values.controller.image.repository }}:{{ include "kguardian.imageTag" .Values.controller.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.controller.securityContext | nindent 12 }}
+          env:
+          - name: RUST_LOG
+            value: INFO
+          - name: CURRENT_NODE
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
+          - name: API_ENDPOINT
+            value: "http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}"
+          {{- include "kguardian.brokerAuthClientEnv" (dict "root" $ "scope" "ingest") | nindent 10 }}
+          - name: EXCLUDED_NAMESPACES
+            value: "{{ .Values.controller.excludedNamespaces | join "," }}"
+          - name: TRAFFIC_MODE
+            value: {{ ((.Values.controller.traffic).mode | default "full") | quote }}
+          - name: TRAFFIC_ANNOTATIONS
+            value: {{ ((.Values.controller.traffic).annotations | default "pod") | quote }}
+          - name: IGNORE_DAEMONSET_TRAFFIC
+            value: "{{ .Values.controller.ignoreDaemonSet }}"
+          - name: CONTAINERD_SOCK
+            value: "{{ .Values.controller.containerdSockPath }}"
+          {{- $level := .Values.syscalls.captureLevel | default "full" | toString | lower }}
+          {{- if not (has $level (list "full" "high" "medium" "low" "custom")) }}
+          {{- fail (printf "syscalls.captureLevel must be one of full, high, medium, low, custom (got %q)" $level) }}
+          {{- end }}
+          {{- if and (eq $level "custom") (not .Values.syscalls.customList) }}
+          {{- fail "syscalls.captureLevel is custom but syscalls.customList is empty" }}
+          {{- end }}
+          # Syscall capture tier. Only `full` yields a complete seccomp
+          # profile; see values.yaml `syscalls`.
+          - name: SYSCALL_CAPTURE_LEVEL
+            value: {{ $level | quote }}
+          {{- if eq $level "custom" }}
+          - name: SYSCALL_CUSTOM_LIST
+            value: {{ .Values.syscalls.customList | join "," | quote }}
+          {{- end }}
+          # Kernel seccomp verdict capture (the audit_seccomp kprobe). This
+          # is a different signal from SYSCALL_CAPTURE_LEVEL above: that is
+          # eBPF syscall *observation*, used to build a profile; this is
+          # the kernel's own *verdict* on a filter already loaded from one.
+          # See values.yaml `seccomp.denials`.
+          - name: SECCOMP_DENIAL_CAPTURE
+            value: {{ .Values.seccomp.denials.enabled | quote }}
+          {{- if .Values.seccomp.denials.enabled }}
+          {{- $denialInterval := .Values.seccomp.denials.intervalSeconds | int }}
+          {{- if le $denialInterval 0 }}
+          {{- fail (printf "seccomp.denials.intervalSeconds must be a positive integer (got %d)" $denialInterval) }}
+          {{- end }}
+          {{- if gt $denialInterval 600 }}
+          {{- fail (printf "seccomp.denials.intervalSeconds must be 600 or less (got %d). The controller declares this cadence to the broker and the broker trusts a node for max(300, interval * 3) seconds after its last report, capped at 1800 - and that window is how long a workload keeps reporting DenialsObserved: False with nothing watching. A node draining slower than 600s is heard from less often than the broker will vouch for it, so its workloads sit at Unknown between reports. Lower seccomp.denials.intervalSeconds." $denialInterval) }}
+          {{- end }}
+          - name: SECCOMP_DENIAL_INTERVAL_SECONDS
+            value: {{ $denialInterval | quote }}
+          {{- end }}
+          {{- if .Values.seccomp.distribute }}
+          - name: SECCOMP_DISTRIBUTE
+            value: "true"
+          - name: SECCOMP_ROOT
+            value: "{{ .Values.seccomp.kubeletRoot }}/seccomp"
+          {{- with .Values.seccomp.distributeIntervalSeconds }}
+          - name: SECCOMP_DISTRIBUTE_INTERVAL_SECS
+            value: "{{ . }}"
+          {{- end }}
+          {{- end }}
+          {{- $runtimeMode := (.Values.controller.runtimeInventory | default dict).mode | default "off" | toString | lower }}
+          {{- if not (has $runtimeMode (list "off" "exec" "full")) }}
+          {{- fail (printf "controller.runtimeInventory.mode must be one of off, exec, full (got %q)" $runtimeMode) }}
+          {{- end }}
+          {{- $runtimeCaps := (.Values.controller.runtimeInventory | default dict).capabilities | default false }}
+          {{- /* The controller counts capabilities only when the inventory runs and
+                 would silently drop the flag with mode off; refuse the combination.
+                 "On" is what the controller reads as on: true, 1 or on. */}}
+          {{- if and (has ($runtimeCaps | toString | trim | lower) (list "true" "1" "on")) (eq $runtimeMode "off") }}
+          {{- fail "controller.runtimeInventory.capabilities requires controller.runtimeInventory.mode exec or full" }}
+          {{- end }}
+          # Per-container exec / library inventory (values.yaml
+          # `controller.runtimeInventory`).
+          - name: RUNTIME_INVENTORY
+            value: {{ $runtimeMode | quote }}
+          - name: RUNTIME_INVENTORY_CAPABILITIES
+            value: {{ $runtimeCaps | quote }}
+          {{- $guard := .Values.controller.execGuard | default dict }}
+          {{- $guardMode := $guard.mode | default "off" | toString | lower }}
+          {{- if not (has $guardMode (list "off" "audit" "block")) }}
+          {{- fail (printf "controller.execGuard.mode must be one of off, audit, block (got %q)" $guardMode) }}
+          {{- end }}
+          {{- if ne $guardMode "off" }}
+          # Programs the image did not ship (values.yaml `controller.execGuard`).
+          - name: EXEC_GUARD
+            value: {{ $guardMode | quote }}
+          - name: EXEC_GUARD_NAMESPACES
+            value: {{ join "," ($guard.namespaces | default list) | quote }}
+          {{- end }}
+          {{- $connMode := include "kguardian.connectionGuardMode" . }}
+          {{- if ne $connMode "off" }}
+          # Connections no rule allows (values.yaml `controller.connectionGuard`).
+          - name: CONNECTION_GUARD
+            value: {{ $connMode | quote }}
+          - name: CONNECTION_GUARD_NAMESPACES
+            value: {{ join "," (.Values.controller.connectionGuard.namespaces | default list) | quote }}
+          {{- end }}
+          {{- $files := .Values.controller.fileChanges | default dict }}
+          {{- if $files.enabled }}
+          {{- range $files.paths }}
+          {{- if or (not (hasPrefix "/" .)) (contains "," .) }}
+          {{- fail (printf "controller.fileChanges.paths: %q must start with / and have no comma" .) }}
+          {{- end }}
+          {{- end }}
+          # Changes to files that matter (values.yaml `controller.fileChanges`).
+          - name: FILE_CHANGES
+            value: "on"
+          - name: FILE_CHANGES_NAMESPACES
+            value: {{ join "," ($files.namespaces | default list) | quote }}
+          - name: FILE_CHANGES_PATHS
+            value: {{ join "," ($files.paths | default list) | quote }}
+          {{- end }}
+          {{- $dns := .Values.controller.dnsNames | default dict }}
+          {{- if $dns.enabled }}
+          # Names containers look up (values.yaml `controller.dnsNames`).
+          - name: DNS_NAMES
+            value: "on"
+          - name: DNS_NAMES_NAMESPACES
+            value: {{ join "," ($dns.namespaces | default list) | quote }}
+          - name: DNS_NAMES_CLUSTER_DOMAIN
+            value: {{ .Values.global.clusterDomain | default "cluster.local" | quote }}
+          {{- end }}
+          {{- if (.Values.controller.nodeChecks | default dict).enabled }}
+          # Kubelet and control plane checks (values.yaml `controller.nodeChecks`).
+          - name: NODE_CHECKS_ENABLED
+            value: "true"
+          {{- end }}
+          {{- $compute := .Values.compute | default dict }}
+          {{- if $compute.enabled }}
+          # Compute gauges + noisy-neighbour detection (values.yaml `compute`).
+          # The cgroup sampler is the master switch; the scheduler probe is a
+          # second switch beneath it and is off by default until measured.
+          - name: COMPUTE_ENABLED
+            value: "true"
+          - name: COMPUTE_SAMPLE_INTERVAL_SECS
+            value: {{ $compute.sampleInterval | default 5 | quote }}
+          - name: COMPUTE_CONTENTION_ENABLED
+            value: {{ (($compute.contention | default dict).enabled | default false) | quote }}
+          - name: COMPUTE_MIN_RUNQ_LATENCY_US
+            value: {{ (($compute.contention | default dict).minRunqLatencyUs | default 100) | quote }}
+          {{- else }}
+          - name: COMPUTE_ENABLED
+            value: "false"
+          {{- end }}
+          {{- if $nc.enabled }}
+          # Node SBOM cataloging (values.yaml `nodeCatalog`): this container
+          # opens each running container's root and hands it to the
+          # cataloger sidecar over the socket on the shared emptyDir.
+          - name: NODE_CATALOG
+            value: "on"
+          {{- include "kguardian.catalogTokenEnv" . | nindent 10 }}
+          - name: NODE_CATALOG_SOCKET
+            value: /run/kguardian/catalog/worker.sock
+          - name: NODE_CATALOG_EPOCH
+            value: {{ $nc.epoch | quote }}
+          - name: NODE_CATALOG_SCAN_TIMEOUT_SECS
+            value: {{ $nc.scanTimeoutSeconds | quote }}
+          - name: NODE_CATALOG_MAX_FILES
+            value: {{ $nc.maxFiles | quote }}
+          - name: NODE_CATALOG_MAX_COMPONENTS
+            value: {{ $nc.maxComponents | quote }}
+          - name: NODE_CATALOG_MIN_SCAN_INTERVAL_SECS
+            value: {{ $nc.minScanIntervalSeconds | quote }}
+          - name: NODE_CATALOG_PRESSURE_THRESHOLD
+            value: {{ $nc.pressureThreshold | quote }}
+          - name: NODE_CATALOG_MAX_PRESSURE_DEFER_SECS
+            value: {{ $nc.maxPressureDeferSeconds | quote }}
+          - name: NODE_CATALOG_RO_CLONE
+            value: {{ if $nc.readOnlyClone }}"on"{{ else }}"off"{{ end }}
+          {{- if $nc.nodePackages }}
+          # The node's own packages (values.yaml `nodeCatalog.nodePackages`).
+          # The package database is copied here for the cataloger, which gets
+          # to see nothing else of the node.
+          - name: NODE_PACKAGES_DIR
+            value: /run/kguardian/node-packages
+          {{- end }}
+          {{- if include "kguardian.malwareEnabled" . }}
+          # Files compared with signatures of malware (values.yaml
+          # `nodeCatalog.malware`), which come from the Broker.
+          - name: MALWARE_SCAN
+            value: "on"
+          - name: MALWARE_SCAN_INTERVAL_SECS
+            value: {{ dig "malware" "intervalSeconds" 3600 .Values.nodeCatalog | int64 | quote }}
+          {{- end }}
+          # The Controller never offers its own pod's images.
+          - name: POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+          {{- end }}
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          # Tells the broker which node this is; good for nothing else.
+          - name: BROKER_NODE_TOKEN_FILE
+            value: /var/run/secrets/kguardian/broker/token
+          {{- end }}
+          volumeMounts:
+          {{- if include "kguardian.nodeIdentityEnabled" . }}
+          - name: broker-node-token
+            mountPath: /var/run/secrets/kguardian/broker
+            readOnly: true
+          {{- end }}
+          {{- if .Values.seccomp.distribute }}
+          - name: seccomp-profiles
+            mountPath: {{ .Values.seccomp.kubeletRoot }}/seccomp
+          {{- end }}
+          - name: cgroupfs
+            mountPath: /sys/fs/cgroup
+            readOnly: true
+          - mountPath: /sys/kernel/debug
+            name: debugfs
+            readOnly: true
+          - name: bpffs
+            mountPath: /sys/fs/bpf
+            readOnly: true
+          - name: run-containerd-bundle
+            mountPath: /run/containerd/io.containerd.runtime.v2.task
+            readOnly: true
+          - name: containerd-sock
+            mountPath: {{ .Values.controller.containerdSockPath }}
+            readOnly: true
+          - mountPath: /sys/kernel/tracing
+            name: tracefs
+            readOnly: true
+          - mountPath: /proc
+            name: hostproc
+            readOnly: true
+          {{- if $nc.enabled }}
+          - name: catalog-socket
+            mountPath: /run/kguardian/catalog
+          {{- if $nc.nodePackages }}
+          - name: node-packages
+            mountPath: /run/kguardian/node-packages
+          {{- end }}
+          {{- end }}
+          {{- with .Values.controller.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- if $nc.enabled }}
+        {{- $w := $nc.worker }}
+        # Node SBOM worker (cataloger/README.md). It parses untrusted image
+        # content, so it holds no Broker or service-account token and no
+        # host mounts. The uid-0 parent parses nothing: it keeps
+        # DAC_READ_SEARCH, SETUID and SETGID only, and runs each scan in a
+        # fresh child as uid 2000000000 with DAC_READ_SEARCH alone. The pod
+        # is hostNetwork, so the parent shares the node's network namespace
+        # (it opens only its Unix socket); the scan child is the part that
+        # parses image content, and its seccomp filter denies every socket.
+        - name: cataloger
+          {{- if $w.image.sha }}
+          image: "{{ $w.image.repository }}@{{ $w.image.sha }}"
+          {{- else }}
+          image: "{{ $w.image.repository }}:{{ include "kguardian.imageTag" $w.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          args: ["serve"]
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - DAC_READ_SEARCH
+                - SETUID
+                - SETGID
+            seccompProfile:
+              type: RuntimeDefault
+            {{- with $w.seLinuxOptions }}
+            seLinuxOptions:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $w.appArmorProfile }}
+            appArmorProfile:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+          env:
+            - name: CATALOG_SOCKET
+              value: /run/kguardian/catalog/worker.sock
+            - name: CATALOG_TMP_DIR
+              value: /tmp
+            - name: CATALOG_MEMORY_LIMIT
+              value: {{ $w.memoryLimitBytes | quote }}
+            - name: CATALOG_TMP_LIMIT
+              value: {{ $w.tmpLimitBytes | quote }}
+            - name: LOG_LEVEL
+              value: {{ $w.logLevel | quote }}
+          # Liveness only: `ping` is answered even while a scan runs
+          # (PROTOCOL.md 3.3). No readiness probe, so a stuck worker does
+          # not hold the pod NotReady; a crash-looping one still does
+          # (a container that is not running is never ready).
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/kguardian-cataloger", "ping"]
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 3
+          {{- with $w.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            # The worker makes this directory 0700 and the socket 0600, both
+            # owned by uid 0, and the Controller refuses anything else.
+            - name: catalog-socket
+              mountPath: /run/kguardian/catalog
+            - name: catalog-tmp
+              mountPath: /tmp
+            # Shadows the service-account token the pod mounts for the
+            # Controller: the worker gets an empty directory instead.
+            - name: catalog-no-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+        {{- end }}
+      serviceAccountName: {{ default "controller" .Values.controller.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.controller.podSecurityContext | nindent 8 }}
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- with .Values.controller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "kguardian.priorityClassName" (dict "component" .Values.controller "global" .Values.global) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      volumes:
+      {{- if include "kguardian.nodeIdentityEnabled" . }}
+      # A token for the broker alone, which the kubelet binds to this pod and
+      # so to this node, and replaces before it expires.
+      - name: broker-node-token
+        projected:
+          defaultMode: 0400
+          sources:
+          - serviceAccountToken:
+              path: token
+              audience: kguardian-broker
+              expirationSeconds: 3600
+      {{- end }}
+      - name: bpffs
+        hostPath:
+          path: /sys/fs/bpf
+          type: Directory
+      - name: run-containerd-bundle
+        hostPath:
+          path: {{ .Values.controller.containerdBundlePath }}
+      - name: containerd-sock
+        hostPath:
+          path: {{ .Values.controller.containerdSockPath }}
+      - hostPath:
+          path: /proc
+          type: Directory
+        name: hostproc
+      - hostPath:
+          path: /sys/kernel/debug
+        name: debugfs
+      - hostPath:
+          path: /sys/kernel/tracing
+          type: Directory
+        name: tracefs
+      {{- if .Values.seccomp.distribute }}
+      # Kubelet seccomp root. DirectoryOrCreate so the first node to
+      # need it provisions the tree; the distributor only ever adds
+      # files under kguardian/.
+      - name: seccomp-profiles
+        hostPath:
+          path: {{ .Values.seccomp.kubeletRoot }}/seccomp
+          type: DirectoryOrCreate
+      {{- end }}
+      # cgroup v2 root, read-only. Used by:
+      #
+      #   * the network flows of hostNetwork pods: a socket's cgroup says
+      #     which of them it belongs to, or that it is the node's own;
+      #   * the compute sampler reads cpu.stat, cpu.pressure, memory.*
+      #     per container and /sys/fs/cgroup/cgroup.controllers for the
+      #     node facts;
+      #   * seccomp denial capture resolves each container's cgroup id
+      #     from this tree (name_to_handle_at), which is the only way to
+      #     attribute a hostNetwork pod's kernel verdicts — such a pod
+      #     shares the node's network namespace with every other one, so
+      #     the netns inode names none of them.
+      #
+      # Without the mount the second degrades to counting and dropping
+      # those verdicts, and a workload nothing can attribute reports no
+      # denials, which reads as no denials. Nothing is ever written here.
+      - name: cgroupfs
+        hostPath:
+          path: /sys/fs/cgroup
+          type: Directory
+      {{- if $nc.enabled }}
+      # Shared by the Controller and the cataloger; holds the socket, and the
+      # malware signatures when those are used (about 5 MB, 64 at most).
+      - name: catalog-socket
+        emptyDir:
+          sizeLimit: {{ if include "kguardian.malwareEnabled" . }}140Mi{{ else }}1Mi{{ end }}
+      # Scan temp space (archive extraction). Memory-backed, so its pages
+      # count against the cataloger's memory limit; sizeLimit equals
+      # CATALOG_TMP_LIMIT, which the worker's watchdog enforces too.
+      - name: catalog-tmp
+        emptyDir:
+          medium: Memory
+          sizeLimit: {{ $nc.worker.tmpLimitBytes | quote }}
+      - name: catalog-no-token
+        emptyDir:
+          sizeLimit: 1Ki
+      {{- if $nc.nodePackages }}
+      # A copy of the node's package database while it is scanned.
+      - name: node-packages
+        emptyDir:
+          sizeLimit: 500Mi
+      {{- end }}
+      {{- end }}
+      nodeSelector:
+        {{- if .Values.controller.nodeSelector }}
+          {{- toYaml .Values.controller.nodeSelector | nindent 8 }}
+        {{- end }}
