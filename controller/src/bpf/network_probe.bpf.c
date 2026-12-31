@@ -294,6 +294,31 @@ static __always_inline __u64 udp_first(struct udp_flow_key *key, __u64 now)
     return flow->first;
 }
 
+// When the first UDP packet was seen here. Userspace never writes it.
+__u64 udp_started = 0;
+
+// Where most kernels begin with the ports they pick (ip_local_port_range).
+#define EPHEMERAL_PORT 32768
+
+// Who opened a flow that nothing is known of. After the Controller starts, a
+// flow that has been going on for days is met in the middle, and the first
+// packet seen of it says nothing. For as long as such a flow may be around, the
+// ports decide where they can: a random one is a client's.
+static __always_inline __u64 udp_guess_first(struct udp_flow_key *key, __u64 now, __u64 spoke)
+{
+    __u64 started = udp_started;
+    if (!started)
+        udp_started = started = now;
+    // Signed: another CPU's clock may have been ahead.
+    if ((__s64)(now - started) >= (__s64)UDP_IDLE_NS)
+        return spoke;
+    if (key->lport >= EPHEMERAL_PORT && key->pport < EPHEMERAL_PORT)
+        return UDP_WE_SPOKE_FIRST;
+    if (key->pport >= EPHEMERAL_PORT && key->lport < EPHEMERAL_PORT)
+        return UDP_PEER_UNREPORTED;
+    return spoke;
+}
+
 static __always_inline void udp_set_first(struct udp_flow_key *key, __u64 now, __u64 first)
 {
     struct udp_flow fresh = {.last = now, .first = first};
@@ -415,9 +440,10 @@ static __always_inline bool udp_note_send(struct udp_flow_key *key, const __u8 *
 {
     __u64 now = bpf_ktime_get_ns();
     __u64 first = udp_first(key, now);
-    if (first == UDP_PEER_UNREPORTED)
+    __u64 opened = first ? first : udp_guess_first(key, now, UDP_WE_SPOKE_FIRST);
+    if (opened == UDP_PEER_UNREPORTED)
         report_udp_ingress(key, local, first, now);
-    if (first >= UDP_PEER_SPOKE_FIRST)
+    if (opened >= UDP_PEER_SPOKE_FIRST)
         return true;
     if (!first)
         udp_set_first(key, now, UDP_WE_SPOKE_FIRST);
@@ -640,8 +666,13 @@ int BPF_PROG(trace_udp_receive, struct sock *sk, struct sk_buff *skb)
     };
     __builtin_memcpy(key.peer, peer, IPV6_ADDR_LEN);
     __u64 first = udp_first(&key, now);
-    if (!udp_is_answer(&key, first, now))
-        report_udp_ingress(&key, local, first, now);
+    if (udp_is_answer(&key, first, now))
+        return 0;
+    // Not kept: if this pod really is the client, its next send says so and is
+    // recorded. If it is not, the flow is reported once the guessing ends.
+    if (!first && udp_guess_first(&key, now, UDP_PEER_SPOKE_FIRST) == UDP_WE_SPOKE_FIRST)
+        return 0;
+    report_udp_ingress(&key, local, first, now);
     return 0;
 }
 

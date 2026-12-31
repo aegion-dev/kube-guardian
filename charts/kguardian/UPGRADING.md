@@ -66,6 +66,22 @@ now.
   this release finds it if you may read the Secret. Prometheus needs none.
 - To leave things as they were, set `broker.auth.enabled: false`.
 
+### More connections are recorded
+
+Policies generated from now on can have rules the old ones lacked, and the map
+more arrows:
+
+- **DaemonSet pods.** `controller.ignoreDaemonSet` was `true` by default and is
+  `false` now. With it, no pod's traffic with a DaemonSet pod was recorded, so a
+  policy generated for a client of one would have cut it off. Set it to `true` to
+  keep the old behaviour.
+- **UDP that arrives**, with the direction by who spoke first. A DNS server now
+  shows who asks it, and no longer connections to its clients' random ports.
+- **TCP connections that were open** before the Controller started.
+
+Generate the policies of a pod again before you apply one that was made from what
+earlier versions recorded.
+
 ### If `namespace.name` is not the namespace you install into
 
 Every namespaced object now goes to `namespace.name`. Some used to land in the

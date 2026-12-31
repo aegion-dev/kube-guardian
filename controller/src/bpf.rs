@@ -4,6 +4,7 @@ use crate::models::PodRegistration;
 use crate::network::netpolicy_drop::NetpolicyDropSkelBuilder;
 use crate::network::network_probe::NetworkProbeSkelBuilder;
 use crate::network::{ip_to_wire_addr, PolicyDropEvent};
+use crate::pod_watcher::IgnoreAddress;
 use crate::runtime_inventory::runtime_inventory_skel::{
     RuntimeInventorySkel, RuntimeInventorySkelBuilder,
 };
@@ -674,7 +675,7 @@ pub fn ebpf_handle(
     syscall_event_sender: Sender<SyscallEventData>,
     netpolicy_drop_sender: Sender<PolicyDropEvent>,
     mut rx: Receiver<PodRegistration>,
-    mut ignore_ips: Receiver<String>,
+    mut ignore_ips: Receiver<IgnoreAddress>,
     ignore_daemonset_traffic: bool,
     tiers: ResolvedTiers,
     seccomp_denial_maps: Option<oneshot::Sender<DenialMaps>>,
@@ -1294,7 +1295,9 @@ pub fn ebpf_handle(
                 // so their traffic was recorded until the backlog caught up.
                 let mut ips_drained = 0;
                 while ips_drained < MAX_DRAIN_PER_ITERATION {
-                    let Ok(ip) = ignore_ips.try_recv() else { break };
+                    let Ok(IgnoreAddress { ip, ignore }) = ignore_ips.try_recv() else {
+                        break;
+                    };
                     ips_drained += 1;
                     // Parsed as IpAddr, not Ipv4Addr: a dual-stack
                     // daemonset pod reports IPv6 addresses too, and the
@@ -1308,6 +1311,11 @@ pub fn ebpf_handle(
                     match ip.parse::<IpAddr>() {
                         Ok(parsed_ip) => {
                             let key = ip_to_wire_addr(parsed_ip);
+                            if !ignore {
+                                // Missing when the kernel evicted it.
+                                let _ = network_sk.maps.ignore_ips.delete(&key);
+                                continue;
+                            }
                             let _ = network_sk
                                 .maps
                                 .ignore_ips

@@ -225,6 +225,7 @@ subsystems! {
     PodResyncLiveness => "pod-resync-liveness", Disposition::Required;
     ServiceWatch => "service-watch", Disposition::Required;
     NetworkEvents => "network-events", Disposition::Required;
+    OpenConnections => "open-connections", Disposition::Required;
     SyscallEvents => "syscall-events", Disposition::Required;
     NetpolicyDropEvents => "netpolicy-drop-events", Disposition::Required;
     SyscallRecorder => "syscall-recorder", Disposition::Required;

@@ -73,6 +73,25 @@ fn who_speaks_first_decides_the_direction_of_udp() {
         all
     };
 
+    let now = || {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        t.tv_sec as u64
+    };
+
+    // Flows that were going on before anything was watched: the first packet
+    // seen is an answer, in one and in the other.
+    let tunnel = socket("10.99.0.2:41000");
+    let edge = socket("10.99.0.1:7844");
+    send(&edge, &tunnel);
+    assert_eq!(seen(), ["in 10.99.0.2 on 7844"]);
+    send(&tunnel, &edge);
+    assert_eq!(seen(), ["out 10.99.0.1:7844"], "the edge has it already");
+    let started = skel.maps.bss_data.as_deref_mut().unwrap();
+    assert_ne!(started.udp_started, 0);
+    // From here on, they have been watched for long enough.
+    started.udp_started = (now() * 1_000_000_000).wrapping_sub(130_000_000_000);
+
     // A question and its answer: each end has one flow, and the answer is none.
     let server = socket("10.99.0.1:53");
     let client = socket("10.99.0.2:0");
@@ -134,11 +153,6 @@ fn who_speaks_first_decides_the_direction_of_udp() {
     let inum = std::fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
     let mut spent = [0u8; 16];
     spent[8..].copy_from_slice(&u64::MAX.to_ne_bytes());
-    let now = || {
-        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-        t.tv_sec as u64
-    };
     let late = socket("10.99.0.1:6000");
     let start = now();
     spent[..8].copy_from_slice(&start.to_ne_bytes());

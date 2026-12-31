@@ -26,11 +26,19 @@ kguardian attaches eBPF programs to kernel hooks to observe pod behavior:
 - Protocol (TCP/UDP)
 - Network namespace (to map to containers)
 
+**Connections that are open already:** a program in the kernel sees a connection
+when it is made. Those made before the Controller started, or before it knew the
+pod, are read from the kernel's own list instead: when a pod is new to the
+Controller, and every ten minutes after that. So a database client that connected
+last month is on the map a few seconds after the install, and what got lost on
+the way to the Broker is found again. Only TCP has such a list.
+
 **Who opened a UDP flow:** UDP has no handshake, so the Controller goes by the
 first packet, as a firewall does. A DNS server's answers belong to the
 questions and are not recorded as connections of its own. After two minutes
 without a packet the flow counts as over, and whoever sends next opens a new
-one.
+one. In the first two minutes after a Controller starts, a flow may have begun
+before it was watched. Then the side with a random port counts as the caller.
 
 A socket whose port the kernel picked is a client's, and what arrives there is
 an answer. So a program that lets the kernel pick a port and then tells others
