@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
@@ -38,6 +39,15 @@ func (f *fakeLookup) PolicyCoverageKnown() bool { return f.netpolKnown }
 
 func (f *fakeLookup) GetPod(ns, name string) *corev1.Pod {
 	return f.pods[ns+"/"+name]
+}
+func (f *fakeLookup) PodsSelected(ns string, sel map[string]string) []*corev1.Pod {
+	var out []*corev1.Pod
+	for _, p := range f.pods {
+		if p.Namespace == ns && labels.SelectorFromSet(sel).Matches(labels.Set(p.Labels)) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 func (f *fakeLookup) GetNamespaceLabels(name string) map[string]string {
 	return f.nsLabels[name]

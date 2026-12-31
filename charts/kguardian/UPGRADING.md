@@ -87,7 +87,8 @@ more arrows:
   with v1 such pods show no connections, and the Controller logs a warning.
 
 Generate the policies of a pod again before you apply one that was made from what
-earlier versions recorded.
+earlier versions recorded. They also left out what one replica of a workload sends
+another, when always the same one calls.
 
 ### More vulnerabilities, and fewer images that look clean
 
@@ -121,6 +122,19 @@ Some passed without the evidence for it. Now:
 - Four more sysctls are safe, as in Kubernetes: `tcp_rmem` and `tcp_wmem` since 1.32,
   `tcp_slow_start_after_idle` and `tcp_notsent_lowat` since 1.37. An older cluster
   that enforces Pod Security refuses them.
+
+### Audit policies deny less, and count each connection once
+
+`WouldDeny` was too common. These no longer get it: the kubelet's probes and the
+rest of a pod's own node, pods on the node's network, and connections to a Service
+whose pods the policy allows. A verdict is one row for each connection and day, so
+the counts are lower as well. A connection that goes on is judged again about every
+six hours; it was judged once.
+
+A failed connection said "Blocked, not by policy" after a look at the Kubernetes
+policies of the calling pod only. It now takes the other pod's into account and,
+with `evaluator.networkPolicyInventory.enabled`, those of Cilium. Without that, on
+Cilium, Calico and others with policies of their own, the cause is unknown.
 
 ### If `namespace.name` is not the namespace you install into
 

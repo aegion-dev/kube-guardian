@@ -74,8 +74,8 @@ pub struct PodTraffic {
     /// cluster with no policies, every such row is definitionally
     /// something else.
     ///
-    /// The broker fills this from the evaluator's `/policy-coverage`
-    /// when a DROP row is ingested. `None` is a row that predates the
+    /// The broker fills this when a DROP row is ingested, and again while
+    /// the flow goes on: see `drop_cause`. `None` is a row that predates the
     /// column and reads the same as `unknown`, while staying
     /// distinguishable from one that was actually classified.
     /// Positional (Queryable) — stays last, in schema order.

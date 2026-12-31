@@ -1791,3 +1791,56 @@ fn the_replicas_of_one_workload_give_one_rule() {
     assert_eq!(notes[&0], ["a", "c"]);
     assert_eq!(notes[&1], ["b"]);
 }
+
+#[test]
+fn what_one_replica_sends_another_is_in_the_policy() {
+    let raft = |name: &str, ip: &str| pod(name, "data", ip, &[("app", "raft")]);
+    let s = Scenario {
+        stub: Stub {
+            all_pods: vec![raft("raft-0", "10.0.0.1"), raft("raft-1", "10.0.0.2")],
+            ..Default::default()
+        },
+        target: raft("raft-0", "10.0.0.1"),
+        traffic: vec![
+            // raft-0 only ever calls, raft-1 only ever answers.
+            egress("10.0.0.1", "10.0.0.2", "7000"),
+            ingress("10.0.0.2", "7000", "10.0.0.1"),
+            // With itself, each.
+            egress("10.0.0.1", "10.0.0.1", "7001"),
+            egress("10.0.0.2", "10.0.0.2", "7001"),
+        ],
+    };
+    let std = run(PolicyKind::Standard, &s);
+    for side in ["ingress", "egress"] {
+        let r = rules(&std, side);
+        assert_eq!(r.len(), 1, "{side}");
+        assert_eq!(r[0]["ports"][0]["port"], 7000);
+        assert_eq!(r[0]["ports"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_rule_for_what_never_answered_says_so() {
+    let failed = |t: PodTraffic| PodTraffic { failed: true, ..t };
+    let s = Scenario {
+        stub: Stub::default(),
+        target: pod("web", "prod", "10.0.0.1", &[("app", "web")]),
+        traffic: vec![
+            failed(egress("10.0.0.1", "10.9.0.7", "5432")),
+            egress("10.0.0.1", "10.9.0.7", "443"),
+            // Answered at another time.
+            failed(egress("10.0.0.1", "10.9.0.8", "443")),
+            egress("10.0.0.1", "10.9.0.8", "443"),
+        ],
+    };
+    for kind in [PolicyKind::Standard, PolicyKind::Cilium] {
+        let yaml = run(kind, &s).yaml;
+        assert_eq!(
+            yaml.matches("never answered on 5432/TCP: leave out")
+                .count(),
+            1,
+            "{yaml}"
+        );
+        assert_eq!(yaml.matches("never answered").count(), 1, "{yaml}");
+    }
+}

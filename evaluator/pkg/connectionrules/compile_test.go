@@ -15,6 +15,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 )
@@ -326,6 +327,15 @@ func TestAsTheMatcherSays(t *testing.T) {
 type lookup struct{ c *Cluster }
 
 func (l lookup) GetNamespaceLabels(ns string) map[string]string { return l.c.NamespaceLabels(ns) }
+func (l lookup) PodsSelected(ns string, sel map[string]string) []*corev1.Pod {
+	var out []*corev1.Pod
+	for _, p := range l.c.Pods {
+		if p.Namespace == ns && labels.SelectorFromSet(sel).Matches(labels.Set(p.Labels)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 func (l lookup) GetPod(ns, name string) *corev1.Pod {
 	for _, p := range l.c.Pods {
 		if p.Namespace == ns && p.Name == name {
