@@ -1231,6 +1231,13 @@ pub async fn add_present_services(
     if form.svc_ips.is_empty() {
         return Ok(HttpResponse::BadRequest().body("svc_ips is empty"));
     }
+    if form
+        .svc_ips
+        .iter()
+        .any(|ip| ip.parse::<std::net::IpAddr>().is_err())
+    {
+        return Ok(HttpResponse::BadRequest().body("svc_ips has something that is no address"));
+    }
     let deleted = web::block(move || {
         let mut conn = pool.get()?;
         remove_absent_services(&mut conn, &form.svc_ips)
