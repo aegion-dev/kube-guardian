@@ -6,7 +6,8 @@ use crate::network::network_probe::NetworkProbeSkelBuilder;
 use libbpf_rs::skel::{OpenSkel, Skel, SkelBuilder};
 use libbpf_rs::{MapCore, MapFlags, RingBufferBuilder};
 use std::mem::MaybeUninit;
-use std::net::UdpSocket;
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +16,37 @@ fn socket(at: &str) -> UdpSocket {
     let s = UdpSocket::bind(at).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     s
+}
+
+/// A connection from an address of our choice, which the standard library has
+/// no way to ask for.
+fn connect(from: [u8; 4], (to, port): ([u8; 4], u16)) -> TcpStream {
+    let at = |ip: [u8; 4], port: u16| libc::sockaddr_in {
+        sin_family: libc::AF_INET as _,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from_ne_bytes(ip),
+        },
+        sin_zero: [0; 8],
+    };
+    let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    let (from, to) = (at(from, 0), at(to, port));
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        let fd = OwnedFd::from_raw_fd(fd);
+        for (call, addr) in [
+            (
+                libc::bind as unsafe extern "C" fn(_, *const libc::sockaddr, _) -> _,
+                &from,
+            ),
+            (libc::connect, &to),
+        ] {
+            let done: libc::c_int = call(fd.as_raw_fd(), std::ptr::from_ref(addr).cast(), len);
+            assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+        }
+        TcpStream::from(fd)
+    }
 }
 
 /// `from` sends to `to`, which takes it.
@@ -183,8 +215,9 @@ fn who_speaks_first_decides_the_direction_of_udp() {
 #[test]
 #[ignore = "needs root, cgroup v2 and a BTF-enabled kernel; run by the ebpf-kernels CI job"]
 fn a_socket_on_the_nodes_network_says_who_made_it() {
-    use std::net::{TcpListener, TcpStream};
+    // From an address to itself nothing is recorded, so the clients have another.
     own_network([10, 98, 0, 1]);
+    device_up("lo:2", [10, 98, 0, 2]);
     let mut storage = MaybeUninit::uninit();
     let mut skel = NetworkProbeSkelBuilder::default()
         .open(&mut storage)
@@ -234,14 +267,14 @@ fn a_socket_on_the_nodes_network_says_who_made_it() {
     let udp = socket("10.98.0.1:53");
     let client = enter(client_pod);
     assert_ne!(server, client);
-    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));
     // Who takes the call does not matter, but whose port it is.
     let _taken = tcp.accept().unwrap();
     assert_eq!(
         seen(),
         [(KIND_EGRESS_TCP, client), (KIND_INGRESS_TCP, server)]
     );
-    send(&socket("10.98.0.1:0"), &udp);
+    send(&socket("10.98.0.2:0"), &udp);
     assert_eq!(
         seen(),
         [(KIND_EGRESS_UDP, client), (KIND_INGRESS_UDP, server)]
@@ -249,13 +282,13 @@ fn a_socket_on_the_nodes_network_says_who_made_it() {
 
     // The same from another program: told of again, as it is another's.
     let other = enter("node/kubelet");
-    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));
     let _taken = tcp.accept().unwrap();
     assert_eq!(seen(), [(KIND_EGRESS_TCP, other)]);
 
     // A pod with a network of its own: the network says it all.
     skel.maps.bss_data.as_deref_mut().unwrap().node_netns = 0;
-    let _open = TcpStream::connect("10.98.0.1:7000").unwrap();
+    let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));
     let _taken = tcp.accept().unwrap();
     assert_eq!(seen(), [(KIND_EGRESS_TCP, 0), (KIND_INGRESS_TCP, 0)]);
 }
