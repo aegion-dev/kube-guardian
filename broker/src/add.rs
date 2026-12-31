@@ -565,7 +565,11 @@ fn of_the_same_peer(
             if let Some(seen) = row.seen_again(&flow) {
                 out.again.push(seen);
                 if judged_again(&row.uuid, row.last_seen, flow.time_stamp) {
-                    out.judge_again.push(flow);
+                    // What is found out about it goes on the row it has.
+                    out.judge_again.push(PodTraffic {
+                        uuid: row.uuid,
+                        ..flow
+                    });
                 }
             }
         } else if flow.peer_kind.is_none() {
@@ -2197,7 +2201,16 @@ mod tests {
             holder(conn, "a-3", "a");
             for minute in [0, -60 * 6] {
                 let later = web::Json(vec![flow("db-1", "10.99.6.7", m(minute))]);
-                judged += ingest_pod_traffic(conn, later).unwrap().judge_again.len();
+                let again = ingest_pod_traffic(conn, later).unwrap().judge_again;
+                for flow in &again {
+                    let row = crate::schema::pod_traffic::table.find(&flow.uuid);
+                    let who: Option<String> = row
+                        .select(crate::schema::pod_traffic::peer_workload_name)
+                        .first(conn)
+                        .unwrap();
+                    assert_eq!(who.as_deref(), Some("a"));
+                }
+                judged += again.len();
             }
             assert_eq!(judged, 1);
 
