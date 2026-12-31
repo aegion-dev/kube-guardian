@@ -129,7 +129,8 @@ Some passed without the evidence for it. Now:
 rest of a pod's own node, pods on the node's network, and connections to a Service
 whose pods the policy allows. A verdict is one row for each connection and day, so
 the counts are lower as well. A connection that goes on is judged again about every
-six hours; it was judged once.
+six hours; it was judged once. Verdicts from before the upgrade stay in the list
+until they are 30 days old (`broker.audit.retention.days`).
 
 A failed connection said "Blocked, not by policy" after a look at the Kubernetes
 policies of the calling pod only. It now takes the other pod's into account and,
@@ -143,6 +144,14 @@ connection had the name of one of the pods there, whichever started last. It is 
 pod now only when that pod is the one that answers on the port, and else the node.
 The Broker corrects stored connections once, about a minute after it starts.
 Policies do not change: they allow the address, or in Cilium's case the node.
+
+### Generate network policies again
+
+What a pod connected to before it was Ready was not recorded, and what its init
+containers connected to never was: a migration, or a wait for the database. A
+policy made from the rest keeps the pod from starting the next time. It is
+recorded now, for pods that start after the upgrade. Restart a workload before you
+generate its policy, and check the policies you already apply.
 
 ### Generate seccomp profiles again
 

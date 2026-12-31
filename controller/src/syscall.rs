@@ -317,6 +317,7 @@ pub async fn handle_syscall_events(
             created = cgroup_events.recv(), if cgroup_events_open => {
                 match created {
                     Some((id, path)) => {
+                        crate::early_flows::note_cgroup(id, &path);
                         if let Some(id) = pending.cgroup_created(id, &path, Instant::now()) {
                             forgets.push(id);
                             forgets.flush(&forget);

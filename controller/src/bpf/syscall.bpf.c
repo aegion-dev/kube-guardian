@@ -4,6 +4,7 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_tracing.h>
 #include "helper.h"
+#include "pending.h"
 #include "pod_cgroup.h"
 #include "pod_owner.h"
 
@@ -131,36 +132,7 @@ struct data_t
 //   /kubelet.slice/kubelet-kubepods.slice/...                 (kind)
 #define KG_KUBEPODS_SCAN 96
 
-struct
-{
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 8192);
-    __type(key, u64);   // cgroup id
-    __type(value, u64); // bpf_ktime_get_ns() at mkdir
-} pending_cgroups SEC(".maps");
-
-// Hot-path gate for the pending path. Every syscall from a task whose
-// netns is not registered (host daemons, excluded namespaces) reaches
-// capture_pending; without this gate each one paid a helper call and an
-// LRU miss even when nothing was pending, which is the steady state.
-//
-//   [KG_GATE_CREATED]  pending marks set, incremented here by the mkdir
-//                      program (atomically; mkdirs can race on CPUs)
-//   [KG_GATE_RETIRED]  pending marks deleted, written only by userspace
-//                      (controller/src/bpf.rs) after a successful delete
-//
-// created == retired means nothing is pending and the pending path is two
-// array reads. A mark lost to LRU eviction is never counted as retired,
-// which leaves the gate open: the old per-syscall cost, never lost data.
-#define KG_GATE_CREATED 0
-#define KG_GATE_RETIRED 1
-struct
-{
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 2);
-    __type(key, u32);
-    __type(value, u64);
-} pending_gate SEC(".maps");
+// The marks and their gate are in pending.h.
 
 // Syscalls the container runtime makes BEFORE it installs the container's
 // seccomp filter, and so never need to be in the profile: the rootfs,
@@ -319,10 +291,7 @@ int BPF_PROG(trace_cgroup_mkdir, struct cgroup *cgrp, const char *path)
 // one hash lookup.
 static __always_inline bool capture_pending(__u64 net_ns, u32 syscall_id)
 {
-    u32 created_key = KG_GATE_CREATED, retired_key = KG_GATE_RETIRED;
-    __u64 *created = bpf_map_lookup_elem(&pending_gate, &created_key);
-    __u64 *retired = bpf_map_lookup_elem(&pending_gate, &retired_key);
-    if (!created || !retired || *created == *retired)
+    if (!anything_pending())
         return false;
 
     __u64 cgroup_id = bpf_get_current_cgroup_id();

@@ -38,6 +38,7 @@ pub mod dns_names;
 /// Startup syscall capture: containers that run before the pod watcher
 /// has registered their pod (the seccomp startup-capture gap).
 pub mod early_capture;
+pub(crate) mod early_flows;
 pub mod exec_guard;
 pub mod file_changes;
 pub mod log;

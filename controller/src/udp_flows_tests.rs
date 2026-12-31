@@ -306,6 +306,40 @@ fn a_socket_on_the_nodes_network_says_who_made_it() {
     let _taken = tcp.accept().unwrap();
     assert_eq!(seen(), [(KIND_EGRESS_TCP, other)]);
 
+    // One that has just started is told of by its cgroup, registered or not, and
+    // also when its network has the number of another pod.
+    use crate::early_flows::EARLY;
+    let new = enter("kubepods/pod1b5a7c1e-6f7d-4b7a-9a50-6d1f3c2b1a03/c");
+    let mark = |created: u64, retired: u64| {
+        for (k, v) in [(0u32, created), (1, retired)] {
+            let gate = &skel.maps.pending_gate;
+            gate.update(&k.to_ne_bytes(), &v.to_ne_bytes(), MapFlags::ANY)
+                .unwrap();
+        }
+    };
+    let pending = &skel.maps.pending_cgroups;
+    pending
+        .update(&new.to_ne_bytes(), &[0; 8], MapFlags::ANY)
+        .unwrap();
+    mark(1, 0);
+    let call = || {
+        let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));
+        let _taken = tcp.accept().unwrap();
+        seen()
+    };
+    assert_eq!(call(), [(KIND_EGRESS_TCP, new | EARLY)]);
+    assert_eq!(call(), []);
+    skel.maps.inode_num.delete(&inum.to_ne_bytes()).unwrap();
+    send(&socket("10.98.0.2:0"), &udp);
+    assert_eq!(seen(), [(KIND_EGRESS_UDP, new | EARLY)]);
+    // The gate is shut, and then the mark is gone.
+    mark(1, 1);
+    enter("kubepods/pod1b5a7c1e-6f7d-4b7a-9a50-6d1f3c2b1a03/d");
+    assert_eq!(call(), []);
+    mark(1, 0);
+    assert_eq!(call(), []);
+    register(&skel);
+
     // A pod with a network of its own: the network says it all.
     skel.maps.bss_data.as_deref_mut().unwrap().node_netns = 0;
     let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));

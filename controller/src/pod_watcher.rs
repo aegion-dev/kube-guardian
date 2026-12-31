@@ -802,6 +802,7 @@ async fn resync_pods(
                     .filter_map(|p| p.metadata.uid.clone())
                     .collect();
                 crate::early_capture::retain_known_pods(&live, listed_at);
+                crate::early_flows::retain_pods(&live, listed_at);
                 crate::early_capture::retain_host_network_pods(&live, listed_at);
                 crate::runtime_inventory::retain_pods(&live);
                 crate::watched_pods::retain_pods(&live, listed_at);
@@ -911,6 +912,7 @@ async fn process_pod(
         if should_process_pod(&pod.metadata.namespace, excluded_namespaces) {
             crate::early_capture::note_known_pod(pod);
         }
+        note_for_first_flows(pod, ignore_daemonset_traffic, excluded_namespaces);
         crate::watched_pods::note_ended(pod);
         // Once no container runs, retire its netns registration (P1-1b):
         // the kernel reuses the inode number for the next pod on the
@@ -941,6 +943,7 @@ async fn process_pod(
     if should_process_pod(&pod.metadata.namespace, excluded_namespaces) {
         crate::early_capture::note_known_pod(pod);
     }
+    note_for_first_flows(pod, ignore_daemonset_traffic, excluded_namespaces);
     // Node catalog: this pod's running containers, offered to the Broker
     // for cataloging. Never waits (a bounded try_send), and a no-op with
     // NODE_CATALOG off.
@@ -1568,6 +1571,25 @@ fn netns_registration(pod: &Pod, pod_ip: &str, identity: Metadata) -> PodInspect
         traffic: crate::traffic_mode::of(pod),
         ..Default::default()
     }
+}
+
+/// Who the pod is, for the connections it makes before its netns is registered.
+/// Also for one that has ended: a Job can be over before anybody looked.
+fn note_for_first_flows(pod: &Pod, ignore_daemonset_traffic: bool, excluded_namespaces: &[String]) {
+    let ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
+    let Some(ip) = ip.map(canonicalize_ip).filter(|ip| !ip.is_empty()) else {
+        return;
+    };
+    let mut known = netns_registration(pod, &ip, pod_identity_metadata(pod));
+    if !should_process_pod(&pod.metadata.namespace, excluded_namespaces)
+        || matches!(
+            ignore_map_action(pod, &ip, ignore_daemonset_traffic, excluded_namespaces),
+            IgnoreMapAction::Ignore(_)
+        )
+    {
+        known.traffic = crate::traffic_mode::TrafficMode::Off;
+    }
+    crate::early_flows::note_pod(known);
 }
 
 /// The netns registration: the first container whose network namespace
