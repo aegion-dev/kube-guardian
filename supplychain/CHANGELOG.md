@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.0](https://github.com/kguardian-dev/kguardian/compare/supplychain/v0.2.2...supplychain/v0.3.0) (2026-12-31)
+
+
+### Features
+
+* check that running images have signed build provenance ([#2237](https://github.com/kguardian-dev/kguardian/issues/2237)) ([4e611a3](https://github.com/kguardian-dev/kguardian/commit/4e611a381abe43b5f64aed5c0e3466d671b76e2a))
+* compare the files of running containers with ClamAV's malware signatures ([#2242](https://github.com/kguardian-dev/kguardian/issues/2242)) ([ef3f633](https://github.com/kguardian-dev/kguardian/commit/ef3f633513c85307901c66ea6c76eaf5a79731c4))
+* find known vulnerabilities in the nodes' own packages ([#2214](https://github.com/kguardian-dev/kguardian/issues/2214)) ([68f0671](https://github.com/kguardian-dev/kguardian/commit/68f0671889c30309ca8fb61cf1fde03d1ec557b7))
+
+
+### Bug Fixes
+
+* a cut, unchecked or scripted file list does not call a package unused ([#2318](https://github.com/kguardian-dev/kguardian/issues/2318)) ([16172a9](https://github.com/kguardian-dev/kguardian/commit/16172a9ba4842a977b9491f6e90c62a06bd6318d))
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* **deps:** update module github.com/prometheus/client_golang to v1.25.0 ([#1961](https://github.com/kguardian-dev/kguardian/issues/1961)) ([a57f7bc](https://github.com/kguardian-dev/kguardian/commit/a57f7bc6cf816cfbe8907ab2b28ab093f5bef55d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.1 ([#1993](https://github.com/kguardian-dev/kguardian/issues/1993)) ([3cc2506](https://github.com/kguardian-dev/kguardian/commit/3cc2506c7f8a34e7564f80c5a11e4b2dfc90d432))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.2 ([#2044](https://github.com/kguardian-dev/kguardian/issues/2044)) ([eb37d0c](https://github.com/kguardian-dev/kguardian/commit/eb37d0c11205e2e6b35870fc58a1e11941b8ca9d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.3 ([#2057](https://github.com/kguardian-dev/kguardian/issues/2057)) ([5822dfc](https://github.com/kguardian-dev/kguardian/commit/5822dfc73c5fe8f82f1342b165f823bfba1fba4d))
+* **deps:** update module github.com/sigstore/sigstore to v1.11.4 ([#2127](https://github.com/kguardian-dev/kguardian/issues/2127)) ([624ccb4](https://github.com/kguardian-dev/kguardian/commit/624ccb4957b18eb6c81395423d9fce848b356279))
+* **deps:** update module github.com/sigstore/sigstore-go to v1.4.0 ([#2040](https://github.com/kguardian-dev/kguardian/issues/2040)) ([21016b7](https://github.com/kguardian-dev/kguardian/commit/21016b7e7f7566c7a9bc5c4c25d4d482db6abced))
+* **deps:** update module github.com/theupdateframework/go-tuf/v2 to v2.6.0 ([#2145](https://github.com/kguardian-dev/kguardian/issues/2145)) ([793c9f4](https://github.com/kguardian-dev/kguardian/commit/793c9f45aef2e8d39ef3890196e2e98b5d593f03))
+* **deps:** update sigstore's protobuf-specs ([#2286](https://github.com/kguardian-dev/kguardian/issues/2286)) ([7e034e8](https://github.com/kguardian-dev/kguardian/commit/7e034e8eba6978e3d0204ae1f01aa2b4ead70cae))
+* **deps:** update the Kubernetes libraries to 0.38 and sigstore-go to 1.4.2 ([#2281](https://github.com/kguardian-dev/kguardian/issues/2281)) ([7f1f3e5](https://github.com/kguardian-dev/kguardian/commit/7f1f3e51e548a3535ff0956744174de9d8590c3b))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* what could not be compared with known vulnerabilities is said, and Node.js, Redis and Java are compared ([#2320](https://github.com/kguardian-dev/kguardian/issues/2320)) ([b47d4cd](https://github.com/kguardian-dev/kguardian/commit/b47d4cd4b090305a5fdcc007d7cd4e20d023b350))
+
 ## [0.2.2](https://github.com/kguardian-dev/kguardian/compare/supplychain/v0.2.1...supplychain/v0.2.2) (2026-09-30)
 
 
