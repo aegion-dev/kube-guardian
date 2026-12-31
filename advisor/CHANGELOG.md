@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.13.0](https://github.com/kguardian-dev/kguardian/compare/advisor/v1.12.0...advisor/v1.13.0) (2026-12-31)
+
+
+### Features
+
+* accept a failing check on a node ([#2231](https://github.com/kguardian-dev/kguardian/issues/2231)) ([b72c681](https://github.com/kguardian-dev/kguardian/commit/b72c681b063b001e46ebfbac8b2adc75f17e0760))
+* accept compliance failures with an owner and an expiry date ([#2204](https://github.com/kguardian-dev/kguardian/issues/2204)) ([b0387b0](https://github.com/kguardian-dev/kguardian/commit/b0387b073a1c354d3ddb34892692c923d60922c7))
+* **advisor:** scan an image in CI with a gate, SARIF and JUnit ([#2200](https://github.com/kguardian-dev/kguardian/issues/2200)) ([d2c28a5](https://github.com/kguardian-dev/kguardian/commit/d2c28a5a494d8b54c018d43028f1227321d4ce8c))
+* API keys for reading from outside the cluster ([#2262](https://github.com/kguardian-dev/kguardian/issues/2262)) ([80a99eb](https://github.com/kguardian-dev/kguardian/commit/80a99eb241145c828f95f7ee8dc150ef3d4cefd1))
+* ask EKS, GKE and AKS how they run the control plane ([#2251](https://github.com/kguardian-dev/kguardian/issues/2251)) ([6f14750](https://github.com/kguardian-dev/kguardian/commit/6f14750b79fe9def93548b10f56915894d37c4e1))
+* ask for an exception to a compliance check, and have someone else approve it ([#2311](https://github.com/kguardian-dev/kguardian/issues/2311)) ([8d676d4](https://github.com/kguardian-dev/kguardian/commit/8d676d43b89fed8cf4e6c49abef9dc046eda8bf1))
+* **chart:** ask for a token at the Broker by default ([#2301](https://github.com/kguardian-dev/kguardian/issues/2301)) ([1c2511d](https://github.com/kguardian-dev/kguardian/commit/1c2511d549b7e988b8a8a820ca622a60f0c1eedd))
+* check how kubelets and the control plane are configured ([#2212](https://github.com/kguardian-dev/kguardian/issues/2212)) ([646cb35](https://github.com/kguardian-dev/kguardian/commit/646cb358e05c8395c201d0b3ba2022abc263a104))
+* check that running images have signed build provenance ([#2237](https://github.com/kguardian-dev/kguardian/issues/2237)) ([4e611a3](https://github.com/kguardian-dev/kguardian/commit/4e611a381abe43b5f64aed5c0e3466d671b76e2a))
+* DNS names in policies from the plugin and the assistant ([#2256](https://github.com/kguardian-dev/kguardian/issues/2256)) ([56e03ef](https://github.com/kguardian-dev/kguardian/commit/56e03eff6395ef008b1d603390321c98ead30eb6))
+* evaluate probe and lifecycle hosts so a Pod Security level can be confirmed ([#2191](https://github.com/kguardian-dev/kguardian/issues/2191)) ([050a20c](https://github.com/kguardian-dev/kguardian/commit/050a20c02996bd5dd7de79e6417e2d679876f26c))
+* find known vulnerabilities in the nodes' own packages ([#2214](https://github.com/kguardian-dev/kguardian/issues/2214)) ([68f0671](https://github.com/kguardian-dev/kguardian/commit/68f0671889c30309ca8fb61cf1fde03d1ec557b7))
+* keep a daily history of the compliance report ([#2205](https://github.com/kguardian-dev/kguardian/issues/2205)) ([fe47f4a](https://github.com/kguardian-dev/kguardian/commit/fe47f4a8b2db00477a524979f93054b9d6b33dbb))
+* keep an access log of report views, exports and refusals ([#2208](https://github.com/kguardian-dev/kguardian/issues/2208)) ([4381a03](https://github.com/kguardian-dev/kguardian/commit/4381a03acfaec9c7fab89fff321e26cd3b011131))
+* name a newer kernel that is installed but not running ([#2236](https://github.com/kguardian-dev/kguardian/issues/2236)) ([db28eb1](https://github.com/kguardian-dev/kguardian/commit/db28eb164ce610dbb6764c3e2b0f89bcbc026699))
+* one API key for several clusters ([#2271](https://github.com/kguardian-dev/kguardian/issues/2271)) ([fcbc290](https://github.com/kguardian-dev/kguardian/commit/fcbc290fd2598cb1d3102c497f3a5d990b1b9372))
+* one network policy generator, in the Broker ([#2304](https://github.com/kguardian-dev/kguardian/issues/2304)) ([8c2307d](https://github.com/kguardian-dev/kguardian/commit/8c2307dce5acc51eee74474e3cd03e33c2912161))
+* rate workload images by their vulnerabilities in the profile ([#2194](https://github.com/kguardian-dev/kguardian/issues/2194)) ([dd6052d](https://github.com/kguardian-dev/kguardian/commit/dd6052dbfe565ce3e252c46cf830bf13d241384a))
+* record CI image scans and list them in the UI ([#2201](https://github.com/kguardian-dev/kguardian/issues/2201)) ([457a5ee](https://github.com/kguardian-dev/kguardian/commit/457a5eed9446b6c152fb81f190b9edbd705b93f3))
+* report ISO 27001 and four NIST frameworks ([#2210](https://github.com/kguardian-dev/kguardian/issues/2210)) ([7d39b27](https://github.com/kguardian-dev/kguardian/commit/7d39b27a4f5b431d0194e5389d1b8ecc7952e761))
+* report on the control plane and kubelets in compliance ([#2213](https://github.com/kguardian-dev/kguardian/issues/2213)) ([53c4ac7](https://github.com/kguardian-dev/kguardian/commit/53c4ac7846679e22f3a2cccb84995db16bd6bf1d))
+* report workload checks by compliance framework ([#2202](https://github.com/kguardian-dev/kguardian/issues/2202)) ([951c5e7](https://github.com/kguardian-dev/kguardian/commit/951c5e74da2cce86c9698efbda9cce1f8d70ebf7))
+* show ServiceAccount RBAC findings in the UI, CLI and assistant ([#2192](https://github.com/kguardian-dev/kguardian/issues/2192)) ([b612311](https://github.com/kguardian-dev/kguardian/commit/b612311fc98d48a6737b91ba5e0142f12acdb515))
+* show the access log in the UI to a role that includes it ([#2249](https://github.com/kguardian-dev/kguardian/issues/2249)) ([416cd09](https://github.com/kguardian-dev/kguardian/commit/416cd093ac4367782310289b4f1da1723222a0c9))
+* show the nodes' vulnerabilities in the UI and the compliance report ([#2215](https://github.com/kguardian-dev/kguardian/issues/2215)) ([8e42bcf](https://github.com/kguardian-dev/kguardian/commit/8e42bcf6236f95cb1a180342cfd24f400445781e))
+* UDP that arrives at a pod is recorded, and a server's replies are not ([#2313](https://github.com/kguardian-dev/kguardian/issues/2313)) ([36a97fd](https://github.com/kguardian-dev/kguardian/commit/36a97fd7a0bc9a01e89dd0ffd6002b06c09b2afe))
+
+
+### Bug Fixes
+
+* a cut, unchecked or scripted file list does not call a package unused ([#2318](https://github.com/kguardian-dev/kguardian/issues/2318)) ([16172a9](https://github.com/kguardian-dev/kguardian/commit/16172a9ba4842a977b9491f6e90c62a06bd6318d))
+* a seccomp profile of a pod has what its workload does ([#2327](https://github.com/kguardian-dev/kguardian/issues/2327)) ([b2ef2fb](https://github.com/kguardian-dev/kguardian/commit/b2ef2fbaf1ff9dcfb0c349403399fd5a22f6f5d9))
+* **advisor:** find the Broker's Service under the chart's name ([#2290](https://github.com/kguardian-dev/kguardian/issues/2290)) ([c007183](https://github.com/kguardian-dev/kguardian/commit/c007183efb00a5273500d46c81585c28e8d17d08))
+* **advisor:** generate a policy for a pod at the broker's traffic row ceiling ([#2080](https://github.com/kguardian-dev/kguardian/issues/2080)) ([4ce2163](https://github.com/kguardian-dev/kguardian/commit/4ce2163d913ac8271e10cd975848fd0f2ed7de39)), refs [#1486](https://github.com/kguardian-dev/kguardian/issues/1486)
+* **advisor:** policies from the right cluster, with labels instead of addresses ([#2299](https://github.com/kguardian-dev/kguardian/issues/2299)) ([dbaff21](https://github.com/kguardian-dev/kguardian/commit/dbaff2178c87c07184648e489d41d82915978594))
+* **broker:** keep pods of one name in different namespaces apart ([#2300](https://github.com/kguardian-dev/kguardian/issues/2300)) ([41632c4](https://github.com/kguardian-dev/kguardian/commit/41632c4674c9716f76697ced74ae7fe06d62cf0d))
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* **deps:** update the Kubernetes libraries to 0.38 and sigstore-go to 1.4.2 ([#2281](https://github.com/kguardian-dev/kguardian/issues/2281)) ([7f1f3e5](https://github.com/kguardian-dev/kguardian/commit/7f1f3e51e548a3535ff0956744174de9d8590c3b))
+* gen networkpolicy uses -n, and one rule for the replicas of a peer ([#2307](https://github.com/kguardian-dev/kguardian/issues/2307)) ([6a501b1](https://github.com/kguardian-dev/kguardian/commit/6a501b13bddc4d8c65369bddb8826d4ab9bdde9e))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* use the stored workload selector in every generator and say what each selector is built from ([#2085](https://github.com/kguardian-dev/kguardian/issues/2085)) ([c36d334](https://github.com/kguardian-dev/kguardian/commit/c36d334d697784068bfe8d9117821bc8317e9a78)), refs [#1494](https://github.com/kguardian-dev/kguardian/issues/1494)
+* what could not be compared with known vulnerabilities is said, and Node.js, Redis and Java are compared ([#2320](https://github.com/kguardian-dev/kguardian/issues/2320)) ([b47d4cd](https://github.com/kguardian-dev/kguardian/commit/b47d4cd4b090305a5fdcc007d7cd4e20d023b350))
+
 ## [1.12.0](https://github.com/kguardian-dev/kguardian/compare/advisor/v1.11.4...advisor/v1.12.0) (2026-10-01)
 
 
