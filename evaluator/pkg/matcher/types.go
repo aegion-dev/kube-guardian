@@ -82,6 +82,8 @@ type Flow struct {
 	// field), and every direction either pod is the subject of is
 	// evaluated, as before.
 	ObservedDirection Direction `json:"observedDirection,omitempty"`
+	// DstService is set when DstIP is a Service's ClusterIP: see Service.
+	DstService *Service `json:"dstService,omitempty"`
 }
 
 // Verdict is the outcome of evaluating one Flow against one
@@ -141,4 +143,6 @@ type NamespaceLookup interface {
 type Lookup interface {
 	PodLookup
 	NamespaceLookup
+	// PodsSelected returns the running pods of a namespace with these labels.
+	PodsSelected(namespace string, selector map[string]string) []*corev1.Pod
 }

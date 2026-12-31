@@ -431,6 +431,18 @@ func (s *Store) RunningPods() []*corev1.Pod {
 	return out
 }
 
+// PodsSelected implements matcher.Lookup.
+func (s *Store) PodsSelected(namespace string, selector map[string]string) []*corev1.Pod {
+	sel := labels.SelectorFromSet(selector)
+	var out []*corev1.Pod
+	_ = cache.ListAllByNamespace(s.podInformer.GetIndexer(), namespace, sel, func(obj interface{}) {
+		if pod, ok := obj.(*corev1.Pod); ok && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+			out = append(out, pod)
+		}
+	})
+	return out
+}
+
 // GetNamespaceLabels implements matcher.NamespaceLookup.
 //
 // Contract:

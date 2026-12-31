@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
@@ -49,6 +50,15 @@ func (l *fakeLookup) GetPod(ns, name string) *corev1.Pod {
 	return l.pods[ns+"/"+name]
 }
 
+func (l *fakeLookup) PodsSelected(ns string, sel map[string]string) []*corev1.Pod {
+	var out []*corev1.Pod
+	for _, p := range l.pods {
+		if p.Namespace == ns && labels.SelectorFromSet(sel).Matches(labels.Set(p.Labels)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 func (l *fakeLookup) GetNamespaceLabels(name string) map[string]string {
 	return l.namespaces[name]
 }

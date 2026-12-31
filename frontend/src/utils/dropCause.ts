@@ -19,8 +19,8 @@ import { lastSeenOf } from './brokerTime';
  * reported policy drop was definitionally something else, and an
  * operator sent to audit their policies was sent nowhere.
  *
- * The broker now asks the evaluator which policies actually govern the
- * pod and stores the answer in `drop_cause`. This module turns that into
+ * The broker now works out which policies govern the two pods and stores the
+ * answer in `drop_cause`. This module turns that into
  * wording that claims only what is known.
  */
 
@@ -58,9 +58,10 @@ export function describeDrop(cause: string | null | undefined, synRetries?: numb
   switch (cause) {
     case 'no-policy':
       return {
-        short: 'Blocked, not by policy',
+        short: 'No answer, not a policy',
         detail:
-          'No NetworkPolicy governs this pod for egress, so a policy cannot be the cause. ' +
+          'No network policy restricts what this pod may send, or what the pod it called may receive, ' +
+          'so a policy cannot be the cause. ' +
           'Look at security groups, routes, or whether anything is listening on that port.' +
           evidence,
         policyPlausible: false,
@@ -69,7 +70,8 @@ export function describeDrop(cause: string | null | undefined, synRetries?: numb
       return {
         short: 'Possibly denied by policy',
         detail:
-          'A NetworkPolicy selects this pod for egress, so it may have denied this flow. ' +
+          'A network policy selects this pod for what it sends, or the pod it called for what it receives, ' +
+          'so it may have denied this connection. ' +
           'kguardian observes only that the connection never completed, not the denial itself.' +
           evidence,
         policyPlausible: true,
@@ -78,7 +80,7 @@ export function describeDrop(cause: string | null | undefined, synRetries?: numb
       return {
         short: 'Connection failed',
         detail:
-          'The connection never completed. kguardian could not establish whether a NetworkPolicy ' +
+          'The connection never completed. kguardian could not establish whether a network policy ' +
           'was involved, so the cause is unknown.' +
           evidence,
         policyPlausible: true,

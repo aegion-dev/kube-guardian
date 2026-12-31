@@ -64,6 +64,54 @@ struct Flow<'a> {
     /// deployment order on `build_flow_for_traffic`.
     #[serde(rename = "observedDirection")]
     observed_direction: &'static str,
+    /// Set when `dst_ip` is a Service's ClusterIP. A policy applies to the pods
+    /// behind it, so the evaluator judges those.
+    #[serde(rename = "dstService", skip_serializing_if = "Option::is_none")]
+    dst_service: Option<DstService>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DstService {
+    namespace: String,
+    name: String,
+    selector: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_port: Option<crate::netpol::PortValue>,
+}
+
+/// The Service an egress row went to, by its ClusterIP. `None` when its spec
+/// was never stored.
+fn dst_service(conn: &mut PgConnection, traffic: &PodTraffic) -> Option<DstService> {
+    use crate::netpol::SvcDetail as Svc;
+    if observed_direction(traffic) != Some(Direction::Egress)
+        || traffic.peer_kind.as_deref() != Some("service")
+    {
+        return None;
+    }
+    let svc = crate::get::svc_ip(conn, traffic.traffic_in_out_ip.as_deref()?)
+        .map_err(|e| debug!(error = %e, "reading the Service of a flow failed"))
+        .ok()??;
+    let spec = svc.service_spec?;
+    let port: i64 = traffic.traffic_in_out_port.as_deref()?.parse().ok()?;
+    let protocol = traffic.ip_protocol.as_deref().unwrap_or("TCP");
+    let target_port = Svc::ports_from_service_spec(&spec)
+        .into_iter()
+        .find(|p| {
+            let is = if p.protocol.is_empty() {
+                "TCP"
+            } else {
+                &p.protocol
+            };
+            p.port == port && is == protocol
+        })
+        .and_then(|p| p.target_port);
+    Some(DstService {
+        namespace: svc.svc_namespace?,
+        name: svc.svc_name?,
+        selector: Svc::selector_from_service_spec(&spec),
+        target_port,
+    })
 }
 
 /// Wire format returned by the evaluator — one entry per
@@ -259,7 +307,8 @@ fn is_observed_direction(result_direction: &str, observed: Direction) -> bool {
 ///   evaluator checks the name itself (see `build_flow_for_traffic`).
 /// - `"service"` is a ClusterIP. A policy is enforced against the
 ///   backend pod the connection is translated to, and the row does not
-///   say which one that was.
+///   say which one that was. The Service goes along instead
+///   (`dst_service`), and the evaluator judges every pod behind it.
 /// - `None` is an address nothing claimed when the row was ingested: an
 ///   external peer, or a pod whose `/pod/spec` had not arrived yet. The
 ///   late-resolve pass (peer.rs) may name it afterwards, but it rewrites
@@ -352,6 +401,7 @@ fn build_flow_for_traffic(traffic: &PodTraffic) -> Option<Flow<'_>> {
         protocol,
         timestamp: traffic.time_stamp.and_utc().to_rfc3339(),
         observed_direction: observed.as_str(),
+        dst_service: None,
     })
 }
 
@@ -473,68 +523,62 @@ impl AuditClient {
         self.in_flight.available_permits()
     }
 
-    /// Evaluate one flow against the evaluator and persist any verdicts.
-    /// Best-effort: errors are logged but never propagated — the ingest path
-    /// must not stall on evaluator hiccups. Concurrency is bounded by the
-    /// caller: the audit dispatcher holds an `in_flight` permit for the duration
-    /// of this call, so a large ingest burst can't create unbounded concurrent
-    /// /evaluate round-trips. Called only by the in-crate dispatcher.
-    /// Ask the evaluator which policies govern this pod, and record the
-    /// answer on the row.
+    /// Record on a connection that was not answered whether a network policy
+    /// can be why: see `drop_cause`.
     ///
-    /// Best-effort throughout. Every failure path leaves `drop_cause`
-    /// NULL, which readers treat exactly as `unknown` — the honest
-    /// answer when the evaluator is not deployed, lacks RBAC for
-    /// networkpolicies, or has not synced. It must never be allowed to
-    /// fail the ingest that produced the row.
+    /// Best effort. It must never fail the ingest that produced the row.
     async fn classify_drop(&self, pool: &DbPool, traffic: &PodTraffic) {
-        let (Some(ns), Some(name)) = (
-            traffic.pod_namespace.as_deref(),
-            traffic.pod_name.as_deref(),
-        ) else {
+        use crate::drop_cause as dc;
+        let (Some(ns), Some(name)) = (traffic.pod_namespace.clone(), traffic.pod_name.clone())
+        else {
             return;
         };
-        // The drop probe only observes outbound connects, so the pod
-        // that owns the row is always the originator.
-        let url = format!("{}/policy-coverage", self.base_url.trim_end_matches('/'));
-        let cause = match self
-            .http
-            .get(&url)
-            // Built as query parameters rather than interpolated so a
-            // pod or namespace name is escaped by the client rather
-            // than trusted into a URL.
-            .query(&[("namespace", ns), ("pod", name), ("direction", "Egress")])
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => match r.json::<PolicyCoverage>().await {
-                Ok(c) => c.cause,
-                Err(e) => {
-                    debug!(error = %e, "policy-coverage body was not JSON; drop cause stays unknown");
-                    return;
-                }
+        // The drop probe sees outbound connects only, so the row's own pod is
+        // the caller. A node or an address outside has no policy for its end.
+        let mut ends = vec![(ns, name, "Egress")];
+        let mut causes = Vec::new();
+        match traffic.peer_kind.as_deref() {
+            Some(crate::peer::PEER_KIND_POD) => match peer_pod_identity(traffic) {
+                Some((ns, name)) => ends.push((ns.into(), name.into(), "Ingress")),
+                None => causes.push(dc::UNKNOWN),
             },
-            Ok(r) => {
-                // A 404 is an evaluator older than this endpoint, which
-                // is expected during a rollout rather than an incident.
-                debug!(status = %r.status(), "policy-coverage unavailable; drop cause stays unknown");
-                return;
-            }
-            Err(e) => {
-                debug!(error = %e, "policy-coverage unreachable; drop cause stays unknown");
-                return;
-            }
-        };
+            // It is not known which pod behind it did not answer.
+            Some("service") => causes.push(dc::UNKNOWN),
+            _ => {}
+        }
+        for (ns, name, direction) in ends {
+            let standard = self.policy_coverage(&ns, &name, direction).await;
+            let pool = pool.clone();
+            let egress = direction == "Egress";
+            let end = actix_web::rt::task::spawn_blocking(
+                move || -> Result<dc::End, Box<dyn std::error::Error + Send + Sync>> {
+                    dc::end(&mut *pool.get()?, &ns, &name, egress)
+                },
+            )
+            .await;
+            let end = match end {
+                Ok(Ok(e)) => e,
+                Ok(Err(e)) => {
+                    debug!(error = %e, "reading the policies of a pod failed");
+                    dc::End::default()
+                }
+                Err(e) => {
+                    debug!(error = %e, "drop cause task panicked");
+                    dc::End::default()
+                }
+            };
+            causes.push(dc::of_end(standard.as_deref(), &end));
+        }
+        let cause = dc::combine(&causes);
 
         let pool = pool.clone();
         let uuid = traffic.uuid.clone();
-        let cause_for_db = cause.clone();
         let wrote = actix_web::rt::task::spawn_blocking(
             move || -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
                 use crate::schema::pod_traffic::dsl as pt;
                 let mut conn = pool.get()?;
                 Ok(diesel::update(pt::pod_traffic.filter(pt::uuid.eq(uuid)))
-                    .set(pt::drop_cause.eq(Some(cause_for_db)))
+                    .set(pt::drop_cause.eq(Some(cause)))
                     .execute(&mut conn)?)
             },
         )
@@ -546,6 +590,35 @@ impl AuditClient {
         }
     }
 
+    /// Whether a Kubernetes NetworkPolicy selects the pod in this direction.
+    /// `None` when the evaluator does not say: it is an older one (404), or
+    /// it cannot be reached.
+    async fn policy_coverage(&self, ns: &str, name: &str, direction: &str) -> Option<String> {
+        let url = format!("{}/policy-coverage", self.base_url.trim_end_matches('/'));
+        // As query parameters, so that the client escapes the names.
+        let query = [("namespace", ns), ("pod", name), ("direction", direction)];
+        let sent = self.http.get(&url).query(&query).send().await;
+        match sent.and_then(|r| r.error_for_status()) {
+            Ok(r) => match r.json::<PolicyCoverage>().await {
+                Ok(c) => Some(c.cause),
+                Err(e) => {
+                    debug!(error = %e, "policy-coverage body was not JSON");
+                    None
+                }
+            },
+            Err(e) => {
+                debug!(error = %e, "policy-coverage unavailable");
+                None
+            }
+        }
+    }
+
+    /// Evaluate one flow against the evaluator and persist any verdicts.
+    /// Best-effort: errors are logged but never propagated — the ingest path
+    /// must not stall on evaluator hiccups. Concurrency is bounded by the
+    /// caller: the audit dispatcher holds an `in_flight` permit for the duration
+    /// of this call, so a large ingest burst can't create unbounded concurrent
+    /// /evaluate round-trips. Called only by the in-crate dispatcher.
     pub(crate) async fn evaluate_and_persist(&self, pool: DbPool, traffic: PodTraffic) {
         if !self.enabled {
             return;
@@ -570,7 +643,7 @@ impl AuditClient {
 
         let url = format!("{}/evaluate", self.base_url.trim_end_matches('/'));
 
-        let flow = match build_flow_for_traffic(&traffic) {
+        let mut flow = match build_flow_for_traffic(&traffic) {
             Some(f) => f,
             None => {
                 debug!(
@@ -580,6 +653,15 @@ impl AuditClient {
                 return;
             }
         };
+
+        if traffic.peer_kind.as_deref() == Some("service") {
+            let (pool, row) = (pool.clone(), traffic.clone());
+            flow.dst_service =
+                tokio::task::spawn_blocking(move || dst_service(&mut *pool.get().ok()?, &row))
+                    .await
+                    .ok()
+                    .flatten();
+        }
 
         let resp = match self.http.post(&url).json(&flow).send().await {
             Ok(r) => r,
@@ -731,6 +813,69 @@ fn store(conn: &mut PgConnection, all: Vec<AuditVerdictInsert>) -> QueryResult<u
     diesel::insert_into(audit_verdicts)
         .values(&new)
         .execute(conn)
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::drop_cause as dc;
+    use crate::netpolicy_inventory::State;
+
+    #[test]
+    fn live_database_a_service_goes_along_and_both_ends_count() {
+        let Ok(url) = std::env::var("BROKER_TEST_DATABASE_URL") else {
+            return;
+        };
+        let mut conn = PgConnection::establish(&url).unwrap();
+        crate::migrate(&mut conn);
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            use diesel::connection::SimpleConnection;
+            conn.batch_execute(
+                r#"INSERT INTO svc_details (svc_ip, svc_name, svc_namespace, service_spec, time_stamp) VALUES
+                     ('10.96.7.1', 'db', 'drop-test', '{"spec":{"selector":{"app":"db"},"ports":[{"port":80,"targetPort":"pg"},{"port":80,"protocol":"UDP","targetPort":53}]}}', now()),
+                     ('10.96.7.2', 'odd', 'drop-test', NULL, now());
+                   INSERT INTO node_facts (node_name, provider, distro, cni, ip_family, node_os, time_stamp, policy_enforcement, policy_agent) VALUES
+                     ('drop-n1', 'x', 'x', 'cilium', 'ipv4', 'x', timezone('UTC', now()), 'enforced', 'cilium');
+                   INSERT INTO network_policy_coverage (cluster_id, namespace, groups, updated_at) VALUES
+                     ('local', 'drop-test', '[{"pods":["db-0"],"ciliumEndpoint":true,"ingress":{"state":"restricted","policies":["CiliumNetworkPolicy/db"]},"egress":{"state":"open"}}]', timezone('UTC', now()));"#,
+            )?;
+            conn.batch_execute(
+                "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, node_name, is_dead, time_stamp) VALUES
+                   ('db-0', '10.0.7.1', 'drop-test', 'drop-n1', false, timezone('UTC', now()))",
+            )?;
+            let row = |ip: &str, port: &str, proto: &str| PodTraffic {
+                traffic_type: Some("EGRESS".into()),
+                peer_kind: Some("service".into()),
+                traffic_in_out_ip: Some(ip.into()),
+                traffic_in_out_port: Some(port.into()),
+                ip_protocol: Some(proto.into()),
+                ..Default::default()
+            };
+            let sent = |s: Option<DstService>| serde_json::to_value(s.unwrap()).unwrap();
+            assert_eq!(
+                sent(dst_service(conn, &row("10.96.7.1", "80", "TCP"))),
+                serde_json::json!({"namespace": "drop-test", "name": "db", "selector": {"app": "db"}, "targetPort": "pg"})
+            );
+            let udp = sent(dst_service(conn, &row("10.96.7.1", "80", "UDP")));
+            assert_eq!(udp["targetPort"], 53);
+            assert_eq!(dst_service(conn, &row("10.96.7.2", "80", "TCP")), None);
+            let mut pod = row("10.96.7.1", "80", "TCP");
+            pod.peer_kind = Some("pod".into());
+            assert_eq!(dst_service(conn, &pod), None);
+
+            let of = |conn: &mut PgConnection, pod: &str, egress| {
+                dc::end(conn, "drop-test", pod, egress).unwrap()
+            };
+            let end = of(conn, "db-0", false);
+            assert_eq!(end.reported, Some(State::Restricted));
+            assert_eq!(end.cni.as_deref(), Some("cilium"));
+            assert_eq!(dc::of_end(Some(dc::NO_POLICY), &end), dc::GOVERNS);
+            assert_eq!(of(conn, "db-0", true).reported, Some(State::Open));
+            let gone = of(conn, "db-9", true);
+            assert_eq!(dc::of_end(Some(dc::NO_POLICY), &gone), dc::UNKNOWN);
+            Ok(())
+        });
+    }
 }
 
 #[cfg(test)]

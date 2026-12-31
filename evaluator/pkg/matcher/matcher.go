@@ -49,7 +49,9 @@ func MatchCluster(flow Flow, policy *v1alpha1.AuditClusterNetworkPolicy, lookup 
 			continue
 		}
 
-		allowed, reason := evaluateRulesCluster(flow, policy, dir, lookup)
+		allowed, reason := judge(flow, dir, subject, lookup, func(f Flow) (bool, string) {
+			return evaluateRulesCluster(f, policy, dir, lookup)
+		})
 		if allowed {
 			results = append(results, Result{
 				PolicyName:       policy.Name,
@@ -175,7 +177,9 @@ func Match(flow Flow, policy *v1alpha1.AuditNetworkPolicy, lookup Lookup) []Resu
 		// direction. Empty rule list means "deny everything" in that
 		// direction; rules with empty from/to and empty ports mean
 		// "allow everything".
-		allowed, reason := evaluateRules(flow, policy, dir, lookup)
+		allowed, reason := judge(flow, dir, subject, lookup, func(f Flow) (bool, string) {
+			return evaluateRules(f, policy, dir, lookup)
+		})
 		if allowed {
 			results = append(results, Result{
 				PolicyNamespace:  policy.Namespace,
@@ -256,13 +260,18 @@ func subjectPod(flow Flow, dir Direction, lookup Lookup) *corev1.Pod {
 	if flow.ObservedDirection != "" && flow.ObservedDirection != dir {
 		return nil
 	}
+	var pod *corev1.Pod
 	switch dir {
 	case DirectionIngress:
-		return lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
+		pod = lookup.GetPod(flow.DstPodNamespace, flow.DstPodName)
 	case DirectionEgress:
-		return lookup.GetPod(flow.SrcPodNamespace, flow.SrcPodName)
+		pod = lookup.GetPod(flow.SrcPodNamespace, flow.SrcPodName)
 	}
-	return nil
+	// A pod on the host's network is outside every NetworkPolicy.
+	if pod != nil && pod.Spec.HostNetwork {
+		return nil
+	}
+	return pod
 }
 
 // peerPod returns the "other side" of the flow relative to the subject,
