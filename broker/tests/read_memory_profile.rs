@@ -135,6 +135,7 @@ fn representative_row(i: usize) -> PodTraffic {
         // are what a real response holds for the common case.
         drop_cause: None,
         syn_retries: None,
+        last_seen: None,
     }
 }
 

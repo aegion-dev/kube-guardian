@@ -11,7 +11,8 @@ controller sends; other integrations rarely need it. It posts as soon as
 100 events are waiting, or a second after the first one, with up to 500
 in one request. Needs the `ingest` scope when broker auth is on.
 
-An event that repeats a stored one is skipped. A repeat has the same
+An event that repeats a stored one adds no row: it moves the row's
+`last_seen`, if that is more than 30 minutes earlier. A repeat has the same
 `pod_namespace`, `pod_name`, `pod_ip`, `pod_port`, `ip_protocol`,
 `traffic_type`, `traffic_in_out_ip`, `traffic_in_out_port` and
 `decision`. For UDP the number of peer ports kept is limited:
@@ -92,6 +93,7 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/p
     "traffic_in_out_port": "5432",
     "decision": "ALLOW",
     "time_stamp": "2026-05-12T10:32:14.123456",
+    "last_seen": "2026-05-14T08:02:51.004211",
 
     "peer_kind": "pod",
     "peer_namespace": "production",
@@ -103,6 +105,13 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/p
   }
 ]
 ```
+
+The broker gives each row its own `uuid` and takes no `time_stamp` later than now.
+`time_stamp` is when the flow was seen first and `last_seen` when it was
+seen last, to about an hour. The controller reports a flow that goes on once
+an hour and looks at open connections every ten minutes. `last_seen` is `null` on
+a row an older broker wrote whose flow was not seen since. The order and
+the `limit` go by `time_stamp`.
 
 ### Peer attribution
 

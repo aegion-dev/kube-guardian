@@ -83,20 +83,20 @@ test('the default order is DROP first then newest, and the Decision header says 
   openTraffic(mixed());
   expect(portOrder()).toEqual(['2', '1', '3']);
   expect(ariaSort(/Decision/)).toBe('descending');
-  expect(ariaSort(/Timestamp/)).toBeNull();
+  expect(ariaSort(/Last seen/)).toBeNull();
   expect(ariaSort(/Direction/)).toBeNull();
 });
 
 test('Timestamp sorts newest first regardless of decision, and again for oldest first', () => {
   openTraffic(mixed());
-  fireEvent.click(screen.getByRole('button', { name: /Timestamp/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Last seen/ }));
   expect(portOrder()).toEqual(['1', '2', '3']);
-  expect(ariaSort(/Timestamp/)).toBe('descending');
+  expect(ariaSort(/Last seen/)).toBe('descending');
   expect(ariaSort(/Decision/)).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: /Timestamp/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Last seen/ }));
   expect(portOrder()).toEqual(['3', '2', '1']);
-  expect(ariaSort(/Timestamp/)).toBe('ascending');
+  expect(ariaSort(/Last seen/)).toBe('ascending');
 });
 
 test('Decision toggles to ALLOW first, newest within the group', () => {
@@ -128,14 +128,14 @@ test('the Timestamp sort orders by the UTC instant, not the digits read as local
       flow({ traffic_in_out_port: '1', time_stamp: '2026-09-16T20:00:00+10:00' }),
       flow({ traffic_in_out_port: '2', time_stamp: '2026-09-16T12:00:00' }),
     ]);
-    fireEvent.click(screen.getByRole('button', { name: /Timestamp/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Last seen/ }));
     expect(portOrder()).toEqual(['2', '1']);
   }));
 
 test('selecting another workload returns to the default order', () => {
   const { rerender } = openTraffic(mixed());
-  fireEvent.click(screen.getByRole('button', { name: /Timestamp/ }));
-  expect(ariaSort(/Timestamp/)).toBe('descending');
+  fireEvent.click(screen.getByRole('button', { name: /Last seen/ }));
+  expect(ariaSort(/Last seen/)).toBe('descending');
 
   const other: PodInfo = { ...pod, pod_name: 'api-2', pod_ip: '10.0.0.2' };
   rerender(

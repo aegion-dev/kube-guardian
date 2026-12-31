@@ -90,6 +90,11 @@ pub struct PodTraffic {
     /// versus 40 is the difference between slow and blackholed.
     #[serde(default)]
     pub syn_retries: Option<i32>,
+    /// When the flow was last seen, to about an hour: `time_stamp` is the first
+    /// time. `None` on a row from before this column that was not seen since.
+    /// What a client sends is not used.
+    #[serde(default)]
+    pub last_seen: Option<NaiveDateTime>,
 }
 
 #[derive(

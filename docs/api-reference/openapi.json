@@ -8245,6 +8245,13 @@
              "integer",
              "null"
             ]
+           },
+           "last_seen": {
+            "type": [
+             "string",
+             "null"
+            ],
+            "description": "When the flow was seen last, to about an hour. time_stamp is the first time."
            }
           }
          }
@@ -8382,7 +8389,8 @@
             ]
            },
            "drop_cause": {},
-           "syn_retries": {}
+           "syn_retries": {},
+           "last_seen": {}
           }
          }
         }

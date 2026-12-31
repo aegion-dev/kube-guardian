@@ -2476,7 +2476,7 @@ WITH w AS ( \
         COALESCE(pt.peer_workload_name, pt.peer_name) AS peer, pt.traffic_in_out_ip \
     FROM pods p JOIN pod_traffic pt ON pt.pod_name = p.pod_name \
         AND pt.pod_namespace = p.pod_namespace \
-    WHERE pt.time_stamp >= timezone('UTC', NOW()) - make_interval(hours => $4) \
+    WHERE COALESCE(pt.last_seen, pt.time_stamp) >= timezone('UTC', NOW()) - make_interval(hours => $4) \
 ) \
 SELECT w.idx, \
     (SELECT count(*) FROM pods WHERE pods.idx = w.idx) AS pods, \

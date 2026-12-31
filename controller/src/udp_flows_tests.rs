@@ -280,6 +280,26 @@ fn a_socket_on_the_nodes_network_says_who_made_it() {
         [(KIND_EGRESS_UDP, client), (KIND_INGRESS_UDP, server)]
     );
 
+    // An hour later it is told of once more, and then not again.
+    let hour = 3_600_000_000_000u64;
+    let keys: Vec<_> = skel.maps.connections.keys().collect();
+    for key in keys {
+        let value = skel.maps.connections.lookup(&key, MapFlags::ANY);
+        let mut value = value.unwrap().unwrap();
+        // `published` is the first field. The machine may be up for less.
+        let at = u64::from_ne_bytes(value[..8].try_into().unwrap());
+        value[..8].copy_from_slice(&at.wrapping_sub(hour).to_ne_bytes());
+        skel.maps
+            .connections
+            .update(&key, &value, MapFlags::ANY)
+            .unwrap();
+    }
+    for told in [2, 0] {
+        let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));
+        let _taken = tcp.accept().unwrap();
+        assert_eq!(seen().len(), told);
+    }
+
     // The same from another program: told of again, as it is another's.
     let other = enter("node/kubelet");
     let _open = connect([10, 98, 0, 2], ([10, 98, 0, 1], 7000));

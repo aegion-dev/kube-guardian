@@ -24,8 +24,18 @@ const KIND_EGRESS_UDP: u16 = 3;
 const KIND_INGRESS_UDP: u16 = 4;
 
 lazy_static::lazy_static! {
-    static ref TRAFFIC_CACHE: Arc<Cache<TrafficKey, ()>> = Arc::new(Cache::new(10000));
+    static ref TRAFFIC_CACHE: Arc<Cache<TrafficKey, ()>> = Arc::new(
+        Cache::builder()
+            .max_capacity(10_000)
+            .time_to_live(REPORTED_FOR)
+            .build()
+    );
 }
+
+/// A flow that goes on is reported once more after this long, which is how the
+/// Broker knows that it does. Shorter than REPORT_AGAIN_NS in network_probe.bpf.c:
+/// what the kernel lets through again must not be stopped here.
+const REPORTED_FOR: Duration = Duration::from_secs(55 * 60);
 
 pub mod network_probe {
     include!(concat!(env!("OUT_DIR"), "/network_probe.skel.rs"));
@@ -198,7 +208,7 @@ const MAX_WAITING: usize = 20_000;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 
 /// Set when flows were lost and the Broker takes them again. The kernel side
-/// reports a flow once: the poll loop in bpf.rs then makes it forget what it
+/// reports a flow once an hour: the poll loop in bpf.rs then makes it forget what it
 /// has reported.
 static REPORT_AGAIN: AtomicBool = AtomicBool::new(false);
 
@@ -486,7 +496,7 @@ async fn build_policy_drop_event(
     // ALLOW EGRESS arms zero pod_port for the same reason.
     //
     // It also reaches `pod_port` on the emitted row, where the broker's TCP
-    // dedup (add.rs is_stored) includes pod_port — so a real port there would
+    // dedup (add.rs `stored`) includes pod_port — so a real port there would
     // additionally defeat dedup at the DB and insert a row per attempt.
     //
     // Reviewed 2026-09 and kept: if you want the port for forensics, add a
@@ -936,7 +946,7 @@ mod tests {
     /// flow class that stops being reported. `conn_key` carries no source
     /// port, so one entry marked-but-never-delivered silences every later
     /// connection matching (netns, saddr, daddr, dport, proto, direction),
-    /// and `connections` is a common LRU with no TTL, so nothing reclaims
+    /// and `connections` keeps an entry for an hour, so nothing reclaims
     /// it on a node that never approaches 65536 keys.
     ///
     /// Checks the ordering rather than the presence of a repair, because
@@ -1012,6 +1022,10 @@ mod tests {
             !tokens.is_empty(),
             "no emitter tokens found in network_probe.bpf.c - did it move?"
         );
+
+        // An hour there, less here: see REPORTED_FOR.
+        assert!(src.contains("#define REPORT_AGAIN_NS (3600ULL * 1000000000ULL)"));
+        assert!(REPORTED_FOR < Duration::from_secs(3600));
 
         let expected = ["check", "reserve", "submit", "mark"];
         assert_eq!(

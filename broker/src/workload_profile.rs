@@ -292,16 +292,17 @@ pub struct NetRow {
     pub scanned: i64,
 }
 
-/// Newest `$3` flow rows of the pods, grouped per (direction, protocol,
+/// The `$3` flow rows of the pods that were seen last, grouped per (direction, protocol,
 /// port, peer identity). A pod peer is grouped by its workload (or name
 /// when it has none) and a service by name; only identity-less peers
 /// (and nodes) are grouped by IP. Deterministic order.
 const NETWORK_SQL: &str = "\
 WITH t AS ( \
     SELECT traffic_type, ip_protocol, pod_port, traffic_in_out_ip, traffic_in_out_port, \
-           peer_kind, peer_namespace, peer_name, peer_workload_kind, peer_workload_name, time_stamp \
+           peer_kind, peer_namespace, peer_name, peer_workload_kind, peer_workload_name, time_stamp, \
+           COALESCE(last_seen, time_stamp) AS last_seen \
     FROM pod_traffic WHERE pod_namespace = $1 AND pod_name = ANY($2) \
-    ORDER BY time_stamp DESC LIMIT $3 \
+    ORDER BY COALESCE(last_seen, time_stamp) DESC LIMIT $3 \
 ), g AS ( \
     SELECT upper(trim(coalesce(traffic_type, ''))) AS dir, \
            upper(trim(coalesce(ip_protocol, 'TCP'))) AS proto, \
@@ -310,12 +311,12 @@ WITH t AS ( \
            peer_kind, peer_namespace, peer_workload_kind, peer_workload_name, \
            CASE WHEN peer_workload_name IS NULL THEN peer_name END AS grp_name, \
            CASE WHEN peer_kind IS NULL OR peer_kind IN ('node', 'internet') THEN traffic_in_out_ip END AS grp_ip, \
-           peer_name, traffic_in_out_ip, time_stamp \
+           peer_name, traffic_in_out_ip, time_stamp, last_seen \
     FROM t \
 ) \
 SELECT dir, proto, port, peer_kind, peer_namespace, peer_workload_kind, peer_workload_name, \
        max(peer_name) AS peer_name, max(traffic_in_out_ip) AS ip, count(*) AS flows, \
-       min(time_stamp) AS first_seen, max(time_stamp) AS last_seen, \
+       min(time_stamp) AS first_seen, max(last_seen) AS last_seen, \
        (SELECT count(*) FROM t) AS scanned \
 FROM g WHERE dir IN ('INGRESS', 'EGRESS') \
 GROUP BY dir, proto, port, peer_kind, peer_namespace, peer_workload_kind, peer_workload_name, grp_name, grp_ip \

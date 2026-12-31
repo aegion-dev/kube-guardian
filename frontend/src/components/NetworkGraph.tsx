@@ -12,6 +12,7 @@ import ReactFlow, {
   Panel,
 } from 'reactflow';
 import { useListingsArePartial } from '../contexts/AccessContext';
+import { isDrop, isRecentDrop } from '../utils/dropCause';
 import type { Node, Edge } from 'reactflow';
 import 'reactflow/dist/style.css';
 import ELK from 'elkjs/lib/elk.bundled.js';
@@ -408,6 +409,8 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
       ports: Map<string, number>;
       protocols: Set<string>;
       dropCount: number;
+      /** Failed at any time. */
+      failed: number;
     }>();
 
     // Build direction-specific lookups for external nodes by the peer keys
@@ -453,6 +456,7 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
               ports: new Map(),
               protocols: new Set(),
               dropCount: 0,
+              failed: 0,
             });
           }
           const entry = edgeMap.get(edgeKey)!;
@@ -468,16 +472,15 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
             entry.protocols.add(traffic.ip_protocol.toUpperCase());
           }
 
-          if (traffic.decision?.toUpperCase() === 'DROP') {
-            entry.dropCount++;
-          }
+          if (isRecentDrop(traffic)) entry.dropCount++;
+          if (isDrop(traffic.decision?.toUpperCase())) entry.failed++;
         }
       });
     });
 
     edgeMap.forEach((edgeData, key) => {
       const [source, target] = key.split('::');
-      const { count, isExternal, isDaemonSet, ports, protocols, dropCount } = edgeData;
+      const { count, isExternal, isDaemonSet, ports, protocols, dropCount, failed } = edgeData;
 
       // Trust-state edge coloring (kguardian brand): denied flows are the single
       // most important signal for a runtime-security operator, so they get the
@@ -485,8 +488,8 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
       // trusted in-cluster traffic is the brand indigo (was an off-brand #3B82F6).
       // DaemonSet / host-network peers take the DaemonSets toggle's teal so the
       // toggle, the node and its traffic read as one association.
-      const isDrop = dropCount > 0;
-      const strokeColor = edgeStrokeColor({ isDrop, isDaemonSet, isExternal });
+      const failing = dropCount > 0;
+      const strokeColor = edgeStrokeColor({ isDrop: failing, isDaemonSet, isExternal });
 
       // Build semantic label from port/protocol data
       let label: string;
@@ -507,12 +510,14 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
 
       // Append drop indicator
       if (dropCount > 0) {
-        label += ` (${dropCount} drop${dropCount > 1 ? 's' : ''})`;
+        label += ` (${dropCount} failed)`;
+      } else if (failed === count) {
+        label += ' (failed earlier)';
       }
 
       // The label is drawn by TrafficEdge through the label renderer, so a
       // drop label can sit above the cards instead of being clipped by them.
-      const data: TrafficEdgeData = { label, isDrop };
+      const data: TrafficEdgeData = { label, isDrop: failing };
       edges.push({
         id: key,
         source,
@@ -521,8 +526,8 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
         animated: true,
         style: {
           stroke: strokeColor,
-          strokeWidth: isDrop ? Math.min(count / 2 + 2.5, 5) : Math.min(count / 2 + 1, 4),
-          strokeDasharray: isExternal && !isDrop ? '5 5' : undefined,
+          strokeWidth: failing ? Math.min(count / 2 + 2.5, 5) : Math.min(count / 2 + 1, 4),
+          strokeDasharray: isExternal && !failing ? '5 5' : undefined,
         },
         data,
         markerEnd: {
@@ -866,7 +871,7 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
       podTotal += pod.pods?.length || 1;
       totalFlows += pod.traffic?.length || 0;
       pod.traffic?.forEach((t) => {
-        if (t.decision?.toUpperCase() === 'DROP') totalDrops++;
+        if (isRecentDrop(t)) totalDrops++;
       });
     });
 
@@ -900,14 +905,14 @@ const NetworkGraphInner: React.FC<NetworkGraphProps> = ({
         </>
       )}
       <div className="w-px h-4 bg-hubble-border" />
-      <div className="flex items-center gap-1.5 text-secondary" title="Total observed network flows (ingress + egress) across all pods">
+      <div className="flex items-center gap-1.5 text-secondary" title="Different connections seen of these pods, in both directions, by peer and port">
         <Activity className="w-3.5 h-3.5 text-hubble-accent" />
         <span className="font-medium font-mono tabular-nums">{summaryStats.totalFlows.toLocaleString()}</span>
       </div>
       <div className="w-px h-4 bg-hubble-border" />
       <div
         className={`flex items-center gap-1.5 ${summaryStats.totalDrops > 0 ? 'text-hubble-error' : 'text-secondary'}`}
-        title={`Packets denied by network policy${summaryStats.totalDrops > 0 ? ' — review your policies for misconfigurations' : ''}`}
+        title="Connections nobody answered in the last 24 hours, by peer and port. A policy is only one possible cause."
       >
         <ShieldAlert className={`w-3.5 h-3.5 ${summaryStats.totalDrops > 0 ? 'text-hubble-error' : 'text-secondary'}`} />
         <span className="font-medium font-mono tabular-nums">{summaryStats.totalDrops}</span>

@@ -3,7 +3,7 @@ import { useListingsArePartial } from '../contexts/AccessContext';
 import type { NetworkTraffic, PodInfo, PodNodeData, ServiceInfo } from '../types';
 import { ArrowRight, ArrowDown, ArrowUp, ArrowUpDown, Activity, ChevronDown, ChevronRight, Filter, MousePointerClick, Inbox, Cpu } from 'lucide-react';
 import { EmptyState } from './ui/EmptyState';
-import { brokerTimeMs, formatBrokerTime } from '../utils/brokerTime';
+import { brokerTimeMs, formatBrokerTime, lastSeenOf } from '../utils/brokerTime';
 import {
   COMPUTE_KIND_LABEL,
   denominatorLabel,
@@ -64,7 +64,7 @@ interface TrafficSort {
 const DEFAULT_TRAFFIC_SORT: TrafficSort = { key: 'decision', dir: 'descending' };
 
 const newestFirst = (a: NetworkTraffic, b: NetworkTraffic) =>
-  brokerTimeMs(b.time_stamp) - brokerTimeMs(a.time_stamp);
+  brokerTimeMs(lastSeenOf(b)) - brokerTimeMs(lastSeenOf(a));
 
 function compareTraffic(a: NetworkTraffic, b: NetworkTraffic, sort: TrafficSort): number {
   let cmp = 0;
@@ -76,7 +76,7 @@ function compareTraffic(a: NetworkTraffic, b: NetworkTraffic, sort: TrafficSort)
       cmp = (a.traffic_type ?? '').toUpperCase().localeCompare((b.traffic_type ?? '').toUpperCase());
       break;
     case 'time_stamp':
-      cmp = brokerTimeMs(a.time_stamp) - brokerTimeMs(b.time_stamp);
+      cmp = brokerTimeMs(lastSeenOf(a)) - brokerTimeMs(lastSeenOf(b));
       break;
   }
   if (cmp === 0) return newestFirst(a, b);
@@ -333,7 +333,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
       else if (t.decision) allowed += 1;
     }
     const decided = allowed + dropped;
-    return { allowed, dropped, decided, successPct: decided > 0 ? Math.round((allowed / decided) * 100) : null };
+    return { allowed, dropped, decided };
   }, [selectedPod?.traffic]);
 
   const hasSyscalls = useMemo(
@@ -629,19 +629,11 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
             {verdicts.decided > 0 && (
               <div className="flex items-center justify-end gap-4 mb-2 text-xs">
                 <span className="text-secondary">
-                  Allowed: <span className="text-hubble-success font-medium tabular-nums">{verdicts.allowed}</span>
+                  Completed: <span className="text-hubble-success font-medium tabular-nums">{verdicts.allowed}</span>
                 </span>
-                <span className="text-secondary">
-                  Dropped: <span className={`font-medium tabular-nums ${verdicts.dropped > 0 ? 'text-hubble-error' : 'text-secondary'}`}>{verdicts.dropped}</span>
+                <span className="text-secondary" title="Different connections, by peer and port, that nobody answered at some time. The cause is on each row; a policy is only one possibility.">
+                  Not answered: <span className={`font-medium tabular-nums ${verdicts.dropped > 0 ? 'text-hubble-error' : 'text-secondary'}`}>{verdicts.dropped}</span>
                 </span>
-                {verdicts.successPct !== null && (
-                  <span
-                    className="text-secondary"
-                    title="Share of decided flows that completed. A drop means a handshake never completed, which is not by itself a policy denial."
-                  >
-                    Ratio: <span className={`font-medium tabular-nums ${verdicts.successPct === 100 ? 'text-hubble-success' : 'text-hubble-warning'}`}>{verdicts.successPct}% completed</span>
-                  </span>
-                )}
               </div>
             )}
 
@@ -664,7 +656,7 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                       onClick={() => toggleTrafficSort('decision')}
                     />
                     <SortableHeader
-                      label="Timestamp"
+                      label="Last seen"
                       sort={trafficSort.key === 'time_stamp' ? trafficSort.dir : null}
                       onClick={() => toggleTrafficSort('time_stamp')}
                     />
@@ -818,8 +810,8 @@ const DataTable: React.FC<DataTableProps> = ({ selectedPod, allPodsLookup, servi
                         </td>
 
                         {/* Timestamp */}
-                        <td className="px-4 py-2 text-tertiary text-xs font-mono tabular-nums whitespace-nowrap">
-                          {formatBrokerTime(traffic.time_stamp)}
+                        <td className="px-4 py-2 text-tertiary text-xs font-mono tabular-nums whitespace-nowrap" title={`First seen ${formatBrokerTime(traffic.time_stamp)}`}>
+                          {formatBrokerTime(lastSeenOf(traffic))}
                         </td>
                       </tr>
                     );

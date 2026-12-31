@@ -95,12 +95,10 @@
 //! differences that come from how the table is filled:
 //!
 //! - **Rows of a live pod are never pruned, however old.** A row is
-//!   written once per flow class and `time_stamp` is when that class was
-//!   FIRST seen: the controller suppresses repeats in-kernel (an LRU with
-//!   no TTL, keyed per network namespace) and the broker dedups what does
-//!   arrive. A pod holding a flow it established a month ago will not
-//!   report it again, so deleting its row by age would silently drop that
-//!   rule from the next policy generated for the pod. Eligible rows are
+//!   written once per flow class: `time_stamp` is when that class was
+//!   FIRST seen, `last_seen` moves along while it goes on. A pod may do
+//!   something once a quarter, so deleting its row by age would silently
+//!   drop that rule from the next policy generated for the pod. Eligible rows are
 //!   the ones whose pod is dead, gone from `pod_details`, or a previous
 //!   incarnation of a reused name (a StatefulSet pod): a replacement pod
 //!   has a fresh network namespace and re-reports what it actually does.
@@ -762,7 +760,7 @@ pub(crate) const POD_TRAFFIC_CAP_PRUNE_SQL: &str = "WITH victims AS (\
          WHERE pod_name = $1 \
            AND pod_namespace IS NOT DISTINCT FROM $2 \
            AND peer_kind IS NULL \
-         ORDER BY time_stamp, uuid \
+         ORDER BY COALESCE(last_seen, time_stamp), uuid \
          LIMIT $3 \
      ) \
      DELETE FROM pod_traffic WHERE uuid IN (SELECT uuid FROM victims)";
@@ -999,6 +997,8 @@ fn run_pod_traffic_batch(
 ///   live pods' rows would look like the end of the window.
 /// - `time_stamp` is TIMESTAMP carrying UTC, so the cutoff is built with
 ///   `timezone('UTC', NOW())`, as for the verdict prune.
+/// - What was seen within the window is kept, however long ago it was seen
+///   first.
 /// - A row is kept while `pod_details` holds a live pod of that name in
 ///   that namespace that was already running when the row was written
 ///   (module docs). A namespace or start time `pod_details` does not know
@@ -1044,6 +1044,8 @@ macro_rules! pod_traffic_prune_sql {
                  DELETE FROM pod_traffic d \
                  USING candidates c \
                  WHERE d.uuid = c.uuid \
+                   AND COALESCE(d.last_seen, d.time_stamp) \
+                       < timezone('UTC', NOW()) - $1::interval \
                    AND (NOT EXISTS (\
                      SELECT 1 FROM pod_details p \
                      WHERE p.pod_name = c.pod_name \
@@ -5108,7 +5110,10 @@ mod tests {
     fn pod_traffic_cap_never_targets_identified_peers() {
         let sql = POD_TRAFFIC_CAP_PRUNE_SQL;
         assert!(sql.contains("peer_kind IS NULL"), "{sql}");
-        assert!(sql.contains("ORDER BY time_stamp, uuid"), "{sql}");
+        assert!(
+            sql.contains("ORDER BY COALESCE(last_seen, time_stamp), uuid"),
+            "{sql}"
+        );
         assert!(sql.contains("LIMIT $3"), "{sql}");
         assert!(
             sql.contains("pod_namespace IS NOT DISTINCT FROM $2"),
@@ -5184,6 +5189,13 @@ mod tests {
         seed_pod(&mut conn, "job-1", "batch", true, Some(40));
         seed_traffic(&mut conn, "t04-dead-old", "job-1", "batch", 20);
         seed_traffic(&mut conn, "t05-dead-new", "job-1", "batch", 3);
+        // Seen first long ago and last three days ago: that is not old.
+        seed_traffic(&mut conn, "t09-dead-went-on", "job-1", "batch", 19);
+        conn.batch_execute(
+            "UPDATE pod_traffic SET last_seen = timezone('UTC', NOW()) - INTERVAL '3 days' \
+             WHERE uuid = 't09-dead-went-on'",
+        )
+        .expect("seen again");
         // A pod pod_details has already forgotten: old rows go.
         seed_traffic(&mut conn, "t06-gone-old", "vanished", "batch", 60);
         // Same name, other namespace, live: does not protect this row.
@@ -5223,7 +5235,7 @@ mod tests {
             batch(&mut conn, DEFAULT_BATCH_SIZE, Some(&cursor)).expect("rows to scan");
         assert_eq!(
             (last.as_str(), examined, deleted),
-            ("t08-prev-incarnation", 4, 3)
+            ("t09-dead-went-on", 5, 3)
         );
         // Past the last expired row: the scan is done.
         assert!(batch(&mut conn, DEFAULT_BATCH_SIZE, Some(&cursor)).is_none());
@@ -5234,26 +5246,32 @@ mod tests {
                 "t01-live-old",
                 "t02-live-new",
                 "t03-live-nostart",
-                "t05-dead-new"
+                "t05-dead-new",
+                "t09-dead-went-on"
             ]
             .map(String::from)
         );
 
-        // A fresh scan finds only the live pods' expired rows, and keeps
-        // them: this is what every interval does on a settled table.
+        // A fresh scan finds only what is kept: this is what every interval does on a settled table.
         let (_, examined, deleted, _) =
             batch(&mut conn, DEFAULT_BATCH_SIZE, None).expect("rows to scan");
-        assert_eq!((examined, deleted), (2, 0));
+        assert_eq!((examined, deleted), (3, 0));
 
         // Once the long-running pod dies, its old row becomes eligible.
         conn.batch_execute("UPDATE pod_details SET is_dead = true WHERE pod_name = 'api'")
             .expect("kill api");
         let (_, examined, deleted, _) =
             batch(&mut conn, DEFAULT_BATCH_SIZE, None).expect("rows to scan");
-        assert_eq!((examined, deleted), (2, 1));
+        assert_eq!((examined, deleted), (3, 1));
         assert_eq!(
             remaining_traffic(&mut conn),
-            ["t02-live-new", "t03-live-nostart", "t05-dead-new"].map(String::from)
+            [
+                "t02-live-new",
+                "t03-live-nostart",
+                "t05-dead-new",
+                "t09-dead-went-on"
+            ]
+            .map(String::from)
         );
         reset_traffic_tables(&mut conn);
     }
