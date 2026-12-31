@@ -477,8 +477,14 @@ pub struct WireOs {
 pub struct WireNotCompared {
     #[serde(default)]
     pub total: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_not_compared")]
     pub packages: Vec<WireNotComparedPackage>,
+}
+
+fn de_not_compared<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<WireNotComparedPackage>, D::Error> {
+    bounded_vec(d, 2 * MAX_NOT_COMPARED, false)
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
