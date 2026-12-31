@@ -136,6 +136,14 @@ policies of the calling pod only. It now takes the other pod's into account and,
 with `evaluator.networkPolicyInventory.enabled`, those of Cilium. Without that, on
 Cilium, Calico and others with policies of their own, the cause is unknown.
 
+### Generate seccomp profiles again
+
+`kubectl kguardian gen seccomp`, the assistant and the UI's editor for a pod made a profile from what was seen
+of one pod since the Controller last started. Such a list can lack most of what the
+pod needs, and the profile blocks the rest. They use everything its workload has
+done now, and without `--default-action` a profile only logs when some may still be
+missing. The profiles exported for a workload were right.
+
 ### If `namespace.name` is not the namespace you install into
 
 Every namespaced object now goes to `namespace.name`. Some used to land in the

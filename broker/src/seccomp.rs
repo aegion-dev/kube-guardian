@@ -638,6 +638,35 @@ pub fn affected_workloads(
         .collect())
 }
 
+/// Add to a pod's calls those its workload is known to make.
+pub fn add_workload_calls(
+    conn: &mut PgConnection,
+    row: &mut crate::types::PodSyscalls,
+) -> Result<(), DbError> {
+    use schema::pod_details::dsl as pd;
+    use schema::workload_syscalls::dsl as ws;
+    let of: Option<(Option<String>, Option<String>)> = pd::pod_details
+        .filter(pd::pod_namespace.eq(&row.pod_namespace))
+        .filter(pd::pod_name.eq(&row.pod_name))
+        .select((pd::workload_kind, pd::workload_name))
+        .first(conn)
+        .optional()?;
+    let Some((Some(kind), Some(name))) = of else {
+        return Ok(());
+    };
+    let all: Option<String> = ws::workload_syscalls
+        .find((&row.pod_namespace, kind, name))
+        .select(ws::syscalls)
+        .first(conn)
+        .optional()?;
+    if let Some(all) = all {
+        let mut calls = split_set(&row.syscalls);
+        calls.extend(split_set(&all));
+        row.syscalls = join_set(&calls);
+    }
+    Ok(())
+}
+
 /// Recompute one workload's aggregate from the current `pod_syscalls`
 /// rows of its pods, unioned with whatever the aggregate already holds
 /// (monotonic — the set never shrinks). Upserts `workload_syscalls`.

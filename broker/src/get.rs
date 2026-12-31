@@ -1003,7 +1003,9 @@ pub async fn get_pod_syscall_name(
     Ok(pod_syscalls.answer())
 }
 
-/// An empty list for a pod without any.
+/// An empty list for a pod without any. What the pod's workload has made is in
+/// it: the Controller reports what it saw of the pod since it started itself,
+/// and a profile made from that alone would stop the pod.
 pub fn pod_syscalls_by_name(
     conn: &mut PgConnection,
     name: &str,
@@ -1021,7 +1023,10 @@ pub fn pod_syscalls_by_name(
     if let Some(list) = only.list() {
         query = query.filter(pod_namespace.eq_any(list));
     }
-    let rows: Vec<PodSyscalls> = query.order(pod_namespace.asc()).limit(NAMED).load(conn)?;
+    let mut rows: Vec<PodSyscalls> = query.order(pod_namespace.asc()).limit(NAMED).load(conn)?;
+    if let [row] = rows.as_mut_slice() {
+        crate::seccomp::add_workload_calls(conn, row)?;
+    }
     Ok(if rows.len() > 1 {
         Found::Several(rows.into_iter().map(|r| r.pod_namespace).collect())
     } else {

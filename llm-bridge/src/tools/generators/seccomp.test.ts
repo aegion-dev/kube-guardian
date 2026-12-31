@@ -141,12 +141,12 @@ test("normalizeCaptureLevel: the five tiers, anything else unknown", () => {
 });
 
 test("seccompForPod: deny-by-default only for a full capture of the same pod", () => {
-  const rows = [{ pod_name: "web-1", pod_namespace: "prod", syscalls: "write,read", arch: "x86_64" }];
+  const rows = [{ pod_name: "web-1", pod_namespace: "prod", syscalls: "write,read,execve", arch: "x86_64" }];
   const record = (over: Record<string, unknown> = {}) => ({ pod_name: "web-1", pod_namespace: "prod", capture_level: "full", ...over });
 
   assert.deepEqual(seccompForPod("web-1", rows, record()), {
     pod_name: "web-1", namespace: "prod", capture: { level: "full", complete: true }, mode: "enforce",
-    profile: { defaultAction: "SCMP_ACT_ERRNO", architectures: ["SCMP_ARCH_X86_64"], syscalls: [{ names: ["read", "write"], action: "SCMP_ACT_ALLOW" }] },
+    profile: { defaultAction: "SCMP_ACT_ERRNO", architectures: ["SCMP_ARCH_X86_64"], syscalls: [{ names: ["execve", "read", "write"], action: "SCMP_ACT_ALLOW" }] },
   });
 
   const low = seccompForPod("web-1", rows, record({ capture_level: "low" }));
@@ -160,7 +160,7 @@ test("seccompForPod: deny-by-default only for a full capture of the same pod", (
     assert.ok(got.note);
   }
   // A row with no namespace cannot be matched to a record either.
-  const anon = seccompForPod("web-1", [{ pod_name: "web-1", syscalls: "read", arch: "x86_64" }], record());
+  const anon = seccompForPod("web-1", [{ pod_name: "web-1", syscalls: "execve,read", arch: "x86_64" }], record());
   assert.deepEqual([anon.namespace, anon.mode], [null, "audit"]);
   // Nor can one whose name differs from the record's, or is missing on either side.
   for (const [row, pod] of [
@@ -176,7 +176,7 @@ test("seccompForPod: deny-by-default only for a full capture of the same pod", (
 });
 
 test("seccompForPod: the row and the record must both be the pod that was asked for", () => {
-  const rowFor = (name: string) => [{ pod_name: name, pod_namespace: "prod", syscalls: "read", arch: "x86_64" }];
+  const rowFor = (name: string) => [{ pod_name: name, pod_namespace: "prod", syscalls: "execve,read", arch: "x86_64" }];
   const recordFor = (name: string) => ({ pod_name: name, pod_namespace: "prod", capture_level: "full" });
   assert.equal(seccompForPod("web-1", rowFor("web-1"), recordFor("web-1")).mode, "enforce");
   // Agreeing with each other is not enough.
@@ -198,4 +198,11 @@ test("seccompForPod: a row that lists no syscall is an error in either mode", ()
 
 test("seccompForPod: no row is an error that names the pod", () => {
   assert.throws(() => seccompForPod("web-1", [], { pod_name: "web-1" }), /no syscall data found for pod web-1/);
+});
+
+test("seccompForPod: a pod whose start was not seen gets an audit-only profile", () => {
+  const record = { pod_name: "web-1", pod_namespace: "prod", capture_level: "full" };
+  const got = seccompForPod("web-1", [{ pod_name: "web-1", pod_namespace: "prod", syscalls: "read,write", arch: "x86_64" }], record);
+  assert.deepEqual([got.capture, got.mode, got.profile.defaultAction], [{ level: "full", complete: false }, "audit", "SCMP_ACT_LOG"]);
+  assert.match(got.note ?? "", /did not see this pod start/);
 });

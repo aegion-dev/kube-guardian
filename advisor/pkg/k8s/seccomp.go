@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	api "github.com/kguardian-dev/kguardian/advisor/pkg/api"
 	log "github.com/rs/zerolog/log"
@@ -81,7 +82,7 @@ func BuildSeccompProfile(syscalls []string, arch, defaultAction string) SeccompP
 // equivalent CLI flags. This constructor is the seam that wires both
 // through and validates DefaultAction against the documented set.
 func NewProfileOptions(config *Config, defaultAction string) (ProfileOptions, error) {
-	valid := false
+	valid := defaultAction == ""
 	for _, v := range ValidSeccompActions {
 		if v == defaultAction {
 			valid = true
@@ -111,10 +112,6 @@ func GenerateSeccompProfile(options GenerateOptions, config *Config, profileOpts
 	if profileOpts.OutputDir == "" {
 		profileOpts.OutputDir = "seccomp-profiles"
 	}
-	if profileOpts.DefaultAction == "" {
-		profileOpts.DefaultAction = "SCMP_ACT_ERRNO"
-	}
-
 	// Fetch pods based on options
 	pods := GetResource(options, config)
 
@@ -138,7 +135,20 @@ func GenerateSeccompProfile(options GenerateOptions, config *Config, profileOpts
 			continue
 		}
 
-		profile := BuildSeccompProfile(podSysCalls.Syscalls, podSysCalls.Arch, profileOpts.DefaultAction)
+		level, err := api.GetPodCaptureLevel(pod.Namespace, pod.Name)
+		if err != nil {
+			log.Debug().Err(err).Msgf("No capture tier for pod %s", pod.Name)
+		}
+		missing := missingCalls(level, podSysCalls.Syscalls)
+		action := actionFor(profileOpts.DefaultAction, missing)
+		if missing != "" {
+			if permissiveAction(action) {
+				log.Warn().Msgf("Pod %s: %s. The profile only logs what it does not list (%s).", pod.Name, missing, action)
+			} else {
+				log.Warn().Msgf("Pod %s: %s. This profile can stop it (%s). Use --default-action SCMP_ACT_LOG first.", pod.Name, missing, action)
+			}
+		}
+		profile := BuildSeccompProfile(podSysCalls.Syscalls, podSysCalls.Arch, action)
 
 		// Generate profile JSON
 		profileJSON, err := json.MarshalIndent(profile, "", "    ")
@@ -161,6 +171,33 @@ func GenerateSeccompProfile(options GenerateOptions, config *Config, profileOpts
 
 		log.Info().Msgf("Generated seccomp profile for pod %s: %s", pod.Name, filename)
 	}
+}
+
+// missingCalls says why a list may lack calls that the pod makes, "" when
+// nothing points to it. What is not in the list is denied, so this decides
+// whether a profile may do so.
+func missingCalls(level string, calls []string) string {
+	switch {
+	case level == "":
+		return "it is not known at which tier its system calls were recorded"
+	case level != "full":
+		return fmt.Sprintf("its system calls were recorded at the %q tier, which leaves some out", level)
+	case !slices.Contains(calls, "execve"):
+		// Every container starts with one.
+		return "kguardian did not see it start, so the system calls it starts with are missing: restart it once"
+	}
+	return ""
+}
+
+// actionFor is the default action asked for, or the safe one for the list.
+func actionFor(asked, missing string) string {
+	switch {
+	case asked != "":
+		return asked
+	case missing != "":
+		return "SCMP_ACT_LOG"
+	}
+	return "SCMP_ACT_ERRNO"
 }
 
 // ValidateProfile checks if the generated profile is valid.

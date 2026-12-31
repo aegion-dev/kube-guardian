@@ -21,13 +21,18 @@ kubectl kguardian gen secp [POD_NAME] [flags]  # Alias
 | `--all` | bool | Generate for all pods in namespace (no `-a` shorthand) | `false` |
 | `-A, --all-namespaces` | bool | Generate for all pods cluster-wide | `false` |
 | `--output-dir` | string | Directory to save profiles | `seccomp-profiles` |
-| `--default-action` | string | Action for unlisted syscalls | `SCMP_ACT_ERRNO` |
+| `--default-action` | string | Action for unlisted syscalls | `SCMP_ACT_ERRNO`, or `SCMP_ACT_LOG` when some may be missing |
 
 ## Default Actions
 
 - `SCMP_ACT_ERRNO` - Return error for unlisted syscalls (recommended)
 - `SCMP_ACT_LOG` - Log unlisted syscalls but allow them (audit mode)
 - `SCMP_ACT_KILL` - Kill process on unlisted syscall (strictest)
+
+A profile holds the system calls of the pod and of its workload's other pods. Without
+`--default-action`, one that may lack some only logs: the pod is recorded at a
+[tier](/concepts/seccomp-profiles) other than `full`, or kguardian did not see it start.
+The command says which. If you name an action it is used, with a warning.
 
 ## Examples
 

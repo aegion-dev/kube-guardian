@@ -14,7 +14,7 @@ import { executeInProcessTool } from "./execute.js";
 // enforce, so anything else must come back audit-only and say why.
 
 const row = (over: Record<string, unknown> = {}) => ({
-  pod_name: "web-1", pod_namespace: "prod", syscalls: "write,read,openat", arch: "x86_64", time_stamp: "2026-05-12T10:32:14.123456", ...over,
+  pod_name: "web-1", pod_namespace: "prod", syscalls: "write,read,openat,execve", arch: "x86_64", time_stamp: "2026-05-12T10:32:14.123456", ...over,
 });
 const pod = (over: Record<string, unknown> = {}) => ({
   pod_name: "web-1", pod_namespace: "prod", pod_ip: "10.0.0.1", node_name: "node-a", is_dead: false, capture_level: "full", ...over,
@@ -57,7 +57,7 @@ test("the broker's array response yields a profile", async () => {
   routes = { "/pod/syscalls/web-1": [row()], "/pod/name/web-1": pod() };
   const got = await generate();
   assert.deepEqual(got.profile.architectures, ["SCMP_ARCH_X86_64"]);
-  assert.deepEqual(got.profile.syscalls, [{ names: ["openat", "read", "write"], action: "SCMP_ACT_ALLOW" }]);
+  assert.deepEqual(got.profile.syscalls, [{ names: ["execve", "openat", "read", "write"], action: "SCMP_ACT_ALLOW" }]);
 });
 
 test("a full capture is the only one that yields a deny-by-default profile", async () => {
@@ -80,7 +80,7 @@ for (const level of ["high", "medium", "low", "custom"]) {
     assert.match(got.note ?? "", new RegExp(`'${level}' tier`));
     assert.match(got.note ?? "", /kguardian\.dev\/syscall-capture: full/);
     // The observed syscalls are still listed: the profile is the same one, not enforcing.
-    assert.deepEqual(got.profile.syscalls[0].names, ["openat", "read", "write"]);
+    assert.deepEqual(got.profile.syscalls[0].names, ["execve", "openat", "read", "write"]);
   });
 }
 
@@ -112,12 +112,12 @@ test("the tier is matched case-insensitively, as the UI reads it", async () => {
 test("with several rows, the one in the pod record's namespace is used", async () => {
   // The profile and the tier must be the same pod's.
   routes = {
-    "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "execve" }), row({ pod_namespace: "prod", syscalls: "read" })],
+    "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "ptrace" }), row({ pod_namespace: "prod", syscalls: "execve,read" })],
     "/pod/name/web-1": pod({ pod_namespace: "prod" }),
   };
   const got = await generate();
   assert.equal(got.namespace, "prod");
-  assert.deepEqual(got.profile.syscalls[0].names, ["read"]);
+  assert.deepEqual(got.profile.syscalls[0].names, ["execve", "read"]);
   assert.equal(got.mode, "enforce");
 });
 
@@ -127,7 +127,7 @@ test("the namespace of the question decides between pods of one name", async () 
   server.on("request", seen);
   // As a broker before 1.21.0 answers, which ignores the namespace.
   routes = {
-    "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "execve" }), row({ syscalls: "read" })],
+    "/pod/syscalls/web-1": [row({ pod_namespace: "staging", syscalls: "ptrace" }), row({ syscalls: "execve,read" })],
     "/pod/name/web-1": pod({ pod_namespace: "staging" }),
   };
   const res = await executeInProcessTool("generate_seccomp_profile", { pod_name: "web-1", namespace: "prod" });
@@ -135,7 +135,7 @@ test("the namespace of the question decides between pods of one name", async () 
   const got = JSON.parse(res.text) as Result;
   assert.deepEqual(asked, ["/pod/syscalls/web-1?namespace=prod", "/pod/name/web-1?namespace=prod"]);
   assert.equal(got.namespace, "prod");
-  assert.deepEqual(got.profile.syscalls[0].names, ["read"]);
+  assert.deepEqual(got.profile.syscalls[0].names, ["execve", "read"]);
   assert.equal(got.mode, "audit", "the record is the other pod's");
 });
 

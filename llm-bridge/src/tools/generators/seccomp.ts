@@ -147,12 +147,9 @@ export function seccompFromBrokerSyscalls(data: unknown): SeccompProfile {
 // assumed full, and a capture that is not full gets an audit-only profile:
 // SCMP_ACT_LOG logs what is not listed and blocks nothing.
 //
-// One gap cannot be closed here. pod_syscalls is keyed on the pod's name and
-// namespace, and the broker replaces a row's list with each batch, so after a pod is
-// re-created under the same name (a StatefulSet pod, say) at a higher tier
-// its record reads `full` while the row still holds the previous pod's list,
-// until the new pod's first batch arrives. Neither response says which pod
-// the list came from.
+// The broker adds what the pod's workload has made to the pod's own list, which
+// starts again with the controller. A broker before 1.21.0 does not; most such
+// lists lack an execve, and that is taken as not complete.
 
 /** Capture tiers as the controller, chart and broker spell them; `unknown`
  *  when there is no tier on record. */
@@ -169,7 +166,8 @@ export function normalizeCaptureLevel(raw: unknown): CaptureLevel {
 export interface SeccompToolResult {
   pod_name: string;
   namespace: string | null;
-  /** The tier the pod's syscalls were captured at; complete only for `full`. */
+  /** The tier the pod's syscalls were captured at; complete only for `full`,
+   *  and when its start was seen. */
   capture: { level: CaptureLevel; complete: boolean };
   /** `enforce`: profile.defaultAction denies (SCMP_ACT_ERRNO). `audit`: it
    *  logs (SCMP_ACT_LOG). The broker's export modes, same meaning. */
@@ -215,7 +213,13 @@ export function seccompForPod(podName: string, syscalls: unknown, pod: unknown):
       : `Syscalls for this pod were captured at the '${level}' tier, which does not record every syscall`;
   }
 
-  const capture = { level, complete: level === "full" };
+  // Every container starts with an execve: without one its start was not seen,
+  // and neither were the other calls it starts with.
+  const started = syscallNames(row).includes("execve");
+  if (level === "full" && !started) {
+    why = "kguardian did not see this pod start, so the syscalls it starts with are missing. Restart it once and generate again";
+  }
+  const capture = { level, complete: level === "full" && started };
   const base = { pod_name: podName, namespace, capture };
   if (capture.complete) return { ...base, mode: "enforce", profile: seccompFromSyscallRow(row) };
   return {
