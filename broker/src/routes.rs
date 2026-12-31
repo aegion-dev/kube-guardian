@@ -8,8 +8,8 @@
 use actix_web::web;
 
 use crate::{
-    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_rbac_spec,
-    add_svc_details, attestation_resource, compute_ingest_scope, delete_seccomp_cr,
+    add_node_facts, add_pod_details, add_pods_batch, add_pods_syscalls, add_present_services,
+    add_rbac_spec, add_svc_details, attestation_resource, compute_ingest_scope, delete_seccomp_cr,
     export_seccomp_profile, export_seccomp_profile_post, get_attestation_policy, get_attestations,
     get_audit_verdicts, get_cluster_environment, get_compute_contention, get_compute_findings,
     get_compute_history, get_compute_latest, get_compute_nodes, get_image, get_image_runtime,
@@ -35,6 +35,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(get_pod_namespaces)
         .service(get_node_status)
         .service(add_svc_details)
+        .service(add_present_services)
         .service(get_pod_by_ip)
         .service(get_pod_by_name)
         .service(get_svc_details)

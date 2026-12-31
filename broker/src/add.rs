@@ -1213,6 +1213,57 @@ pub async fn add_svc_details(
     Ok(HttpResponse::Ok().json(pods))
 }
 
+/// The cluster IPs of every Service there is.
+#[derive(Debug, serde::Deserialize)]
+pub struct PresentServices {
+    pub svc_ips: Vec<String>,
+}
+
+#[post(
+    "/svc/present",
+    wrap = "::actix_web::middleware::from_fn(crate::auth::authorize)"
+)]
+pub async fn add_present_services(
+    pool: web::Data<DbPool>,
+    form: web::Json<PresentServices>,
+) -> Result<HttpResponse, Error> {
+    // Every cluster has the Service of its API server: an empty list is a fault.
+    if form.svc_ips.is_empty() {
+        return Ok(HttpResponse::BadRequest().body("svc_ips is empty"));
+    }
+    if form
+        .svc_ips
+        .iter()
+        .any(|ip| ip.parse::<std::net::IpAddr>().is_err())
+    {
+        return Ok(HttpResponse::BadRequest().body("svc_ips has something that is no address"));
+    }
+    let deleted = web::block(move || {
+        let mut conn = pool.get()?;
+        remove_absent_services(&mut conn, &form.svc_ips)
+    })
+    .await?
+    .map_err(crate::db_error_response)?;
+    if deleted > 0 {
+        info!(deleted, "removed Services that are gone");
+    }
+    Ok(HttpResponse::Ok().json(serde_json::json!({ "deleted": deleted })))
+}
+
+/// Every node reports, and one can be behind: what was reported in the last
+/// five minutes stays.
+fn remove_absent_services(conn: &mut PgConnection, present: &[String]) -> Result<usize, DbError> {
+    use schema::svc_details::dsl::*;
+    let present: Vec<String> = present.iter().map(|ip| canonical_ip(ip)).collect();
+    let settled = chrono::Utc::now().naive_utc() - chrono::Duration::minutes(5);
+    Ok(diesel::delete(
+        svc_details
+            .filter(time_stamp.lt(settled))
+            .filter(svc_ip.ne_all(present)),
+    )
+    .execute(conn)?)
+}
+
 pub fn upsert_svc_details(
     conn: &mut PgConnection,
     mut w: web::Json<SvcDetail>,
@@ -2550,4 +2601,40 @@ pub async fn add_node_facts(
     .map_err(crate::db_error_response)?;
     debug!("node facts upserted");
     Ok(HttpResponse::Ok().json(()))
+}
+
+#[cfg(test)]
+mod present_services_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs KG_TEST_DATABASE_URL"]
+    fn live_database_a_deleted_service_goes() {
+        use diesel::connection::SimpleConnection;
+        use diesel_migrations::MigrationHarness;
+        const MIGRATIONS: diesel_migrations::EmbeddedMigrations =
+            diesel_migrations::embed_migrations!("db/migrations");
+        let url = std::env::var("KG_TEST_DATABASE_URL").expect("set KG_TEST_DATABASE_URL");
+        let mut conn = PgConnection::establish(&url).expect("connect");
+        conn.run_pending_migrations(MIGRATIONS).expect("migrations");
+        conn.test_transaction::<_, DbError, _>(|conn| {
+            conn.batch_execute(
+                "DELETE FROM svc_details; \
+                 INSERT INTO svc_details (svc_ip, svc_name, svc_namespace, time_stamp) VALUES \
+                 ('10.96.7.1', 'stays', 'a', timezone('UTC', now()) - interval '1 day'), \
+                 ('fd00::7', 'stays', 'a', timezone('UTC', now()) - interval '1 day'), \
+                 ('10.96.7.2', 'gone', 'a', timezone('UTC', now()) - interval '1 day'), \
+                 ('10.96.7.3', 'new', 'a', timezone('UTC', now()) - interval '4 minutes')",
+            )?;
+            let present = ["10.96.7.1".to_string(), "fd00:0::7".to_string()];
+            assert_eq!(remove_absent_services(conn, &present)?, 1);
+            use schema::svc_details::dsl as d;
+            let left: Vec<String> = d::svc_details
+                .select(d::svc_ip)
+                .order(d::svc_ip)
+                .load(conn)?;
+            assert_eq!(left, ["10.96.7.1", "10.96.7.3", "fd00::7"]);
+            Ok(())
+        });
+    }
 }

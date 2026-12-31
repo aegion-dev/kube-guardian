@@ -4,11 +4,71 @@ use crate::{api_post_call, Error, SvcDetail};
 use chrono::Utc;
 use k8s_openapi::api::core::v1::Service;
 use kube::{
+    api::ListParams,
     runtime::{watcher, WatchStreamExt},
     Api, Client, ResourceExt,
 };
 use serde_json::json;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
+
+/// How long after the last deletion the Broker hears which Services there are.
+/// It leaves alone what it heard of in the last five minutes, so by now what was
+/// deleted is older.
+const SETTLE: Duration = Duration::from_secs(360);
+
+/// When the Broker may have come to list a Service that is gone.
+#[derive(Default)]
+struct Gone(Mutex<Option<Instant>>);
+
+impl Gone {
+    fn set(&self, at: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+
+    /// What the event asks to be stored.
+    fn take(&self, event: watcher::Event<Service>, now: Instant) -> Option<Service> {
+        match event {
+            watcher::Event::Apply(s) | watcher::Event::InitApply(s) => Some(s),
+            // One may have gone while nobody watched.
+            watcher::Event::InitDone | watcher::Event::Delete(_) => {
+                self.set(Some(now));
+                None
+            }
+            watcher::Event::Init => None,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        let since = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        since.is_some_and(|t| now.duration_since(t) >= SETTLE)
+    }
+}
+
+/// Tell the Broker which Services there are. They are listed for this: a watch
+/// that lags would leave out a new one, and the Broker would drop it.
+async fn report_present(svc: &Api<Service>) -> Result<(), Error> {
+    let mut ips = Vec::new();
+    let mut page = ListParams::default().limit(500);
+    loop {
+        let list = svc.list(&page).await?;
+        ips.extend(list.items.iter().flat_map(cluster_ips));
+        match list.metadata.continue_.filter(|c| !c.is_empty()) {
+            Some(next) => page = page.continue_token(&next),
+            None => break,
+        }
+    }
+    api_post_call(json!({ "svc_ips": ips }), "svc/present").await
+}
+
+fn cluster_ips(svc: &Service) -> Vec<String> {
+    let spec = svc.spec.as_ref();
+    routable_cluster_ips(
+        spec.and_then(|s| s.cluster_ip.as_deref()),
+        spec.and_then(|s| s.cluster_ips.as_deref()),
+    )
+}
 
 pub async fn watch_service() -> Result<(), Error> {
     let c = Client::try_default().await?;
@@ -25,40 +85,56 @@ pub async fn watch_service() -> Result<(), Error> {
     // 2026-09-04. Service metadata going stale for a few minutes is a
     // degraded correlation lookup; losing the eBPF maps is a hole in
     // the observed baseline that nothing can backfill. See watch_loop.
-    run_watch(
+    let gone = Gone::default();
+    let all = svc.clone();
+    let watch = run_watch(
         "service",
-        move || {
-            watcher(svc.clone(), wc.clone())
-                .default_backoff()
-                .applied_objects()
-        },
-        |p| async move {
-            if let Some(unready_reason) = svc_unready(&p) {
-                warn!("{}", unready_reason);
-            } else {
-                // debug not info — fires for every Service watch
-                // event including the full re-sync on startup
-                // (one line per Service in the cluster). Same
-                // noise class as the per-pod-event info logs
-                // dropped in becf12c7 / da590498 / faf10771. The
-                // controller is correctly tracking Services
-                // either way; operators don't need the per-event
-                // confirmation at INFO. Symmetric with the broker
-                // side's add_svc_details info → debug in 482cae24.
-                debug!("SVC  {} Ready", p.name_any());
+        move || watcher(svc.clone(), wc.clone()).default_backoff(),
+        |event| {
+            let p = gone.take(event, Instant::now());
+            async move {
+                let Some(p) = p else { return };
+                if let Some(unready_reason) = svc_unready(&p) {
+                    warn!("{}", unready_reason);
+                } else {
+                    // debug not info — fires for every Service watch
+                    // event including the full re-sync on startup
+                    // (one line per Service in the cluster). Same
+                    // noise class as the per-pod-event info logs
+                    // dropped in becf12c7 / da590498 / faf10771. The
+                    // controller is correctly tracking Services
+                    // either way; operators don't need the per-event
+                    // confirmation at INFO. Symmetric with the broker
+                    // side's add_svc_details info → debug in 482cae24.
+                    debug!("SVC  {} Ready", p.name_any());
 
-                let ep = update_serviceinfo(p).await;
-                // log the error and proceed
-                if let Err(e) = ep {
-                    error!(
-                        "Failed while updating the endpoint slice info {}",
-                        e.to_string()
-                    );
+                    let ep = update_serviceinfo(p).await;
+                    // log the error and proceed
+                    if let Err(e) = ep {
+                        error!(
+                            "Failed while updating the endpoint slice info {}",
+                            e.to_string()
+                        );
+                    }
                 }
             }
         },
-    )
-    .await;
+    );
+    let report = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            if !gone.due(Instant::now()) {
+                continue;
+            }
+            // Before the list: what goes in the meantime is for the next one.
+            gone.set(None);
+            if let Err(e) = report_present(&all).await {
+                warn!("Failed to tell the Broker which Services there are: {e}");
+                gone.set(Some(Instant::now()));
+            }
+        }
+    };
+    tokio::join!(watch, report);
 
     // Unreachable: `run_watch` loops forever. The supervisor holds
     // this task until shutdown cancels it; if this line is ever
@@ -70,15 +146,11 @@ async fn update_serviceinfo(svc: Service) -> Result<(), Error> {
     let svc_name = svc.name_any();
     let svc_namespace = svc.metadata.namespace.to_owned();
 
-    let spec = svc.spec.as_ref();
-    let svc_ips = routable_cluster_ips(
-        spec.and_then(|s| s.cluster_ip.as_deref()),
-        spec.and_then(|s| s.cluster_ips.as_deref()),
-    );
+    let svc_ips = cluster_ips(&svc);
 
     if svc_ips.is_empty() {
         // A headless Service has none by design: its clients use the pods' addresses.
-        if spec.and_then(|s| s.cluster_ip.as_deref()) == Some("None") {
+        if svc.spec.as_ref().and_then(|s| s.cluster_ip.as_deref()) == Some("None") {
             debug!("Service {} is headless", svc_name);
         } else {
             warn!("Service {} has no usable cluster IP", svc_name);
@@ -189,6 +261,27 @@ mod tests {
     use super::*;
     use k8s_openapi::api::core::v1::ServiceStatus;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+
+    #[test]
+    fn a_deletion_and_a_new_list_ask_for_a_report() {
+        use watcher::Event::*;
+        let (gone, t) = (Gone::default(), Instant::now());
+        let later = |s: u64| t + Duration::from_secs(s);
+        assert!(gone.take(Init, t).is_none());
+        assert!(gone.take(InitApply(Service::default()), t).is_some());
+        assert!(!gone.due(later(9999)), "the list is still coming in");
+        gone.take(InitDone, t);
+        assert!(!gone.due(later(359)));
+        assert!(gone.due(later(360)));
+        gone.set(None);
+        assert!(gone.take(Apply(Service::default()), t).is_some());
+        assert!(!gone.due(later(9999)), "one more is not one less");
+        assert!(gone.take(Delete(Service::default()), later(400)).is_none());
+        // Again, before it settled.
+        gone.take(Delete(Service::default()), later(700));
+        assert!(!gone.due(later(1000)));
+        assert!(gone.due(later(1060)));
+    }
 
     fn ips(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

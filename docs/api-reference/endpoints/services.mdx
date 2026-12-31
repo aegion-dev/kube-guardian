@@ -7,8 +7,8 @@ icon: "diagram-project"
 ## POST /svc/spec
 
 Insert or update service metadata. Upserts on `svc_ip` (the
-primary key) — k8s never reuses cluster IPs so collisions are an
-out-of-band event.
+primary key). Kubernetes gives the IP of a deleted Service to a new one at
+some point, which then takes over the row.
 
 The handler rejects non-routable IPs (`is_routable_svc_ip` guard:
 empty string for ExternalName services, the literal `"None"` for
@@ -33,6 +33,18 @@ object — selector + ports are the parts the advisor's and the
 llm-bridge's NetworkPolicy generators actually read. The chart's
 broker stores the full spec so future tooling can query other
 fields without a controller round-trip.
+
+## POST /svc/present
+
+The cluster IPs of every Service that exists. The Broker removes the other
+Services, except those it was told of in the last five minutes. The Controller
+sends this a few minutes after it starts and after a Service was deleted.
+
+```json
+{ "svc_ips": ["10.96.0.1", "10.96.0.10"] }
+```
+
+Answers `{"deleted": 2}`, or 400 for an empty list or something that is no address.
 
 ## GET /svc/info
 
