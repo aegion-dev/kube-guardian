@@ -1014,3 +1014,51 @@ fn what_an_older_image_fails_counts_while_it_runs() {
     p.dimensions.pod_security.also_running[0].unevaluated_checks = vec!["sysctls"];
     assert_eq!(evaluate(&p)["sysctls"].status(), "unknown");
 }
+
+#[test]
+fn a_sidecar_nobody_measured_is_not_a_memory_limit_that_was_seen() {
+    let mut p = profile(
+        "shop",
+        json!({ "volumeTypes": [], "sysctls": [] }),
+        hardened(),
+    );
+    let view = |name: &str| crate::workload_profile::ComputeView {
+        pod: "a-1".into(),
+        container: name.into(),
+        cpu_request_millis: None,
+        cpu_limit_millis: None,
+        mem_request_bytes: None,
+        mem_limit_bytes: Some(1 << 20),
+        cpu_usage_millis: 0.0,
+        mem_working_set_bytes: 0,
+        oom_kills: 0,
+        throttled_ratio: 0.0,
+        updated_at: Utc::now(),
+    };
+    p.dimensions.compute.containers = vec![view("app")];
+    assert_eq!(evaluate(&p)["memoryLimit"], Pass);
+    let mut sidecar = container("proxy", hardened());
+    sidecar.kind = "init".into();
+    let all = [container("app", hardened()), sidecar];
+    let pod: PodSecurity = serde_json::from_value(json!({ "volumeTypes": [] })).unwrap();
+    let mut a = analyse("Deployment", Some(&pod), &all);
+    a.unreported_containers = Some(0);
+    p.dimensions.pod_security.analysis = a;
+    // One that ran before the others and is done.
+    assert_eq!(evaluate(&p)["memoryLimit"], Pass);
+    let mut image = crate::workload_profile::test_image("proxy");
+    image.running = vec![crate::workload_profile::DigestView {
+        digest: "sha256:b".into(),
+        image_ref: "proxy:1".into(),
+        state: Some("running".into()),
+        state_reason: None,
+        ran_as_init: false,
+        last_pod_name: None,
+        first_seen: Utc::now(),
+        last_seen: Utc::now(),
+    }];
+    p.dimensions.images.containers = vec![image];
+    assert_eq!(evaluate(&p)["memoryLimit"].status(), "unknown");
+    p.dimensions.compute.containers.push(view("proxy"));
+    assert_eq!(evaluate(&p)["memoryLimit"], Pass);
+}

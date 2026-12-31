@@ -95,7 +95,7 @@ pub const SELINUX_ALLOWED_TYPES: [&str; 4] = [
 
 /// Sysctl names the PSS Baseline "Sysctls" control allows. Any other name
 /// fails it.
-pub const SAFE_SYSCTLS: [&str; 10] = [
+pub const SAFE_SYSCTLS: [&str; 14] = [
     "kernel.shm_rmid_forced",
     "net.ipv4.ip_local_port_range",
     "net.ipv4.ip_unprivileged_port_start",
@@ -106,6 +106,12 @@ pub const SAFE_SYSCTLS: [&str; 10] = [
     "net.ipv4.tcp_fin_timeout",
     "net.ipv4.tcp_keepalive_intvl",
     "net.ipv4.tcp_keepalive_probes",
+    // Since 1.32.
+    "net.ipv4.tcp_rmem",
+    "net.ipv4.tcp_wmem",
+    // Since 1.37.
+    "net.ipv4.tcp_slow_start_after_idle",
+    "net.ipv4.tcp_notsent_lowat",
 ];
 
 /// First PSS Baseline "SELinux" violation in these options, if any:
@@ -1252,7 +1258,7 @@ pub fn recommend(
     }
     let body = lines[header_len..].join("\n");
     let mut caveats = vec![
-        "Checks kguardian cannot see (hostPath and other volume types, hostPort, probe hosts, AppArmor, SELinux, procMount, sysctls) may still fail restricted.".to_string(),
+        "The patch leaves volume types (hostPath and others), hostPort, probe hosts, AppArmor, SELinux, procMount and sysctls as they are. If one of these fails, it has to be changed by hand.".to_string(),
     ];
     if body.contains("runAsNonRoot: true") {
         caveats.push("runAsNonRoot: true fails at container start if the image's USER is root; set runAsUser to a UID the image supports.".into());
