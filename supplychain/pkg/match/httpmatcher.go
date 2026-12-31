@@ -137,7 +137,7 @@ func (m *HTTPMatcher) Scanner() types.Scanner {
 // sidecar is up with a database loaded: a failure after that (the matcher
 // died or stalled on this request) is about the input, while a matcher
 // that is down or not ready is ErrUnavailable and the request is not sent.
-func (m *HTTPMatcher) Match(ctx context.Context, s *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (m *HTTPMatcher) Match(ctx context.Context, s *types.ImageSBOM) (*Result, error) {
 	if _, err := m.probe(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("matcher: %w", ctx.Err())
@@ -184,12 +184,12 @@ func (m *HTTPMatcher) Match(ctx context.Context, s *types.ImageSBOM) ([]types.Vu
 		}
 		return nil, err
 	}
-	db, vulns, err := decodeMatch(resp.Body, maxMatchResponse, types.MaxFindings)
+	db, res, err := decodeMatch(resp.Body, maxMatchResponse, types.MaxFindings)
 	if err != nil {
 		return nil, err
 	}
 	m.record(db)
-	return vulns, nil
+	return res, nil
 }
 
 // couldNotConnect is true when err is a failure to establish the
@@ -204,9 +204,9 @@ func couldNotConnect(err error) bool {
 // most types.MaxFindingFilePaths paths. Over maxBytes, or more than
 // maxFindings findings, is ErrTooLarge; a body that ends early is
 // ErrTruncated.
-func decodeMatch(r io.Reader, maxBytes int64, maxFindings int) (wireDB, []types.Vulnerability, error) {
+func decodeMatch(r io.Reader, maxBytes int64, maxFindings int) (wireDB, *Result, error) {
 	var db wireDB
-	var out []types.Vulnerability
+	out := &Result{}
 	cr := &capReader{r: r, left: maxBytes}
 	dec := json.NewDecoder(cr)
 	fail := func(err error) error {
@@ -241,6 +241,14 @@ func decodeMatch(r io.Reader, maxBytes int64, maxFindings int) (wireDB, []types.
 			if err := dec.Decode(&db); err != nil {
 				return db, nil, fail(err)
 			}
+		case "os":
+			if err := dec.Decode(&out.OS); err != nil {
+				return db, nil, fail(err)
+			}
+		case "not_compared":
+			if err := dec.Decode(&out.NotCompared); err != nil {
+				return db, nil, fail(err)
+			}
 		case "vulnerabilities":
 			tok, err := dec.Token()
 			if err != nil {
@@ -253,7 +261,7 @@ func decodeMatch(r io.Reader, maxBytes int64, maxFindings int) (wireDB, []types.
 				return db, nil, fmt.Errorf("matcher response: vulnerabilities is %v", tok)
 			}
 			for dec.More() {
-				if len(out) >= maxFindings {
+				if len(out.Vulnerabilities) >= maxFindings {
 					return db, nil, fmt.Errorf("%w: more than %d findings", ErrTooLarge, maxFindings)
 				}
 				var v types.Vulnerability
@@ -261,7 +269,7 @@ func decodeMatch(r io.Reader, maxBytes int64, maxFindings int) (wireDB, []types.
 					return db, nil, fail(err)
 				}
 				v.FilePaths = types.CapFilePaths(v.FilePaths)
-				out = append(out, v)
+				out.Vulnerabilities = append(out.Vulnerabilities, v)
 			}
 			if err := delim(']'); err != nil {
 				return db, nil, err

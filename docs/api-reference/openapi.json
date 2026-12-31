@@ -5050,6 +5050,10 @@
              "osEosl": {
               "type": "boolean"
              },
+             "notCompared": {
+              "type": ["object", "null"],
+              "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
+             },
              "imageRef": {
               "type": "string"
              },
@@ -5340,6 +5344,10 @@
              "osEosl": {
               "type": "boolean"
              },
+             "notCompared": {
+              "type": ["object", "null"],
+              "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
+             },
              "imageRef": {
               "type": [
                "string",
@@ -5423,6 +5431,10 @@
             "osName": {},
             "osEosl": {
              "type": "boolean"
+            },
+            "notCompared": {
+             "type": ["object", "null"],
+             "description": "Packages the scanner could not look up: {total, packages: [{name, version, why}]}. Null when the source does not say."
             },
             "imageRef": {
              "type": [

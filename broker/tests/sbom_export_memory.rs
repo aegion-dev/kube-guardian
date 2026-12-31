@@ -116,6 +116,7 @@ fn report() -> SbomReport {
         os_family: None,
         os_name: None,
         os_eosl: false,
+        not_compared: None,
         image_ref: Some("ghcr.io/example/app:1".into()),
         item_count: N as i32,
         sbom_format: Some("CycloneDX".into()),

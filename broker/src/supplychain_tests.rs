@@ -1660,7 +1660,35 @@ fn live_database_sources_are_deduplicated_and_registry_sboms_never_replace_trivy
     grype["observed_in"] = json!([]);
     grype["vulnerabilities"][0]["kev"] = json!(true);
     grype["vulnerabilities"][0]["epss"] = json!(0.5);
+    grype["os"] = json!({"family": "debian", "name": "9.12", "eosl": true});
+    let mut left: Vec<_> = (0..MAX_NOT_COMPARED + 5)
+        .map(|i| json!({"name": format!("lib{i}"), "version": "1", "why": "no_advisories"}))
+        .collect();
+    left.insert(0, json!({"name": "x", "why": "<b>made up</b>"}));
+    left.insert(
+        0,
+        json!({"name": "app", "version": "", "why": "no_version"}),
+    );
+    grype["not_compared"] = json!({"total": 70, "packages": left});
     store_v(&mut conn, grype);
+    let reports =
+        crate::supplychain_read::resolve_reports(&mut conn, &d(1), KIND_VULNERABILITIES, None)
+            .unwrap();
+    for r in &reports {
+        let ours = r.source == "grype";
+        assert_eq!(r.os_eosl, ours);
+        // Trivy does not say, which is not the same as nothing.
+        assert_eq!(r.not_compared.is_some(), ours);
+        let Some(n) = &r.not_compared else { continue };
+        assert_eq!(n["total"], 70);
+        let named = n["packages"].as_array().unwrap();
+        assert_eq!(named.len(), MAX_NOT_COMPARED);
+        assert_eq!(
+            named[0],
+            json!({"name": "app", "version": null, "why": "no_version"})
+        );
+        assert_eq!(named[1]["name"], "lib0", "an unknown reason is dropped");
+    }
     // Each source replaces only its own set.
     assert_eq!(
         count(

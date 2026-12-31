@@ -88,11 +88,11 @@ func TestOOMShapedResponseIsTooLargeWithBoundedHeap(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
-	vs, err := m.Match(context.Background(), sbomFor("sha256:2349f3f7"))
+	res, err := m.Match(context.Background(), sbomFor("sha256:2349f3f7"))
 	close(stop)
 	<-done
-	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "exceeds 64 MiB") || vs != nil {
-		t.Fatalf("got %d, %v", len(vs), err)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "exceeds 64 MiB") || res != nil {
+		t.Fatalf("got %+v, %v", res, err)
 	}
 	if peak.Load() > 48<<20 {
 		t.Errorf("peak heap %d MiB", peak.Load()>>20)
@@ -136,11 +136,11 @@ func TestTruncatedResponseIsNamed(t *testing.T) {
 // copies that do not pin the long list.
 func TestFilePathsAreCapped(t *testing.T) {
 	m := matcherFor(t, streamFindings(3, 1520))
-	vs, err := m.Match(context.Background(), sbomFor("sha256:x"))
-	if err != nil || len(vs) != 3 {
-		t.Fatal(len(vs), err)
+	res, err := m.Match(context.Background(), sbomFor("sha256:x"))
+	if err != nil || len(res.Vulnerabilities) != 3 {
+		t.Fatal(res, err)
 	}
-	for _, v := range vs {
+	for _, v := range res.Vulnerabilities {
 		if len(v.FilePaths) != types.MaxFindingFilePaths || cap(v.FilePaths) != types.MaxFindingFilePaths {
 			t.Errorf("%s: %d paths (cap %d)", v.ID, len(v.FilePaths), cap(v.FilePaths))
 		}
@@ -148,8 +148,9 @@ func TestFilePathsAreCapped(t *testing.T) {
 	empty := matcherFor(t, healthy(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"db":{"loaded":true},"vulnerabilities":null,"extra":{"x":[1,2]}}`))
 	}))
-	if vs, err := empty.Match(context.Background(), sbomFor("sha256:x")); err != nil || len(vs) != 0 {
-		t.Fatal(vs, err)
+	// An older matcher does not say what it could not look up.
+	if res, err := empty.Match(context.Background(), sbomFor("sha256:x")); err != nil || len(res.Vulnerabilities) != 0 || res.NotCompared != nil {
+		t.Fatal(res, err)
 	}
 }
 

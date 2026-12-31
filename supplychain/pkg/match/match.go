@@ -61,10 +61,18 @@ type DBInfo struct {
 	SchemaVersion string
 }
 
+// Result is what a matcher found, and what it could not look up.
+type Result struct {
+	OS types.OS
+	// NotCompared is nil when the matcher does not say.
+	NotCompared     *types.NotCompared
+	Vulnerabilities []types.Vulnerability
+}
+
 // Matcher matches one SBOM against a vulnerability database.
 type Matcher interface {
 	// Match returns the vulnerabilities for sbom's packages.
-	Match(ctx context.Context, sbom *types.ImageSBOM) ([]types.Vulnerability, error)
+	Match(ctx context.Context, sbom *types.ImageSBOM) (*Result, error)
 	// DB reports the database currently loaded.
 	DB() DBInfo
 	// Scanner identifies the matcher in payloads (name, vendor, version).
@@ -1263,7 +1271,7 @@ func (c *Coordinator) matchOne(ctx context.Context, key string, in *union, db ti
 	marker := c.writeMarker(key, in.fingerprint, db, crashes)
 	mctx, cancel := context.WithTimeout(ctx, c.MatchTimeout)
 	start := c.now()
-	vulns, err := c.Matcher.Match(mctx, in.sbom)
+	res, err := c.Matcher.Match(mctx, in.sbom)
 	cancel()
 	c.removeMarker(marker)
 	if err != nil && ctx.Err() != nil {
@@ -1286,6 +1294,7 @@ func (c *Coordinator) matchOne(ctx context.Context, key string, in *union, db ti
 	}
 	c.gaugesLocked()
 	c.mu.Unlock()
+	vulns := res.Vulnerabilities
 	if vulns == nil {
 		vulns = []types.Vulnerability{}
 	}
@@ -1299,6 +1308,8 @@ func (c *Coordinator) matchOne(ctx context.Context, key string, in *union, db ti
 		Scanner:         c.Matcher.Scanner(),
 		ScannedAt:       c.now().UTC(),
 		DBUpdatedAt:     &built,
+		OS:              res.OS,
+		NotCompared:     res.NotCompared,
 		ObservedIn:      in.observedIn,
 		Vulnerabilities: vulns,
 	}})

@@ -89,6 +89,18 @@ more arrows:
 Generate the policies of a pod again before you apply one that was made from what
 earlier versions recorded.
 
+### More vulnerabilities, and fewer images that look clean
+
+With `supplychain.grype.enabled`:
+
+- Programs that were copied into an image rather than installed by a package
+  manager, such as Node.js, Redis or Java, are compared with the NVD. They were
+  listed before and never compared, so an image can show findings it did not have.
+- An image whose distribution release is past its end of life, or that was
+  compared with a vulnerability database more than 30 days old, no longer counts as
+  fully scanned. Its findings stay; finding none there means nothing.
+- The image page names the packages that could not be looked up.
+
 ### If `namespace.name` is not the namespace you install into
 
 Every namespaced object now goes to `namespace.name`. Some used to land in the

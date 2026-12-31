@@ -22,6 +22,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,7 +31,9 @@ import (
 	"github.com/anchore/grype/grype"
 	v6 "github.com/anchore/grype/grype/db/v6"
 	v6inst "github.com/anchore/grype/grype/db/v6/installation"
+	"github.com/anchore/grype/grype/distro"
 	"github.com/anchore/grype/grype/matcher"
+	"github.com/anchore/grype/grype/matcher/stock"
 	"github.com/anchore/grype/grype/pkg"
 	"github.com/anchore/grype/grype/vulnerability"
 	"github.com/kguardian-dev/kguardian/supplychain-matcher/internal/dbdist"
@@ -37,8 +41,17 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// GrypeVersion is the pinned library version, reported as the scanner.
-const GrypeVersion = "v0.119.0"
+// GrypeVersion is the library's version in go.mod, reported as the scanner.
+var GrypeVersion = func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, d := range info.Deps {
+			if d.Path == "github.com/anchore/grype" {
+				return d.Version
+			}
+		}
+	}
+	return "unknown"
+}()
 
 // Config controls the database.
 type Config struct {
@@ -66,16 +79,25 @@ type Engine struct {
 	log *logrus.Logger
 
 	// load is replaceable in tests.
-	load func(update bool) (vulnerability.Provider, *vulnerability.ProviderStatus, error)
+	load func(update bool) (loaded, error)
 
-	mu        sync.RWMutex
-	prov      vulnerability.Provider
-	status    *vulnerability.ProviderStatus
+	mu sync.RWMutex
+	loaded
 	lastCheck time.Time
 	lastErr   error
 
 	// matchMu serialises matching: one SBOM at a time bounds memory.
 	matchMu sync.Mutex
+}
+
+// loaded is an open database.
+type loaded struct {
+	prov   vulnerability.Provider
+	status *vulnerability.ProviderStatus
+	// knows says whether it has advisories for a distribution.
+	knows func(*distro.Distro) bool
+	// supported says until when one gets them; nil when that is not known.
+	supported func(*distro.Distro) *time.Time
 }
 
 // New returns an Engine; call Run to load and refresh the database.
@@ -87,7 +109,7 @@ func New(cfg Config, log *logrus.Logger) *Engine {
 
 // grypeLoad is grype.LoadVulnerabilityDB with dbdist.Client in place of
 // grype's go-getter download client.
-func (e *Engine) grypeLoad(update bool) (vulnerability.Provider, *vulnerability.ProviderStatus, error) {
+func (e *Engine) grypeLoad(update bool) (loaded, error) {
 	id := clio.Identification{Name: "kguardian-supplychain-matcher", Version: GrypeVersion}
 	url := e.cfg.URL
 	if url == "" {
@@ -95,7 +117,7 @@ func (e *Engine) grypeLoad(update bool) (vulnerability.Provider, *vulnerability.
 	}
 	client, err := dbdist.New(url, 0)
 	if err != nil {
-		return nil, nil, err
+		return loaded{}, err
 	}
 	inst := v6inst.DefaultConfig(id)
 	inst.DBRootDir = e.cfg.DBDir
@@ -105,7 +127,7 @@ func (e *Engine) grypeLoad(update bool) (vulnerability.Provider, *vulnerability.
 	}
 	cur, err := v6inst.NewCurator(inst, client)
 	if err != nil {
-		return nil, nil, fmt.Errorf("DB curator: %w", err)
+		return loaded{}, fmt.Errorf("DB curator: %w", err)
 	}
 	if update {
 		if _, err := cur.Update(); err != nil {
@@ -114,13 +136,13 @@ func (e *Engine) grypeLoad(update bool) (vulnerability.Provider, *vulnerability.
 	}
 	st := cur.Status()
 	if st.Error != nil {
-		return nil, nil, st.Error
+		return loaded{}, st.Error
 	}
 	rdr, err := cur.Reader()
 	if err != nil {
-		return nil, nil, fmt.Errorf("DB reader: %w", err)
+		return loaded{}, fmt.Errorf("DB reader: %w", err)
 	}
-	return v6.NewVulnerabilityProvider(rdr), &st, nil
+	return loaded{prov: v6.NewVulnerabilityProvider(rdr), status: &st, knows: distroLookup(rdr), supported: pastSupport(rdr)}, nil
 }
 
 // Run loads the database (downloading it if allowed and absent) and
@@ -152,7 +174,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 func (e *Engine) refresh() error {
 	start := time.Now()
-	prov, status, err := e.load(e.cfg.AutoUpdate)
+	db, err := e.load(e.cfg.AutoUpdate)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.lastCheck = time.Now().UTC()
@@ -161,17 +183,17 @@ func (e *Engine) refresh() error {
 		e.log.WithError(err).Warn("vulnerability database load/refresh failed")
 		return err
 	}
-	if e.status != nil && status != nil && e.status.Built.Equal(status.Built) {
-		_ = prov.Close() // unchanged; keep the provider already open
+	if e.status != nil && db.status != nil && e.status.Built.Equal(db.status.Built) {
+		_ = db.prov.Close() // unchanged; keep the provider already open
 		return nil
 	}
 	old := e.prov
-	e.prov, e.status = prov, status
+	e.loaded = db
 	if old != nil {
 		_ = old.Close()
 	}
 	e.log.WithFields(logrus.Fields{
-		"built": status.Built, "schema": status.SchemaVersion, "took": time.Since(start).String(),
+		"built": db.status.Built, "schema": db.status.SchemaVersion, "took": time.Since(start).String(),
 	}).Info("vulnerability database loaded")
 	return nil
 }
@@ -213,7 +235,7 @@ func (e *Engine) DB() wire.DB {
 }
 
 // Match matches components against the loaded database.
-func (e *Engine) Match(ctx context.Context, cs []wire.Component) ([]wire.Vulnerability, error) {
+func (e *Engine) Match(ctx context.Context, cs []wire.Component) (*wire.Result, error) {
 	e.matchMu.Lock()
 	defer e.matchMu.Unlock()
 	e.mu.RLock()
@@ -221,20 +243,33 @@ func (e *Engine) Match(ctx context.Context, cs []wire.Component) ([]wire.Vulnera
 	if e.prov == nil {
 		return nil, ErrNotReady
 	}
-	doc, _ := BuildCycloneDX(cs)
+	doc, os := BuildCycloneDX(cs)
 	pkgs, pctx, _, err := pkg.ProvideFromReader(bytes.NewReader(doc), pkg.ProviderConfig{})
 	if err != nil {
 		return nil, fmt.Errorf("reading components: %w", err)
 	}
+	out := &wire.Result{NotCompared: prepare(pkgs, cs, e.knows)}
 	vm := grype.VulnerabilityMatcher{
 		VulnerabilityProvider: e.prov,
-		Matchers:              matcher.NewDefaultMatchers(matcher.Config{}),
+		// Only what no ecosystem has advisories for is matched by CPE.
+		Matchers: matcher.NewDefaultMatchers(matcher.Config{Stock: stock.MatcherConfig{UseCPEs: true}}),
 	}
 	res, _, err := vm.FindMatchesContext(ctx, pkgs, pctx)
 	if err != nil {
 		return nil, err
 	}
-	return convert(res.Sorted(), pathIndex(cs)), nil
+	out.Vulnerabilities = convert(slices.DeleteFunc(res.Sorted(), withoutVersion), pathIndex(cs))
+	if os != nil {
+		out.OS = wire.OS{Family: os.ID, Name: os.Version}
+		for i := range pkgs {
+			if d := pkgs[i].Distro; d != nil && distroTypes[pkgs[i].Type] {
+				until := e.supported(d)
+				out.OS.EOSL = until != nil && until.Before(time.Now())
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func pathIndex(cs []wire.Component) func(purl, name, version string) []string {

@@ -92,8 +92,54 @@ type Vulnerability struct {
 	FilePaths      []string        `json:"file_paths,omitempty"`
 }
 
+// OS mirrors supplychain types.OS.
+type OS struct {
+	Family string `json:"family,omitempty"`
+	Name   string `json:"name,omitempty"`
+	// EOSL is true when the release is past its end of life: no advisories are
+	// written for it any more, so new vulnerabilities are missing here.
+	EOSL bool `json:"eosl,omitempty"`
+}
+
+// MaxNotCompared is how many of the packages in NotCompared are named.
+const MaxNotCompared = 50
+
+// Why nothing can be said of a package.
+const (
+	// NoVersion: the SBOM does not say which version it is.
+	NoVersion = "no_version"
+	// NoDistro: it is a distribution's package, and the distribution is not known
+	// or not one the database has.
+	NoDistro = "no_distro"
+	// NoAdvisories: the database has no advisories for this kind of package.
+	NoAdvisories = "no_advisories"
+)
+
+// NotCompared mirrors supplychain types.NotCompared: the packages for which no
+// finding does not mean no vulnerability.
+type NotCompared struct {
+	Total    int                  `json:"total"`
+	Packages []NotComparedPackage `json:"packages,omitempty"`
+}
+
+// NotComparedPackage is one of them.
+type NotComparedPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	Why     string `json:"why"`
+}
+
+// Result is what a match finds, and what it cannot say.
+type Result struct {
+	OS              OS
+	NotCompared     NotCompared
+	Vulnerabilities []Vulnerability
+}
+
 // MatchResponse is POST /match's response.
 type MatchResponse struct {
 	DB              DB              `json:"db"`
+	OS              OS              `json:"os"`
+	NotCompared     NotCompared     `json:"not_compared"`
 	Vulnerabilities []Vulnerability `json:"vulnerabilities"`
 }

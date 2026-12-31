@@ -21,12 +21,16 @@ type fakeEngine struct {
 	got    []wire.Component
 }
 
-func (f *fakeEngine) Match(_ context.Context, cs []wire.Component) ([]wire.Vulnerability, error) {
+func (f *fakeEngine) Match(_ context.Context, cs []wire.Component) (*wire.Result, error) {
 	if !f.loaded {
 		return nil, engine.ErrNotReady
 	}
 	f.got = cs
-	return []wire.Vulnerability{{ID: "CVE-2099-1", Package: wire.Package{Name: cs[0].Name}, Severity: "HIGH", KnownExploited: true}}, nil
+	return &wire.Result{
+		OS:              wire.OS{Family: "debian", Name: "9", EOSL: true},
+		NotCompared:     wire.NotCompared{Total: 1, Packages: []wire.NotComparedPackage{{Name: "x", Why: wire.NoVersion}}},
+		Vulnerabilities: []wire.Vulnerability{{ID: "CVE-2099-1", Package: wire.Package{Name: cs[0].Name}, Severity: "HIGH", KnownExploited: true}},
+	}, nil
 }
 func (f *fakeEngine) DB() wire.DB  { return wire.DB{Loaded: f.loaded, Scanner: "grype v0.119.0"} }
 func (f *fakeEngine) Loaded() bool { return f.loaded }

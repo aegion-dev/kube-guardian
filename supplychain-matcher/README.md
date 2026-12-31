@@ -5,7 +5,7 @@ Grype vulnerability matching for kguardian's supplychain component
 a second container in the supplychain pod, only when
 `supplychain.grype.enabled=true`.
 
-It is a separate module and image on purpose. Embedding Grype (v0.119.0)
+It is a separate module and image on purpose. Embedding Grype
 takes a static binary from about 30 MB to about 71 MB, and from 124 to 817
 Go modules: the source providers alone pull in docker, containerd, AWS S3
 and Google Cloud Storage clients. Keeping it here means the default
@@ -100,16 +100,27 @@ storage) follow from these numbers.
 
 The matcher receives kguardian's normalised components, not the original
 SBOM. It rewrites them as a minimal CycloneDX document for Grype's reader,
-and two steps in that rewrite decide whether OS packages match:
+and these steps decide what matches:
 
 - **Distro.** When there is no operating-system component, the distro is
   inferred from PURL qualifiers (`distro=…`, `os_name`/`os_version`).
 - **Source package.** For deb/rpm, the source package is added as the PURL
   `upstream` qualifier from `src_name`.
+- **Programs no package manager installed.** Node.js, Redis, nginx, PostgreSQL,
+  Java and the like, copied into an image, arrive as `pkg:generic/node@24.24.0`,
+  for which no ecosystem has advisories. They get the CPE that syft's own
+  list of programs gives them and are compared with the NVD. Entries there
+  that name no version at all are left out: they are how the NVD files one
+  distribution's packaging mistake.
 
 Checked against the real database (`TestMatchRealDB`): libc6 on debian 12
-matches 30 advisories with both steps, and 0 without either one. No CPEs
-are sent, so Grype's CPE matching does not run.
+matches 30 advisories with both steps, and 0 without either one. Node.js
+18.0.0 matches 97. A distribution's own packages get no CPE: matching them that
+way finds what the distribution fixed long ago.
+
+The answer also says what it does not cover: `os.eosl` when the
+distribution's release is past its end of life in Grype's database, and
+`not_compared`, the packages that could not be looked up, with the reason.
 
 ## Development
 

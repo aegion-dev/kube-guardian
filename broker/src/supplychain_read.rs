@@ -323,7 +323,13 @@ pub struct Report {
     #[diesel(sql_type = Nullable<Text>)]
     pub os_name: Option<String>,
     #[diesel(sql_type = Bool)]
+    /// The distribution's release is past its end of life: no advisories are
+    /// written for it any more, so new vulnerabilities are missing.
     pub os_eosl: bool,
+    /// Packages it could not look up, `{total, packages: [{name, version, why}]}`;
+    /// `null` when the source does not say.
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    pub not_compared: Option<serde_json::Value>,
     #[diesel(sql_type = Nullable<Text>)]
     pub image_ref: Option<String>,
     #[diesel(sql_type = Integer)]
@@ -356,7 +362,7 @@ WITH cand AS ( \
 ) \
 SELECT DISTINCT ON (c.source) c.source, c.digest AS report_digest, c.join_kind AS join, \
     vs.digest_kind, vs.scanned_at, vs.db_updated_at, vs.scanner_name, vs.scanner_version, \
-    vs.os_family, vs.os_name, vs.os_eosl, vs.image_ref, vs.item_count, vs.sbom_format, \
+    vs.os_family, vs.os_name, vs.os_eosl, vs.not_compared, vs.image_ref, vs.item_count, vs.sbom_format, \
     vs.received_at, vs.sbom_sources, vs.sbom_trust, vs.attestation \
 FROM cand c JOIN vuln_sources vs ON vs.digest = c.digest AND vs.source = c.source \
     AND vs.kind = $2 \

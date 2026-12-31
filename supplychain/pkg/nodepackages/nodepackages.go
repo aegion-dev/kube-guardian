@@ -161,9 +161,11 @@ func (s *Source) compare(ctx context.Context, id string, built time.Time) error 
 	}
 	out := &broker.NodePackageFindings{DBBuilt: &built}
 	if len(in.Components) > 0 {
-		if out.Vulnerabilities, err = s.Matcher.Match(ctx, in); err != nil {
+		res, err := s.Matcher.Match(ctx, in)
+		if err != nil {
 			return fmt.Errorf("%w: %w", errMatch, err)
 		}
+		out.Vulnerabilities = res.Vulnerabilities
 		for i := range out.Vulnerabilities {
 			p := &out.Vulnerabilities[i].Package
 			if n, ok := shown[p.Name+"@"+p.Version]; ok {

@@ -94,6 +94,16 @@ pub struct ScanRow {
     /// dropped before they are stored, so there may be others.
     #[diesel(sql_type = Bool)]
     pub single_platform: bool,
+    /// When the vulnerability database it was matched with was made; not every
+    /// source says.
+    #[diesel(sql_type = Nullable<Timestamp>)]
+    pub db_updated_at: Option<NaiveDateTime>,
+    /// The distribution's release is past its end of life.
+    #[diesel(sql_type = Bool)]
+    pub os_eosl: bool,
+    /// Packages it could not look up; `None` when the source does not say.
+    #[diesel(sql_type = Nullable<BigInt>)]
+    pub not_compared: Option<i64>,
 }
 
 impl ScanRow {
@@ -117,16 +127,22 @@ impl ScanRow {
         if !self.single_platform && !platform_matched {
             return "platform_unknown";
         }
-        if utc(self.scanned_at) < oldest {
+        // A scan of today with a database of last year knows nothing newer.
+        if utc(self.scanned_at) < oldest || self.db_updated_at.is_some_and(|t| utc(t) < oldest) {
             return "stale";
+        }
+        // Nobody writes advisories for it any more: the list no longer grows.
+        if self.os_eosl {
+            return "os_unsupported";
         }
         "scanned"
     }
 }
 
 /// Order of [`ImageVulnView::state`], best first.
-const STATES: [&str; 7] = [
+const STATES: [&str; 8] = [
     "scanned",
+    "os_unsupported",
     "stale",
     "platform_unknown",
     "partial_sbom",
@@ -187,6 +203,7 @@ WITH cand AS ( \
 ) \
 SELECT DISTINCT ON (c.image_digest, c.source) c.image_digest, c.source, \
     c.digest AS report_digest, c.join_rank, vs.scanned_at, vs.sbom_sources, vs.sbom_trust, \
+    vs.db_updated_at, vs.os_eosl, (vs.not_compared->>'total')::bigint AS not_compared, \
     EXISTS (SELECT 1 FROM node_catalog_claims n JOIN vuln_sources sb \
         ON sb.digest = n.inventory_digest AND sb.source = 'node' AND sb.kind = 'sbom' \
         WHERE n.inventory_digest = c.digest AND n.completeness = 'full' \
@@ -398,6 +415,9 @@ pub struct ImageVulnView {
     /// so without one a zero in `likely_exploited` says nothing.
     #[serde(skip)]
     pub rated: bool,
+    /// Packages no report could look up: their absence from the findings says
+    /// nothing. `null` when no report says.
+    pub not_compared: Option<i64>,
     /// The worst P0/P1 vulnerabilities, at most [`TOP_PER_IMAGE`].
     pub top: Value,
 }
@@ -519,6 +539,7 @@ pub fn assess(
                     scanned_at: None,
                     counts: None,
                     rated: false,
+                    not_compared: None,
                     top: Value::Array(Vec::new()),
                 };
             };
@@ -526,6 +547,14 @@ pub fn assess(
                 .into_iter()
                 .find(|s| rs.iter().any(|r| r.state(oldest) == *s))
                 .unwrap_or("not_scanned");
+            // The end of a release is a fact about the image: one report that
+            // does not mention it does not undo it.
+            let state =
+                if state == "scanned" && rs.iter().any(|r| r.state(oldest) == "os_unsupported") {
+                    "os_unsupported"
+                } else {
+                    state
+                };
             // No row = the reports list no vulnerability.
             let row = counts.iter().find(|r| {
                 r.container.as_deref() == Some(container) && r.digest.as_deref() == Some(digest)
@@ -540,6 +569,7 @@ pub fn assess(
                 rated: rs
                     .iter()
                     .any(|r| r.source == RATING_SCANNER && r.state(oldest) == "scanned"),
+                not_compared: rs.iter().filter_map(|r| r.not_compared).min(),
                 top: row.map_or_else(|| Value::Array(Vec::new()), |r| r.top.clone()),
             }
         })
@@ -601,8 +631,11 @@ pub fn assess(
                     " The report was matched by repository and tag, so it may describe another build.",
                 ),
                 "stale" => detail.push_str(&format!(
-                    " The report is more than {MAX_SCAN_AGE_DAYS} days old."
+                    " The report, or the vulnerability database it was made with, is more than {MAX_SCAN_AGE_DAYS} days old."
                 )),
+                "os_unsupported" => detail.push_str(
+                    " The image's operating system release is past its end of life, so newer vulnerabilities are missing from this list.",
+                ),
                 _ => {}
             }
             let mut f = mk_finding(
@@ -648,7 +681,11 @@ pub fn assess(
         ("not_scanned", "not scanned".to_string()),
         (
             "stale",
-            format!("last scanned over {MAX_SCAN_AGE_DAYS} days ago"),
+            format!("last scanned over {MAX_SCAN_AGE_DAYS} days ago, or with a vulnerability database that old"),
+        ),
+        (
+            "os_unsupported",
+            "with an operating system past its end of life, for which no new advisories are written".into(),
         ),
         (
             "platform_unknown",
@@ -668,6 +705,15 @@ pub fn assess(
         if n > 0 {
             message.push_str(&format!("; {n} {what}"));
         }
+    }
+    let left: i64 = images
+        .iter()
+        .filter_map(|i| Some((i.digest.as_str(), i.not_compared?)))
+        .collect::<BTreeMap<_, _>>()
+        .values()
+        .sum();
+    if left > 0 {
+        message.push_str(&format!("; {left} package(s) could not be looked up"));
     }
     if truncated {
         message.push_str("; more container rows exist than were read");
@@ -714,6 +760,9 @@ mod tests {
             sbom_trust: Some("verified".into()),
             node_full: false,
             single_platform: true,
+            db_updated_at: None,
+            os_eosl: false,
+            not_compared: None,
         }
     }
 
@@ -841,6 +890,81 @@ mod tests {
             counts: vec![],
         };
         assert!(run(&read, &[("app", 'a')]).0.complete);
+    }
+
+    /// Clean today by a list that ended years ago, or by an old database, is not
+    /// clean; what could not be looked up is said.
+    #[test]
+    fn an_image_nobody_writes_advisories_for_is_not_clean() {
+        let old_db = ScanRow {
+            db_updated_at: Some((now() - Duration::days(MAX_SCAN_AGE_DAYS + 1)).naive_utc()),
+            ..scan('a', 1, 0)
+        };
+        let ended = ScanRow {
+            os_eosl: true,
+            ..scan('a', 1, 0)
+        };
+        let trivy = |os_eosl| ScanRow {
+            source: "trivy-operator".into(),
+            sbom_sources: vec![],
+            os_eosl,
+            ..scan('a', 1, 0)
+        };
+        for (scans, want) in [
+            (vec![old_db.clone()], "stale"),
+            (vec![ended.clone()], "os_unsupported"),
+            // One that does not mention it does not undo it.
+            (vec![ended.clone(), trivy(false)], "os_unsupported"),
+            (vec![scan('a', 1, 0), trivy(true)], "os_unsupported"),
+            // Matched only by tag, it may be another build that is that old.
+            (
+                vec![
+                    scan('a', 1, 0),
+                    ScanRow {
+                        join_rank: 3,
+                        ..trivy(true)
+                    },
+                ],
+                "scanned",
+            ),
+            (vec![old_db, trivy(false)], "scanned"),
+        ] {
+            let read = VulnRead::Read {
+                scans,
+                counts: vec![],
+            };
+            let o = run(&read, &[("app", 'a')]).0;
+            assert_eq!(o.complete, want == "scanned", "{want}");
+            assert_eq!(o.view.unwrap().images[0].state, want);
+        }
+        let some = |n| ScanRow {
+            not_compared: Some(n),
+            ..scan('a', 1, 0)
+        };
+        let read = VulnRead::Read {
+            scans: vec![some(3)],
+            counts: vec![],
+        };
+        // Two containers of one image are one image's packages.
+        let o = run(&read, &[("app", 'a'), ("sidecar", 'a')]).0;
+        assert!(o.complete);
+        assert!(
+            o.reason
+                .message
+                .ends_with("; 3 package(s) could not be looked up"),
+            "{}",
+            o.reason.message
+        );
+        assert_eq!(o.view.unwrap().images[0].not_compared, Some(3));
+        let read = VulnRead::Read {
+            scans: vec![some(0)],
+            counts: vec![],
+        };
+        assert!(!run(&read, &[("app", 'a')])
+            .0
+            .reason
+            .message
+            .contains("looked up"));
     }
 
     /// A publisher can leave a package out of its own SBOM, and a partial

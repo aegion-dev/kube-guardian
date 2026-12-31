@@ -27,7 +27,7 @@ type mockMatcher struct {
 	last  map[string][]types.Component
 }
 
-func (m *mockMatcher) Match(_ context.Context, s *types.ImageSBOM) ([]types.Vulnerability, error) {
+func (m *mockMatcher) Match(_ context.Context, s *types.ImageSBOM) (*Result, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.calls == nil {
@@ -42,7 +42,10 @@ func (m *mockMatcher) Match(_ context.Context, s *types.ImageSBOM) ([]types.Vuln
 		}
 		out = append(out, types.Vulnerability{ID: "CVE-2099-" + c.Name, Package: types.Package{Name: c.Name, Version: c.Version, PURL: c.PURL}, Severity: "HIGH", KnownExploited: true})
 	}
-	return out, nil
+	return &Result{
+		OS: types.OS{Family: "debian", Name: "9.12", EOSL: true}, Vulnerabilities: out,
+		NotCompared: &types.NotCompared{Total: 1, Packages: []types.NotComparedPackage{{Name: "x", Why: "no_version"}}},
+	}, nil
 }
 func (m *mockMatcher) DB() DBInfo {
 	m.mu.Lock()
