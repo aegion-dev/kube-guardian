@@ -68,7 +68,8 @@ the control plane and the kubelets.
 
 ## Reading the result
 
-- `passing`: every node the check applies to passed.
+- `passing`: every node the check applies to passed. A node with an agent that was heard
+  from in the last day and not checked is `unknown`.
 - `failing`: at least one node failed. `--check` names them.
 - `unknown`: a node has not reported for two hours, or a setting could not be
   read. A config file that changed after its process started is also unknown,
