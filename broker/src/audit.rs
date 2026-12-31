@@ -668,10 +668,7 @@ impl AuditClient {
             let mut conn = pool
                 .get_timeout(std::time::Duration::from_secs(1))
                 .map_err(AuditInsertError::Pool)?;
-            diesel::insert_into(schema::audit_verdicts::table)
-                .values(&to_insert)
-                .execute(&mut conn)
-                .map_err(AuditInsertError::Diesel)
+            store(&mut conn, to_insert).map_err(AuditInsertError::Diesel)
         })
         .await;
 
@@ -686,6 +683,51 @@ impl AuditClient {
             Err(e) => warn!(error = %e, "audit verdict task panicked"),
         }
     }
+}
+
+/// Verdicts count over this many hours, so one that is said again within them is
+/// one row with a newer time.
+const SAME_VERDICT_HOURS: i64 = crate::workload_profile::AUDIT_WINDOW_HOURS;
+
+fn store(conn: &mut PgConnection, all: Vec<AuditVerdictInsert>) -> QueryResult<usize> {
+    use schema::audit_verdicts::dsl::*;
+    let mut new = Vec::new();
+    for v in all {
+        let mut same = audit_verdicts
+            .select(id)
+            .filter(policy_uid.eq(&v.policy_uid))
+            .filter(direction.eq(&v.direction))
+            .filter(verdict.eq(&v.verdict))
+            .filter(protocol.eq(&v.protocol))
+            .filter(dst_port.eq(v.dst_port))
+            .filter(observed_at.ge(v.observed_at - chrono::Duration::hours(SAME_VERDICT_HOURS)))
+            .into_boxed();
+        // `=` or IS NULL, which an index can serve.
+        macro_rules! is {
+            ($column:ident) => {
+                same = match &v.$column {
+                    Some(x) => same.filter($column.eq(x)),
+                    None => same.filter($column.is_null()),
+                }
+            };
+        }
+        is!(src_namespace);
+        is!(src_pod);
+        is!(dst_namespace);
+        is!(dst_pod);
+        let same: Option<i64> = same.order(observed_at.desc()).first(conn).optional()?;
+        match same {
+            Some(row) => {
+                diesel::update(audit_verdicts.find(row))
+                    .set((observed_at.eq(v.observed_at), reason.eq(&v.reason)))
+                    .execute(conn)?;
+            }
+            None => new.push(v),
+        }
+    }
+    diesel::insert_into(audit_verdicts)
+        .values(&new)
+        .execute(conn)
 }
 
 #[cfg(test)]
@@ -1901,5 +1943,49 @@ mod tests {
             "a late-resolved row is not re-evaluated; if that changes, the earlier \
              verdict has to be replaced, not added to"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    fn live_the_same_verdict_is_one_row_with_its_last_time() {
+        let mut conn = live_pool().get().unwrap();
+        let now = Utc::now().naive_utc();
+        let v = |src: Option<&str>, what: &str, hours: i64| AuditVerdictInsert {
+            policy_uid: "uid-same".into(),
+            policy_namespace: "prod".into(),
+            policy_name: "web".into(),
+            direction: "Ingress".into(),
+            src_namespace: src.map(|_| "shop".into()),
+            src_pod: src.map(str::to_owned),
+            dst_namespace: Some("prod".into()),
+            dst_pod: Some("web".into()),
+            dst_port: 8080,
+            protocol: "TCP".into(),
+            reason: None,
+            observed_at: now - chrono::Duration::hours(hours),
+            verdict: what.into(),
+        };
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let mut add = |v| store(conn, vec![v]).unwrap();
+            assert_eq!(add(v(Some("a"), "WouldDeny", 50)), 1);
+            // The day before had its own.
+            assert_eq!(add(v(Some("a"), "WouldDeny", 20)), 1);
+            assert_eq!(add(v(Some("a"), "WouldDeny", 14)), 0);
+            assert_eq!(add(v(Some("a"), "WouldDeny", 1)), 0);
+            // Other flows and other answers.
+            assert_eq!(add(v(None, "WouldDeny", 1)), 1);
+            assert_eq!(add(v(None, "WouldDeny", 0)), 0);
+            assert_eq!(add(v(Some("a"), "Allow", 1)), 1);
+            use schema::audit_verdicts::dsl::*;
+            let times: Vec<chrono::NaiveDateTime> = audit_verdicts
+                .filter(policy_uid.eq("uid-same").and(src_pod.eq("a")))
+                .filter(verdict.eq("WouldDeny"))
+                .order(observed_at)
+                .select(observed_at)
+                .load(conn)?;
+            let ago: Vec<i64> = times.iter().map(|t| (now - *t).num_hours()).collect();
+            assert_eq!(ago, [50, 1]);
+            Ok(())
+        });
     }
 }

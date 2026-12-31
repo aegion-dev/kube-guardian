@@ -78,7 +78,8 @@ pub async fn add_pods_batch(
             if !apart {
                 rows = without_host_pods(conn, rows)?;
             }
-            for event in create_pod_traffic_batch(conn, web::Json(rows))? {
+            let got = ingest_pod_traffic(conn, web::Json(rows))?;
+            for event in got.new.into_iter().chain(got.judge_again) {
                 audit.try_enqueue(event);
             }
             Ok(())
@@ -96,12 +97,15 @@ pub async fn add_pods_batch(
     // batches are >90% duplicate; the wasted audit traffic was
     // pinning the evaluator semaphore and starving real audit work.
     let pool_for_insert = pool.clone();
-    let inserted: Vec<PodTraffic> = web::block(move || {
+    let Ingested {
+        new: inserted,
+        judge_again,
+    } = web::block(move || {
         let mut conn = pool_for_insert.get()?;
         if !apart {
             form.0 = without_host_pods(&mut conn, form.0)?;
         }
-        create_pod_traffic_batch(&mut conn, form)
+        ingest_pod_traffic(&mut conn, form)
     })
     .await?
     .map_err(crate::db_error_response)?;
@@ -118,7 +122,7 @@ pub async fn add_pods_batch(
     // instead of accumulating unbounded waiting tasks. The dispatcher drains the
     // queue under a concurrency cap.
     if audit.enabled() {
-        for event in inserted.iter().cloned() {
+        for event in inserted.iter().cloned().chain(judge_again) {
             audit.try_enqueue(event);
         }
     }
@@ -182,14 +186,45 @@ fn canonicalise_traffic_ips(batch: &mut [PodTraffic]) {
     }
 }
 
+/// What became of a batch.
+#[derive(Default)]
+pub(crate) struct Ingested {
+    /// The rows it added.
+    pub new: Vec<PodTraffic>,
+    /// Flows that have a row and go on, for the audit policies made since they were
+    /// judged. Each about every [`JUDGE_AGAIN_SECS`].
+    pub judge_again: Vec<PodTraffic>,
+}
+
+/// Well inside the day that verdicts are counted over, so that a flow which goes
+/// on always has one there.
+const JUDGE_AGAIN_SECS: i64 = 6 * 3600;
+
+/// Whether a flow last seen at `before` and again at `now` is due to be judged
+/// again. Every row has its own times, so that not all are due at once.
+fn judged_again(row: &str, before: NaiveDateTime, now: NaiveDateTime) -> bool {
+    let offset =
+        ::uuid::Uuid::parse_str(row).map_or(0, |u| (u.as_u128() % JUDGE_AGAIN_SECS as u128) as i64);
+    let turn = |t: NaiveDateTime| (t.and_utc().timestamp() + offset) / JUDGE_AGAIN_SECS;
+    turn(before) < turn(now)
+}
+
+#[cfg(test)]
 pub(crate) fn create_pod_traffic_batch(
     conn: &mut PgConnection,
-    mut batch: web::Json<Vec<PodTraffic>>,
+    batch: web::Json<Vec<PodTraffic>>,
 ) -> Result<Vec<PodTraffic>, DbError> {
+    Ok(ingest_pod_traffic(conn, batch)?.new)
+}
+
+pub(crate) fn ingest_pod_traffic(
+    conn: &mut PgConnection,
+    mut batch: web::Json<Vec<PodTraffic>>,
+) -> Result<Ingested, DbError> {
     use schema::pod_traffic::dsl::*;
 
     if batch.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Ingested::default());
     }
 
     debug!("Processing batch of {} network traffic events", batch.len());
@@ -322,7 +357,11 @@ pub(crate) fn create_pod_traffic_batch(
         events_to_insert.push(event.clone());
     }
 
-    let (mut again, new_peers) = of_the_same_peer(conn, repeats)?;
+    let Repeats {
+        mut again,
+        new: new_peers,
+        judge_again,
+    } = of_the_same_peer(conn, repeats)?;
     events_to_insert.extend(new_peers);
     again.extend(summary.iter_mut().flat_map(|s| s.again.drain(..)));
     mark_seen(conn, &again)?;
@@ -338,7 +377,10 @@ pub(crate) fn create_pod_traffic_batch(
     let (summary, mut first) = summary.map(|s| (s.rows, s.first)).unwrap_or_default();
     if events_to_insert.is_empty() && summary.is_empty() {
         debug!("All events in batch were duplicates, nothing to insert");
-        return Ok(events_to_insert);
+        return Ok(Ingested {
+            new: Vec::new(),
+            judge_again,
+        });
     }
 
     debug!(
@@ -365,7 +407,10 @@ pub(crate) fn create_pod_traffic_batch(
         events_to_insert.len() + summary.len()
     );
     events_to_insert.append(&mut first);
-    Ok(events_to_insert)
+    Ok(Ingested {
+        new: events_to_insert,
+        judge_again,
+    })
 }
 
 /// Where the kernel takes the ports from that nobody asked for.
@@ -496,18 +541,33 @@ impl StoredRow {
 
 type Seen = (String, NaiveDateTime);
 
-/// Of flows that have a row: the rows they are seen again on, and those that need
-/// one of their own since another peer has the address now.
+#[derive(Default)]
+struct Repeats {
+    /// The rows these flows are seen again on.
+    again: Vec<Seen>,
+    /// Those that need a row of their own since another peer has the address now.
+    new: Vec<PodTraffic>,
+    /// See [`Ingested`].
+    judge_again: Vec<PodTraffic>,
+}
+
+/// Sorts flows that have a row.
 fn of_the_same_peer(
     conn: &mut PgConnection,
     repeats: Vec<(PodTraffic, Vec<PodTraffic>)>,
-) -> Result<(Vec<Seen>, Vec<PodTraffic>), DbError> {
+) -> Result<Repeats, DbError> {
     let (mut flows, rows): (Vec<PodTraffic>, Vec<Vec<PodTraffic>>) = repeats.into_iter().unzip();
     crate::peer::resolve_batch(conn, &mut flows)?;
-    let (mut again, mut new) = (Vec::new(), Vec::new());
+    let mut out = Repeats::default();
     for (flow, rows) in flows.into_iter().zip(rows) {
         if let Some(row) = rows.iter().find(|row| row.has_peer_of(&flow)) {
-            again.extend(StoredRow::of(row).seen_again(&flow));
+            let row = StoredRow::of(row);
+            if let Some(seen) = row.seen_again(&flow) {
+                out.again.push(seen);
+                if judged_again(&row.uuid, row.last_seen, flow.time_stamp) {
+                    out.judge_again.push(flow);
+                }
+            }
         } else if flow.peer_kind.is_none() {
             // Who has it is not known, as after a restart, when flows are here
             // before the pods. It is reported again in an hour.
@@ -515,10 +575,10 @@ fn of_the_same_peer(
             // One nobody was known at may yet get its name: see peer.rs.
             || StoredRow::of(&rows[0]).seen_again(&flow).is_some()
         {
-            new.push(flow);
+            out.new.push(flow);
         }
     }
-    Ok((again, new))
+    Ok(out)
 }
 
 pub(crate) fn mark_seen(
@@ -1972,6 +2032,24 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_flow_seen_every_hour_is_judged_four_times_a_day() {
+        let start = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let at = |h: i64| start + chrono::Duration::hours(h);
+        let mut first = std::collections::HashSet::new();
+        for _ in 0..50 {
+            let row = ::uuid::Uuid::new_v4().to_string();
+            let due: Vec<i64> = (0..24)
+                .filter(|h| judged_again(&row, at(*h), at(h + 1)))
+                .collect();
+            assert_eq!(due.len(), 4, "{due:?}");
+            first.insert(due[0]);
+        }
+        assert!(first.len() > 1, "not all at once");
+    }
+
     /// A row says when its flow was seen first and last, and what looks at a
     /// window goes by the last.
     #[test]
@@ -2103,6 +2181,25 @@ mod tests {
             holder(conn, "", "");
             assert_eq!(call(conn, 300), 0);
             assert_eq!(callers(conn), [is("a", 600, 400), is("b", 590, 500)]);
+
+            // A flow that goes on is judged again, but not each time.
+            let (mut judged, mut said) = (0, 0);
+            for hour in (0..24).rev() {
+                let got = ingest_pod_traffic(
+                    conn,
+                    web::Json(vec![flow("db-1", "10.99.6.7", m(hour * 60))]),
+                )
+                .unwrap();
+                said += got.new.len();
+                judged += got.judge_again.len();
+            }
+            assert_eq!((said, judged), (0, 0), "nobody is known there");
+            holder(conn, "a-3", "a");
+            for minute in [0, -60 * 6] {
+                let later = web::Json(vec![flow("db-1", "10.99.6.7", m(minute))]);
+                judged += ingest_pod_traffic(conn, later).unwrap().judge_again.len();
+            }
+            assert_eq!(judged, 1);
 
             // Neither the row nor a time to come is for a client to choose.
             let theirs: String = crate::schema::pod_traffic::table
