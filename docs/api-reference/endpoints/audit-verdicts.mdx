@@ -91,16 +91,14 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" 'http://localhost:9090/a
 Returns an empty array `[]` when no rows match — never `null`. Status
 is always 200 on a successful query.
 
-Three cases are not a statement about the policy's rules (details in
+Two cases are not a statement about the policy's rules (details in
 [AuditNetworkPolicy](/concepts/audit-network-policy), under limits and
 caveats):
 
-- A `WouldDeny` from a `podSelector` / `namespaceSelector` egress rule
-  whose destination is a Service ClusterIP: the destination pod is not
-  on the flow unless the dataplane rewrites it at `connect()`.
-- A `WouldDeny` from a selector rule on a flow that reached the Broker
-  before its peer's pod spec: it was evaluated once, without the peer.
-- No `Ingress` rows for UDP at all: capture is on the sending side only.
+- A `WouldDeny` whose `reason` names a Service without a selector or without a
+  running pod: what is behind it is not known.
+- A `WouldDeny` from a selector rule on a flow that reached the Broker before its
+  peer's pod spec: it was judged without the peer, until it is judged again.
 
 ## Retention
 

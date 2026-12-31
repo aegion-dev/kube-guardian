@@ -839,7 +839,7 @@ mod live_tests {
                    INSERT INTO node_facts (node_name, provider, distro, cni, ip_family, node_os, time_stamp, policy_enforcement, policy_agent) VALUES
                      ('drop-n1', 'x', 'x', 'cilium', 'ipv4', 'x', timezone('UTC', now()), 'enforced', 'cilium');
                    INSERT INTO network_policy_coverage (cluster_id, namespace, groups, updated_at) VALUES
-                     ('local', 'drop-test', '[{"pods":["db-0"],"ciliumEndpoint":true,"ingress":{"state":"restricted","policies":["CiliumNetworkPolicy/db"]},"egress":{"state":"open"}}]', timezone('UTC', now()));"#,
+                     ('primary', 'drop-test', '[{"pods":["db-0"],"ciliumEndpoint":true,"ingress":{"state":"restricted","policies":["CiliumNetworkPolicy/db"]},"egress":{"state":"open"}}]', timezone('UTC', now()));"#,
             )?;
             conn.batch_execute(
                 "INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, node_name, is_dead, time_stamp) VALUES
