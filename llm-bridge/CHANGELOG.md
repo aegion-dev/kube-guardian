@@ -1,5 +1,56 @@
 # Changelog
 
+## [1.14.0](https://github.com/kguardian-dev/kguardian/compare/llm-bridge/v1.13.2...llm-bridge/v1.14.0) (2026-12-31)
+
+
+### Features
+
+* check that running images have signed build provenance ([#2237](https://github.com/kguardian-dev/kguardian/issues/2237)) ([4e611a3](https://github.com/kguardian-dev/kguardian/commit/4e611a381abe43b5f64aed5c0e3466d671b76e2a))
+* compare the files of running containers with ClamAV's malware signatures ([#2242](https://github.com/kguardian-dev/kguardian/issues/2242)) ([ef3f633](https://github.com/kguardian-dev/kguardian/commit/ef3f633513c85307901c66ea6c76eaf5a79731c4))
+* detect malware, attack tools and unexpected admin tools at runtime ([#2199](https://github.com/kguardian-dev/kguardian/issues/2199)) ([1b27e7b](https://github.com/kguardian-dev/kguardian/commit/1b27e7b664c3656724ca301f53756a8a5bfb4c86))
+* DNS names in policies from the plugin and the assistant ([#2256](https://github.com/kguardian-dev/kguardian/issues/2256)) ([56e03ef](https://github.com/kguardian-dev/kguardian/commit/56e03eff6395ef008b1d603390321c98ead30eb6))
+* evaluate probe and lifecycle hosts so a Pod Security level can be confirmed ([#2191](https://github.com/kguardian-dev/kguardian/issues/2191)) ([050a20c](https://github.com/kguardian-dev/kguardian/commit/050a20c02996bd5dd7de79e6417e2d679876f26c))
+* one network policy generator, in the Broker ([#2304](https://github.com/kguardian-dev/kguardian/issues/2304)) ([8c2307d](https://github.com/kguardian-dev/kguardian/commit/8c2307dce5acc51eee74474e3cd03e33c2912161))
+* rate workload images by their vulnerabilities in the profile ([#2194](https://github.com/kguardian-dev/kguardian/issues/2194)) ([dd6052d](https://github.com/kguardian-dev/kguardian/commit/dd6052dbfe565ce3e252c46cf830bf13d241384a))
+* report changes to programs, logins and other files that matter ([#2241](https://github.com/kguardian-dev/kguardian/issues/2241)) ([cb8c5b8](https://github.com/kguardian-dev/kguardian/commit/cb8c5b8330f201226af2e87a662ba26d5ed5ce25))
+* scan images in CI with kguardian-scan, and remove the kubectl plugin ([#2333](https://github.com/kguardian-dev/kguardian/issues/2333)) ([1248f15](https://github.com/kguardian-dev/kguardian/commit/1248f159d83075163449393c38a9188c694b8d0c))
+* show ServiceAccount RBAC findings in the UI, CLI and assistant ([#2192](https://github.com/kguardian-dev/kguardian/issues/2192)) ([b612311](https://github.com/kguardian-dev/kguardian/commit/b612311fc98d48a6737b91ba5e0142f12acdb515))
+* show the names behind addresses outside the cluster ([#2254](https://github.com/kguardian-dev/kguardian/issues/2254)) ([ef2a44d](https://github.com/kguardian-dev/kguardian/commit/ef2a44db26c5689e24475e1cbbc8d2de86c16512))
+* show what the connection guard refused or reported ([#2247](https://github.com/kguardian-dev/kguardian/issues/2247)) ([6ee09fa](https://github.com/kguardian-dev/kguardian/commit/6ee09faffc15640741145cfcfa4d3bea8f3e5e83))
+* show what the exec guard refused, and warn about it ([#2225](https://github.com/kguardian-dev/kguardian/issues/2225)) ([4952da2](https://github.com/kguardian-dev/kguardian/commit/4952da2b261e36d64abc6d139179c93b58d27c05))
+* suggest CPU and memory requests from what containers used ([#2248](https://github.com/kguardian-dev/kguardian/issues/2248)) ([856319c](https://github.com/kguardian-dev/kguardian/commit/856319c1f7e94f596bbfd8ed17599a8a1553a346))
+* UDP that arrives at a pod is recorded, and a server's replies are not ([#2313](https://github.com/kguardian-dev/kguardian/issues/2313)) ([36a97fd](https://github.com/kguardian-dev/kguardian/commit/36a97fd7a0bc9a01e89dd0ffd6002b06c09b2afe))
+
+
+### Bug Fixes
+
+* a cut, unchecked or scripted file list does not call a package unused ([#2318](https://github.com/kguardian-dev/kguardian/issues/2318)) ([16172a9](https://github.com/kguardian-dev/kguardian/commit/16172a9ba4842a977b9491f6e90c62a06bd6318d))
+* a flow that goes on is audited again, and a traffic summary covers its namespace ([#2324](https://github.com/kguardian-dev/kguardian/issues/2324)) ([626a14e](https://github.com/kguardian-dev/kguardian/commit/626a14efdfc0c3f3714995d0e0c17f455c0ed5bc))
+* a seccomp profile of a pod has what its workload does ([#2327](https://github.com/kguardian-dev/kguardian/issues/2327)) ([b2ef2fb](https://github.com/kguardian-dev/kguardian/commit/b2ef2fbaf1ff9dcfb0c349403399fd5a22f6f5d9))
+* a workload that is open from outside counts as exposed ([#2325](https://github.com/kguardian-dev/kguardian/issues/2325)) ([4cf7607](https://github.com/kguardian-dev/kguardian/commit/4cf7607c392f1f27b4c9a8a90f15078f8cb488c5))
+* **broker:** keep older contention history by the hour ([#2302](https://github.com/kguardian-dev/kguardian/issues/2302)) ([c0b3289](https://github.com/kguardian-dev/kguardian/commit/c0b3289d88283d5bd875860697c458ac04f4f44f))
+* **broker:** keep pods of one name in different namespaces apart ([#2300](https://github.com/kguardian-dev/kguardian/issues/2300)) ([41632c4](https://github.com/kguardian-dev/kguardian/commit/41632c4674c9716f76697ced74ae7fe06d62cf0d))
+* **deps:** resolve all open Dependabot alerts ([#2161](https://github.com/kguardian-dev/kguardian/issues/2161)) ([3afd735](https://github.com/kguardian-dev/kguardian/commit/3afd735b4a8daeae8efb007200b77db86fa307dd))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.132.0 ([#1953](https://github.com/kguardian-dev/kguardian/issues/1953)) ([fa88b30](https://github.com/kguardian-dev/kguardian/commit/fa88b301bbe11e432ab7cfd64ef582424571da8b))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.133.0 ([#1972](https://github.com/kguardian-dev/kguardian/issues/1972)) ([7d192bf](https://github.com/kguardian-dev/kguardian/commit/7d192bf6ff8bd9a83df89df7ced14c57d8f6414b))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.134.0 ([#1994](https://github.com/kguardian-dev/kguardian/issues/1994)) ([200a766](https://github.com/kguardian-dev/kguardian/commit/200a766138db8748a802304e0eb802ef873bd264))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.135.0 ([#1999](https://github.com/kguardian-dev/kguardian/issues/1999)) ([69c6bd9](https://github.com/kguardian-dev/kguardian/commit/69c6bd9ff721f45fe5a8c8236aa00d5f8ecd3fce))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.136.0 ([#2012](https://github.com/kguardian-dev/kguardian/issues/2012)) ([f2740bb](https://github.com/kguardian-dev/kguardian/commit/f2740bb9144ebad63df95e619b1590b715e611cb))
+* **deps:** update dependency @anthropic-ai/sdk to ^0.137.0 ([#2013](https://github.com/kguardian-dev/kguardian/issues/2013)) ([9b77a8e](https://github.com/kguardian-dev/kguardian/commit/9b77a8e4e10ab87de1ac75635fb4307086e0db59))
+* **deps:** update dependency @anthropic-ai/sdk to v1 ([#2018](https://github.com/kguardian-dev/kguardian/issues/2018)) ([789fda9](https://github.com/kguardian-dev/kguardian/commit/789fda9fe08c0b99b6fea759ad1f6e3304116c3e))
+* **llm-bridge:** bound the chat model id, add an optional model allowlist and drop caller system turns ([#2078](https://github.com/kguardian-dev/kguardian/issues/2078)) ([c1d023e](https://github.com/kguardian-dev/kguardian/commit/c1d023ed16bd1aab0a2f0cd4af4560c0a547e8c7))
+* **llm-bridge:** make generate_seccomp_profile read the broker's response and report capture completeness ([#2079](https://github.com/kguardian-dev/kguardian/issues/2079)) ([4bba7eb](https://github.com/kguardian-dev/kguardian/commit/4bba7eb050b3913905f6c641b400b852ea59dd49))
+* **llm-bridge:** require a bearer token on the chat route when CHAT_AUTH_TOKEN is set ([#2077](https://github.com/kguardian-dev/kguardian/issues/2077)) ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* use the stored workload selector in every generator and say what each selector is built from ([#2085](https://github.com/kguardian-dev/kguardian/issues/2085)) ([c36d334](https://github.com/kguardian-dev/kguardian/commit/c36d334d697784068bfe8d9117821bc8317e9a78)), refs [#1494](https://github.com/kguardian-dev/kguardian/issues/1494)
+* what could not be compared with known vulnerabilities is said, and Node.js, Redis and Java are compared ([#2320](https://github.com/kguardian-dev/kguardian/issues/2320)) ([b47d4cd](https://github.com/kguardian-dev/kguardian/commit/b47d4cd4b090305a5fdcc007d7cd4e20d023b350))
+
+
+### Documentation
+
+* bring tool counts, the roadmap, the comparison table and the kernel note in line with the code ([#2081](https://github.com/kguardian-dev/kguardian/issues/2081)) ([8d99c49](https://github.com/kguardian-dev/kguardian/commit/8d99c4911c03cfbe3cac3d86bfe4b5e32636c405))
+* the ingress tip now says to route only /mcp, and the two variables are ([25fac67](https://github.com/kguardian-dev/kguardian/commit/25fac67601aa37e8237fe7d186913600e655b481))
+
 ## [1.13.2](https://github.com/kguardian-dev/kguardian/compare/llm-bridge/v1.13.1...llm-bridge/v1.13.2) (2026-10-01)
 
 
