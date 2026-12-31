@@ -378,6 +378,12 @@ pub(crate) fn de_observed_in<'de, D: serde::Deserializer<'de>>(
     bounded_vec(d, MAX_OBSERVED_IN, false)
 }
 
+/// More than are kept, so that a list with repeats is not taken for a whole one
+/// (`component_paths`).
+fn de_component_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    bounded_vec(d, MAX_FILE_PATHS * 4, false)
+}
+
 fn de_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     bounded_vec(d, MAX_FILE_PATHS, false)
 }
@@ -592,7 +598,7 @@ pub struct WireComponent {
     pub licenses: Vec<String>,
     #[serde(default)]
     pub layer_digest: Option<String>,
-    #[serde(default, deserialize_with = "de_paths")]
+    #[serde(default, deserialize_with = "de_component_paths")]
     pub file_paths: Vec<String>,
 }
 
@@ -817,6 +823,22 @@ pub(crate) fn clean_list(v: &[String], max_items: usize, max_len: usize) -> Vec<
                 out.push(c);
             }
         }
+    }
+    out
+}
+
+/// The files of a package. Whoever reads [`MAX_FILE_PATHS`] of them knows that
+/// there may be more. Where fewer are left of a list that had others (repeats of a
+/// longer one, or a name that cannot be kept as it is), it would pass for a whole
+/// one and the package for unused: then none are.
+fn component_paths(v: &[String], max: usize) -> Vec<String> {
+    let out = clean_list(v, max, MAX_PATH_LEN);
+    let lost = v.len() >= MAX_FILE_PATHS * 4
+        || v.iter()
+            .any(|p| clean(Some(p), MAX_PATH_LEN).as_ref() != Some(p));
+    // The node catalog's lists are longer and say themselves when they were cut.
+    if max == MAX_FILE_PATHS && out.len() < max && lost {
+        return Vec::new();
     }
     out
 }
@@ -1242,7 +1264,7 @@ pub(crate) fn normalise_sbom_from(
             src_version: clean(comp.src_version.as_deref(), LEN_VERSION),
             licenses: clean_list(&comp.licenses, MAX_LICENSES, LEN_VERSION),
             layer_digest: clean(comp.layer_digest.as_deref(), LEN_ID + 8),
-            file_paths: clean_list(&comp.file_paths, max_paths, MAX_PATH_LEN),
+            file_paths: component_paths(&comp.file_paths, max_paths),
             flags: None,
         });
     }

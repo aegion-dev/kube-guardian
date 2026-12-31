@@ -67,7 +67,8 @@ const UNKNOWN_REASON: Record<string, string> = {
   no_package_files: 'no SBOM lists the package files',
   probes_missing: 'the capture probes are not running on the node',
   libraries_not_tracked: 'capture ran in exec-only mode, which cannot vouch for a shared library never being loaded',
-  sbom_incomplete: 'the node SBOM is partial, or its file list for this package was cut',
+  sbom_incomplete: 'the SBOM is partial, or its file list for this package was cut',
+  sbom_unverified: 'only an SBOM with an unchecked signature lists the package files',
   platform_mismatch: 'a node that ran the container has another platform than the SBOM was cataloged for',
   interpreted_content: 'the package also owns scripts or data files that capture cannot see being read',
 };

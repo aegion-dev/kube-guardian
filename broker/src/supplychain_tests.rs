@@ -4943,6 +4943,11 @@ fn live_database_guarded_in_use_is_byte_identical_without_node_sboms() {
     r["source"] = json!("registry");
     store_s(&mut conn, r).unwrap();
     relink_batch(&mut conn, None, 100).unwrap();
+    // An unchecked one says nothing of what never ran, unlike before.
+    exec(
+        &mut conn,
+        &format!("UPDATE vuln_sources SET sbom_trust = 'verified' WHERE digest = '{img}'"),
+    );
     assert_eq!(
         count(
             &mut conn,
@@ -5241,6 +5246,221 @@ fn live_database_node_guard_sql_matches_rust_on_every_combination() {
     assert_eq!(n, 64);
     exec(
         &mut live_conn(),
+        "DELETE FROM runtime_coverage WHERE container_id LIKE 'sc-guard-%'",
+    );
+}
+
+#[test]
+fn a_file_list_that_lost_something_does_not_pass_for_a_whole_one() {
+    let files = |n: usize| (0..n).map(|i| format!("/f/{i}")).collect::<Vec<_>>();
+    let kept = |v: Vec<String>| {
+        let mut s = sbom_json(&d(1), "2026-09-20T08:00:00Z", &["x"], None);
+        s["components"][0]["file_paths"] = json!(v);
+        let p = normalise_sbom(&d(1), serde_json::from_value(s).unwrap(), now()).unwrap();
+        p.rows[0].file_paths.len()
+    };
+    assert_eq!(kept(files(3)), 3);
+    assert_eq!(kept(files(40)), MAX_FILE_PATHS);
+    // Repeats before the end of the list: 16 are kept all the same.
+    let repeats = |n: usize| vec!["/f/0".to_string(); n];
+    assert_eq!(kept([repeats(10), files(30)].concat()), MAX_FILE_PATHS);
+    assert_eq!(kept([repeats(2), files(3)].concat()), 3);
+    // Too many repeats to have read to the end, and names that were changed.
+    assert_eq!(kept([repeats(100), files(30)].concat()), 0);
+    assert_eq!(kept(vec!["/a".into(), "x".repeat(2000)]), 0);
+    assert_eq!(kept(vec!["/a".into(), "/b\n".into()]), 0);
+}
+
+/// `kg_path_interpreted` over the examples of the cataloger's own test: the same
+/// answer for a file that is not executable, and never "no" where that says yes.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_scripts_are_what_the_cataloger_takes_for_them() {
+    let theirs = include_str!("../../cataloger/internal/scan/scan_test.go");
+    let from = theirs.find("func TestInterpretedRules").unwrap();
+    let table = &theirs[from..from + theirs[from..].find("\n\t} {").unwrap()];
+    let mut conn = live_conn();
+    let mut n = 0;
+    for entry in table.split("{\"").skip(1) {
+        let mut parts = entry.split('}').next().unwrap().split(", ");
+        let path = parts.next().unwrap().trim_end_matches('"');
+        let mode = u32::from_str_radix(&parts.next().unwrap()[2..], 8).unwrap();
+        let want: bool = parts.next().unwrap().parse().unwrap();
+        for p in [path, path.trim_start_matches('/')] {
+            #[derive(QueryableByName)]
+            struct B {
+                #[diesel(sql_type = diesel::sql_types::Bool)]
+                b: bool,
+            }
+            let got = sql_query("SELECT kg_path_interpreted($1) AS b")
+                .bind::<Text, _>(p)
+                .get_result::<B>(&mut conn)
+                .unwrap()
+                .b;
+            assert!(got == want || (got && mode & 0o111 != 0), "{p}: {got}");
+        }
+        n += 1;
+    }
+    assert!(n > 60, "{n}");
+}
+
+/// The node catalog saw scripts in a package that Trivy's SBOM lists without
+/// them: that counts, even where the node's SBOM is partial.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_scripts_the_node_saw_count_beside_another_list() {
+    let mut conn = live_conn();
+    let img = d(85);
+    seed_node_guard(&mut conn, &img);
+    let mut t = sbom_json(&img, "2026-09-20T08:00:00Z", &["libbar1"], None);
+    t["components"][0]["file_paths"] = json!(["usr/lib/x86_64-linux-gnu/libbar.so.4.5"]);
+    store_s(&mut conn, t).unwrap();
+    relink_batch(&mut conn, None, 100).unwrap();
+    for (completeness, flags, want) in [
+        ("full", 0, "installed_not_observed"),
+        ("partial", 0, "installed_not_observed"),
+        ("full", 2, "unknown:interpreted_content"),
+        ("partial", 2, "unknown:interpreted_content"),
+        // Cut on the node, whole in the other.
+        ("full", 1, "installed_not_observed"),
+    ] {
+        exec(
+            &mut conn,
+            &format!(
+                "UPDATE node_catalog_claims SET completeness = '{completeness}'; \
+                 DELETE FROM node_sbom_package_flags WHERE digest = '{img}'; \
+                 INSERT INTO node_sbom_package_flags (digest, pkg_key, flags) \
+                    SELECT '{img}', 'libbar1@4.5-2', {flags} WHERE {flags} <> 0;"
+            ),
+        );
+        crate::in_use_store::refresh_coverage(
+            &mut conn,
+            &crate::in_use::TierSettings::default(),
+            &crate::in_use_store::UseEvidence {
+                complete: true,
+                truncated: vec![],
+            },
+        )
+        .unwrap();
+        #[derive(QueryableByName)]
+        struct T {
+            #[diesel(sql_type = Text)]
+            t: String,
+        }
+        let got = sql_query(format!(
+            "SELECT kg_pkg_in_use(cluster_id, pod_namespace, workload_kind, workload_name, \
+                 container_name, image_digest, 'libbar1', true) AS t \
+             FROM workload_containers WHERE image_digest = '{img}'"
+        ))
+        .get_result::<T>(&mut conn)
+        .unwrap()
+        .t;
+        assert_eq!(got, want, "{completeness} {flags}");
+    }
+    exec(
+        &mut conn,
+        "DELETE FROM runtime_coverage WHERE container_id LIKE 'sc-guard-%'",
+    );
+}
+
+/// A list of a package's files from elsewhere than the node catalog: whole,
+/// checked and without scripts, or it says nothing of what never ran. The Rust
+/// mirror (`ListedFiles::guard`) gives the same answers.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_a_file_list_that_may_lack_what_runs_calls_nothing_unused() {
+    use crate::in_use::{in_use_of, Evidence, ListedFiles};
+    let mut conn = live_conn();
+    let img = d(84);
+    seed_node_guard(&mut conn, &img);
+    exec(
+        &mut conn,
+        &format!(
+            "DELETE FROM image_sbom_components WHERE source = 'node'; \
+             DELETE FROM supplychain_image_links WHERE source = 'node'; \
+             DELETE FROM vuln_sources WHERE source = 'node'; \
+             DELETE FROM node_catalog_claims WHERE inventory_digest = '{img}';"
+        ),
+    );
+    let files = |n: usize| (0..n).map(|i| format!("/etc/jre/{i:02}.cfg"));
+    let mut s = sbom_json(&img, "2026-09-20T08:00:00Z", &[], None);
+    let deb = |name: &str, files: Vec<String>| json!({"name": name, "version": "1", "type": "debian", "file_paths": files});
+    s["components"] = json!([
+        deb("whole", files(15).collect()),
+        // Its program is the seventeenth and was cut off.
+        deb("jre", files(16).chain(["/usr/bin/java".into()]).collect()),
+        deb(
+            "python3-urllib3",
+            vec!["/usr/lib/python3/dist-packages/urllib3/util.PY".into()]
+        ),
+        // The other architecture's list was cut.
+        deb("twice", files(3).collect()),
+        deb("twice", files(20).collect()),
+        deb(
+            "both",
+            files(15).chain(["/usr/share/x/run.sh".into()]).collect()
+        ),
+    ]);
+    store_s(&mut conn, s).unwrap();
+    relink_batch(&mut conn, None, 100).unwrap();
+    crate::in_use_store::refresh_coverage(
+        &mut conn,
+        &crate::in_use::TierSettings::default(),
+        &crate::in_use_store::UseEvidence {
+            complete: true,
+            truncated: vec![],
+        },
+    )
+    .unwrap();
+    for trust in ["scanned", "verified", "unverified", "attached-unbound"] {
+        exec(
+            &mut conn,
+            &format!("UPDATE vuln_sources SET sbom_trust = '{trust}' WHERE digest = '{img}'"),
+        );
+        for (pkg, cut, interpreted_content) in [
+            ("whole", false, false),
+            ("jre", true, false),
+            ("twice", true, false),
+            ("python3-urllib3", false, true),
+            ("both", true, true),
+        ] {
+            #[derive(QueryableByName)]
+            struct T {
+                #[diesel(sql_type = Text)]
+                t: String,
+            }
+            let got = sql_query(format!(
+                "SELECT kg_pkg_in_use(cluster_id, pod_namespace, workload_kind, workload_name, \
+                     container_name, image_digest, '{pkg}', true) AS t \
+                 FROM workload_containers WHERE image_digest = '{img}'"
+            ))
+            .get_result::<T>(&mut conn)
+            .unwrap()
+            .t;
+            let (state, why) = in_use_of(&Evidence {
+                covered: true,
+                observable: true,
+                has_files: true,
+                other_files: Some(ListedFiles {
+                    interpreted_content,
+                    unverified: !matches!(trust, "scanned" | "verified"),
+                    cut,
+                }),
+                ..Default::default()
+            });
+            let want = match why {
+                None => state.as_str().to_string(),
+                Some(why) => format!("{}:{}", state.as_str(), why.as_str()),
+            };
+            assert_eq!(got, want, "{pkg} {trust}");
+            assert_eq!(
+                got == "installed_not_observed",
+                pkg == "whole" && matches!(trust, "scanned" | "verified")
+            );
+        }
+    }
+    exec(
+        &mut conn,
         "DELETE FROM runtime_coverage WHERE container_id LIKE 'sc-guard-%'",
     );
 }

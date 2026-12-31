@@ -686,6 +686,7 @@ pub fn parse_state(s: &str) -> (InUse, Option<UnknownReason>) {
                 Some("sbom_incomplete") => UnknownReason::SbomIncomplete,
                 Some("platform_mismatch") => UnknownReason::PlatformMismatch,
                 Some("interpreted_content") => UnknownReason::InterpretedContent,
+                Some("sbom_unverified") => UnknownReason::SbomUnverified,
                 Some(_) => UnknownReason::CaptureGap,
             };
             (InUse::Unknown, Some(reason))

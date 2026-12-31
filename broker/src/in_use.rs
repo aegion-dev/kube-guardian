@@ -304,19 +304,21 @@ pub enum UnknownReason {
     /// Capture ran in exec mode (or without the library probe) on an
     /// instance: a shared object never being mapped cannot be vouched for.
     LibrariesNotTracked,
-    /// The package's only file list is a node catalog SBOM that is not
-    /// complete (`completeness` is not `full`), or whose list for this
-    /// package was cut (`files_truncated`, which includes files dropped as
-    /// runtime drift).
+    /// No whole list of the package's files: the node catalog's SBOM is not
+    /// complete (`completeness` is not `full`), or the list for this package
+    /// was cut (`files_truncated`, which includes files dropped as runtime
+    /// drift; or [`crate::supplychain::MAX_FILE_PATHS`]).
     SbomIncomplete,
     /// The package's only file list is a node catalog SBOM cataloged for
     /// another platform than a node that ran the container (or a node
     /// whose platform is not known: fail closed).
     PlatformMismatch,
-    /// The package's only file list is a node catalog SBOM, and the package
-    /// owns interpreted or loadable non-executable content that exec/mmap
-    /// capture cannot see.
+    /// The package owns interpreted or loadable non-executable content that
+    /// exec/mmap capture cannot see.
     InterpretedContent,
+    /// The package's files are listed only by an SBOM whose signature was not
+    /// checked. Such a document may add a finding and never lower one.
+    SbomUnverified,
 }
 
 impl UnknownReason {
@@ -332,6 +334,7 @@ impl UnknownReason {
             UnknownReason::SbomIncomplete => "sbom_incomplete",
             UnknownReason::PlatformMismatch => "platform_mismatch",
             UnknownReason::InterpretedContent => "interpreted_content",
+            UnknownReason::SbomUnverified => "sbom_unverified",
         }
     }
 }
@@ -437,10 +440,37 @@ pub struct Evidence {
     pub observable: bool,
     /// Some SBOM for the image lists files for the package.
     pub has_files: bool,
-    /// Set when the only SBOM listing the package's files is a node
-    /// catalog SBOM (source `node`): what its guard needs. `None` when a
-    /// Trivy Operator or registry SBOM lists them (unchanged behaviour).
+    /// Set when a node catalog SBOM (source `node`) lists them: what its
+    /// guard needs.
     pub node_files: Option<NodeFiles>,
+    /// Set when a Trivy Operator or registry SBOM does.
+    pub other_files: Option<ListedFiles>,
+}
+
+/// What a file list from Trivy Operator or a registry must prove. Mirrors
+/// `kg_listed_files_reason` (migration 2026-12-31-210000).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListedFiles {
+    /// One of the files is a script or the like.
+    pub interpreted_content: bool,
+    /// The SBOM's signature was not checked.
+    pub unverified: bool,
+    /// As many files as are kept: there may be more.
+    pub cut: bool,
+}
+
+impl ListedFiles {
+    pub fn guard(&self) -> Option<UnknownReason> {
+        if self.interpreted_content {
+            Some(UnknownReason::InterpretedContent)
+        } else if self.unverified {
+            Some(UnknownReason::SbomUnverified)
+        } else if self.cut {
+            Some(UnknownReason::SbomIncomplete)
+        } else {
+            None
+        }
+    }
 }
 
 /// What a node catalog file list must prove before it may support
@@ -486,8 +516,8 @@ impl NodeFiles {
 
 /// The in-use state and, for unknown, why. Positive evidence always wins
 /// (a package seen loaded is loaded, coverage or not); a negative claim
-/// needs coverage, an observable package type, and a file list, and a
-/// file list only a node catalog SBOM provides must pass its guard.
+/// needs coverage, an observable package type, and a file list that passes
+/// its guard. One such list is enough, unless another shows scripts.
 pub fn in_use_of(e: &Evidence) -> (InUse, Option<UnknownReason>) {
     if e.executed {
         return (InUse::Executed, None);
@@ -507,10 +537,23 @@ pub fn in_use_of(e: &Evidence) -> (InUse, Option<UnknownReason>) {
     if !e.has_files {
         return (InUse::Unknown, Some(UnknownReason::NoPackageFiles));
     }
-    if let Some(r) = e.node_files.as_ref().and_then(NodeFiles::guard) {
-        return (InUse::Unknown, Some(r));
+    let node = e.node_files.map(|n| n.guard());
+    let other = e.other_files.map(|o| o.guard());
+    let scripts = Some(UnknownReason::InterpretedContent);
+    // The node saw scripts, however good its list is otherwise.
+    let node_scripts = e.node_files.is_some_and(|n| n.interpreted_content);
+    let doubt = match (node, other) {
+        (_, Some(r)) if r == scripts => r,
+        (Some(None), _) => None,
+        (_, Some(None)) if node_scripts => scripts,
+        (_, Some(None)) => None,
+        (Some(r), _) | (None, Some(r)) => r,
+        (None, None) => Some(UnknownReason::NoPackageFiles),
+    };
+    match doubt {
+        Some(why) => (InUse::Unknown, Some(why)),
+        None => (InUse::InstalledNotObserved, None),
     }
-    (InUse::InstalledNotObserved, None)
 }
 
 /// Risk tiers (team/04-ux.md section 3). Ordered most urgent first.
@@ -1035,6 +1078,7 @@ mod tests {
             covered: true,
             observable: true,
             has_files: true,
+            other_files: Some(ListedFiles::default()),
             ..Default::default()
         };
         assert_eq!(in_use_of(&covered), (InUse::InstalledNotObserved, None));
@@ -1104,6 +1148,56 @@ mod tests {
             InUse::Unknown < InUse::InstalledNotObserved,
             "unknown ranks above not-observed"
         );
+    }
+
+    /// One good list is enough, unless the other shows scripts, whatever else
+    /// is wrong with it.
+    #[test]
+    fn scripts_count_whoever_lists_them() {
+        let good = NodeFiles {
+            full: true,
+            libraries_tracked: true,
+            platform_match: true,
+            ..Default::default()
+        };
+        let state = |node: NodeFiles, other: ListedFiles| {
+            in_use_of(&Evidence {
+                covered: true,
+                observable: true,
+                has_files: true,
+                node_files: Some(node),
+                other_files: Some(other),
+                ..Default::default()
+            })
+        };
+        let fine = ListedFiles::default();
+        let unchecked = ListedFiles {
+            unverified: true,
+            ..fine
+        };
+        let partial = NodeFiles {
+            full: false,
+            ..good
+        };
+        let unused = (InUse::InstalledNotObserved, None);
+        assert_eq!(state(good, unchecked), unused);
+        assert_eq!(state(partial, fine), unused);
+        assert_eq!(
+            state(partial, unchecked),
+            (InUse::Unknown, Some(UnknownReason::SbomIncomplete))
+        );
+        let scripts = (InUse::Unknown, Some(UnknownReason::InterpretedContent));
+        let of_scripts = NodeFiles {
+            interpreted_content: true,
+            ..partial
+        };
+        assert_eq!(state(of_scripts, fine), scripts);
+        let listed = ListedFiles {
+            interpreted_content: true,
+            unverified: true,
+            cut: true,
+        };
+        assert_eq!(state(good, listed), scripts);
     }
 
     /// Design node-catalog.md section 5: installed_not_observed from a

@@ -116,7 +116,7 @@ test('the node catalog and capture-mode unknown reasons each have their own copy
   const expected: Record<string, RegExp> = {
     probes_missing: /capture probes are not running/,
     libraries_not_tracked: /exec-only mode/,
-    sbom_incomplete: /node SBOM is partial/,
+    sbom_incomplete: /the SBOM is partial/,
     platform_mismatch: /another platform/,
     interpreted_content: /scripts or data files/,
   };

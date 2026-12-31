@@ -6,8 +6,8 @@ package types
 // payload never carries what the broker would throw away.
 const (
 	// MaxFindingFilePaths is how many of a package's file paths one finding
-	// carries. The full list stays in the SBOM, which is what the runtime
-	// in-use join reads.
+	// carries. The Broker keeps as many of an SBOM's component, and then
+	// never calls the package unused: the rest may be what runs.
 	MaxFindingFilePaths = 16
 	// MaxFindings is the most findings one payload may carry.
 	MaxFindings = 20000
