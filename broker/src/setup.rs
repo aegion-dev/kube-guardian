@@ -5,6 +5,7 @@
 //! when each part last sent something. On and silent is a problem; off is only
 //! said. Without `SETUP_PARTS` (another way to install) silence is `unknown`.
 
+use crate::node_status::GONE_HOURS as NODE_GONE_HOURS;
 use actix_web::{web, HttpRequest, HttpResponse};
 use chrono::{Duration, NaiveDateTime, Utc};
 use diesel::pg::PgConnection;
@@ -29,8 +30,6 @@ const NAMED: usize = 5;
 const OLD_DB_DAYS: i64 = 5;
 /// Older than this, the signatures miss new malware.
 const OLD_SIGNATURES_DAYS: i64 = 7;
-/// A node silent for longer was removed, as far as anyone can tell.
-const NODE_GONE_HOURS: i64 = 24;
 /// The shortest silence of a node that counts, whatever the sweep is set to.
 const NODE_SILENT_MINUTES: i64 = 10;
 /// Nodes report their checks every half hour.

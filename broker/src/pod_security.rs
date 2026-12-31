@@ -1374,6 +1374,45 @@ fn observed_caps_change(c: &ContainerInput) -> Option<(Vec<String>, Vec<String>)
     (!drops_all || cur != want).then_some((want, cur))
 }
 
+/// Let `older`, containers as pods with an older image have them, count for the
+/// level, the findings and the framework view of `a`. `all`: there are no others.
+pub fn add_older(a: &mut Analysis, older: &[Analysis], all: bool) {
+    if older.is_empty() {
+        return;
+    }
+    for f in older.iter().flat_map(|o| &o.findings) {
+        if !a.findings.iter().any(|x| x.id == f.id) {
+            a.findings.push(Finding {
+                detail: format!("In an older image that still runs. {}", f.detail),
+                ..f.clone()
+            });
+        }
+    }
+    let sure = all
+        && a.level_confidence == Some("confirmed")
+        && older.iter().all(|o| o.unevaluated_checks.is_empty());
+    a.level = older.iter().filter_map(|o| o.level).chain(a.level).min();
+    a.level_confidence = a.level.map(|l| {
+        if l == Level::Privileged || sure {
+            "confirmed"
+        } else {
+            "upper_bound"
+        }
+    });
+    let every = || std::iter::once(&*a).chain(older);
+    let failing = every()
+        .flat_map(|x| {
+            let containers = x.containers.iter().flat_map(|c| &c.failing);
+            x.pod.failing.iter().chain(containers)
+        })
+        .map(|f| f.check)
+        .collect();
+    let unevaluated = every()
+        .flat_map(|x| x.unevaluated_checks.iter().copied())
+        .collect();
+    a.frameworks = Some(framework_view(&failing, &unevaluated));
+}
+
 /// Analyse one workload. `pod = None` means the pod-level block was
 /// missing or malformed: pod-level checks become unevaluated.
 pub fn analyse(

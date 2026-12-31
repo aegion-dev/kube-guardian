@@ -256,6 +256,9 @@
                    "likelyExploited": {
                     "type": "integer"
                    },
+                   "exploitedNotInUse": {
+                    "type": "integer"
+                   },
                    "p0": {
                     "type": "integer"
                    },
@@ -1941,6 +1944,9 @@
                   },
                   "likelyExploited": {
                    "type": "integer"
+                  },
+                  "exploitedNotInUse": {
+                   "type": "integer"
                   }
                  }
                 },
@@ -1989,6 +1995,9 @@
                       "type": "integer"
                      },
                      "likelyExploited": {
+                      "type": "integer"
+                     },
+                     "exploitedNotInUse": {
                       "type": "integer"
                      }
                     }

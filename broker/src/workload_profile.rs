@@ -1287,6 +1287,15 @@ pub struct PodSecurityDim {
     /// Containers no longer in the current spec; excluded from the level,
     /// the findings and the patch.
     pub stale_containers: Vec<StaleContainer>,
+    /// Containers of older images that still run with other settings, as during a
+    /// rollout or on nodes that got another build. They count for the level, the
+    /// findings and the compliance checks, not for the patch. Not stored: those
+    /// say it.
+    #[serde(skip)]
+    pub also_running: Vec<Analysis>,
+    /// Every older image that runs was compared.
+    #[serde(skip)]
+    pub all_compared: bool,
 }
 
 /// A row is CURRENT when a pod of the workload still reports it: refreshed
@@ -1364,6 +1373,63 @@ fn pss_gap(a: &pod_security::Analysis) -> String {
     out.join(" and ")
 }
 
+/// Settings of older images compared per workload. A rollout has one or two.
+const MAX_ALSO_RUNNING: usize = 8;
+
+/// Each container of an older image that runs with other settings than the newest,
+/// once per different settings, and whether that is all of them.
+fn also_running(
+    key: &Key,
+    s: &Sources,
+    pod: Option<&PodSecurity>,
+    newest: &[pod_security::ContainerInput],
+    unreported: Option<usize>,
+) -> (Vec<Analysis>, bool) {
+    let mut seen: Vec<(pod_security::ContainerInput, Option<PodSecurity>)> = vec![];
+    for c in &s.containers {
+        let Some(new) = newest.iter().find(|i| i.name == c.container_name) else {
+            continue;
+        };
+        for row in c.digests.iter().skip(1) {
+            let of_row = parse_pod_security(&row.pod_security);
+            let security: ContainerSecurity =
+                serde_json::from_value(row.security_context.clone()).unwrap_or_default();
+            let known = new.security == security && of_row.as_ref() == pod
+                || seen
+                    .iter()
+                    .any(|(i, p)| i.name == new.name && i.security == security && *p == of_row);
+            if known {
+                continue;
+            }
+            if seen.len() == MAX_ALSO_RUNNING {
+                return (analysed(key, &seen, unreported), false);
+            }
+            let input = pod_security::ContainerInput {
+                digest: row.digest.clone(),
+                security,
+                ..new.clone()
+            };
+            seen.push((input, of_row));
+        }
+    }
+    (analysed(key, &seen, unreported), true)
+}
+
+fn analysed(
+    key: &Key,
+    seen: &[(pod_security::ContainerInput, Option<PodSecurity>)],
+    unreported: Option<usize>,
+) -> Vec<Analysis> {
+    seen.iter()
+        .map(|(input, pod)| Analysis {
+            recommendation: None,
+            // The others are the newest's.
+            unreported_containers: unreported,
+            ..pod_security::analyse(&key.kind, pod.as_ref(), std::slice::from_ref(input))
+        })
+        .collect()
+}
+
 fn build_pod_security(
     key: &Key,
     s: &Sources,
@@ -1426,7 +1492,15 @@ fn build_pod_security(
         });
     }
     let pod = pod.and_then(|(_, p)| p);
-    let analysis = pod_security::analyse(&key.kind, pod.as_ref(), &inputs);
+    let mut analysis = pod_security::analyse(&key.kind, pod.as_ref(), &inputs);
+    let (also_running, all_compared) = also_running(
+        key,
+        s,
+        pod.as_ref(),
+        &inputs,
+        analysis.unreported_containers,
+    );
+    pod_security::add_older(&mut analysis, &also_running, all_compared);
     let evaluated = pod_security::ALL_CHECKS.len() - analysis.unevaluated_checks.len();
     let findings: Vec<Finding> = analysis
         .findings
@@ -1477,6 +1551,9 @@ fn build_pod_security(
                 .filter(|c| c.level == lv)
                 .map(|c| format!("{} ({})", c.name, c.kind))
                 .collect();
+            if names.is_empty() && !also_running.is_empty() {
+                names.push("an older image that still runs".into());
+            }
             if analysis
                 .pod
                 .failing
@@ -1569,6 +1646,8 @@ fn build_pod_security(
             env,
             analysis,
             stale_containers: stale,
+            also_running,
+            all_compared,
         },
         findings,
     )
@@ -5213,6 +5292,69 @@ mod tests {
             "capabilitiesDrop": ["ALL"], "seccompProfileType": "RuntimeDefault",
             "readOnlyRootFilesystem": true
         })
+    }
+
+    #[test]
+    fn an_older_image_that_runs_counts_for_the_level_and_the_findings() {
+        let caps = crate::runtime_capabilities::build_view(&[], &Default::default());
+        let key = Key::parse("shop".into(), "Deployment".into(), "checkout".into()).unwrap();
+        let level = |older: Vec<Value>| {
+            let mut c = container("app", restricted());
+            c.digests.extend(older.into_iter().map(|sc| {
+                cd(
+                    &digest('b'),
+                    sc,
+                    json!({"automountServiceAccountToken": false}),
+                )
+            }));
+            let s = Sources {
+                containers: vec![c],
+                running_window_seconds: i64::MAX / 1_000_000_000,
+                ..Default::default()
+            };
+            let (dim, findings) = build_pod_security(&key, &s, Utc::now(), &caps);
+            (dim, findings.len())
+        };
+        let (same, n) = level(vec![restricted()]);
+        assert!(same.also_running.is_empty(), "same settings");
+        let mut bad = restricted();
+        bad["privileged"] = json!(true);
+        let mut other = restricted();
+        other["readOnlyRootFilesystem"] = json!(false);
+        // The one that fails comes first: what follows does not hide it.
+        let (dim, more) = level(vec![bad.clone(), bad, other]);
+        assert_eq!(dim.also_running.len(), 2, "once per different settings");
+        assert!(dim.all_compared);
+        let view = dim.analysis.frameworks.as_ref().unwrap();
+        assert!(view.nsa_cisa.groups.iter().any(|g| g.status == "failing"));
+        assert!(same
+            .analysis
+            .frameworks
+            .as_ref()
+            .unwrap()
+            .nsa_cisa
+            .groups
+            .iter()
+            .all(|g| g.status != "failing"));
+        assert_eq!(dim.analysis.level, Some(Level::Privileged));
+        assert_eq!(dim.analysis.level_confidence, Some("confirmed"));
+        assert!(more > n);
+        assert!(dim
+            .env
+            .reasons
+            .iter()
+            .any(|r| r.message.contains("older image")));
+        // What to change is for the newest.
+        assert_eq!(dim.analysis.recommendation, same.analysis.recommendation);
+        let many = (0..20).map(|i| {
+            let mut x = restricted();
+            x["runAsUser"] = json!(1000 + i);
+            x
+        });
+        let (dim, _) = level(many.collect());
+        assert_eq!(dim.also_running.len(), MAX_ALSO_RUNNING);
+        assert!(!dim.all_compared);
+        assert_eq!(dim.analysis.level_confidence, Some("upper_bound"));
     }
 
     /// The read budget reserves the worst case, so SNAPSHOT_COST_BYTES and

@@ -173,6 +173,8 @@ pub struct CountRow {
     pub p1_fixable: i64,
     #[diesel(sql_type = BigInt)]
     pub likely_exploited: i64,
+    #[diesel(sql_type = BigInt)]
+    pub exploited_not_in_use: i64,
     #[diesel(sql_type = Jsonb)]
     pub top: Value,
 }
@@ -278,6 +280,7 @@ SELECT container, digest, \
     count(*) FILTER (WHERE tier = 0 AND fx) AS p0_fixable, \
     count(*) FILTER (WHERE tier = 1 AND fx) AS p1_fixable, \
     count(*) FILTER (WHERE tier <= 1 AND (kev OR ep >= $10)) AS likely_exploited, \
+    count(*) FILTER (WHERE tier = 3 AND kev) AS exploited_not_in_use, \
     COALESCE(jsonb_agg(jsonb_build_object('id', left(vuln_id, 128), 'tier', 'P' || tier, \
         'severity', CASE sr WHEN 5 THEN 'CRITICAL' WHEN 4 THEN 'HIGH' WHEN 3 THEN 'MEDIUM' \
             WHEN 2 THEN 'LOW' WHEN 1 THEN 'NONE' ELSE 'UNKNOWN' END, \
@@ -289,6 +292,7 @@ SELECT NULL, NULL, count(*) FILTER (WHERE tier = 0), count(*) FILTER (WHERE tier
     count(*) FILTER (WHERE tier = 2), count(*) FILTER (WHERE tier = 3), \
     count(*) FILTER (WHERE tier = 0 AND fx), count(*) FILTER (WHERE tier = 1 AND fx), \
     count(*) FILTER (WHERE tier <= 1 AND (kev OR ep >= $10)), \
+    count(*) FILTER (WHERE tier = 3 AND kev), \
     '[]'::jsonb FROM w";
 
 /// Read the reports and tier counts for `pairs` (container, digest).
@@ -381,6 +385,8 @@ pub struct TierCounts {
     /// Known or likely to be exploited, in software not shown to be unused,
     /// whether or not traffic from outside was seen.
     pub likely_exploited: i64,
+    /// Known to be exploited, in software not seen running. In `background`.
+    pub exploited_not_in_use: i64,
 }
 
 impl From<&CountRow> for TierCounts {
@@ -393,6 +399,7 @@ impl From<&CountRow> for TierCounts {
             p0_fixable: r.p0_fixable,
             p1_fixable: r.p1_fixable,
             likely_exploited: r.likely_exploited,
+            exploited_not_in_use: r.exploited_not_in_use,
         }
     }
 }
@@ -777,6 +784,7 @@ mod tests {
             p0_fixable: p0,
             p1_fixable: 0,
             likely_exploited: p0,
+            exploited_not_in_use: 0,
             top: json!([]),
         }
     }

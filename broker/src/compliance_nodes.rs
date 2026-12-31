@@ -37,12 +37,15 @@ fn of_provider(id: &str) -> bool {
 pub struct Nodes {
     pub reports: Vec<NodeReport>,
     pub packages: Vec<NodeView>,
+    /// Every node an agent was heard from in the last day.
+    pub seen: Vec<String>,
 }
 
 pub fn read(conn: &mut PgConnection, now: DateTime<Utc>) -> Result<Nodes, DbError> {
     Ok(Nodes {
         reports: node_checks::read(conn)?,
         packages: node_packages::read(conn, None, now)?,
+        seen: crate::node_status::recent(conn, now.naive_utc())?,
     })
 }
 
@@ -90,21 +93,23 @@ impl Nodes {
     /// it could apply to.
     pub fn per_node(&self, c: &Check, now: DateTime<Utc>) -> Vec<NodeResult> {
         if c.id != SOFTWARE.id {
-            return node_checks::per_node(c, &self.reports, now);
+            return node_checks::per_node(c, &self.reports, &self.seen, now);
         }
         if self.packages.is_empty() {
             return vec![];
         }
         let known: BTreeSet<&str> = self.packages.iter().map(|n| n.name.as_str()).collect();
-        let silent = self
-            .reports
-            .iter()
-            .filter(|r| !r.managed() && !known.contains(r.node.as_str()))
-            .map(|r| NodeResult {
-                node: r.node.clone(),
-                status: Status::Unknown,
-                detail: "this node has not reported its packages".into(),
-            });
+        let reported = self.reports.iter().filter(|r| !r.managed());
+        let silent: BTreeSet<&str> = reported
+            .map(|r| r.node.as_str())
+            .chain(self.seen.iter().map(String::as_str))
+            .filter(|n| !known.contains(n))
+            .collect();
+        let silent = silent.into_iter().map(|n| NodeResult {
+            node: n.to_string(),
+            status: Status::Unknown,
+            detail: "this node has not reported its packages".into(),
+        });
         self.packages
             .iter()
             .map(|n| {

@@ -25,7 +25,7 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::sql_query;
-use diesel::sql_types::{BigInt, Jsonb, Nullable, Text, Timestamp};
+use diesel::sql_types::{BigInt, Double, Integer, Jsonb, Nullable, Text, Timestamp};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -159,7 +159,7 @@ pub const CHECKS: [(&str, &str); 48] = [
     ("rbacTokens", "The ServiceAccount cannot create tokens"),
     (
         "urgentVulnerabilities",
-        "No running image has a P0 or P1 vulnerability",
+        "No running image has a P0 or P1 vulnerability, or one known to be exploited",
     ),
     (
         "imageSignatures",
@@ -254,15 +254,43 @@ fn decide(fails: Vec<String>, gap: Option<&str>) -> Outcome {
 /// Every check of [`CHECKS`] for one workload.
 pub fn evaluate(p: &Profile) -> BTreeMap<&'static str, Outcome> {
     let mut out = BTreeMap::new();
-    pod_checks(p, &mut out);
+    let sec = &p.dimensions.pod_security;
+    pod_checks(p, &sec.analysis, &mut out);
+    for older in &sec.also_running {
+        let mut of_older = BTreeMap::new();
+        pod_checks(p, older, &mut of_older);
+        for (check, o) in of_older {
+            // Its other failures are the same ones again.
+            match (&out[check], o) {
+                (Fail(_), _) | (_, Pass) | (Unknown(_), Unknown(_)) => {}
+                (_, Fail(e)) => {
+                    out.insert(
+                        check,
+                        Fail(clip(format!("{e} (in an older image that still runs)"))),
+                    );
+                }
+                (_, o) => {
+                    out.insert(check, o);
+                }
+            }
+        }
+    }
+    if !sec.all_compared && !sec.also_running.is_empty() {
+        for o in out.values_mut().filter(|o| **o == Pass) {
+            *o = Unknown("more older images run than are compared".into());
+        }
+    }
     rbac_checks(p, &mut out);
     network_checks(p, &mut out);
     image_and_runtime_checks(p, &mut out);
     out
 }
 
-fn pod_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcome>) {
-    let a = &p.dimensions.pod_security.analysis;
+fn pod_checks(
+    p: &Profile,
+    a: &crate::pod_security::Analysis,
+    out: &mut BTreeMap<&'static str, Outcome>,
+) {
     // What keeps "no container fails" from meaning "every container passes".
     let gap = if a.containers.is_empty() {
         Some("no container of this workload was reported")
@@ -551,14 +579,24 @@ fn image_and_runtime_checks(p: &Profile, out: &mut BTreeMap<&'static str, Outcom
     let images = &p.dimensions.images;
     let vulns = images.vulnerabilities.as_ref();
     let counts = vulns.and_then(|v| v.counts.as_ref());
-    let urgent = counts.filter(|c| c.p0 + c.p1 > 0);
+    let mut urgent = vec![];
+    if let Some(c) = counts {
+        if c.p0 + c.p1 > 0 {
+            urgent.push(format!("{} P0, {} P1", c.p0, c.p1));
+        }
+        // Not urgent for us, since the software was not seen running. A rule that
+        // asks for these to be fixed makes no such exception.
+        if c.exploited_not_in_use > 0 {
+            urgent.push(format!(
+                "{} known to be exploited, in software not seen running",
+                c.exploited_not_in_use
+            ));
+        }
+    }
     out.insert(
         "urgentVulnerabilities",
         decide(
-            urgent
-                .map(|c| format!("{} P0, {} P1", c.p0, c.p1))
-                .into_iter()
-                .collect(),
+            urgent,
             (images.truncated || counts.is_none() || vulns.is_none_or(|v| v.status != "complete"))
                 .then_some("not every running image has a current scan"),
         ),
@@ -637,6 +675,9 @@ pub fn stored(p: &Profile) -> Value {
 
 /// One check of a stored row. Anything the row does not say is unknown.
 fn read_check(r: &Row, id: &str, now: DateTime<Utc>) -> Outcome {
+    if let Some(node) = &r.quiet_node {
+        return Unknown(format!("node {node}, where it ran, stopped reporting"));
+    }
     let Some(v) = &r.compliance else {
         return Unknown("not evaluated yet".into());
     };
@@ -700,12 +741,29 @@ struct Row {
     compliance: Option<Value>,
     #[diesel(sql_type = Nullable<Timestamp>)]
     computed_at: Option<NaiveDateTime>,
+    /// The node its pods were last seen on, if that went quiet and no other has any.
+    #[diesel(sql_type = Nullable<Text>)]
+    quiet_node: Option<String>,
 }
 
 /// Workloads with a live pod, whether or not a profile was ever stored: one
-/// that is missing from the report would read as fine.
+/// that is missing from the report would read as fine. For the same reason, one
+/// whose pods were given up only because their node went quiet stays for a day:
+/// those pods have the time of the node's last report, not that of a deletion.
 const ROWS_SQL: &str = concat!(
-    "WITH k AS ( \
+    "WITH quiet AS MATERIALIZED ( \
+        SELECT node_name, MAX(time_stamp) AS last FROM pod_details GROUP BY node_name \
+        HAVING MAX(time_stamp) < timezone('UTC', NOW()) - make_interval(secs => $7) \
+           AND MAX(time_stamp) > timezone('UTC', NOW()) - make_interval(hours => $8) \
+    ), gone AS MATERIALIZED ( \
+        SELECT pd.pod_namespace AS ns, COALESCE(pd.workload_kind, 'Pod') AS kind, \
+               COALESCE(pd.workload_name, pd.pod_name) AS name, MIN(pd.node_name) AS node \
+          FROM pod_details pd JOIN quiet q ON q.node_name = pd.node_name \
+         WHERE pd.is_dead AND pd.pod_namespace IS NOT NULL \
+           AND pd.time_stamp >= q.last - INTERVAL '2 minutes' \
+         GROUP BY 1, 2, 3 \
+    ), k AS ( \
+        SELECT ns, kind, name FROM gone UNION \
         SELECT pod_namespace AS ns, workload_kind AS kind, workload_name AS name \
           FROM workload_profile_latest WHERE cluster_id = $1 \
         UNION SELECT pod_namespace, workload_kind, workload_name \
@@ -714,14 +772,18 @@ const ROWS_SQL: &str = concat!(
           WHERE NOT is_dead AND pod_namespace IS NOT NULL AND workload_kind IS NOT NULL \
             AND workload_name IS NOT NULL \
     ) \
-    SELECT k.ns, k.kind, k.name, l.compliance, l.computed_at FROM k \
+    SELECT k.ns, k.kind, k.name, l.compliance, l.computed_at, \
+           CASE WHEN ",
+    alive_sql!("k.ns", "k.kind", "k.name"),
+    " THEN NULL ELSE g.node END AS quiet_node FROM k \
+    LEFT JOIN gone g ON g.ns = k.ns AND g.kind = k.kind AND g.name = k.name \
     LEFT JOIN workload_profile_latest l ON l.cluster_id = $1 AND l.pod_namespace = k.ns \
          AND l.workload_kind = k.kind AND l.workload_name = k.name \
     WHERE ($2::text IS NULL OR k.ns = $2) \
       AND ($3::text IS NULL OR (k.ns, k.kind, k.name) > ($3, $4, $5)) \
-      AND ",
+      AND (g.node IS NOT NULL OR ",
     alive_sql!("k.ns", "k.kind", "k.name"),
-    " ORDER BY k.ns, k.kind, k.name LIMIT $6"
+    ") ORDER BY k.ns, k.kind, k.name LIMIT $6"
 );
 
 type RowKey = (String, String, String);
@@ -731,6 +793,11 @@ fn page(
     ns: Option<&str>,
     after: Option<&RowKey>,
 ) -> QueryResult<Vec<Row>> {
+    // Without the sweep no pod is given up.
+    let quiet_secs = match crate::peer::stale_alive_window().as_secs_f64() {
+        0.0 => 1e9,
+        s => s,
+    };
     sql_query(ROWS_SQL)
         .bind::<Text, _>(DEFAULT_CLUSTER_ID)
         .bind::<Nullable<Text>, _>(ns)
@@ -738,6 +805,8 @@ fn page(
         .bind::<Nullable<Text>, _>(after.map(|a| a.1.as_str()))
         .bind::<Nullable<Text>, _>(after.map(|a| a.2.as_str()))
         .bind::<BigInt, _>(PAGE)
+        .bind::<Double, _>(quiet_secs)
+        .bind::<Integer, _>(crate::node_status::GONE_HOURS as i32)
         .load(conn)
 }
 
