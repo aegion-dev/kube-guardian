@@ -4943,6 +4943,11 @@ fn live_database_guarded_in_use_is_byte_identical_without_node_sboms() {
     r["source"] = json!("registry");
     store_s(&mut conn, r).unwrap();
     relink_batch(&mut conn, None, 100).unwrap();
+    // An unchecked one says nothing of what never ran, unlike before.
+    exec(
+        &mut conn,
+        &format!("UPDATE vuln_sources SET sbom_trust = 'verified' WHERE digest = '{img}'"),
+    );
     assert_eq!(
         count(
             &mut conn,
@@ -5241,6 +5246,104 @@ fn live_database_node_guard_sql_matches_rust_on_every_combination() {
     assert_eq!(n, 64);
     exec(
         &mut live_conn(),
+        "DELETE FROM runtime_coverage WHERE container_id LIKE 'sc-guard-%'",
+    );
+}
+
+/// A list of a package's files from elsewhere than the node catalog: whole,
+/// checked and without scripts, or it says nothing of what never ran. The Rust
+/// mirror (`ListedFiles::guard`) gives the same answers.
+#[test]
+#[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+fn live_database_a_file_list_that_may_lack_what_runs_calls_nothing_unused() {
+    use crate::in_use::{in_use_of, Evidence, ListedFiles};
+    let mut conn = live_conn();
+    let img = d(84);
+    seed_node_guard(&mut conn, &img);
+    exec(
+        &mut conn,
+        &format!(
+            "DELETE FROM image_sbom_components WHERE source = 'node'; \
+             DELETE FROM supplychain_image_links WHERE source = 'node'; \
+             DELETE FROM vuln_sources WHERE source = 'node'; \
+             DELETE FROM node_catalog_claims WHERE inventory_digest = '{img}';"
+        ),
+    );
+    let files = |n: usize| (0..n).map(|i| format!("/etc/jre/{i:02}.cfg"));
+    let mut s = sbom_json(&img, "2026-09-20T08:00:00Z", &[], None);
+    let deb = |name: &str, files: Vec<String>| json!({"name": name, "version": "1", "type": "debian", "file_paths": files});
+    s["components"] = json!([
+        deb("whole", files(15).collect()),
+        // Its program is the seventeenth and was cut off.
+        deb("jre", files(16).chain(["/usr/bin/java".into()]).collect()),
+        deb(
+            "python3-urllib3",
+            vec!["/usr/lib/python3/dist-packages/urllib3/util.PY".into()]
+        ),
+        deb(
+            "both",
+            files(15).chain(["/usr/share/x/run.sh".into()]).collect()
+        ),
+    ]);
+    store_s(&mut conn, s).unwrap();
+    relink_batch(&mut conn, None, 100).unwrap();
+    crate::in_use_store::refresh_coverage(
+        &mut conn,
+        &crate::in_use::TierSettings::default(),
+        &crate::in_use_store::UseEvidence {
+            complete: true,
+            truncated: vec![],
+        },
+    )
+    .unwrap();
+    for trust in ["scanned", "verified", "unverified", "attached-unbound"] {
+        exec(
+            &mut conn,
+            &format!("UPDATE vuln_sources SET sbom_trust = '{trust}' WHERE digest = '{img}'"),
+        );
+        for (pkg, cut, interpreted_content) in [
+            ("whole", false, false),
+            ("jre", true, false),
+            ("python3-urllib3", false, true),
+            ("both", true, true),
+        ] {
+            #[derive(QueryableByName)]
+            struct T {
+                #[diesel(sql_type = Text)]
+                t: String,
+            }
+            let got = sql_query(format!(
+                "SELECT kg_pkg_in_use(cluster_id, pod_namespace, workload_kind, workload_name, \
+                     container_name, image_digest, '{pkg}', true) AS t \
+                 FROM workload_containers WHERE image_digest = '{img}'"
+            ))
+            .get_result::<T>(&mut conn)
+            .unwrap()
+            .t;
+            let (state, why) = in_use_of(&Evidence {
+                covered: true,
+                observable: true,
+                has_files: true,
+                other_files: Some(ListedFiles {
+                    interpreted_content,
+                    unverified: !matches!(trust, "scanned" | "verified"),
+                    cut,
+                }),
+                ..Default::default()
+            });
+            let want = match why {
+                None => state.as_str().to_string(),
+                Some(why) => format!("{}:{}", state.as_str(), why.as_str()),
+            };
+            assert_eq!(got, want, "{pkg} {trust}");
+            assert_eq!(
+                got == "installed_not_observed",
+                pkg == "whole" && matches!(trust, "scanned" | "verified")
+            );
+        }
+    }
+    exec(
+        &mut conn,
         "DELETE FROM runtime_coverage WHERE container_id LIKE 'sc-guard-%'",
     );
 }

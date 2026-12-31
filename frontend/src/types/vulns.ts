@@ -30,9 +30,8 @@ export interface InUseDetail {
   state: InUseState;
   /**
    * Why the state is unknown: language_package, no_runtime_data, capture_gap,
-   * host_network, no_package_files, probes_missing, libraries_not_tracked;
-   * and, when the only file list is a node catalog SBOM, sbom_incomplete,
-   * platform_mismatch, interpreted_content. Shown as sent when unrecognised.
+   * host_network, no_package_files, probes_missing, libraries_not_tracked,
+   * sbom_incomplete, sbom_unverified, platform_mismatch, interpreted_content. Shown as sent when unrecognised.
    */
   reason: string | null;
   observedSince: string | null;

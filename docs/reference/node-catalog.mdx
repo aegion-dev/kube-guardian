@@ -352,7 +352,9 @@ when it is `full`, every node that ran the container reports the SBOM's
 platform, and the package's file list was neither cut nor included
 interpreted content. Otherwise the package stays `unknown`, with reason
 `sbom_incomplete`, `platform_mismatch` or `interpreted_content`, and is
-ranked as if loaded.
+ranked as if loaded. A registry SBOM whose signature was not checked never
+supports it (`sbom_unverified`), and one from Trivy Operator only when it lists
+fewer than 16 files for the package and no scripts among them.
 
 In the UI, `#/images` shows a node SBOM as "Cataloged on node
 (linux/arm64)", with "partial" or "OS packages only" when it is not full.

@@ -1669,6 +1669,7 @@ fn live_database_migration_is_reversible_and_idempotent() {
     assert_eq!(in_use_definition(&mut conn), "excluded");
     conn.batch_execute(GUARD_UP).unwrap();
     assert_eq!(in_use_definition(&mut conn), "guarded");
+    conn.batch_execute(LISTS_UP).unwrap();
     assert!(conn.pending_migrations(TEST_MIGRATIONS).unwrap().is_empty());
 }
 
@@ -1778,6 +1779,9 @@ fn live_database_uploaded_flags_and_platform_drive_the_in_use_guard() {
 }
 
 const GUARD_UP: &str = include_str!("../db/migrations/2026-10-04-100000_node_in_use_guard/up.sql");
+/// What came after it: run again when an earlier one was, for the tests that
+/// use the same database.
+const LISTS_UP: &str = include_str!("../db/migrations/2026-12-31-210000_in_use_file_lists/up.sql");
 
 /// Which kg_pkg_in_use is installed: `guarded` (2026-10-04-100000, node
 /// file lists behind the node SBOM guard), `excluded` (2026-10-03-100000,
@@ -1845,6 +1849,7 @@ fn live_database_the_in_use_guard_migration_is_reversible_and_idempotent() {
     conn.run_pending_migrations(TEST_MIGRATIONS).unwrap();
     assert_eq!(fns(&mut conn), 2);
     assert_eq!(in_use_definition(&mut conn), "guarded");
+    conn.batch_execute(LISTS_UP).unwrap();
     assert!(conn.pending_migrations(TEST_MIGRATIONS).unwrap().is_empty());
 }
 

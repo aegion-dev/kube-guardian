@@ -118,7 +118,7 @@ test("every vulnerability tool forbids inventing ids and says unknown is not saf
   assert.match(TOOL_DEFS.find((t) => t.name === "get_image_sbom")!.description, /ONLY 'verified' may be called signed/);
   assert.match(TOOL_DEFS.find((t) => t.name === "get_image_sbom")!.description, /trivy-operator, grype, registry or node/);
   // The newer unknown reasons are named, and unknown is still never unused.
-  assert.match(IN_USE_NOTE, /sbom_incomplete, platform_mismatch or interpreted_content/);
+  assert.match(IN_USE_NOTE, /sbom_incomplete, sbom_unverified, platform_mismatch or interpreted_content/);
   assert.match(IN_USE_NOTE, /probes_missing or libraries_not_tracked/);
 });
 
