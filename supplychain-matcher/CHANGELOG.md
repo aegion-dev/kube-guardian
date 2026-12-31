@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.3](https://github.com/kguardian-dev/kguardian/compare/supplychain-matcher/v0.1.2...supplychain-matcher/v0.1.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** resolve all open Dependabot alerts ([#2161](https://github.com/kguardian-dev/kguardian/issues/2161)) ([3afd735](https://github.com/kguardian-dev/kguardian/commit/3afd735b4a8daeae8efb007200b77db86fa307dd))
+* **deps:** update Grype to 0.124.0 ([#2282](https://github.com/kguardian-dev/kguardian/issues/2282)) ([8b92c5c](https://github.com/kguardian-dev/kguardian/commit/8b92c5ce993e2cd00a516115461aed63b76b25ad))
+* **deps:** update module github.com/anchore/clio to v0.1.2 ([#2053](https://github.com/kguardian-dev/kguardian/issues/2053)) ([1cbf13e](https://github.com/kguardian-dev/kguardian/commit/1cbf13e978d7f366f241c7abb92e06570a711733))
+* **deps:** update module github.com/klauspost/compress to v1.20.3 ([#1982](https://github.com/kguardian-dev/kguardian/issues/1982)) ([6d72623](https://github.com/kguardian-dev/kguardian/commit/6d72623c8b2e82d11609ba2cd5313452f14e7873))
+* **deps:** update module github.com/klauspost/compress to v1.20.4 ([#2068](https://github.com/kguardian-dev/kguardian/issues/2068)) ([a806b98](https://github.com/kguardian-dev/kguardian/commit/a806b98c5d04e2c11e9a5a0f34873f70383bdf24))
+* **deps:** update module github.com/klauspost/compress to v1.21.0 ([#2144](https://github.com/kguardian-dev/kguardian/issues/2144)) ([9271102](https://github.com/kguardian-dev/kguardian/commit/9271102391f8e42c955c14e215d968662b5b895b))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* what could not be compared with known vulnerabilities is said, and Node.js, Redis and Java are compared ([#2320](https://github.com/kguardian-dev/kguardian/issues/2320)) ([b47d4cd](https://github.com/kguardian-dev/kguardian/commit/b47d4cd4b090305a5fdcc007d7cd4e20d023b350))
+
 ## [0.1.2](https://github.com/kguardian-dev/kguardian/compare/supplychain-matcher/v0.1.1...supplychain-matcher/v0.1.2) (2026-09-30)
 
 
