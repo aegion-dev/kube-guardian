@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.6.0](https://github.com/kguardian-dev/kguardian/compare/evaluator/v0.5.2...evaluator/v0.6.0) (2026-12-31)
+
+
+### Features
+
+* ask EKS, GKE and AKS how they run the control plane ([#2251](https://github.com/kguardian-dev/kguardian/issues/2251)) ([6f14750](https://github.com/kguardian-dev/kguardian/commit/6f14750b79fe9def93548b10f56915894d37c4e1))
+* check workloads against the applied network policies ([#2206](https://github.com/kguardian-dev/kguardian/issues/2206)) ([ae0534d](https://github.com/kguardian-dev/kguardian/commit/ae0534d456ad6598479c4ab2ee855fd911489543))
+* count agent writes that are about another node ([#2240](https://github.com/kguardian-dev/kguardian/issues/2240)) ([954f310](https://github.com/kguardian-dev/kguardian/commit/954f3105973523f062c10e8baa31ec39fd99cb54)), refs [#1500](https://github.com/kguardian-dev/kguardian/issues/1500)
+* detect whether Cilium and Calico enforce network policies ([#2207](https://github.com/kguardian-dev/kguardian/issues/2207)) ([ddf7ab0](https://github.com/kguardian-dev/kguardian/commit/ddf7ab07747960d0c1be13c60845979700896028))
+* enforce audit policies, and download policies and bundles, from the UI ([#2332](https://github.com/kguardian-dev/kguardian/issues/2332)) ([813be27](https://github.com/kguardian-dev/kguardian/commit/813be27da16acbc22de5d615e543ff9e7ab5b17d))
+* **evaluator:** report ServiceAccount RBAC to the broker ([#2190](https://github.com/kguardian-dev/kguardian/issues/2190)) ([b624408](https://github.com/kguardian-dev/kguardian/commit/b6244084dbc6a744c80cf08a0dea1ee64c478574))
+* find secrets in the ConfigMaps running pods use ([#2218](https://github.com/kguardian-dev/kguardian/issues/2218)) ([1e337cd](https://github.com/kguardian-dev/kguardian/commit/1e337cd878065948719c41b07662ac36448fada8))
+* keep an access log of report views, exports and refusals ([#2208](https://github.com/kguardian-dev/kguardian/issues/2208)) ([4381a03](https://github.com/kguardian-dev/kguardian/commit/4381a03acfaec9c7fab89fff321e26cd3b011131))
+* refuse or report connections that no network policy allows ([#2245](https://github.com/kguardian-dev/kguardian/issues/2245)) ([3b2eb76](https://github.com/kguardian-dev/kguardian/commit/3b2eb7618768f10e31356254c602e6dd1ae44752))
+* show how workloads can be reached from outside the cluster ([#2252](https://github.com/kguardian-dev/kguardian/issues/2252)) ([f03cc4b](https://github.com/kguardian-dev/kguardian/commit/f03cc4bce275abc6fa006151d8ab99b512e02036))
+* show what the connection guard refused or reported ([#2247](https://github.com/kguardian-dev/kguardian/issues/2247)) ([6ee09fa](https://github.com/kguardian-dev/kguardian/commit/6ee09faffc15640741145cfcfa4d3bea8f3e5e83))
+* warn about images with exploited vulnerabilities or secrets ([#2223](https://github.com/kguardian-dev/kguardian/issues/2223)) ([fb340df](https://github.com/kguardian-dev/kguardian/commit/fb340df6982c929f3e1a2ba217c3e2cc029c5518))
+
+
+### Bug Fixes
+
+* **deps:** update aws-sdk-go-v2 monorepo ([#2272](https://github.com/kguardian-dev/kguardian/issues/2272)) ([e504c65](https://github.com/kguardian-dev/kguardian/commit/e504c659fc06a7e455654b2ec2d981b56320e395))
+* **deps:** update aws-sdk-go-v2 monorepo ([#2316](https://github.com/kguardian-dev/kguardian/issues/2316)) ([85234d6](https://github.com/kguardian-dev/kguardian/commit/85234d6329ec8989c7a22361bdbb98335559bc92))
+* **deps:** update kubernetes monorepo to v0.37.2 ([#2036](https://github.com/kguardian-dev/kguardian/issues/2036)) ([a7aa15b](https://github.com/kguardian-dev/kguardian/commit/a7aa15b3af24e1f951f1b1912786b38acf5f3fce))
+* **deps:** update module sigs.k8s.io/controller-runtime to v0.25.2 ([#1919](https://github.com/kguardian-dev/kguardian/issues/1919)) ([7078980](https://github.com/kguardian-dev/kguardian/commit/7078980492862fca11d11317f75c2c98b008878a))
+* **deps:** update module sigs.k8s.io/controller-runtime to v0.25.3 ([#2129](https://github.com/kguardian-dev/kguardian/issues/2129)) ([08da93d](https://github.com/kguardian-dev/kguardian/commit/08da93dc2539d7c6676607d318284bf3ab55aa08))
+* **deps:** update the Kubernetes libraries to 0.38 and sigstore-go to 1.4.2 ([#2281](https://github.com/kguardian-dev/kguardian/issues/2281)) ([7f1f3e5](https://github.com/kguardian-dev/kguardian/commit/7f1f3e51e548a3535ff0956744174de9d8590c3b))
+* **evaluator:** bound the denied flows held per policy ([#2234](https://github.com/kguardian-dev/kguardian/issues/2234)) ([776d8cc](https://github.com/kguardian-dev/kguardian/commit/776d8cc9b4630c305181bc2d01ed6f9123cf34a7)), refs [#1498](https://github.com/kguardian-dev/kguardian/issues/1498)
+* **evaluator:** check a named peer's address and honour observedDirection ([#2076](https://github.com/kguardian-dev/kguardian/issues/2076)) ([9d80beb](https://github.com/kguardian-dev/kguardian/commit/9d80beb8fd6e77e6f0b7b12604174b40cd9417e0)), refs [#2072](https://github.com/kguardian-dev/kguardian/issues/2072)
+* headless Services are no warning ([#2305](https://github.com/kguardian-dev/kguardian/issues/2305)) ([ad8bd91](https://github.com/kguardian-dev/kguardian/commit/ad8bd9134a999cc5d6ceb801728559ae115a3783))
+* resolve code-scanning alerts (Go x/net + x/text, llm-bridge prompt injection) ([#2162](https://github.com/kguardian-dev/kguardian/issues/2162)) ([941e878](https://github.com/kguardian-dev/kguardian/commit/941e8780159fe6b3787cc6a9a03282df8b0ad848))
+* retry the first RBAC report soon and say when a pod has no ServiceAccount ([#2196](https://github.com/kguardian-dev/kguardian/issues/2196)) ([5fadafb](https://github.com/kguardian-dev/kguardian/commit/5fadafbc723f5d7617a8f7db11b5570f52df0972))
+* the policy audit, a failed connection's cause and generated policies look at who is really there ([#2326](https://github.com/kguardian-dev/kguardian/issues/2326)) ([14fdab7](https://github.com/kguardian-dev/kguardian/commit/14fdab7c652700f37a3f126abc74daeaf3428876))
+
 ## [0.5.2](https://github.com/kguardian-dev/kguardian/compare/evaluator/v0.5.1...evaluator/v0.5.2) (2026-09-30)
 
 
