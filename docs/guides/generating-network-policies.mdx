@@ -20,29 +20,26 @@ Network Policies in Kubernetes are like firewalls for your pods - they control w
 
 ### Generate for a Single Pod
 
-The simplest use case - generate a policy for one specific pod:
+Open **Policy Builder** under **Tools**, choose the namespace, and pick the workload. The Broker
+
+1. reads the connections recorded for it,
+2. finds out which pod or Service is behind each address,
+3. groups them by peer, port and protocol, and
+4. writes the policy, with comments that say what each selector is made from.
+
+Change it in the visual editor if you need to, then copy or save it. Nothing is applied to the cluster.
+
+A script gets the same policy, before any changes, from the Broker:
 
 ```bash
-kubectl kguardian gen networkpolicy my-app -n production \
-  --output-dir ./policies
+kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
+export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/pod/policy/my-app?namespace=production' | jq -r .yaml > my-app.yaml
 ```
 
-<Steps>
-  <Step title="kguardian discovers the pod">
-    The CLI queries the broker for all traffic involving `my-app` in the `production` namespace
-  </Step>
-
-  <Step title="Analyzes traffic patterns">
-    - Identifies all unique source IPs (for ingress rules)
-    - Identifies all destination IPs (for egress rules)
-    - Resolves IPs to pods/services
-    - Groups by port and protocol
-  </Step>
-
-  <Step title="Generates YAML">
-    Creates `production-my-app-standard-networkpolicy.yaml` in the `./policies` directory
-  </Step>
-</Steps>
+`my-app` is the name of a pod, not of its Deployment. [All parameters](/api-reference/endpoints/pods#get-podpolicy-name)
 
 **Generated policy example:**
 
@@ -107,28 +104,12 @@ A direction with no observed traffic is left out of `policyTypes` and stays unre
 
 ## Batch Generation
 
-### All Pods in a Namespace
-
-Generate policies for every pod in a namespace:
-
-```bash
-kubectl kguardian gen networkpolicy --all -n staging \
-  --output-dir ./staging-policies
-```
-
-This will create one policy file per pod in the namespace.
-
-### All Pods Across All Namespaces
-
-For cluster-wide policy generation:
-
-```bash
-kubectl kguardian gen networkpolicy -A \
-  --output-dir ./cluster-policies
-```
+In the Policy Builder, choose the namespaces and click **Download one file**. You get the policy of every workload on the list in one YAML file,
+as audit policies, `NetworkPolicy` or `CiliumNetworkPolicy`. Audit policies block nothing, so start
+with those. The ones that could not be made are listed with the reason.
 
 <Warning>
-This can generate hundreds of files in large clusters. Use with caution and review before applying.
+Review the file before you apply it. A workload that was idle while kguardian watched has a policy that denies what it did not do yet.
 </Warning>
 
 ---
@@ -139,11 +120,7 @@ This can generate hundreds of files in large clusters. Use with caution and revi
 
 ### Generate Cilium Policies
 
-```bash
-kubectl kguardian gen networkpolicy my-app -n production \
-  --type cilium \
-  --output-dir ./cilium-policies
-```
+Choose **CiliumNetworkPolicy** in the Policy Builder, or add `&type=cilium` to the request above.
 
 **Cilium policy example:**
 
@@ -236,14 +213,7 @@ attacker's that leads to an address you trust, and later point it elsewhere. Tha
 why none is picked for you. An address with more than three names stays an address, and so does one
 without a name or with a note on its rule. NetworkPolicy has no names, so this is for Cilium only.
 
-The `kubectl` plugin and the assistant can write names too. The plugin logs the ones it could use for a
-Cilium policy, and `--dns-names` takes those you pick:
-
-```bash
-kubectl kguardian gen netpol web -n shop --type cilium --dns-names api.example.com,cdn.example.com
-```
-
-The assistant lists them with the policy; tell it which to use. Both accept only the cluster's own DNS
+The assistant can write names too. It lists them with the policy; tell it which to use. It accepts only the cluster's own DNS
 server: for another one, use the Policy Builder.
 
 ### Cross-namespace peers
@@ -319,70 +289,24 @@ The Kubernetes NetworkPolicy form already carried the namespace in a `namespaceS
 | Cluster-wide policies | ❌ | ✅ |
 
 <Tip>
-If you're running Cilium CNI, use `--type cilium` for better security and features. Otherwise, stick with `--type kubernetes` (the default).
+With Cilium as your CNI, a CiliumNetworkPolicy can say more. Without it, use a NetworkPolicy.
 </Tip>
 
 ---
 
-## Dry Run and Applying
+## Review and Apply
 
-### Dry Run (Default)
-
-By default, `gen networkpolicy` runs in dry-run mode - it saves policies to files **without** applying them to the cluster:
-
-```bash
-kubectl kguardian gen netpol my-app -n prod --output-dir ./policies
-
-# Policies are saved but NOT applied
-# Review them first:
-cat ./policies/prod-my-app-standard-networkpolicy.yaml
-```
-
-<Note>
-Applying directly from the CLI is not implemented. Passing `--dry-run=false` currently behaves the same as dry-run — policies are only saved to files — and the CLI logs a warning to that effect. Apply the generated files with `kubectl apply -f`.
-</Note>
-
-### Recommended Workflow
-
-1. **Generate** policies in dry-run mode
-2. **Review** the generated YAML files, starting with the comment block at the top of each and any `# WARNING:` line
-3. **Test** in a staging environment
-4. **Apply** with kubectl after validation:
+1. **Review** the YAML, starting with the comment block at the top and any `# WARNING:` line.
+2. **Try it** as an [`AuditNetworkPolicy`](/concepts/audit-network-policy). kguardian reports what it would deny, and nothing is dropped.
+3. **Apply** it, in staging first:
 
 ```bash
-kubectl apply -f ./policies/
+kubectl apply -f my-app.yaml
 ```
 
 <Warning>
-**Use with caution!** Applying network policies can break communication if the observed traffic was incomplete. Always test in non-production first.
+A network policy breaks communication that was not observed. A backup that runs once a week is missing if you watched for a day.
 </Warning>
-
----
-
-## Advanced Options
-
-### Custom Output Directory
-
-Save policies to a specific location:
-
-```bash
-kubectl kguardian gen netpol my-app -n prod \
-  --output-dir /path/to/gitops/repo/network-policies
-```
-
-### Print to Stdout Only
-
-Skip file creation and just print the policy:
-
-```bash
-kubectl kguardian gen netpol my-app -n prod --output-dir=""
-```
-
-Useful for piping to other tools:
-
-```bash
-kubectl kguardian gen netpol my-app -n prod --output-dir="" | kubectl apply -f -
-```
 
 ---
 
@@ -425,7 +349,7 @@ Applied as generated, a policy with this warning protects the pod you generated 
 
 The same warning appears when the stored selector cannot be used: it names one of the labels above, or the pod's own labels do not contain it.
 
-A pod with no labels at all has nothing to select it by. The CLI then writes an empty `podSelector`, which selects every pod in the namespace, under a `# WARNING:` saying so. Do not apply that file.
+A pod with no labels at all has nothing to select it by. The policy then has an empty `podSelector`, which selects every pod in the namespace, under a `# WARNING:` saying so. Do not apply it.
 
 **Peers.** A peer that resolves to a pod follows the same rule. With a stored selector the rule allows every pod carrying those labels and has no comment. Selected by its own labels, the peer gets a comment above its rule, and that comment is a warning when the labels include one of the keys listed above:
 
@@ -671,14 +595,10 @@ Traffic to node IPs was not recorded by controllers up to 1.11.0 (see [Upgrading
 
 You have a 3-tier app: `frontend` → `backend` → `database`.
 
-```bash
-# Generate policies for all three
-kubectl kguardian gen netpol frontend -n myapp --output-dir ./policies
-kubectl kguardian gen netpol backend -n myapp --output-dir ./policies
-kubectl kguardian gen netpol database -n myapp --output-dir ./policies
+Choose the namespace `myapp` in the Policy Builder, download the three as `NetworkPolicy` in one file, review it and apply it:
 
-# Review and apply
-kubectl apply -f ./policies/
+```bash
+kubectl apply -f myapp-policies.yaml
 ```
 
 **Result:**
@@ -689,10 +609,6 @@ kubectl apply -f ./policies/
 ### Scenario 2: Multi-Namespace Communication
 
 Your app in `staging` talks to a shared database in `data`:
-
-```bash
-kubectl kguardian gen netpol my-app -n staging --output-dir ./policies
-```
 
 **Generated egress rule includes:**
 ```yaml
@@ -728,12 +644,10 @@ spec:
     - Egress
 EOF
 
-# 2. Generate allowlist policies
-kubectl kguardian gen netpol --all -n production \
-  --output-dir ./production-policies
+# 2. Download the policies of the namespace from the Policy Builder, and review them
 
-# 3. Apply allowlist policies
-kubectl apply -f ./production-policies/
+# 3. Apply them
+kubectl apply -f production-policies.yaml
 ```
 
 <Check>
@@ -746,11 +660,9 @@ Now your namespace runs default-deny — only explicitly observed communication 
 
 ### No Traffic Data
 
-**Symptom:** CLI says `no traffic data found for pod`, or the Policy Builder shows "No traffic observed, so this policy allows nothing"
+**Symptom:** the Policy Builder shows "No traffic observed, so this policy allows nothing"
 
-The CLI writes no file for a pod with no observed traffic. With `--all` or `-A` it logs the error and goes on with the other pods, so check which ones are missing.
-
-The Policy Builder in the UI does build a policy for such a workload, an explicit deny-all: `policyTypes: [Ingress, Egress]` with no rules (Cilium: `enableDefaultDeny` both true plus one empty rule `- {}` per direction, which the CiliumNetworkPolicy CRD requires). The CLI writes the same deny-all only when it has traffic but none of it gives a rule, for example when a pod only talked to itself. The Policy Builder marks it with a warning that cannot be dismissed and labels the button "Save Deny-All Policy". A workload whose traffic read failed is shown as "traffic read failed" in the picker rather than "0 conns"; that is not evidence it is idle.
+It builds a policy for such a workload all the same, an explicit deny-all: `policyTypes: [Ingress, Egress]` with no rules (Cilium: `enableDefaultDeny` both true plus one empty rule `- {}` per direction, which the CiliumNetworkPolicy CRD requires). It marks it with a warning that cannot be dismissed and labels the button "Save Deny-All Policy". From the API, such a policy has `flows: 0`. A workload whose traffic read failed is shown as "traffic read failed" in the picker rather than "0 conns"; that is not evidence it is idle.
 
 **Solutions:**
 1. Ensure the pod has been running for at least 5 minutes
@@ -787,11 +699,11 @@ The Policy Builder in the UI does build a policy for such a workload, an explici
 ---
 
 <CardGroup cols={2}>
-  <Card title="Generate Seccomp Profiles" icon="shield-check" href="/cli/gen-seccomp">
+  <Card title="Generate Seccomp Profiles" icon="shield-check" href="/guides/distributing-seccomp-profiles">
     Restrict syscalls based on observed behavior
   </Card>
-  <Card title="CLI Reference" icon="terminal" href="/cli/gen-networkpolicy">
-    Complete flag documentation
+  <Card title="Audit first" icon="scale-balanced" href="/concepts/audit-network-policy">
+    See what a policy would deny before it does
   </Card>
   <Card title="Policy Gallery" icon="images" href="/policy-gallery/index">
     Worked examples for nginx, Postgres, Prometheus, Istio, and more

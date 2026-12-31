@@ -174,7 +174,7 @@ fn traffic_content_key(e: &PodTraffic) -> TrafficContentKey {
 /// rows in pod_traffic AND a duplicate evaluator round-trip for each.
 ///
 /// It also has to happen on the way IN rather than at read time:
-/// `traffic_in_out_ip` is the value the advisor feeds back to
+/// `traffic_in_out_ip` is the value the policy generator feeds back to
 /// /pod/ip/<ip> and /svc/ip/<ip> to resolve a peer, so the stored form
 /// and the looked-up form have to agree. IPv4 is unaffected —
 /// canonicalisation is a no-op for it — so rows written before this
@@ -936,7 +936,7 @@ fn normalise_capture_level(posted: Option<String>, pod: &str) -> Option<String> 
 ///
 /// The derivation exists for the release skew in RELEASES.md — a
 /// controller predating the field still posts the Pod manifest, and
-/// `spec.hostNetwork` is exactly what the advisor already read out of
+/// `spec.hostNetwork` is exactly what the policy generator already read out of
 /// it. The API server omits the field when false, so a manifest
 /// without it is a non-host-network pod (`Some(false)`), not unknown.
 /// Only a missing/non-object manifest yields `None`, which

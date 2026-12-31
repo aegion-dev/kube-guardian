@@ -6,7 +6,7 @@ import { executeInProcessTool } from "./tools/execute.js";
 // the assistant's tools run IN-PROCESS here — this class no
 // longer talks to a separate mcp-server over MCP transport. It reaches the
 // broker directly and generates network policies / seccomp profiles itself
-// (src/tools/*), so neither the mcp-server nor the advisor-serve service is
+// (src/tools/*), so no other service is
 // in the path. The public surface (executeTool, getToolsCached,
 // getSystemPrompt, parseContext) is unchanged so the provider loops are
 // untouched, and the src/tools parity test proves every tool reproduces the
@@ -48,7 +48,7 @@ export class McpClient {
     try {
       return { data: JSON.parse(result.text) };
     } catch {
-      // Advisor tools return YAML/JSON text that is not necessarily a JSON
+      // Some tools return YAML/JSON text that is not necessarily a JSON
       // object — forward it as-is.
       return { data: result.text };
     }

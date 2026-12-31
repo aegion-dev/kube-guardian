@@ -196,7 +196,7 @@ fn fingerprint(
 /// The seccomp profile document — the shape `kubectl` and the container
 /// runtime expect for a `Localhost` profile file, and the shape of the
 /// CR's `spec` minus `workloadRef`. Matches the Go
-/// `advisor/pkg/k8s.SeccompProfile` so the two generators agree.
+/// the UI's and the assistant's, so the generators agree.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SeccompProfile {
     #[serde(rename = "defaultAction")]

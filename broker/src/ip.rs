@@ -9,7 +9,7 @@
 //! matches none of the others. Left unnormalised, a dual-stack peer
 //! whose address the eBPF probe rendered one way and the pod watcher
 //! rendered another simply never resolves — `/pod/ip/<ip>` 404s and
-//! the advisor silently degrades that flow from a podSelector to a
+//! the policy generator silently degrades that flow from a podSelector to a
 //! raw ipBlock, which is a weaker policy that nobody notices is wrong.
 //!
 //! The canonical form is `std::net::IpAddr`'s `Display` applied after
@@ -22,12 +22,12 @@
 //! preference. Every other side already un-maps:
 //!
 //!   * the controller (Rust, like the broker — the Go components are
-//!     the advisor and evaluator) routes every outbound address
+//!     the policy generator and evaluator) routes every outbound address
 //!     through `network::canonicalize_ip`, whose `wire_addr_to_ip` is
 //!     marked as the single un-mapping step for the whole eBPF
 //!     pipeline: the kernel side carries IPv4 v4-mapped so there is
 //!     one code path in BPF and no family discriminator on the wire;
-//!   * the advisor's `common.HostCIDR` renders through `addr.To4()`,
+//!   * the UI and the evaluator render an address in its shortest form,
 //!     because `::ffff:10.0.0.1/32` parses as the IPv6 prefix `::/32`
 //!     — a single-host rule silently widened to 2^96 addresses.
 //!
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn ipv4_mapped_is_unmapped_to_bare_ipv4() {
         // Contract check, not a formatting check. The controller
-        // un-maps at source and the advisor un-maps when rendering
+        // un-maps at source and the policy generator un-maps when rendering
         // CIDRs, so a broker that stored "::ffff:10.0.0.1" would write
         // a row that no lookup can find.
         assert_eq!(canonical_ip("::ffff:10.0.0.1"), "10.0.0.1");

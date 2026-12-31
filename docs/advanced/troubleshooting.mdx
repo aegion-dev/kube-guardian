@@ -64,7 +64,7 @@ kubectl get pods -n kguardian
 ### No Traffic Data
 
 **Symptoms:**
-- CLI says "No traffic data found"
+- The Policy Builder says "No traffic observed"
 - Empty response from `/pod/traffic/` endpoint
 
 **Solutions:**
@@ -114,42 +114,6 @@ kubectl get pods -n kguardian
 
 ---
 
-## CLI Issues
-
-### Can't Connect to Broker
-
-**Symptoms:**
-```
-Port forwarding failed
-Failed to setup port forwarding: ...
-```
-
-**Solution:**
-
-The CLI creates its own port-forward to the broker service — no
-manual port-forward is needed. Ensure you have permissions:
-
-```bash
-kubectl auth can-i create pods/portforward -n kguardian
-```
-
-The CLI looks for the Service `kguardian-broker` in the namespace
-`kguardian`, then for one called `broker`. If kguardian is installed in
-another namespace or with a renamed broker service, point the CLI at it:
-
-```bash
-kubectl kguardian gen netpol my-app --broker-namespace my-ns --broker-service my-broker
-```
-
-A manual port-forward is only needed when curling the broker API
-directly:
-
-```bash
-kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
-```
-
----
-
 ## Policy Generation Issues
 
 ### Generated Policy Too Permissive
@@ -182,9 +146,6 @@ Enable debug logging for more details:
 # For controller — verbosity is the RUST_LOG env var, which the
 # chart's DaemonSet template fixes to INFO. Override it directly:
 kubectl set env daemonset/kguardian-controller RUST_LOG=debug -n kguardian
-
-# For CLI
-kubectl kguardian gen netpol my-app --debug
 ```
 
 The `kubectl set env` override reverts on the next `helm upgrade`,

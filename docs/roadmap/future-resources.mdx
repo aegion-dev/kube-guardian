@@ -7,9 +7,9 @@ icon: "map"
 | Resource | State |
 |---|---|
 | `NetworkPolicy`, `CiliumNetworkPolicy` | [Generated](/guides/generating-network-policies) from observed traffic |
-| `AuditNetworkPolicy`, `AuditClusterNetworkPolicy` | [Evaluated](/concepts/audit-network-policy) against live traffic. `kguardian audit promote` turns one into a `NetworkPolicy` |
+| `AuditNetworkPolicy`, `AuditClusterNetworkPolicy` | [Evaluated](/concepts/audit-network-policy) against live traffic. The UI turns one into a `NetworkPolicy` |
 | `SeccompProfile` | [Exported](/guides/distributing-seccomp-profiles) from observed syscalls, and put on the nodes if you turn that on |
-| `securityContext` | A [patch](/cli/profile) for the Pod Security Standards checks a workload fails |
+| `securityContext` | A [patch](/concepts/workload-profile) for the Pod Security Standards checks a workload fails |
 | `ImageTrustPolicy`, Kyverno and policy-controller policies | [Generated](/concepts/image-trust-policy#generating-policies) from the signers of running images |
 | `resources` | [Suggested requests](/guides/resource-requests) to copy into your manifests |
 | AppArmor profiles | Planned |
@@ -47,12 +47,10 @@ Open questions:
 The Broker checks every workload against all 18 controls of the [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) and says which level it meets and which checks fail. A control for which the Controller sent no data, for example because it is an older version, is reported as unevaluated and never as passing.
 
 ```bash
-# The level, the failing checks and the rest of the workload's profile
-kubectl kguardian profile get production/Deployment/nginx
-
-# The changes to the securityContext that clear them, as a patch.
-# kguardian does not apply it.
-kubectl kguardian profile export production/Deployment/nginx --format pss
+# The level and the failing checks, with the changes to the securityContext that
+# clear them as a patch. kguardian does not apply it.
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  http://localhost:9090/workloads/production/Deployment/nginx/profile | jq .dimensions.podSecurity
 ```
 
 [Admission policies](/concepts/admission-policies) apply the same checks when someone applies a workload.

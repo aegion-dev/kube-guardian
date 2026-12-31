@@ -118,7 +118,7 @@ let server: http.Server;
 before(async () => {
   server = http.createServer((req, res) => {
     const urlPath = (req.url || "").split("?")[0];
-    // Advisor generate endpoints are keyed in fixtures without the query string.
+    // Endpoints are keyed in fixtures without the query string.
     const body = fixtures[urlPath] ?? COMPUTE_FIXTURES[urlPath] ?? POSTURE_FIXTURES[urlPath];
     if (body === undefined) { res.writeHead(404); res.end(); return; }
     if (typeof body === "string") { res.writeHead(200, { "Content-Type": "text/plain" }); res.end(body); return; }

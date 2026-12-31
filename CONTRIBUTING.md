@@ -36,7 +36,7 @@ Common type/component pairs:
 
 - `feat(controller): …` — new Controller feature (minor bump)
 - `fix(broker): …` — Broker bug fix (patch bump)
-- `feat(advisor)!: …` — breaking change in the CLI (major bump)
+- `feat(scan)!: …` — breaking change in the CI scanner (major bump)
 - `docs: …` — documentation-only changes
 - `chore(deps): …` — dependency updates (Renovate uses this)
 - `ci: …` — CI/CD changes
@@ -76,7 +76,7 @@ Before requesting review:
 
 ## Local development setup
 
-The monorepo builds via [`Taskfile.yaml`](./Taskfile.yaml) (run `task --list` for all targets) and each component lives in its own source directory: `controller/`, `broker/`, `frontend/`, `advisor/`, `evaluator/`, `llm-bridge/`, `charts/`.
+The monorepo builds via [`Taskfile.yaml`](./Taskfile.yaml) (run `task --list` for all targets) and each component lives in its own source directory: `controller/`, `broker/`, `frontend/`, `scan/`, `evaluator/`, `llm-bridge/`, `charts/`.
 
 Quick start:
 
@@ -96,11 +96,10 @@ If `task preflight` reports missing tooling, install the listed tools and re-run
 
 ## Style guide
 
-User-facing copy (READMEs, docs, CLI help text, error messages) follows the kguardian [Style Guide](./STYLE.md). Highlights:
+User-facing copy (READMEs, docs, help text, error messages) follows the kguardian [Style Guide](./STYLE.md). Highlights:
 
 - The product name is `kguardian` — lowercase, always.
 - Component nouns are capitalised proper nouns: **Controller**, **Broker**, **UI**.
-- The CLI is invoked as `kubectl kguardian <subcommand>`. Never `kguardian-cli`.
 - Banned marketing words: "made simple", "tailored", "zero-trust" (write "default-deny"), "powerful", "next-generation", "cutting-edge", "world-class", "say goodbye to …".
 - No emoji in headings; emoji is fine in tables or inline status markers.
 - The UI polls the Broker (~5 s cadence). Write "live view (polled, ~5s)" or "polled" — never an unqualified "real-time".

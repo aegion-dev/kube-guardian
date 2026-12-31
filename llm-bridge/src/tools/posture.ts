@@ -484,7 +484,7 @@ export function shrinkProfile(out: Rec, maxChars = MAX_RESPONSE_CHARS): Rec {
     workload: Object.fromEntries(Object.entries(key).map(([k, v]) => [k, clip(v)])),
     truncated: true,
     trimmed: [...trimmed, "everything except the workload key and posture (response too large)"],
-    note: `${out.note ?? PROFILE_NOTE} The profile was too large to return; ask the user to run kubectl kguardian profile get for the full view.`,
+    note: `${out.note ?? PROFILE_NOTE} The profile was too large to return; the user can see all of it under Workloads in the UI.`,
   };
   const withPosture = { ...minimal, posture: out.posture };
   if (JSON.stringify(withPosture).length <= maxChars) return withPosture;

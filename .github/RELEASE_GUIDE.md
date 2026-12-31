@@ -43,7 +43,7 @@ This is a quick reference for releasing kguardian components. For comprehensive 
 - `controller` - eBPF monitoring DaemonSet
 - `broker` - API server
 - `ui` - Web interface
-- `advisor` - kubectl plugin
+- `scan` - image scanner for CI
 - `chart` - Helm chart
 
 ### Examples

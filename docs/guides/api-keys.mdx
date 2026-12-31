@@ -21,9 +21,9 @@ except the access log, the list of API keys and the roles. `/v1/clusters` is [in
 - It expires, after a year at most, and can be revoked. It then stops working at once. With
   more than one Broker the others follow within seconds, or within a minute if one cannot reach the
   database.
-- What it reads, or is refused by the Broker, is in the [access log](/cli/access-log) under the key's
+- What it reads, or is refused by the Broker, is in the [access log](/guides/access-log) under the key's
   name, also what is not logged for people, such as lists of pods. The same request within an hour is
-  one entry with a count. The log has [limits](/cli/access-log#when-it-is-incomplete).
+  one entry with a count. The log has [limits](/guides/access-log#when-it-is-incomplete).
 - It may make 600 requests a minute to each Broker. After that it gets `429` with a `Retry-After`.
 
 kguardian stores only a hash of a key. It is shown once, when you make it. If it is lost, revoke it
@@ -49,11 +49,17 @@ kubectl -n kguardian patch secret kguardian-broker-auth -p \
   "{\"stringData\":{\"apikeys\":\"$(openssl rand -hex 32)\"}}"
 ```
 
-**On the command line**, with the `apikeys` or `admin` token from the Broker's token Secret in a file:
+**From a script**, with the `apikeys` or `admin` token from the
+[token Secret](/api-reference/introduction#where-the-tokens-come-from). The answer is the only time the key is shown:
 
 ```bash
-kubectl kguardian api-keys create grafana --expires-in-days 90 --broker-token-file token
+curl -fsS -X POST -H "Authorization: Bearer $APIKEYS" -H 'Content-Type: application/json' \
+  -d '{"name": "grafana", "expiresInDays": 90, "namespaces": ["shop"]}' \
+  http://localhost:9090/api-keys | jq -r .key > grafana.key
 ```
+
+Leave out `namespaces` for all of them. `GET /api-keys` lists the keys, also revoked and expired ones, and says when each was
+last used, to within a minute. `DELETE /api-keys/<id>` revokes one.
 
 ## The way in
 
@@ -89,19 +95,10 @@ Without it, and for what is about the cluster as a whole, such as nodes, the ans
 | `429` | Too many requests; wait as long as `Retry-After` says |
 | `503` | The Broker is busy or cannot check keys right now; try again |
 
-The CLI takes a key as well, so it works without access to the cluster for the commands that only
-read from the Broker:
-
-```bash
-export KGUARDIAN_BROKER_URL=https://kguardian.example.com/v1
-export KGUARDIAN_BROKER_TOKEN="$KGUARDIAN_API_KEY"
-kubectl kguardian compliance
-```
-
 ## Other clusters
 
 With [several clusters](/guides/several-clusters) in one UI, a key can be for some of the others too. Choose them when
-you make it, in the UI or with `--also-cluster staging`. In the UI you can only choose clusters
+you make it, in the UI or with `"clusters": ["staging"]` in the request. In the UI you can only choose clusters
 your role shows whole. A key you made before stays with its own cluster.
 
 ```bash
@@ -119,7 +116,7 @@ the other as the user `API key <name>`, as far as that one logs what people read
 for all clusters together.
 
 A key keeps the ids of its clusters. Before you give the id of a removed cluster to another one, revoke the keys that
-have it. kguardian does not check an id you pass to `--also-cluster`; the list of keys shows those that are not set up.
+have it. kguardian does not check an id in a request; the list of keys shows those that are not set up.
 
 `403` also means that the key is not for that cluster, or that there is none with that id. `502` means that the other
 cluster could not be reached, or refused kguardian's own token.

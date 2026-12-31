@@ -36,7 +36,7 @@ _Least-privilege Kubernetes security policies, generated from what your pods act
 
 kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes `NetworkPolicy`, `CiliumNetworkPolicy`, and seccomp profiles from what it sees — no hand-authored rules.
 
-The Controller, an eBPF DaemonSet, records the TCP and UDP connections and the syscalls of the pods on each node. The Broker keeps them in PostgreSQL, per pod and workload. DaemonSet pods and the namespaces `kube-system` and `kguardian` are left out by default. From that baseline the UI and the `kubectl kguardian` plugin write policies you review and apply yourself.
+The Controller, an eBPF DaemonSet, records the TCP and UDP connections and the syscalls of the pods on each node. The Broker keeps them in PostgreSQL, per pod and workload. DaemonSet pods and the namespaces `kube-system` and `kguardian` are left out by default. From that baseline the UI writes policies you review and apply yourself.
 
 The same baseline gives you findings per workload and a compliance report. If you turn it on, kguardian also tells you which vulnerable packages a container really uses, reports what a container did that its image or your policies did not foresee, and can refuse some of it. [Features](#-features) says what is on and what is off.
 
@@ -72,21 +72,21 @@ The same baseline gives you findings per workload and a compliance report. If yo
 - **Network policies.** A Kubernetes `NetworkPolicy` or a `CiliumNetworkPolicy` per pod, namespace or cluster, from the connections that were seen. The other end of a connection is identified when it is recorded, so a pod that later gets the same IP is not mistaken for it ([how](https://docs.kguardian.dev/concepts/peer-attribution)). A direction in which nothing was seen is left out of the policy and stays open; add a default-deny policy for the namespace.
 - **Audit before you enforce.** An `AuditNetworkPolicy` takes the same spec as a `NetworkPolicy`. The Evaluator reports the flows it would deny and drops nothing ([how](https://docs.kguardian.dev/concepts/audit-network-policy)).
 - **Seccomp profiles.** The syscalls of each workload as seccomp JSON or as a `SeccompProfile` CR. Every syscall is captured by default, which a profile you want to enforce needs. With `seccomp.distribute` the Controller also puts the profiles you apply on every node ([how](https://docs.kguardian.dev/guides/distributing-seccomp-profiles)).
-- **Findings per workload.** Pod Security Standards checks, network peers, syscalls, images and compute on one page, in the UI or with [`kubectl kguardian profile`](https://docs.kguardian.dev/cli/profile). What kguardian could not see is shown as `unknown`, not as a pass.
-- **Compliance report.** The same checks grouped by the controls of CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST. It is evidence for an assessment, not a certification, and several controls stay `unknown` until their source is on ([details](https://docs.kguardian.dev/cli/compliance)).
+- **Findings per workload.** Pod Security Standards checks, network peers, syscalls, images and compute on [one page](https://docs.kguardian.dev/concepts/workload-profile). What kguardian could not see is shown as `unknown`, not as a pass.
+- **Compliance report.** The same checks grouped by the controls of CIS, NSA/CISA, MITRE ATT&CK, PCI DSS, SOC 2, ISO 27001 and NIST. It is evidence for an assessment, not a certification, and several controls stay `unknown` until their source is on ([details](https://docs.kguardian.dev/concepts/compliance)).
 - **CPU and memory.** Live gauges, findings for throttled and starved pods, and suggested requests from what containers used ([gauges](https://docs.kguardian.dev/guides/compute-gauges), [requests](https://docs.kguardian.dev/guides/resource-requests)). Naming the neighbour that took the CPU needs `compute.contention.enabled`.
 
 ### Off until you turn it on
 
 | What it does | Where to start |
 | --- | --- |
-| Vulnerabilities and SBOMs of running images, from Trivy Operator or kguardian's own Grype matcher, ranked by whether the package is in use and the workload exposed | [vulns](https://docs.kguardian.dev/cli/vulns), [node catalog](https://docs.kguardian.dev/reference/node-catalog) |
+| Vulnerabilities and SBOMs of running images, from Trivy Operator or kguardian's own Grype matcher, ranked by whether the package is in use and the workload exposed | [vulnerabilities](https://docs.kguardian.dev/concepts/vulnerabilities), [node catalog](https://docs.kguardian.dev/reference/node-catalog) |
 | Who signed the running images, and which of them an `ImageTrustPolicy` would deny | [ImageTrustPolicy](https://docs.kguardian.dev/concepts/image-trust-policy) |
 | Ways into a workload from outside the cluster, and what an attacker would gain there | [Outside access](https://docs.kguardian.dev/guides/outside-access), [attack paths](https://docs.kguardian.dev/concepts/attack-paths) |
 | Reports of changed programs, logins and certificates, of known malware, and of the DNS names behind addresses | [File changes](https://docs.kguardian.dev/concepts/file-changes), [malware](https://docs.kguardian.dev/concepts/malware), [DNS names](https://docs.kguardian.dev/concepts/dns-names) |
 | Guards that report, or with `block` refuse, programs the image did not ship and connections your audit policies do not allow | [Exec guard](https://docs.kguardian.dev/concepts/exec-guard), [connection guard](https://docs.kguardian.dev/concepts/connection-guard) |
 | A warning, or with `Deny` a refusal, when someone applies a workload with unsafe settings or a known bad image | [Admission policies](https://docs.kguardian.dev/concepts/admission-policies) |
-| How kubelets and the control plane are configured, on your own nodes or on EKS, GKE and AKS, and the vulnerable packages of the nodes | [nodes](https://docs.kguardian.dev/cli/nodes), [managed clusters](https://docs.kguardian.dev/guides/managed-clusters) |
+| How kubelets and the control plane are configured, on your own nodes or on EKS, GKE and AKS, and the vulnerable packages of the nodes | [nodes](https://docs.kguardian.dev/guides/nodes), [managed clusters](https://docs.kguardian.dev/guides/managed-clusters) |
 | Alerts to Slack, Teams, PagerDuty, a webhook or mail, and reports by mail | [Alerts](https://docs.kguardian.dev/guides/alerts), [reports](https://docs.kguardian.dev/guides/reports) |
 | Owners, due dates and comments on findings, and Jira tickets for them | [Follow-ups](https://docs.kguardian.dev/guides/follow-ups) |
 | Roles by group and namespace, SCIM, read-only API keys, an access log and its export to a SIEM | [Roles](https://docs.kguardian.dev/guides/roles), [SCIM](https://docs.kguardian.dev/guides/scim), [API keys](https://docs.kguardian.dev/guides/api-keys), [SIEM](https://docs.kguardian.dev/guides/siem) |
@@ -108,7 +108,6 @@ graph LR
     DB[(PostgreSQL)]
     E[Evaluator<br/>Go]
     UI[Web UI<br/>React]
-    CLI[kubectl kguardian<br/>Go]
     S[Supplychain, optional<br/>Go]
 
     C -->|traffic + syscalls| B
@@ -116,14 +115,12 @@ graph LR
     B -->|flows| E
     E -->|would-deny verdicts| B
     UI --> B
-    CLI -->|generate policies| B
     S -.->|vulnerabilities, SBOMs, signatures| B
 
     style C fill:#4E3AD9,color:#fff
     style B fill:#6D5CE6,color:#fff
     style E fill:#6D5CE6,color:#fff
     style UI fill:#6D5CE6,color:#fff
-    style CLI fill:#3B2BA8,color:#fff
     style S fill:#6D5CE6,color:#fff
 ```
 
@@ -132,11 +129,11 @@ graph LR
 | **Controller** | Rust + eBPF (C) | DaemonSet | Records connections and syscalls on each node. Also holds the opt-in guards, file, DNS and node checks |
 | **Broker** | Rust (Actix) | Deployment + PostgreSQL | Stores what was observed, works out findings and serves the API |
 | **Evaluator** | Go | Deployment | Checks live flows against `AuditNetworkPolicy` CRDs and reports would-deny verdicts. The opt-in inventories (RBAC, network policies, outside access, cloud provider) run here too |
-| **CLI** (`kubectl kguardian`) | Go | kubectl plugin | Writes network policies and seccomp profiles to files, and reads findings, compliance, images and vulnerabilities |
 | **Web UI** | React + TypeScript | Deployment | Network map, findings, workload pages, images, compliance and the Policy Builder |
 | **LLM Bridge** | TypeScript | Optional Deployment | The assistant. Runs its tools in-process and can serve them to external MCP clients ([llm-bridge/README.md](llm-bridge/README.md)) |
 | **Supplychain** | Go | Optional Deployment | Reads Trivy Operator reports and image signatures. With `supplychain.grype.enabled` a second container matches SBOMs against the Grype database ([supplychain/README.md](supplychain/README.md)) |
 | **Cataloger** | Go | Optional sidecar of the Controller | Lists the packages of running containers on the node ([cataloger/README.md](cataloger/README.md)) |
+| **kguardian-scan** | Go | Program and GitHub Action | Scans an image in CI before it is deployed. Needs no cluster ([docs](https://docs.kguardian.dev/guides/scan-images-in-ci)) |
 
 ## 🚀 Quick Start
 
@@ -144,12 +141,11 @@ graph LR
 
 **Before you install:** the Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev ([Telemetry](#-telemetry)).
 
-Install the in-cluster components with Helm, then the `kubectl` plugin:
+Install it with Helm:
 
 ```bash
 helm install kguardian oci://ghcr.io/kguardian-dev/charts/kguardian \
   --namespace kguardian --create-namespace
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
 ```
 
 Open the UI at http://localhost:5173:
@@ -158,40 +154,21 @@ Open the UI at http://localhost:5173:
 kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
 ```
 
-Give the Controller some time to observe real traffic, then generate policies:
+Give the Controller some time to observe real traffic. Then open **Policy Builder** under **Tools**, pick a workload, and copy its `NetworkPolicy`, `CiliumNetworkPolicy` or seccomp profile, or download the policies of a whole namespace in one file. Review them, then apply them yourself with `kubectl apply -f`.
+
+A script gets the same from the Broker's [API](https://docs.kguardian.dev/api-reference/introduction):
 
 ```bash
-# NetworkPolicy for one pod, saved to ./policies
-kubectl kguardian gen networkpolicy my-pod -n default --output-dir ./policies
+kubectl -n kguardian port-forward svc/kguardian-broker 9090:9090 &
+TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
 
-# Cilium policies for every pod in a namespace
-kubectl kguardian gen netpol --all -n staging --type cilium --output-dir ./policies
-
-# Seccomp profiles for all pods in all namespaces
-kubectl kguardian gen seccomp -A --output-dir ./seccomp
+# NetworkPolicy for the pod my-pod
+curl -fsS -H "Authorization: Bearer $TOKEN" 'http://localhost:9090/pod/policy/my-pod?namespace=default' | jq -r .yaml
 ```
 
-Review the generated YAML, then apply it yourself (`kubectl apply -f ./policies`). For what the output looks like and how to wire it up, see the samples in [`examples/`](examples/): [`seccomp-profiles/`](examples/seccomp-profiles/) (`SeccompProfile` CRs, from audit mode to enforcing, and the pod `Localhost` reference) and [`audit-network-policy/`](examples/audit-network-policy/). Manual download, custom Helm values, Kind setup, verification, upgrades, and uninstall are covered in the [Installation Guide](https://docs.kguardian.dev/installation).
+What to do with them is shown in [`examples/`](examples/): [`seccomp-profiles/`](examples/seccomp-profiles/) and [`audit-network-policy/`](examples/audit-network-policy/).
 
-## 🛠️ Usage
-
-The plugin follows the standard `kubectl` command structure:
-
-```bash
-kubectl kguardian gen <networkpolicy|seccomp> [pod-name] [flags]
-```
-
-| Flag | Applies to | Description |
-| --- | --- | --- |
-| `-n, --namespace` | both | Namespace scope (defaults to current context namespace) |
-| `--all` | both | All pods in the selected namespace (`-a` shorthand: networkpolicy only) |
-| `-A, --all-namespaces` | both | All pods in all namespaces |
-| `--output-dir` | both | Directory for generated files (`network-policies` / `seccomp-profiles`) |
-| `-t, --type` | networkpolicy | `kubernetes` (default) or `cilium` |
-| `--dry-run` | networkpolicy | `true` (default). Applying from the CLI is not implemented: it only writes files, whatever you set |
-| `--default-action` | seccomp | Action for unlisted syscalls: `SCMP_ACT_ERRNO` (default), `SCMP_ACT_LOG`, `SCMP_ACT_KILL` |
-
-The plugin also reads what the Broker knows: `profile`, `compliance`, `images`, `vulns`, `nodes`, `compute findings` and `access-log`. All commands are in the [CLI docs](https://docs.kguardian.dev/cli/overview).
+The `kubectl kguardian` plugin was removed in chart 1.30.0. [What replaces each command](https://docs.kguardian.dev/reference/removed-cli).
 
 ## 🤖 AI Assistant
 

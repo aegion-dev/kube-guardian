@@ -62,9 +62,23 @@ now.
 - `frontend.ingress.apiPath` no longer does anything: `/api` goes to the UI,
   which adds the token. If a route of your own sends `/api` to the Broker, send it
   to the UI as well.
-- Scripts that call the Broker need the `read` token. `kubectl kguardian` from
-  this release finds it if you may read the Secret. Prometheus needs none.
+- Scripts that call the Broker need the `read` token from the Secret. An old
+  `kubectl kguardian` takes it in `KGUARDIAN_BROKER_TOKEN`. Prometheus needs none.
 - To leave things as they were, set `broker.auth.enabled: false`.
+
+### `kubectl kguardian` is gone
+
+There is no new version of the kubectl plugin. What it did is in the UI, and in the
+Broker's API for scripts. [What replaces each command](https://docs.kguardian.dev/reference/removed-cli)
+is in the docs. Look for it in your pipelines:
+
+- `images scan` is a program of its own now, `kguardian-scan`, with the same flags
+  and exit codes. There is a GitHub Action for it.
+- `--fail-on` for an image that runs already has no direct replacement. Ask the API, and
+  fail when it has no data as well.
+
+Version 1.12.0 can still be downloaded, but gets no more fixes. It needs the
+Broker's `read` token in `KGUARDIAN_BROKER_TOKEN` now.
 
 ### More connections are recorded
 
@@ -155,11 +169,10 @@ generate its policy, and check the policies you already apply.
 
 ### Generate seccomp profiles again
 
-`kubectl kguardian gen seccomp`, the assistant and the UI's editor for a pod made a profile from what was seen
+The assistant, the UI's editor for a pod and `kubectl kguardian gen seccomp` made a profile from what was seen
 of one pod since the Controller last started. Such a list can lack most of what the
-pod needs, and the profile blocks the rest. They use everything its workload has
-done now, and without `--default-action` a profile only logs when some may still be
-missing. The profiles exported for a workload were right.
+pod needs, and the profile blocks the rest. The assistant and the UI use everything its
+workload has done now, and a profile only logs when some may still be missing. The profiles exported for a workload were right.
 
 ### If `namespace.name` is not the namespace you install into
 
@@ -232,10 +245,9 @@ the table is locked while it runs.
 
 ### Network policies come from the Broker
 
-The UI, `kubectl kguardian` and the assistant used to have a generator each. They
-now show the policy the Broker makes, so all three give the same one. The UI, the
-assistant and the plugin of this release need this release's Broker for that: if you
-pin image tags, raise the Broker first. An older plugin keeps working.
+The UI and the assistant used to have a generator each. They
+now show the policy the Broker makes, so both give the same one. They need this release's
+Broker for that: if you pin image tags, raise the Broker first.
 
 In the UI a policy for a pod without labels used to select `app: <pod name>`, a
 label the pod does not have. It now selects the whole namespace and warns about it, as
@@ -980,8 +992,7 @@ Deployments no longer exist.
 removes the `kguardian-mcp-server` and `kguardian-advisor` Deployments (plus
 their Services / ServiceAccounts). This is expected and safe — the assistant
 loses no capability; the work simply moved into `llm-bridge`. No data is
-touched. The advisor **CLI / kubectl-plugin** is unaffected: it ships as its
-own released binary and never ran in the cluster.
+touched.
 
 The retired `mcpServer.*` and `advisor.*` values keys are now inert. They are
 still accepted so an old values file keeps rendering, but they no longer

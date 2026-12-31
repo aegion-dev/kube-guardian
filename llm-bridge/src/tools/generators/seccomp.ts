@@ -1,8 +1,5 @@
-// In-process seccomp profile generator. The assistant generates seccomp
-// profiles itself instead of proxying to the advisor service, so the advisor
-// Deployment can be retired. This is the same pure function as the frontend's
-// buildSeccompProfile (frontend/src/utils/seccompProfileGenerator.ts) and the
-// advisor Go BuildSeccompProfile — all three are locked to the shared G2
+// In-process seccomp profile generator. This is the same pure function as the frontend's
+// buildSeccompProfile (frontend/src/utils/seccompProfileGenerator.ts) : both are locked to the shared
 // fixtures (test/fixtures/generators/seccomp), which is what guarantees one
 // behavior everywhere without a shared build (the per-package Docker contexts
 // make a monorepo workspace deploy-risky).
@@ -44,9 +41,8 @@ export function buildSeccompProfile(syscalls: string[], arch: string): SeccompPr
  */
 const PERMISSIVE_ACTIONS: ReadonlySet<string> = new Set(["SCMP_ACT_ALLOW", "SCMP_ACT_LOG"]);
 
-/** Reject a profile that would be unusable if applied — a faithful port of the
- *  advisor's k8s.ValidateProfile (pkg/k8s/seccomp.go), which the retired
- *  advisor serve handler ran after building. Without it an unrecognized `arch`
+/** Reject a profile that would be unusable if applied — the same check
+ *  as the UI's. Without it an unrecognized `arch`
  *  yields `architectures: []` and the generator would silently hand back a
  *  broken profile (its own comment warned "the MCP generate_seccomp_profile
  *  tool silently returns a broken profile"). Throw a clear, actionable error
@@ -94,7 +90,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /** The row to build from in a broker GET /pod/syscalls/{name} response, or
  *  null when it holds none. The broker answers with a JSON ARRAY of rows
- *  (pod_syscalls_by_name loads a Vec), as the advisor and the frontend read
+ *  (pod_syscalls_by_name loads a Vec), as the frontend reads
  *  it; a bare object was only ever the shape of a test fixture, and reading
  *  the array as one left `syscalls` and `arch` empty, so every call failed
  *  with "unrecognized architecture". A broker
@@ -108,7 +104,7 @@ export function brokerSyscallRow(data: unknown, namespace?: string): BrokerSysca
   return rows.find((r) => namespace !== undefined && r.pod_namespace === namespace) ?? rows[0] ?? null;
 }
 
-/** The syscall names a row lists: comma-split matching the advisor, empty
+/** The syscall names a row lists: comma-split, empty
  *  entries dropped. None when `syscalls` is empty or not a string. */
 function syscallNames(row: BrokerSyscallRow): string[] {
   const raw = typeof row.syscalls === "string" ? row.syscalls : "";
@@ -116,9 +112,9 @@ function syscallNames(row: BrokerSyscallRow): string[] {
 }
 
 /** Build a profile from one /pod/syscalls row ({ syscalls: "a,b,c", arch }).
- *  Comma-split matching the advisor, empty entries dropped. Validated before
+ *  Comma-split, empty entries dropped. Validated before
  *  return so an unknown arch errors instead of producing a silently unusable
- *  profile (mirrors the advisor build-then-validate flow). `defaultAction`
+ *  profile. `defaultAction`
  *  replaces the generator's SCMP_ACT_ERRNO for an audit-only profile. */
 export function seccompFromSyscallRow(row: BrokerSyscallRow, defaultAction?: string): SeccompProfile {
   const arch = typeof row.arch === "string" ? row.arch : "";

@@ -70,7 +70,7 @@ one that is not, instead of everything.
 
 ## The access log in the UI
 
-The Broker can keep a [log](/cli/access-log) of who read, exported or changed something. A role with
+The Broker can keep a [log](/guides/access-log) of who read, exported or changed something. A role with
 `accessLog: true` gets it as a page under **Tools**, with filters for the person, the time and what
 was done. Give it to few people: it says what their colleagues looked at. Reading it is logged too.
 
@@ -100,7 +100,7 @@ values, and give it to as few people.
   only then does the UI server hold the token for it. Take such a right out of the values later, or a cluster, and a role made
   here that names it gives nobody anything until you change it. The page says which.
 - Each change is kept with who made it and when, under **Last changes**, and is in the
-  [access log](/cli/access-log).
+  [access log](/guides/access-log).
 - Take `editRoles` out of the values, and none of the roles made in the UI counts any more. They are kept, and count again when
   you put it back.
 - They are in kguardian's database, not in Git. [Restoring a backup](/guides/backup-and-upgrade) brings back the roles
@@ -152,7 +152,7 @@ set. Without it, someone you remove from a group keeps the role until their sess
 after a week unless you set `--cookie-expire`. The UI server itself keeps an answer for 30 seconds.
 While oauth2-proxy cannot be reached, everything is refused.
 
-The name in the [access log](/cli/access-log) is then the one that was checked.
+The name in the [access log](/guides/access-log) is then the one that was checked.
 
 ## What roles do not do
 

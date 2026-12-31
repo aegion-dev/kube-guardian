@@ -135,18 +135,18 @@ A container that requests too little is the usual reason that it starves. What
 to request instead is under **Resources**; see
 [CPU and Memory Requests](/guides/resource-requests).
 
-## From the CLI
+## From a script
 
 ```bash
-# Every finding in a namespace
-kubectl kguardian compute findings -n payments
-
-# Everything on one node, as JSON
-kubectl kguardian compute findings --node worker-3 -o json
+# Every finding in a namespace; ?node=worker-3 for one node
+curl -s -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/compute/findings?namespace=payments' |
+  jq '.findings[] | select(.kind == "noisy-neighbor")'
 ```
 
-See [`compute findings`](/cli/compute-findings). The command reads
-`GET /compute/findings` on the broker, the same endpoint the UI uses.
+The UI uses the same endpoint. `truncated` says that there are more findings than were sent, and
+`history_disabled` that `compute.retentionDays` is 0, so there can be none. The fields are in the
+[compute reference](/reference/compute#findings-response).
 
 ## From the assistant
 

@@ -3,7 +3,7 @@ import { isPrivateAddress, isValidCidr, peerCIDR } from './ipCidr';
 
 // The UI cannot use node:net (it is browser code), so ipCidr hand-rolls both the
 // address validation and the canonical serialization. These cases pin that
-// parser to the semantics of the advisor's Go reference, common.HostCIDR
+// parser to the semantics of the Go parser this was modelled on
 // (net.ParseIP -> To4 -> String): the mask must follow the address family, the
 // emitted text must be RFC 5952 canonical rather than whatever was observed, and
 // anything that is not a clean address literal must come back null so the

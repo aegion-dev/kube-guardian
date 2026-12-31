@@ -29,8 +29,8 @@ defense-in-depth for non-controller writers.
 ```
 
 `service_spec` is an opaque JSON blob storing the full Service
-object — selector + ports are the parts the advisor's and the
-llm-bridge's NetworkPolicy generators actually read. The chart's
+object — selector + ports are the parts the
+NetworkPolicy generator actually reads. The chart's
 broker stores the full spec so future tooling can query other
 fields without a controller round-trip.
 
@@ -59,9 +59,9 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/sv
 
 ## GET /svc/ip/&#123;ip&#125;
 
-Get a single service by cluster IP. Used by the advisor when
+Get a single service by cluster IP. Used when
 resolving a peer IP to a Service selector during NetworkPolicy
-generation — the advisor falls back to per-pod lookup if no
+generation, which falls back to per-pod lookup if no
 Service matches.
 
 ```bash
@@ -81,5 +81,4 @@ curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/sv
 ```
 
 A 404 with body `"No data found"` is returned when no row matches
-(the advisor handles this by falling through to its pod-lookup
-path).
+(policy generation then looks for a pod).

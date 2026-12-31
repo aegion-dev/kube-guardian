@@ -3,7 +3,7 @@ title: "Send the access log to a SIEM"
 description: "Have every entry of the access log arrive in Splunk, Datadog, Elastic or anything that takes JSON over HTTP"
 ---
 
-kguardian can send its [access log](/cli/access-log) on as it is written: who read or exported a
+kguardian can send its [access log](/guides/access-log) on as it is written: who read or exported a
 report, what was changed, who was refused, and everything done with an
 [API key](/guides/api-keys). You then have a copy that nobody with access to kguardian's database can
 change, next to your other logs.
@@ -89,7 +89,7 @@ does not, send to a Vector or Fluent Bit in the cluster.
 The log counts repeats of the same request instead of listing each. The first is sent at once. The
 repeats follow in a second entry with the same `id` when their time is over: five minutes, an hour
 for API keys and a day for kguardian's own components. `count` is only what was not sent before, so
-adding up `count` gives the number of requests, as long as no entry arrived twice. [How far to trust each field](/cli/access-log#who-it-was)
+adding up `count` gives the number of requests, as long as no entry arrived twice. [How far to trust each field](/guides/access-log#who-it-was)
 is the same as in the log itself.
 
 ## When the receiver is away

@@ -169,9 +169,8 @@ const handlers: Record<string, Handler> = {
     }
     return warnings.length > 0 ? `${warnings.join("\n")}\n${yaml}` : yaml;
   },
-  // Seccomp is generated in-process from the pod's observed syscalls — no
-  // advisor hop. Returned as pretty JSON: the profile (G2-locked to the
-  // frontend and advisor-CLI generators) beside the capture tier it was
+  // Seccomp is generated in-process from the pod's observed syscalls. Returned as pretty JSON: the profile (held to the
+  // same fixtures as the frontend's generator) beside the capture tier it was
   // built from. /pod/syscalls carries no tier, so it is read off the pod
   // record; a record that cannot be read leaves the tier unknown, which is
   // never treated as full (seccompForPod).

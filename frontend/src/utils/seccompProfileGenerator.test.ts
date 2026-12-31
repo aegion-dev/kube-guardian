@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildSeccompProfile, validateSeccompProfile } from './seccompProfileGenerator';
 
-// Parity with the advisor's k8s.ValidateProfile and the llm-bridge assistant's
+// Parity with the llm-bridge assistant's
 // validateSeccompProfile: an unrecognized CPU arch must be rejected rather than
 // yielding a silently-unusable profile. buildSeccompProfile stays pure (the G2
 // fixtures assert its output); validation is a separate, explicit step.

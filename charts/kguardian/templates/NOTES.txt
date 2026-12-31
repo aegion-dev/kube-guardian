@@ -68,8 +68,7 @@ does not authenticate them. Turn auth on, and Helm makes the tokens:
 {{- else if not .Values.broker.auth.existingSecret }}
 
 Broker API auth: ON, with the tokens in Secret "{{ include "kguardian.brokerAuthSecret" . }}". The UI and
-the other components have theirs, and kubectl kguardian finds it if you may read
-that Secret.
+the other components have theirs. A script needs the key `read` of that Secret.
 {{- if not (lookup "v1" "Namespace" "" "kube-system") }}
 This render could not look at a cluster, so it has NO such Secret, and the pods wait
 until you make it:
@@ -116,10 +115,8 @@ The audit-mode evaluator is enabled. Define AuditNetworkPolicies as
 you would NetworkPolicies; kguardian will report would-deny verdicts
 on .status.evaluation and via the broker's /audit/verdicts endpoint
 without actually dropping traffic. When you're satisfied with an
-audit's results, promote it to an enforced policy:
-  kguardian audit promote <name> -n <ns> | kubectl apply -f -
-For cluster-scoped policies (AuditClusterNetworkPolicy):
-  kguardian audit promote-cluster <name> | kubectl apply -f -
+audit's results, "Enforce a policy" under Audit Verdicts in the UI writes
+the NetworkPolicy for you to apply.
 {{- end }}
 {{- if .Values.supplychain.enabled }}
 

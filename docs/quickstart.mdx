@@ -60,17 +60,7 @@ kubectl -n kguardian port-forward svc/kguardian-frontend 5173:5173
 
 Open http://localhost:5173 and leave the command running in its own terminal. **Network Map** shows the pods of a namespace and their connections. **Health** under **Tools** says which parts of kguardian are on and whether they deliver.
 
-## Step 3: Install the CLI plugin
-
-```bash
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/kguardian-dev/kguardian/main/scripts/quick-install.sh)"
-
-kubectl kguardian --version
-```
-
-The script downloads the latest release and puts it into `/usr/local/bin`. To download a binary yourself and verify it, or to build it, see [Install the CLI plugin](/installation#install-the-cli-plugin).
-
-## Step 4: Run something and let kguardian watch
+## Step 3: Run something and let kguardian watch
 
 kguardian only knows what happens while it runs. Start a web server and a pod that calls it:
 
@@ -100,22 +90,28 @@ POD=$(kubectl get pod -n default -l app=nginx -o jsonpath='{.items[0].metadata.n
 echo "$POD"
 ```
 
-The two pods now appear on the map, in the namespace `default`. To look at the raw data instead, ask the Broker:
+The two pods now appear on the map, in the namespace `default`. The steps below ask the Broker, so that you can copy
+them. It needs a port-forward and its read token:
 
 ```bash
 kubectl port-forward -n kguardian svc/kguardian-broker 9090:9090 &
 export KGUARDIAN_BROKER_TOKEN="$(kubectl -n kguardian get secret kguardian-broker-auth -o jsonpath='{.data.read}' | base64 -d)"
+
+# The connections of the pod as they are stored
 curl -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" http://localhost:9090/pod/traffic/$POD
 ```
 
 For a workload of your own, wait until it has done all it normally does, including backups and scheduled jobs. What it did not do in that time is missing from the policy.
 
-## Step 5: Generate a network policy
+## Step 4: Generate a network policy
+
+In the UI, open **Policy Builder** under **Tools** and pick the pod. The same policy from the Broker, saved to a file:
 
 ```bash
-kubectl kguardian gen networkpolicy "$POD" -n default --output-dir ./policies
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  "http://localhost:9090/pod/policy/$POD?namespace=default" | jq -r .yaml > nginx-policy.yaml
 
-cat ./policies/default-$POD-standard-networkpolicy.yaml
+cat nginx-policy.yaml
 ```
 
 The file looks like this, with the name of your pod:
@@ -159,10 +155,10 @@ There is no `egress` section, because nginx opened no connection of its own. A d
 
 ### Apply it
 
-The CLI only writes files. Applying from the CLI is not implemented, and `--dry-run=false` changes nothing. Read the file, then apply it:
+kguardian does not apply it for you. Read the file, then apply it:
 
 ```bash
-kubectl apply -f ./policies/default-$POD-standard-networkpolicy.yaml
+kubectl apply -f nginx-policy.yaml
 ```
 
 Check that the allowed connection still works, and that another pod is refused:
@@ -176,13 +172,17 @@ The second one times out if your network plugin enforces policies.
 
 For a workload that matters, try the policy as an [`AuditNetworkPolicy`](/concepts/audit-network-policy) first. kguardian then reports what it would deny and nothing is dropped.
 
-## Step 6: Generate a seccomp profile
+## Step 5: Generate a seccomp profile
+
+The Policy Builder has it under seccomp, for the pod you picked. From the Broker, for the Deployment and as the plain JSON the
+kubelet reads:
 
 ```bash
-kubectl kguardian gen seccomp "$POD" -n default \
-  --default-action SCMP_ACT_LOG --output-dir ./seccomp
+curl -fsS -H "Authorization: Bearer $KGUARDIAN_BROKER_TOKEN" \
+  'http://localhost:9090/seccomp/profiles/default/Deployment/nginx/export?format=json&defaultAction=SCMP_ACT_LOG' |
+  jq .spec > nginx-seccomp.json
 
-cat ./seccomp/$POD-seccomp.json
+cat nginx-seccomp.json
 ```
 
 The file has one rule with every syscall that was seen. Shortened, it looks like this:
@@ -208,7 +208,7 @@ The file has one rule with every syscall that was seen. Shortened, it looks like
 }
 ```
 
-With `SCMP_ACT_LOG`, a syscall that is not on the list is logged and still works. Without that flag the CLI writes `SCMP_ACT_ERRNO`, which refuses it. Start with the first, and change to the second when nothing is logged any more.
+With `SCMP_ACT_LOG`, a syscall that is not on the list is logged and still works. `SCMP_ACT_ERRNO` refuses it instead. Start with the first, and change to the second when nothing is logged any more.
 
 ### Get it onto the nodes
 
@@ -234,12 +234,13 @@ spec:
 kubectl delete networkpolicy "$POD-standard-policy" -n default
 kubectl delete deployment,service nginx -n default
 kubectl delete pod curl-pod -n default
+kill %1 # the port-forward
 ```
 
 ## If something does not work
 
 <AccordionGroup>
-  <Accordion icon="triangle-exclamation" title="no traffic data found for pod">
+  <Accordion icon="triangle-exclamation" title="The policy has no rules, or the Broker does not know the pod">
     - Check the name. It is the pod's, not the Deployment's.
     - Send a request to the pod and try again after a minute.
     - Pods of a DaemonSet and pods in `kube-system` and `kguardian` are not recorded by default.
@@ -260,14 +261,14 @@ kubectl delete pod curl-pod -n default
     ```
   </Accordion>
 
-  <Accordion icon="triangle-exclamation" title="The CLI cannot connect to the Broker">
-    The CLI opens a port-forward to the Broker itself. You need permission for that:
+  <Accordion icon="triangle-exclamation" title="curl cannot connect, or gets 401">
+    The port-forward has to run, and you need permission for it:
 
     ```bash
     kubectl auth can-i create pods/portforward -n kguardian
     ```
 
-    If kguardian runs in another namespace, name it with `--broker-namespace`. If Broker authentication is on, the CLI needs the [read token](/cli/overview#global-flags).
+    A `401` means that `KGUARDIAN_BROKER_TOKEN` is missing or wrong. See [Authentication](/api-reference/introduction#authentication).
   </Accordion>
 </AccordionGroup>
 

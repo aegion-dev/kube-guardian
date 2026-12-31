@@ -120,7 +120,7 @@ pub struct PolicyDropEvent {
 /// ADDRESS. The kernel side deliberately has a single representation —
 /// 16 bytes, IPv4 carried v4-mapped — so there is one code path in BPF
 /// and no family discriminator on the wire. Everything downstream of
-/// here (the broker's pod/service correlation, the advisor's policy
+/// here (the broker's pod/service correlation, the policy
 /// generation) matches addresses as strings against `pod_ip` /
 /// `svc_ip`, which are plain dotted quads for IPv4. An address that
 /// escapes still spelled "::ffff:10.0.0.1" matches no pod anywhere and

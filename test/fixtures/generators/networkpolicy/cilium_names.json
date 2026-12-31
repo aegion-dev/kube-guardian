@@ -1,5 +1,5 @@
 {
-  "about": "DNS names in place of addresses. Input for the advisor and the assistant; both must write cilium_names.golden.yaml.",
+  "about": "DNS names in place of addresses. Input for the assistant, which must write cilium_names.golden.yaml.",
   "service": {
     "svc_ip": "10.96.0.10",
     "svc_name": "kube-dns",

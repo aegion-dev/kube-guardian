@@ -167,8 +167,8 @@ no runtime understands it and the Controller writes it to the node file as
 
 ## Without the CR
 
-`kubectl kguardian gen seccomp <pod> --default-action SCMP_ACT_LOG` writes the
-same allowlist as plain seccomp JSON for a single pod. You can place that file
+`GET /seccomp/profiles/<namespace>/<kind>/<name>/export?format=json&defaultAction=SCMP_ACT_LOG`
+has the same allowlist as plain seccomp JSON under `.spec`. You can place that file
 under `<kubeletRoot>/seccomp/` on each node yourself.
 
 ## Further reading

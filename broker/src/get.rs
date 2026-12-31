@@ -91,7 +91,7 @@ pub struct PodTrafficQuery {
 /// just *above* the mcp-server's 10 MB response ceiling it was chosen to stay
 /// under — a caller passing an explicit `?limit=20000` can still overrun it.
 /// The 5000 default has ample margin, which is why the cap is left where it
-/// is rather than lowered: lowering it would silently shorten the advisor's
+/// is rather than lowered: lowering it would silently shorten the policy generator's
 /// cluster-wide read and produce policies with missing rules. Anyone sizing
 /// limits from this comment should use 572 B/row, and re-derive it from that
 /// test rather than estimating.
@@ -202,7 +202,7 @@ pub async fn get_pod_details(
     // charged a flat reservation rather than an exact `rows x cost` estimate
     // because the row count is not known until the query has already run, and
     // adding a row cap here would silently shorten the pod inventory the
-    // advisor derives podSelectors from. Bounded by cluster size (thousands)
+    // policy generator derives podSelectors from. Bounded by cluster size (thousands)
     // rather than telemetry accumulation (millions), so the reservation
     // over-charges a small cluster and under-charges an unusually large one;
     // see read_budget::ASSUMED_MAX_PODS for why that trade is acceptable
@@ -258,9 +258,9 @@ pub async fn get_pod_details(
 }
 
 /// Reduce a stored Pod manifest to just the fields consumers need: `labels`,
-/// `uid`, `name` and `namespace` under metadata (the advisor uses labels for
+/// `uid`, `name` and `namespace` under metadata (policy generation uses labels for
 /// the policy podSelector and uid for peer attribution; the frontend the same)
-/// and `spec.hostNetwork` (the advisor's Cilium generator reads it to skip
+/// and `spec.hostNetwork` (the Cilium generator reads it to skip
 /// host-networked / node-IP pods). A host-network pod also keeps its NAMED
 /// container ports (`spec.containers[].ports[]` reduced to name,
 /// containerPort, protocol): the policy generators resolve a Service's named
@@ -275,7 +275,7 @@ pub(crate) fn compact_pod_obj(v: &mut serde_json::Value) {
     if let Some(obj) = v.as_object_mut() {
         // Preserve only spec.hostNetwork, dropping the rest of spec. When the
         // manifest has no spec.hostNetwork (the common, non-host-networked
-        // case — the field is omitempty), drop spec entirely; the advisor then
+        // case — the field is omitempty), drop spec entirely; the policy generator then
         // deserializes HostNetwork=false, which is correct.
         let host_network = obj
             .get("spec")
@@ -308,7 +308,7 @@ pub(crate) fn compact_pod_obj(v: &mut serde_json::Value) {
             // that repeatedly OOM-killed a 4 GiB broker.
             //
             // These four are what consumers actually read off the manifest:
-            // `labels` (advisor podSelectors, frontend policy generation),
+            // `labels` (podSelectors, frontend policy generation),
             // `uid` (peer attribution in both) and `name`/`namespace`.
             // A key that is absent is simply absent: every consumer
             // deserializes this into a type whose other fields default.
@@ -354,7 +354,7 @@ fn named_container_ports(spec: Option<&serde_json::Value>) -> Vec<serde_json::Va
 }
 
 /// Reduce a stored Service manifest to the fields consumers read — `spec`
-/// carries the selector (advisor/frontend) and ports (mcp-server/frontend) —
+/// carries the selector (policy generation) and ports (mcp-server/frontend) —
 /// dropping status (loadBalancer, etc.) and metadata.managedFields. Operates in
 /// place; non-object values are left untouched. Applied at write time so the
 /// bulk never reaches storage.
@@ -830,7 +830,7 @@ pub fn pod_ip_at(
 /// single address — for a dual-stack pod, whichever family kubelet
 /// reports as primary — so a peer observed on the other family never
 /// resolved to a pod at all. That failure is invisible rather than
-/// loud: a `None` here is also how the advisor learns a peer is
+/// loud: a `None` here is also how the policy generator learns a peer is
 /// genuinely external, so instead of erroring, policy generation
 /// quietly degrades the flow from a podSelector to a raw ipBlock.
 ///
@@ -888,7 +888,7 @@ pub async fn get_pod_traffic_name(
     // same: `pod_traffic_by_name` carries the identical 20000-row ceiling, so
     // a per-pod read of a pathological pod (the direction-heuristic artifact
     // that accumulated tens of thousands of one-port rows per peer) costs the
-    // same ~50 MiB. It is also called once per pod by the advisor's policy
+    // same ~50 MiB. It is also called once per pod by the policy
     // generator, so it is the endpoint most likely to be issued concurrently
     // — the exact shape that turns a per-request bound into an aggregate
     // overrun.
@@ -920,8 +920,8 @@ pub fn pod_traffic_by_name(
 ) -> Result<Found<Vec<PodTraffic>>, DbError> {
     use schema::pod_traffic::dsl::*;
     // See pod_traffic() for the (time_stamp DESC, uuid DESC) rationale.
-    // This is also what the advisor's policy generator reads via
-    // /pod/traffic/{name}; the dedup-then-sort on the advisor side
+    // This is also what the policy generator reads via
+    // /pod/traffic/{name}; the dedup-then-sort on the policy generator side
     // (deduplicatePorts) already produces deterministic YAML, but
     // stable input here means simpler reasoning + fewer surprises if
     // a future generator change becomes input-order sensitive.
@@ -1467,7 +1467,7 @@ mod tests {
         );
         assert_eq!(meta.get("name").and_then(|x| x.as_str()), Some("web-1"));
         assert_eq!(meta.get("namespace").and_then(|x| x.as_str()), Some("prod"));
-        // uid is read for peer attribution by both the advisor and the
+        // uid is read for peer attribution by both policy generation and the
         // frontend, so it has to survive the allowlist.
         assert_eq!(
             meta.get("uid").and_then(|x| x.as_str()),
@@ -1543,7 +1543,7 @@ mod tests {
 
     #[test]
     fn compact_svc_spec_keeps_spec_drops_status() {
-        // The Service slim must keep spec (selector + ports — read by advisor,
+        // The Service slim must keep spec (selector + ports — read by policy generation,
         // mcp-server, and the frontend) while dropping status and managedFields.
         let mut v = serde_json::json!({
             "metadata": {

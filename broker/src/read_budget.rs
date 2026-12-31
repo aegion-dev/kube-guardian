@@ -48,7 +48,7 @@
 //!   a server-side cursor; it does not remove the need for this bound.
 //! - **Lower the hard row cap.** Does not fix the concurrency-vs-memory
 //!   disconnect (N concurrent reads at any cap is still unbounded in
-//!   aggregate), and it silently truncates the advisor's cluster-wide read —
+//!   aggregate), and it silently truncates the policy generator's cluster-wide read —
 //!   producing a policy with missing rules, which is precisely the failure
 //!   this project exists to prevent.
 //! - **Derive the pool size from a memory budget.** The pool is a DB-contention
@@ -153,7 +153,7 @@ pub const COMPUTE_ROW_COST_BYTES: u64 = 1_024;
 /// These endpoints have no row limit, so their cost cannot be computed from a
 /// caller-supplied `limit` the way the traffic endpoints' can. Rather than
 /// adding a row cap — which would silently truncate the pod inventory the
-/// advisor builds policies from — they charge a flat reservation sized from
+/// policy generator builds policies from — they charge a flat reservation sized from
 /// this figure.
 ///
 /// 5000 is the default max-pods-per-node (110) x a 45-node cluster, comfortably
@@ -309,7 +309,7 @@ pub const SECCOMP_DETAIL_ROWS_CHARGED: i64 = 64;
 /// fragmentation (freed pages are not promptly returned to the OS, so
 /// steady-state RSS sits above live heap).
 ///
-/// The real cluster-wide consumers are the advisor and mcp-server, each
+/// The real cluster-wide consumers are the policy generator and the assistant, each
 /// making one such call at a time — 5 concurrent hard-cap reads is well above
 /// observed demand, and smaller reads scale up proportionally, which is the
 /// entire point of budgeting bytes rather than requests.
@@ -339,7 +339,7 @@ const KIB: u64 = 1024;
 /// A read was refused because the memory budget was exhausted.
 ///
 /// Deliberately a hard error rather than a truncated result: `/pod/traffic`
-/// feeds the advisor's policy generator, and a policy missing rules because
+/// feeds the policy generator, and a policy missing rules because
 /// a read came back short is a silent security regression. A 503 is loud,
 /// retryable, and visible in both logs and `broker_read_shed_total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

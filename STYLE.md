@@ -12,27 +12,24 @@ Use `kguardian` (the package/system) when speaking about the project as a whole.
 
 ### Component nouns
 
-The system has seven named components. When referring to the specific kguardian component, capitalize as proper nouns:
+The system has six named components. When referring to the specific kguardian component, capitalize as proper nouns:
 
 - **Controller** — the eBPF DaemonSet that captures pod traffic and syscalls.
 - **Broker** — the Rust + Actix-web service that stores observed behavior in PostgreSQL and serves it back over an HTTP API.
 - **UI** — the React + TypeScript frontend that visualises pod-to-pod traffic.
-- **CLI** — the `kubectl kguardian` plugin (the `advisor` source directory) that generates policies from the observed baseline.
 - **Evaluator** — the Go service that checks live flows against `AuditNetworkPolicy` CRDs and reports would-deny verdicts.
 - **LLM Bridge** — the TypeScript service that runs the assistant's tools in-process against the Broker, streams responses to the UI over SSE, and serves the optional MCP endpoint at `/mcp` for external MCP clients.
 - **database** — the PostgreSQL instance behind the Broker (lowercase; it is off-the-shelf, not a kguardian binary).
 
-There is no longer a separate MCP Server component. A standalone Go `mcp-server` existed until PR #1197 (2026-07-28) and was retired when its tool registry moved in-process into the LLM Bridge; that same registry is what the LLM Bridge now re-serves over HTTP. Write "the MCP endpoint" (a route on the LLM Bridge), never "the MCP Server". The same applies to `advisor serve` — the advisor's in-cluster HTTP mode was retired in that PR and the `advisor` directory now builds only the CLI.
+There is no longer a separate MCP Server component. A standalone Go `mcp-server` existed until PR #1197 (2026-07-28) and was retired when its tool registry moved in-process into the LLM Bridge; that same registry is what the LLM Bridge now re-serves over HTTP. Write "the MCP endpoint" (a route on the LLM Bridge), never "the MCP Server". The `kubectl kguardian` plugin (the "advisor") was removed in chart 1.30.0; do not refer to it outside upgrade notes.
 
 When the same words appear generically (a controller in another tool, the broker pattern, a ui), keep them lowercase.
 
 Avoid the awkward "kguardian Controller" form — within kguardian's own README and docs, "the Controller" is unambiguous. Reach for the qualified form ("kguardian's Controller") only when the surrounding text is comparing kguardian to other projects, where the bare proper noun could be mistaken for someone else's component.
 
-### Binary and CLI
+### The scanner
 
-- The binary on disk is `kubectl-kguardian`. Use this exact spelling **only** when literally referring to the file (install instructions, `mv` targets, `which` output).
-- The CLI is invoked as `kubectl kguardian <subcommand>` — no hyphen, space-separated, written in `code` font.
-- Do not write `kguardian-cli`. It is not a binary, command, or package name and never has been.
+The program that scans images in CI is `kguardian-scan`, in `code` font: the name of the binary, the command and the directory `scan/`'s release.
 
 ### Generated artefact names
 

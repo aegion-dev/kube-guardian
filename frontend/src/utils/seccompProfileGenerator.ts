@@ -5,9 +5,8 @@ import { quoteYamlValue } from './networkPolicyYaml';
 
 // Map the controller-recorded CPU architecture (Rust std::env::consts::ARCH —
 // "x86_64" / "aarch64") to seccomp arch tokens. This is the single source of
-// truth for the frontend, kept byte-for-byte in step with the advisor
-// reference (advisor/pkg/k8s SeccompArchitectures) and the G2 golden fixtures
-// under test/fixtures/generators/seccomp. Previously the frontend hardcoded
+// truth for the frontend, kept in step with the assistant by the shared
+// fixtures under test/fixtures/generators/seccomp. Previously the frontend hardcoded
 // the x86 arch set for every pod, so an aarch64 pod got an unusable x86
 // profile.
 //
@@ -21,7 +20,7 @@ const SECCOMP_ARCHITECTURES: Record<string, string[]> = {
 
 /**
  * Build a seccomp profile from an observed syscall set and CPU architecture.
- * Pure function and the parity seam shared with the advisor generator (G2):
+ * Pure function and held to the same fixtures as the assistant's:
  * allow-lists exactly the given syscalls, denies the rest, and always emits
  * the allow rule so the shape is stable even for a pod with no observed
  * syscalls.
@@ -51,9 +50,7 @@ export function buildSeccompProfile(syscalls: string[], arch: string): SeccompPr
  * makes this reject a profile it does not understand rather than pass
  * it, which is the right default for a validator.
  *
- * Named to match `PERMISSIVE_ACTIONS` in llm-bridge and `permissiveAction`
- * in the advisor: this check exists in three places and the point of
- * fixing it in three places was to stop them drifting.
+ * Named to match `PERMISSIVE_ACTIONS` in llm-bridge, which has the same check.
  */
 const PERMISSIVE_ACTIONS: ReadonlySet<string> = new Set([
   'SCMP_ACT_ALLOW',
@@ -61,9 +58,8 @@ const PERMISSIVE_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Reject a profile that would be unusable if applied — parity port of the
- * advisor's k8s.ValidateProfile and the llm-bridge assistant's
- * validateSeccompProfile. An unrecognized `arch` yields `architectures: []`;
+ * Reject a profile that would be unusable if applied — the same check as the
+ * assistant's validateSeccompProfile. An unrecognized `arch` yields `architectures: []`;
  * without this the editor would present a silently-broken profile. Throws a
  * clear message the caller can surface (the editor catches it and warns rather
  * than crashing, since the user can pick an architecture manually).

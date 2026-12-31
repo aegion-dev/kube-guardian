@@ -34,16 +34,17 @@
       ],
       "include-component-in-tag": true
     },
-    "advisor": {
-      "component": "advisor",
+    "scan": {
+      "component": "scan",
       "draft": true,
       "release-type": "go",
-      "package-name": "advisor",
+      "package-name": "scan",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         "VERSION"
       ],
-      "include-component-in-tag": true
+      "include-component-in-tag": true,
+      "initial-version": "0.1.0"
     },
     "charts/kguardian": {
       "component": "chart",
