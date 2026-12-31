@@ -208,7 +208,9 @@ pub(crate) fn take_report_again() -> bool {
 }
 
 async fn post_flows(flows: Vec<PodTraffic>) -> (Vec<PodTraffic>, Result<(), Error>) {
-    let sent = api_post_call(json!(flows), "pod/traffic/batch").await;
+    // Says that hostNetwork pods are told apart (`network_owner`): the Broker
+    // stores theirs from nobody who does not.
+    let sent = api_post_call(json!(flows), "pod/traffic/batch?owners=sockets").await;
     (flows, sent)
 }
 

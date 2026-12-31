@@ -1669,6 +1669,67 @@ mod tests {
         );
     }
 
+    /// What an older Controller says of a pod on the node's network is not
+    /// stored: it cannot tell whose it is.
+    #[actix_web::test]
+    #[ignore = "requires a live postgres (set KG_TEST_DATABASE_URL)"]
+    async fn live_database_host_network_flows_are_taken_only_from_who_knows_the_owner() {
+        use actix_web::{test, web, App};
+        use diesel::connection::SimpleConnection;
+        let pool = live_pool();
+        let mut conn = pool.get().unwrap();
+        conn.batch_execute(
+            "DELETE FROM pod_traffic WHERE pod_namespace = 'owners'; \
+             DELETE FROM pod_details WHERE pod_namespace = 'owners'; \
+             INSERT INTO pod_details (pod_name, pod_ip, pod_namespace, time_stamp, node_name, \
+                 is_dead, host_network) VALUES \
+                 ('host', '10.9.0.1', 'owners', now(), 'n1', false, true), \
+                 ('plain', '10.9.0.2', 'owners', now(), 'n1', false, false), \
+                 ('older', '10.9.0.3', 'owners', now(), 'n1', false, NULL)",
+        )
+        .unwrap();
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(AuditClient {
+                    enabled: false,
+                    ..live_client(String::new(), pool.clone())
+                }))
+                .service(crate::add_pods_batch),
+        )
+        .await;
+        for (uri, want) in [
+            ("/pod/traffic/batch", vec!["older", "plain"]),
+            (
+                "/pod/traffic/batch?owners=sockets",
+                vec!["host", "older", "plain"],
+            ),
+        ] {
+            let rows: Vec<_> = ["host", "plain", "older", "unheard-of"]
+                .map(|pod| {
+                    serde_json::json!({
+                        "uuid": uuid::Uuid::new_v4().to_string(), "pod_name": pod,
+                        "pod_namespace": "owners", "pod_ip": "10.9.0.1", "pod_port": "6443",
+                        "ip_protocol": "TCP", "traffic_type": "INGRESS",
+                        "traffic_in_out_ip": "10.9.1.1", "traffic_in_out_port": "0",
+                        "decision": "ALLOW", "time_stamp": Utc::now().naive_utc(),
+                    })
+                })
+                .into();
+            let req = test::TestRequest::post().uri(uri).set_json(rows);
+            let resp = test::call_service(&app, req.to_request()).await;
+            assert!(resp.status().is_success(), "{}", resp.status());
+            let stored: Vec<Option<String>> = crate::schema::pod_traffic::table
+                .filter(crate::schema::pod_traffic::pod_namespace.eq("owners"))
+                .filter(crate::schema::pod_traffic::pod_name.ne("unheard-of"))
+                .select(crate::schema::pod_traffic::pod_name)
+                .order(crate::schema::pod_traffic::pod_name)
+                .load(&mut conn)
+                .unwrap();
+            assert_eq!(stored.iter().flatten().collect::<Vec<_>>(), want, "{uri}");
+        }
+    }
+
     /// Poll until `ready` holds; the audit path is asynchronous by design.
     async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
         for _ in 0..200 {
