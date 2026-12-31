@@ -121,7 +121,7 @@ fn live_pods_of_one_name_are_kept_apart() {
     };
     assert_eq!(
         (of("prod"), of("staging")),
-        ("read,openat".into(), "ptrace".into())
+        ("close,openat,read,write".into(), "ptrace".into())
     );
     let rows = pod_syscalls_by_name(c, "twin-0", None, &all).unwrap();
     assert_eq!(several(rows), ["prod", "staging"]);
@@ -136,11 +136,23 @@ fn live_pods_of_one_name_are_kept_apart() {
     ];
     create_pod_syscalls(c, Json(old)).unwrap();
     let rows = one(pod_syscalls_by_name(c, "other-0", Some("prod"), &all).unwrap());
-    assert_eq!(rows[0].syscalls, "close,dup");
+    assert_eq!(rows[0].syscalls, "close,dup,openat,read,write");
     let mut all_calls = pod_syscalls_by_name(c, "twin-0", Some("prod"), &all).unwrap();
-    assert_eq!(one(all_calls)[0].syscalls, "read,openat");
+    assert_eq!(one(all_calls)[0].syscalls, "close,dup,openat,read,write");
     all_calls = pod_syscalls_by_name(c, "nobody", None, &all).unwrap();
     assert!(one(all_calls).is_empty());
+    // A list that started again keeps what the workload is known to make.
+    diesel::sql_query(
+        "UPDATE pod_details SET workload_kind = 'StatefulSet', workload_name = 'other' \
+         WHERE pod_name = 'other-0' AND pod_namespace = 'prod'",
+    )
+    .execute(c)
+    .unwrap();
+    for list in [vec!["execve", "close"], vec!["dup"]] {
+        create_pod_syscalls(c, Json(vec![calls("prod", "other-0", &list)])).unwrap();
+    }
+    let rows = one(pod_syscalls_by_name(c, "other-0", Some("prod"), &all).unwrap());
+    assert_eq!(rows[0].syscalls, "close,dup,execve");
     // Both are of a workload of one name too: its profile is its own.
     use crate::schema::workload_syscalls::dsl as ws;
     use diesel::prelude::*;

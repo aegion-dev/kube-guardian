@@ -28,7 +28,7 @@ func TestNewProfileOptions_RejectsUnknownAction(t *testing.T) {
 	// loudly when the value isnt recognised. The error message must
 	// list both the offending value and the accepted whitelist so the
 	// operator doesnt have to consult docs.
-	for _, bad := range []string{"", "SCMP_ACT_ALLOW", "SCMP_ACT_KILL_PROCESS", "errno", "scmp_act_kill"} {
+	for _, bad := range []string{"SCMP_ACT_ALLOW", "SCMP_ACT_KILL_PROCESS", "errno", "scmp_act_kill"} {
 		t.Run(bad, func(t *testing.T) {
 			_, err := NewProfileOptions(&Config{}, bad)
 			assert.Error(t, err)
@@ -196,4 +196,31 @@ func TestValidateProfileAcceptsAuditOnlyProfile(t *testing.T) {
 		Architectures: []string{"SCMP_ARCH_X86_64"},
 		Syscalls:      []Rule{{Names: []string{}, Action: "SCMP_ACT_ALLOW"}},
 	}))
+}
+
+func TestAProfileOnlyBlocksWhenItsCallsAreAllThere(t *testing.T) {
+	all := []string{"execve", "read"}
+	for _, c := range []struct {
+		level string
+		calls []string
+		asked string
+		want  string
+		why   string
+	}{
+		{"full", all, "", "SCMP_ACT_ERRNO", ""},
+		{"full", []string{"read"}, "", "SCMP_ACT_LOG", "did not see it start"},
+		{"low", all, "", "SCMP_ACT_LOG", `"low" tier`},
+		{"", all, "", "SCMP_ACT_LOG", "not known"},
+		{"low", all, "SCMP_ACT_KILL", "SCMP_ACT_KILL", `"low" tier`},
+	} {
+		missing := missingCalls(c.level, c.calls)
+		assert.Equal(t, c.want, actionFor(c.asked, missing))
+		if c.why == "" {
+			assert.Empty(t, missing)
+		} else {
+			assert.Contains(t, missing, c.why)
+		}
+	}
+	_, err := NewProfileOptions(nil, "")
+	assert.NoError(t, err)
 }

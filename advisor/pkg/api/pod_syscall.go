@@ -23,6 +23,26 @@ type PodSysCallResponse struct {
 	Arch         string `json:"arch"`
 }
 
+// GetPodCaptureLevel is the tier the pod's system calls are recorded at, ""
+// when the broker has none.
+func GetPodCaptureLevel(namespace, podName string) (string, error) {
+	body, err := brokerGetBody("GetPodCaptureLevel", podPath("name", namespace, podName))
+	if err != nil {
+		return "", err
+	}
+	var pod struct {
+		PodNamespace string `json:"pod_namespace"`
+		CaptureLevel string `json:"capture_level"`
+	}
+	if err := json.Unmarshal(body, &pod); err != nil {
+		return "", fmt.Errorf("GetPodCaptureLevel: %w", err)
+	}
+	if namespace != "" && pod.PodNamespace != namespace {
+		return "", fmt.Errorf("GetPodCaptureLevel: the broker answered for namespace %q", pod.PodNamespace)
+	}
+	return pod.CaptureLevel, nil
+}
+
 func GetPodSysCall(namespace, podName string) (PodSysCall, error) {
 	resp, err := brokerGet(podPath("syscalls", namespace, podName))
 	if err != nil {

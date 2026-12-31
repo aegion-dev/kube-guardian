@@ -31,7 +31,9 @@ are skipped with a warn log rather than failing the batch.
 
 ## GET /pod/syscalls/&#123;name&#125;
 
-Get observed syscalls for a single pod. A pod without any gets an empty list.
+Get the syscalls of a pod, together with those of its workload's other pods, now
+and before: a pod's own list starts again when the Controller does. A pod without
+any gets an empty list.
 Without `namespace` the answer is `409` when
 [several namespaces have a pod of the name](/api-reference/endpoints/pods#get-/pod/name/name).
 

@@ -21,7 +21,7 @@ func init() {
 
 	// Add seccomp-specific flags
 	seccompCmd.Flags().StringVar(&outputDir, "output-dir", "seccomp-profiles", "Directory to store generated seccomp profiles")
-	seccompCmd.Flags().StringVar(&defaultAction, "default-action", "SCMP_ACT_ERRNO", "Default action for seccomp profile (SCMP_ACT_ERRNO|SCMP_ACT_KILL|SCMP_ACT_LOG)")
+	seccompCmd.Flags().StringVar(&defaultAction, "default-action", "", "Default action for seccomp profile (SCMP_ACT_ERRNO|SCMP_ACT_KILL|SCMP_ACT_LOG). Without it: SCMP_ACT_ERRNO, or SCMP_ACT_LOG where calls may be missing")
 }
 
 var seccompCmd = &cobra.Command{
