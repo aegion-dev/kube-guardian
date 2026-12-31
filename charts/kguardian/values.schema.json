@@ -10,8 +10,21 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": { "enum": ["full", "summary", "in-cluster", "off"] },
-            "annotations": { "enum": ["pod", "namespace", "none"] }
+            "mode": {
+              "enum": [
+                "full",
+                "summary",
+                "in-cluster",
+                "off"
+              ]
+            },
+            "annotations": {
+              "enum": [
+                "pod",
+                "namespace",
+                "none"
+              ]
+            }
           }
         }
       }
@@ -20,20 +33,59 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "action": { "enum": ["Audit", "Warn", "Deny"] },
-        "checks": { "type": "array", "items": { "type": "string" } },
-        "excludedNamespaces": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "namespaceSelector": { "type": "object" },
+        "enabled": {
+          "type": "boolean"
+        },
+        "action": {
+          "enum": [
+            "Audit",
+            "Warn",
+            "Deny"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excludedNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "namespaceSelector": {
+          "type": "object"
+        },
         "images": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "action": { "enum": ["Audit", "Warn", "Deny"] },
-            "checks": { "type": "array", "items": { "type": "string" } },
-            "ciScans": { "type": "boolean" },
-            "interval": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "action": {
+              "enum": [
+                "Audit",
+                "Warn",
+                "Deny"
+              ]
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ciScans": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
+            }
           }
         }
       }
@@ -45,33 +97,157 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "existingSecret": { "type": "string" },
-            "urlKey": { "type": "string", "minLength": 1 },
-            "tokenKey": { "type": "string", "minLength": 1 },
-            "format": { "enum": ["slack", "teams", "pagerduty", "webhook"] },
-            "minTier": { "enum": ["P0", "P1"] },
-            "uiUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
-            "sendResolved": {"type": ["boolean", "null"]}, "unroutedOnly": { "type": "boolean" },
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "urlKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tokenKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "format": {
+              "enum": [
+                "slack",
+                "teams",
+                "pagerduty",
+                "webhook"
+              ]
+            },
+            "minTier": {
+              "enum": [
+                "P0",
+                "P1"
+              ]
+            },
+            "uiUrl": {
+              "type": "string",
+              "pattern": "^(https?://.+)?$"
+            },
+            "sendResolved": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "unroutedOnly": {
+              "type": "boolean"
+            },
             "routes": {
               "type": "array",
               "maxItems": 100,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name"],
-                "if": { "required": ["format"], "properties": { "format": { "const": "email" } } },
-                "then": { "required": ["to"], "not": { "required": ["existingSecret"] } },
-                "else": { "required": ["existingSecret"], "not": { "required": ["to"] } },
+                "required": [
+                  "name"
+                ],
+                "if": {
+                  "required": [
+                    "format"
+                  ],
+                  "properties": {
+                    "format": {
+                      "const": "email"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "to"
+                  ],
+                  "not": {
+                    "required": [
+                      "existingSecret"
+                    ]
+                  }
+                },
+                "else": {
+                  "required": [
+                    "existingSecret"
+                  ],
+                  "not": {
+                    "required": [
+                      "to"
+                    ]
+                  }
+                },
                 "properties": {
-                  "to": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$" } },
-                  "name": { "type": "string", "minLength": 1, "maxLength": 100, "not": { "const": "default" } },
-                  "dimensions": {"type": "array", "minItems": 1, "items": {"enum": ["images", "podSecurity", "rbac", "network", "syscalls", "runtime", "drift"]}}, "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } },
-                  "existingSecret": { "type": "string", "minLength": 1 },
-                  "urlKey": { "type": "string", "minLength": 1 },
-                  "tokenKey": { "type": "string", "minLength": 1 },
-                  "format": { "enum": ["slack", "teams", "pagerduty", "webhook", "email"] },
-                  "sendResolved": {"type": "boolean"}, "minTier": { "enum": ["P0", "P1"] }
+                  "to": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$"
+                    }
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "not": {
+                      "const": "default"
+                    }
+                  },
+                  "dimensions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "enum": [
+                        "images",
+                        "podSecurity",
+                        "rbac",
+                        "network",
+                        "syscalls",
+                        "runtime",
+                        "drift"
+                      ]
+                    }
+                  },
+                  "namespaces": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9-]{1,63}$"
+                    }
+                  },
+                  "existingSecret": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "urlKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tokenKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "format": {
+                    "enum": [
+                      "slack",
+                      "teams",
+                      "pagerduty",
+                      "webhook",
+                      "email"
+                    ]
+                  },
+                  "sendResolved": {
+                    "type": "boolean"
+                  },
+                  "minTier": {
+                    "enum": [
+                      "P0",
+                      "P1"
+                    ]
+                  }
                 }
               }
             }
@@ -81,26 +257,70 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "url": { "type": "string", "pattern": "^(https?://.+)?$" },
-            "project": { "type": "string" },
-            "issueType": { "type": "string", "minLength": 1 },
-            "labels": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s,]+$" } },
-            "existingSecret": { "type": "string" },
-            "userKey": { "type": "string", "minLength": 1 },
-            "tokenKey": { "type": "string", "minLength": 1 }
+            "url": {
+              "type": "string",
+              "pattern": "^(https?://.+)?$"
+            },
+            "project": {
+              "type": "string"
+            },
+            "issueType": {
+              "type": "string",
+              "minLength": 1
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^\\s,]+$"
+              }
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "userKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tokenKey": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
         "email": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "host": { "type": "string" },
-            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-            "tls": { "enum": ["starttls", "tls", "none"] },
-            "from": { "type": "string" },
-            "existingSecret": { "type": "string" },
-            "usernameKey": { "type": "string", "minLength": 1 },
-            "passwordKey": { "type": "string", "minLength": 1 }
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "tls": {
+              "enum": [
+                "starttls",
+                "tls",
+                "none"
+              ]
+            },
+            "from": {
+              "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "usernameKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "passwordKey": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
         "reports": {
@@ -109,14 +329,57 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "every", "to"],
+            "required": [
+              "name",
+              "every",
+              "to"
+            ],
             "properties": {
-              "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-              "every": { "enum": ["day", "week", "month"] },
-              "weekday": { "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] },
-              "hour": { "type": "integer", "minimum": 0, "maximum": 23 },
-              "to": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$" } },
-              "namespaces": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9-]{1,63}$" } }
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "every": {
+                "enum": [
+                  "day",
+                  "week",
+                  "month"
+                ]
+              },
+              "weekday": {
+                "enum": [
+                  "monday",
+                  "tuesday",
+                  "wednesday",
+                  "thursday",
+                  "friday",
+                  "saturday",
+                  "sunday"
+                ]
+              },
+              "hour": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 23
+              },
+              "to": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^@\\s<>,]+@[^@\\s<>,]+$|^[^<>,]*<[^@\\s<>,]+@[^@\\s<>,]+>$"
+                }
+              },
+              "namespaces": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,63}$"
+                }
+              }
             }
           }
         },
@@ -124,33 +387,115 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "historyDays": { "type": "integer", "minimum": 0, "maximum": 3660 },
-            "maxExceptionDays": { "type": "integer", "minimum": 1, "maximum": 3650 },
-            "selfApproval": { "type": "boolean" },
+            "historyDays": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3660
+            },
+            "maxExceptionDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3650
+            },
+            "selfApproval": {
+              "type": "boolean"
+            },
             "exceptions": {
               "type": "array",
               "maxItems": 500,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["checks", "reason", "owner", "expires"],
-                "oneOf": [
-                  { "required": ["namespace"] },
-                  { "required": ["node"], "not": { "required": ["name"] } }
+                "required": [
+                  "checks",
+                  "reason",
+                  "owner",
+                  "expires"
                 ],
-                "dependentRequired": { "kind": ["name"], "name": ["kind"] },
-                "dependencies": { "kind": ["name"], "name": ["kind"] },
+                "oneOf": [
+                  {
+                    "required": [
+                      "namespace"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "node"
+                    ],
+                    "not": {
+                      "required": [
+                        "name"
+                      ]
+                    }
+                  }
+                ],
+                "dependentRequired": {
+                  "kind": [
+                    "name"
+                  ],
+                  "name": [
+                    "kind"
+                  ]
+                },
+                "dependencies": {
+                  "kind": [
+                    "name"
+                  ],
+                  "name": [
+                    "kind"
+                  ]
+                },
                 "properties": {
-                  "namespace": { "type": "string", "minLength": 1 },
-                  "node": { "type": "string", "minLength": 1 },
-                  "kind": { "type": "string", "minLength": 1 },
-                  "name": { "type": "string", "minLength": 1 },
-                  "checks": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-                  "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
-                  "treatment": { "type": "string", "enum": ["accepted", "mitigated", "notApplicable"] },
-                  "mitigations": { "type": "string", "maxLength": 4000 },
-                  "owner": { "type": "string", "minLength": 1, "maxLength": 500 },
-                  "expires": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+                  "namespace": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "node": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "checks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "treatment": {
+                    "type": "string",
+                    "enum": [
+                      "accepted",
+                      "mitigated",
+                      "notApplicable"
+                    ]
+                  },
+                  "mitigations": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "expires": {
+                    "type": "string",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                  }
                 }
               }
             }
@@ -160,15 +505,22 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" }
+            "enabled": {
+              "type": "boolean"
+            }
           }
         },
         "ciScans": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "retentionDays": { "type": "integer", "minimum": 0 }
+            "enabled": {
+              "type": "boolean"
+            },
+            "retentionDays": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         },
         "auth": {
@@ -200,12 +552,26 @@
               "properties": {
                 "enabled": {
                   "oneOf": [
-                    { "type": "boolean" },
-                    { "type": "null" },
-                    { "type": "string", "enum": ["", "true", "false"] }
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "true",
+                        "false"
+                      ]
+                    }
                   ]
                 },
-                "interval": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" }
+                "interval": {
+                  "type": "string",
+                  "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|\u00b5s|ms|s|m|h))+$"
+                }
               }
             }
           }
@@ -213,7 +579,10 @@
         "grype": {
           "type": "object",
           "properties": {
-            "nodeGroupMaxWait": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" }
+            "nodeGroupMaxWait": {
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|\u00b5s|ms|s|m|h))+$"
+            }
           }
         }
       }
@@ -222,26 +591,75 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "epoch": { "type": "integer", "minimum": 1 },
-        "grants": { "type": "boolean" },
-        "retentionDays": { "type": "integer", "minimum": 0 },
-        "maxEpoch": { "type": "integer", "minimum": 1 },
-        "maxHoldSeconds": { "type": "integer", "minimum": 900 },
-        "scanTimeoutSeconds": { "type": "integer", "minimum": 10, "maximum": 1800 },
-        "maxFiles": { "type": "integer", "minimum": 1, "maximum": 10000000 },
-        "maxComponents": { "type": "integer", "minimum": 1, "maximum": 50000 },
-        "minScanIntervalSeconds": { "type": "integer", "minimum": 30 },
-        "pressureThreshold": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "maxPressureDeferSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
-        "readOnlyClone": { "type": "boolean" },
-        "nodePackages": { "type": "boolean" },
+        "enabled": {
+          "type": "boolean"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "grants": {
+          "type": "boolean"
+        },
+        "retentionDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxEpoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxHoldSeconds": {
+          "type": "integer",
+          "minimum": 900
+        },
+        "scanTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1800
+        },
+        "maxFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "maxComponents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000
+        },
+        "minScanIntervalSeconds": {
+          "type": "integer",
+          "minimum": 30
+        },
+        "pressureThreshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "maxPressureDeferSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "readOnlyClone": {
+          "type": "boolean"
+        },
+        "nodePackages": {
+          "type": "boolean"
+        },
         "malware": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "intervalSeconds": { "type": "integer", "minimum": 600, "maximum": 86400 },
+            "enabled": {
+              "type": "boolean"
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 600,
+              "maximum": 86400
+            },
             "freshclam": {
               "type": "object",
               "additionalProperties": false,
@@ -250,14 +668,34 @@
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
-                    "repository": { "type": "string", "minLength": 1 },
-                    "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
-                    "tag": { "type": "string" },
-                    "sha": { "type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$" }
+                    "repository": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "pullPolicy": {
+                      "type": "string",
+                      "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                      ]
+                    },
+                    "tag": {
+                      "type": "string"
+                    },
+                    "sha": {
+                      "type": "string",
+                      "pattern": "^(sha256:[a-f0-9]{64})?$"
+                    }
                   }
                 },
-                "privateMirror": { "type": "string", "pattern": "^(https?://[A-Za-z0-9._:/-]+)?$" },
-                "resources": { "type": "object" }
+                "privateMirror": {
+                  "type": "string",
+                  "pattern": "^(https?://[A-Za-z0-9._:/-]+)?$"
+                },
+                "resources": {
+                  "type": "object"
+                }
               }
             }
           }
@@ -270,35 +708,111 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "repository": { "type": "string", "minLength": 1 },
-                "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
-                "tag": { "type": "string" },
-                "sha": { "type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$" }
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "sha": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$"
+                }
               }
             },
-            "memoryLimit": { "type": ["string", "integer"], "minimum": 1, "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" },
-            "tmpLimit": { "type": ["string", "integer"], "minimum": 1, "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" },
-            "resources": { "type": "object" },
+            "memoryLimit": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "minimum": 1,
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$"
+            },
+            "tmpLimit": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "minimum": 1,
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$"
+            },
+            "resources": {
+              "type": "object"
+            },
             "seLinuxOptions": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "user": { "type": "string" },
-                "role": { "type": "string" },
-                "type": { "type": "string", "not": { "enum": ["super_t", "spc_t", "control_t", "unconfined_t"] } },
-                "level": { "type": "string" }
+                "user": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "not": {
+                    "enum": [
+                      "super_t",
+                      "spc_t",
+                      "control_t",
+                      "unconfined_t"
+                    ]
+                  }
+                },
+                "level": {
+                  "type": "string"
+                }
               }
             },
             "appArmorProfile": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "type": { "type": "string", "enum": ["RuntimeDefault", "Localhost", "Unconfined"] },
-                "localhostProfile": { "type": "string" }
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "RuntimeDefault",
+                    "Localhost",
+                    "Unconfined"
+                  ]
+                },
+                "localhostProfile": {
+                  "type": "string"
+                }
               }
             },
-            "logLevel": { "type": "string", "enum": ["debug", "info", "warn", "error"] }
+            "logLevel": {
+              "type": "string",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ]
+            }
           }
+        }
+      }
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "secretKey": {
+          "type": "string"
         }
       }
     }

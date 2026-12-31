@@ -1,3 +1,4 @@
+{{- include "kguardian.requireLicense" . -}}
 {{- /* Refuses to render supply-chain components against an open broker. */ -}}
 {{- include "kguardian.supplychainAuthGuard" . }}
 {{- include "kguardian.rbacInventoryAuthGuard" . }}
@@ -374,6 +375,7 @@ spec:
             {{- with include "kguardian.jiraEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- include "kguardian.licenseEnv" . | nindent 12 }}
             {{- $inventory := .Values.broker.imageInventory | default dict }}
             {{- $inventoryRetention := $inventory.retention | default dict }}
             {{- if hasKey $inventory "runningWindowSeconds" }}

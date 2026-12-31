@@ -904,7 +904,7 @@ customManager in .github/renovate.json5 matches this exact line).
 {{- $ui := $uw.image | default dict -}}
 {{- $d := dict "enabled" false "epoch" 2 "grants" true "retentionDays" 14 "maxEpoch" 1000 "maxHoldSeconds" 7200 "scanTimeoutSeconds" 600 "maxFiles" 2000000 "maxComponents" 50000 "minScanIntervalSeconds" 30 "pressureThreshold" 40 "maxPressureDeferSeconds" 1800 "readOnlyClone" false "nodePackages" false -}}
 {{- $dw := dict "memoryLimit" "640Mi" "tmpLimit" "192Mi" "logLevel" "info" "resources" (dict "requests" (dict "cpu" "50m" "memory" "512Mi") "limits" (dict "cpu" "500m" "memory" "1Gi")) "seLinuxOptions" (dict "type" "container_t" "level" "s0-s0:c0.c1023") "appArmorProfile" (dict) -}}
-{{- $di := dict "repository" "ghcr.io/kguardian-dev/kguardian/cataloger" "pullPolicy" "IfNotPresent" "tag" "v0.1.4" "sha" "" -}}
+{{- $di := dict "repository" "ghcr.io/kguardian-dev/kguardian/cataloger" "pullPolicy" "IfNotPresent" "tag" "v0.2.0" "sha" "" -}}
 {{- $v := dict -}}
 {{- range $k, $def := $d -}}
 {{- $_ := set $v $k (ternary (get $u $k) $def (and (hasKey $u $k) (not (kindIs "invalid" (get $u $k))))) -}}
@@ -1814,4 +1814,50 @@ one missing the Broker says so, leaves that destination out and still starts.
       name: {{ .secret }}
       key: {{ .to.tokenKey | default "token" }}
       optional: true
+{{- end -}}
+
+{{/*
+LICENSE_KEY for the Broker and the UI server, from license.existingSecret.
+Empty when no Secret is named: the components then run free, with the
+enterprise features off. Optional so a missing key degrades to free rather
+than crash-looping the pod.
+*/}}
+{{- define "kguardian.licenseEnv" -}}
+{{- $l := .Values.license | default dict -}}
+{{- if $l.existingSecret -}}
+- name: LICENSE_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $l.existingSecret | quote }}
+      key: {{ $l.secretKey | default "license-key" | quote }}
+      optional: true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fail at render with a clear message when an enterprise feature is switched
+on but no license Secret is named. The runtime refuses these features
+anyway (returning a clear 402), but failing the install is friendlier than
+a feature that silently does nothing. The access log's own recording and
+API keys stay free and are not listed here; only the paid features are.
+*/}}
+{{- define "kguardian.requireLicense" -}}
+{{- $l := .Values.license | default dict -}}
+{{- if not $l.existingSecret -}}
+{{- $on := list -}}
+{{- if eq (include "kguardian.scimOn" .) "true" -}}{{- $on = append $on "frontend.roles.scim.enabled" -}}{{- end -}}
+{{- if (.Values.broker.jira | default dict).url -}}{{- $on = append $on "broker.jira.url" -}}{{- end -}}
+{{- if .Values.broker.reports -}}{{- $on = append $on "broker.reports" -}}{{- end -}}
+{{- if eq ((((.Values.broker.accessLog | default dict).forward | default dict).enabled) | toString) "true" -}}{{- $on = append $on "broker.accessLog.forward.enabled (SIEM)" -}}{{- end -}}
+{{- if .Values.frontend.clusters -}}{{- $on = append $on "frontend.clusters (several clusters)" -}}{{- end -}}
+{{- if eq (include "kguardian.editRolesInUi" .) "true" -}}{{- $on = append $on "a role with editRoles: true (roles made in the UI)" -}}{{- end -}}
+{{- range $i, $r := (((.Values.frontend.roles | default dict).rules) | default list) -}}
+{{- if $r.namespaces -}}{{- $on = append $on (printf "frontend.roles.rules[%d] %q has namespaces" $i ($r.name | toString)) -}}{{- end -}}
+{{- if $r.accessLog -}}{{- $on = append $on (printf "frontend.roles.rules[%d] %q has accessLog: true" $i ($r.name | toString)) -}}{{- end -}}
+{{- if $r.approveExceptions -}}{{- $on = append $on (printf "frontend.roles.rules[%d] %q has approveExceptions: true" $i ($r.name | toString)) -}}{{- end -}}
+{{- end -}}
+{{- if $on -}}
+{{- fail (printf "these enterprise features are on but license.existingSecret is empty, so they would do nothing: %s. Set license.existingSecret to a Secret holding the license key (see https://docs.kguardian.dev/license), or turn them off." (join "; " $on)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

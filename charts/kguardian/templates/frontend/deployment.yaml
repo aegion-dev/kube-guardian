@@ -89,6 +89,7 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- include "kguardian.frontendClustersEnv" . | nindent 12 }}
+            {{- include "kguardian.licenseEnv" . | nindent 12 }}
             {{- if include "kguardian.llmBridgeEnabled" . }}
             - name: VITE_LLM_BRIDGE_URL
               value: "http://{{ .Values.llmBridge.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.llmBridge.service.port }}"
