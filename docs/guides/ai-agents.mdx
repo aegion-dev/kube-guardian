@@ -1,0 +1,82 @@
+---
+title: "Secure AI agents"
+description: "See what an AI agent connects to and runs, and hold it to that"
+icon: "robot"
+---
+
+An AI agent decides while it runs which tools to call and where to connect. A prompt hidden in a web page, a ticket or
+a tool's answer can change that decision. kguardian does not judge the prompt. It limits what the agent's pod can do
+when a prompt gets through.
+
+To kguardian an agent, an MCP server or a model server is a workload like any other. It needs no SDK, no proxy and no
+change to the agent.
+
+## 1. See what it does
+
+Open **Network Map**, pick the agent's namespace and click the agent. You see the MCP servers, databases and
+addresses it connected to. Use the agent for everything it is meant to do: only what kguardian saw gets into a policy.
+
+A model API is an address outside the cluster. To see its name, turn on [DNS names](/concepts/dns-names):
+
+```yaml
+controller:
+  dnsNames:
+    enabled: true
+```
+
+## 2. Write the policies
+
+Choose **Build Policy** on the agent. You get a `NetworkPolicy`, a `CiliumNetworkPolicy` and a seccomp profile from what
+it did.
+
+Model APIs sit behind many addresses that change. A `NetworkPolicy` can only name addresses, so with Cilium use the
+[name instead of the address](/guides/generating-network-policies#names-instead-of-addresses). Without Cilium, send the
+agent through a gateway in the cluster, and allow only the gateway.
+
+Do the same for each MCP server. It often holds the credentials that the agent does not.
+
+## 3. Test them
+
+Apply the **AuditNetworkPolicy** version first. **Audit Verdicts** then lists each connection it would deny, and nothing
+is dropped. For an agent this list is worth reading later too: a new destination is either a new tool or something that
+should not happen.
+
+## 4. Enforce them
+
+Apply the policy next to a default-deny policy for the namespace. Your network plugin has to enforce it. If it does not,
+the [connection guard](/concepts/connection-guard) can enforce egress.
+
+## 5. Watch what it runs
+
+Agents that write and run code are the hardest to limit. The [exec guard](/concepts/exec-guard) reports a program that
+the image did not ship, or refuses to start it:
+
+```yaml
+controller:
+  execGuard:
+    mode: audit
+```
+
+<Warning>
+The exec guard does not see code that an interpreter in the image reads, such as `python script.py`. For an agent that
+runs generated Python, the network policy and the seccomp profile are what limits it.
+</Warning>
+
+[File changes](/concepts/file-changes) reports an agent that changes programs, logins or certificates in its container.
+
+## 6. Reduce what it is worth
+
+[Attack paths](/concepts/attack-paths) shows what someone who took over the agent would gain: Secrets, permissions in
+the cluster or its node. An agent rarely needs a ServiceAccount token.
+
+## What this does not cover
+
+- **Prompts and answers.** kguardian does not read them. Data the agent sends to a destination you allowed is not stopped.
+- **What a tool does with a request.** A network policy allows the MCP server or not. It does not tell one tool call from
+  another. Limit that in the MCP server, and with the permissions of its credentials.
+- **What was not seen.** A tool the agent uses once a month is missing from a policy made after a week.
+
+## Let an agent help
+
+Your own agent can read all of this over MCP and draft the policies. The tools read, and return YAML; they cannot change
+the cluster. See [Connect an MCP client](/guides/mcp-endpoint).

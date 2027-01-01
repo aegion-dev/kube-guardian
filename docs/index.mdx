@@ -1,16 +1,21 @@
 ---
 title: "kguardian"
-description: "kguardian watches pod traffic and syscalls with eBPF and writes network policies and seccomp profiles from what it sees. It also reports findings, vulnerabilities and compliance per workload."
+description: "See what your applications and AI agents really do in Kubernetes, find what puts them at risk, and limit them to what they need."
 icon: "house"
 ---
 
 # kguardian
 
-kguardian watches pod traffic and syscalls with eBPF, then writes Kubernetes NetworkPolicies, CiliumNetworkPolicies, and seccomp profiles from what it sees — no hand-authored rules.
+kguardian shows you what your applications and AI agents really do in Kubernetes, finds what puts them at risk, and helps you limit them to what they need. It learns from your running workloads, so you start from evidence instead of a blank rule file.
 
 It runs in your cluster and keeps its data there, in PostgreSQL. You read the results in its UI or through its API, and apply the policies yourself.
 
 From the same observations it also tells you what to look at first: findings per workload, which vulnerable packages a container really uses, and what a container did that its image or your policies did not foresee. Two guards and the admission policies can refuse such things, if you turn that on.
+
+## For AI agents, and with them
+
+- **Secure the AI you run.** Agents, MCP servers and model servers choose what to connect to while they run. kguardian shows what each one did and writes the policies that hold it to that. [Secure an AI agent](/guides/ai-agents)
+- **Put AI to work.** Your own agent can read the recorded behaviour over MCP and draft policies from it. You review and apply them. [Connect an MCP client](/guides/mcp-endpoint)
 
 ## What works after `helm install`
 
@@ -27,7 +32,7 @@ By default the Controller leaves out the namespaces `kube-system` and `kguardian
 
 ## What you turn on
 
-Each of these is off after an install. Many need [Broker authentication](/api-reference/introduction#authentication) first; the page of each says what it needs and what it misses.
+Each of these is off after an install. The page of each says what it needs and what it misses.
 
 | | |
 |---|---|
@@ -102,17 +107,31 @@ The [Quickstart](/quickstart) does this with a test workload. The [Policy Galler
 
 ## Comparison with Other Tools
 
-Which policies each tool can write from what it observed:
+| | kguardian | [Kubescape](https://kubescape.io/docs/operator/) | [NeuVector](https://open-docs.neuvector.com/) | [Inspektor Gadget](https://inspektor-gadget.io/docs/latest/gadgets/) | [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Writes `NetworkPolicy` | ✅ | ✅ | Own format | ✅ | – |
+| Writes `CiliumNetworkPolicy` | ✅ | – | – | ✅ | – |
+| Writes seccomp profiles | ✅ | ✅ | – | ✅ | ✅ |
+| Tests network rules on live traffic first | ✅ | – | ✅ | – | – |
+| Learns all the time, not per session | ✅ | ✅ | ✅ | – | – |
+| Map of connections | ✅ | Headlamp plugin | ✅ | – | – |
+| Vulnerabilities by what is in use | ✅ | ✅ | – | – | – |
+| Compliance reports | ✅ | ✅ | ✅ | – | – |
+| Attack paths | ✅ | ✅ | – | – | – |
+| Malware detection | ✅ | ✅ | – | – | – |
+| Blocks at run time | ✅ | Experimental | ✅ | – | ✅ |
+| Image signatures | ✅ | ✅ | ✅ | – | – |
+| CPU and memory requests from use | ✅ | – | – | – | – |
+| MCP server for AI agents | ✅ | ✅ | – | ✅ | – |
+| Writes AppArmor or SELinux profiles | – | – | – | – | ✅ |
+| License | Elastic 2.0 | Apache 2.0 | Apache 2.0 | Apache 2.0 | Apache 2.0 |
 
-| | kguardian | Inspektor Gadget | Security Profiles Operator |
-| :--- | :---: | :---: | :---: |
-| Kubernetes `NetworkPolicy` | Yes | Yes | No |
-| `CiliumNetworkPolicy` | Yes | Yes | No |
-| Seccomp profile | Yes | Yes | Yes |
-| AppArmor profile | No | No | Yes |
-| SELinux profile | No | No | Yes |
+✅ includes what you have to turn on. – means we did not find it in the project's documentation as of January 2027. Something wrong? [Tell us](https://github.com/kguardian-dev/kguardian/issues).
 
-Inspektor Gadget records while you run a gadget and prints the policy when you stop it. kguardian records all the time and keeps the result, so a policy can rest on weeks of traffic. The Security Profiles Operator can also install profiles on the nodes, as kguardian does for seccomp.
+- **Kubescape** records all the time too, and generates a `NetworkPolicy` for each workload.
+- **NeuVector** learns rules and enforces them itself. It exports them as its own `NvSecurityRule` resources, so they work only with NeuVector.
+- **Inspektor Gadget** records while a gadget runs, and prints the policy when you stop it.
+- **Security Profiles Operator** records seccomp, SELinux and AppArmor profiles for the pods you select, and installs them on the nodes. Choose it if you need AppArmor or SELinux.
 
 ## Community and support
 

@@ -60,7 +60,7 @@ spec:
           image: "{{ .Values.controller.initContainer.image.repository }}:{{ .Values.controller.initContainer.image.tag }}"
           {{- end }}
           imagePullPolicy: {{ .Values.controller.initContainer.image.pullPolicy }}
-          command: ["sh", "-c", "until wget -qO- http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}/health; do sleep 5; done"]
+          command: ["sh", "-c", "until wget -T 5 -qO- http://{{ .Values.broker.service.name }}.{{ include "kguardian.namespace" . }}.svc.cluster.local:{{ .Values.broker.container.port }}/health; do sleep 5; done"]
           securityContext:
             {{- toYaml .Values.controller.initContainer.securityContext | nindent 12 }}
           {{- with .Values.controller.initContainer.resources }}

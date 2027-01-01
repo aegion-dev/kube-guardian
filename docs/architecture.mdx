@@ -374,9 +374,16 @@ The chart ships with these default resource requests and limits:
 | UI          | 50m        | 128Mi          | 256Mi        | Static content serving |
 | Evaluator   | 50m        | 64Mi           | 256Mi        | Audit-mode verdicts |
 
-<Info>
-For measured numbers from a real deployment, see the [reference deployment in the project README](https://github.com/kguardian-dev/kguardian#readme).
-</Info>
+### Measured
+
+Reference figures from a real-world deployment — a 3-node cluster (18 vCPU / 47 GiB RAM per node, Cilium CNI) observing 234 pods across 26 namespaces of mixed traffic:
+
+- **Controller (eBPF DaemonSet):** ~60 MiB memory and ~0.1–0.6 vCPU per node, tracking the node's connection/syscall rate.
+- **Broker + evaluator:** evaluator ~26 MiB and under 0.01 vCPU when idle; broker sized at 512 MiB request / 2 GiB limit with plenty of headroom at this scale.
+- **PostgreSQL** is the dominant consumer (~0.4–2 GiB RAM here, CPU spiking under ingest + autovacuum) — size it generously.
+- **Storage growth is dedup-bounded:** once a workload's flow set is learned, new rows drop to ~0/min in steady state. The database grows with *new* behavior, not with time or traffic volume; `broker.audit.retention.days` caps the audit-verdict history.
+
+This is one measured data point, not a synthetic sweep — treat it as an order-of-magnitude envelope. Expect numbers to scale with flow cardinality, not raw pod count.
 
 ## Scalability
 

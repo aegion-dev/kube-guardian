@@ -41,6 +41,7 @@
           {
             "group": "Policies and Workloads",
             "pages": [
+              "guides/ai-agents",
               "guides/generating-network-policies",
               "guides/distributing-seccomp-profiles",
               "guides/resource-requests",
