@@ -21,7 +21,7 @@ kubectl label namespace kguardian pod-security.kubernetes.io/enforce=privileged 
 ```
 
 <Warning>
-**Before you install.** The Controller runs privileged on the host network and mounts the containerd socket. The Broker API and the UI need no login by default, and any pod in the cluster can reach them; see `broker.auth` and `broker.networkPolicy`. Once a day the Broker contacts version.kguardian.dev; `telemetry.enabled=false` stops that. [What it can reach](/installation#before-you-install) has the full list.
+**Before you install.** The Controller runs privileged on the host network and mounts the containerd socket. The Broker API needs a token, which Helm makes on the first install; with Argo CD or `helm template` you [create that Secret yourself](/api-reference/introduction#where-the-tokens-come-from). The UI has no login by default, and any pod in the cluster can reach it: see [SSO](/installation#gate-the-ui-behind-sso). Once a day the Broker contacts version.kguardian.dev; `telemetry.enabled=false` stops that. [What it can reach](/installation#before-you-install) has the full list.
 </Warning>
 
 ## Step 1: Install kguardian
@@ -278,6 +278,6 @@ More is in [Troubleshooting](/advanced/troubleshooting).
 
 - [Generate policies](/guides/generating-network-policies) for a whole namespace, or for Cilium
 - [What you can turn on](/): vulnerabilities, runtime detections, guards, alerts, roles
-- [Turn on Broker authentication](/api-reference/introduction#authentication), which many of those need
+- [Put a login in front of the UI](/installation#gate-the-ui-behind-sso)
 - [Policy Gallery](/policy-gallery) with worked examples
 - [Architecture](/architecture)

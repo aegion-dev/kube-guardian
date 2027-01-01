@@ -8,7 +8,7 @@ kguardian is a security tool. We take vulnerability reports seriously and want t
 
 Instead, send a private report to:
 
-- **Email:** `security@kguardian.dev`
+- **Email:** `security@kguardian.com`
 - **GitHub Security Advisory:** Use the [private vulnerability reporting](https://github.com/kguardian-dev/kguardian/security/advisories/new) form on this repository.
 
 Please include, where possible:
